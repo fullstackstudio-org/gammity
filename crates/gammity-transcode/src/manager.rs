@@ -1915,6 +1915,8 @@ async fn read_rendition(
         }
     };
     drop(listener);
+    // A new worker's output starts with a flagged discontinuity (AD-36, see `crate::mark`).
+    let mut mark = crate::mark::RestartMark::default();
     let mut aligner = TsAligner::new();
     let mut buf = BytesMut::with_capacity(READ_BUF);
     let mut dropped = 0_u64;
@@ -1937,6 +1939,7 @@ async fn read_rendition(
                 Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
                 Aligned::Carried(carried) => Bytes::copy_from_slice(carried),
             };
+            let bytes = mark.mark(bytes);
             let len = bytes.len();
             stats.chunks.inc();
             stats.bytes.add(u64::try_from(len).unwrap_or(u64::MAX));

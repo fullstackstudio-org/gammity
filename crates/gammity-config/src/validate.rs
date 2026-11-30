@@ -26,6 +26,7 @@ mod adapters;
 mod cas;
 mod cluster;
 mod dvr;
+mod ladder;
 mod link;
 mod modulator;
 mod monitoring;
@@ -355,6 +356,7 @@ impl Validator {
         self.scrambles(c);
         self.rtmp(c);
         self.transcoding(c);
+        self.ladders(c);
         self.cluster(c);
         self.link(c);
         self.dvr(c);

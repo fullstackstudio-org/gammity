@@ -150,6 +150,8 @@ struct Inner {
     complete: VecDeque<CmafSegmentParts>,
     /// Sequence number of the next segment, once one was pushed.
     next_sequence: Option<u64>,
+    /// The program time the next segment gets ([`CmafStore::set_program_time`]).
+    pinned_time: Option<SystemTime>,
 }
 
 impl Inner {
@@ -231,6 +233,13 @@ impl CmafStore {
         self.generation.send_modify(|g| *g += 1);
     }
 
+    /// Sets the program time of the next segment (the one whose parts are about to be
+    /// pushed), instead of the one the store would derive: the members of an ABR ladder date
+    /// equal segments alike (AD-36).
+    pub fn set_program_time(&self, time: SystemTime) {
+        self.write().pinned_time = Some(time);
+    }
+
     /// Adds a segment (sequence numbers must increase) and drops the oldest beyond the
     /// capacity.
     pub fn push(&self, segment: CmafSegment) {
@@ -268,13 +277,16 @@ impl CmafStore {
             .take()
             .filter(|o| o.sequence == segment.sequence && Arc::ptr_eq(&o.period, &segment.period));
         inner.open_parts = 0;
+        let pinned = inner.pinned_time.take();
         let time = match &open {
             Some(o) => o.program_time,
-            None => program_time(
-                now,
-                segment.duration_90k,
-                inner.follows(segment.sequence, &segment.period),
-            ),
+            None => pinned.unwrap_or_else(|| {
+                program_time(
+                    now,
+                    segment.duration_90k,
+                    inner.follows(segment.sequence, &segment.period),
+                )
+            }),
         };
         if let Some(parts) = open.and_then(|o| complete_parts(o, &segment)) {
             inner.complete.push_back(parts);
@@ -317,7 +329,9 @@ impl CmafStore {
                 sequence: part.sequence,
                 period: Arc::clone(&part.period),
                 tracks: vec![Vec::new(); part.period.tracks.len()],
-                program_time: program_time(now, part.duration_90k, follows),
+                program_time: inner
+                    .pinned_time
+                    .unwrap_or_else(|| program_time(now, part.duration_90k, follows)),
                 start_90k: part.segment_start_90k,
             });
             inner.open_parts = 0;
@@ -532,6 +546,7 @@ impl CmafStore {
         inner.open = None;
         inner.open_parts = 0;
         inner.complete.clear();
+        inner.pinned_time = None;
         drop(inner);
         self.bump();
     }

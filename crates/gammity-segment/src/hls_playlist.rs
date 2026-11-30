@@ -1066,6 +1066,7 @@ mod tests {
             duration_90k,
             independent,
             discontinuity,
+            segment_start_pts: None,
         }
     }
 

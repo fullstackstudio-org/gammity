@@ -427,9 +427,30 @@ pub struct PlayRegistry {
     pushes: PushRegistry,
     sessions: SessionRegistry,
     rtmp: gammity_core::rtmp_play::RtmpPlayRegistry,
+    /// Shared segment numbering of the ABR ladders, by ladder key (AD-36).
+    syncs: Arc<std::sync::Mutex<HashMap<String, crate::sync::SegmentSync>>>,
 }
 
 impl PlayRegistry {
+    /// The shared segment numbering of the outputs of the renditions of `transcoder` with
+    /// segments of `segment_s` that do (`split_at_cues`) or do not split at SCTE-35 cues
+    /// (they cut differently, so they must not share numbers), created at the first call. It
+    /// lives as long as the registry, so numbers keep increasing over output restarts.
+    pub fn segment_sync(
+        &self,
+        transcoder: &str,
+        segment_s: u32,
+        split_at_cues: bool,
+    ) -> crate::sync::SegmentSync {
+        let split = if split_at_cues { "split" } else { "grid" };
+        self.syncs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(format!("{transcoder}/{segment_s}/{split}"))
+            .or_insert_with(|| crate::sync::SegmentSync::new(segment_s))
+            .clone()
+    }
+
     /// A registry that records client sessions in `sessions`.
     pub fn new(sessions: SessionRegistry) -> Self {
         Self {
@@ -442,6 +463,7 @@ impl PlayRegistry {
             pushes: PushRegistry::default(),
             sessions,
             rtmp: gammity_core::rtmp_play::RtmpPlayRegistry::default(),
+            syncs: Arc::default(),
         }
     }
 

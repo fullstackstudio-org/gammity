@@ -610,6 +610,12 @@ pub(crate) struct CmafPipeline {
     unsupported: Arc<RwLock<Option<String>>>,
     subtitles: Option<SubtitlePipeline>,
     ads: Option<crate::ad_markers::AdMarkers>,
+    /// A member of an ABR ladder: the shared numbering and this output's state in it.
+    ladder: Option<(crate::sync::SegmentSync, crate::sync::LadderNumbering)>,
+    /// The segment in progress already has its number (its first part was numbered).
+    numbered: bool,
+    /// The segment in progress is a partial one of a ladder member: it is left out.
+    skip: bool,
 }
 
 impl CmafPipeline {
@@ -639,6 +645,72 @@ impl CmafPipeline {
             unsupported,
             subtitles: None,
             ads: None,
+            ladder: None,
+            numbered: false,
+            skip: false,
+        }
+    }
+
+    /// Makes the pipeline a member of an ABR ladder (AD-36): grid cuts, the shared numbering
+    /// and the shared timeline of `sync`.
+    pub(crate) fn with_ladder(mut self, sync: Option<crate::sync::SegmentSync>) -> Self {
+        if let Some(sync) = sync {
+            let cfg = *self.cutter.config();
+            self.cutter = Cutter::new(cfg.with_grid());
+            let packager = std::mem::replace(
+                &mut self.packager,
+                Packager::new(PackagerConfig { target: cfg.target }),
+            );
+            self.packager = packager.with_anchor(sync.anchor());
+            self.ladder = Some((sync, crate::sync::LadderNumbering::default()));
+        }
+        self
+    }
+
+    /// Numbers the segment that starts now (ladder members): its number comes from the
+    /// shared numbering; a jump forward clears the store (a playlist cannot skip numbers).
+    fn number(&mut self, start_pts: Option<u64>, discontinuity: bool, duration_90k: u64) {
+        if std::mem::replace(&mut self.numbered, true) {
+            return;
+        }
+        let Some((sync, numbering)) = self.ladder.as_mut() else {
+            return;
+        };
+        let now = SystemTime::now();
+        let started = now
+            .checked_sub(Duration::from_micros(duration_90k * 1_000_000 / 90_000))
+            .unwrap_or(now);
+        let fresh = self.store.is_empty();
+        let a = numbering.number(
+            sync,
+            start_pts,
+            discontinuity,
+            self.next_sequence,
+            fresh,
+            started,
+        );
+        if let Some(epoch) = a.epoch {
+            self.packager.set_epoch(epoch);
+        }
+        if a.gap {
+            // Media was left out: the next segment starts a new period, which is an
+            // `EXT-X-DISCONTINUITY` with a new map in HLS and a new `Period` in DASH.
+            self.packager.force_period();
+        }
+        self.skip = a.skip;
+        if a.skip {
+            return;
+        }
+        if fresh {
+            // An empty store starts at the shared number, also below its own.
+            self.next_sequence = a.sequence;
+        } else if a.sequence > self.next_sequence {
+            // Whole segments are missing in this member: a playlist cannot skip numbers.
+            self.store.clear();
+            self.next_sequence = a.sequence;
+        }
+        if let Some(time) = a.program_time {
+            self.store.set_program_time(time);
         }
     }
 
@@ -675,6 +747,9 @@ impl CmafPipeline {
 
     /// The bus dropped chunks.
     pub(crate) fn lagged(&mut self) {
+        if let Some((_, numbering)) = self.ladder.as_mut() {
+            numbering.lagged();
+        }
         match self.cuts.as_mut() {
             Some(cuts) => self.cutter.discontinuity_cuts(cuts),
             None => self.cutter.discontinuity(&mut self.finished),
@@ -700,6 +775,14 @@ impl CmafPipeline {
     /// A part of the segment in progress (low latency): its chunks go into the store as it
     /// closes.
     fn part(&mut self, part: &gammity_segment::Part, status: &watch::Sender<OutputStatus>) {
+        self.number(
+            part.segment_start_pts,
+            part.discontinuity,
+            part.duration_90k,
+        );
+        if self.skip {
+            return;
+        }
         let now = SystemTime::now();
         let r = self.packager.push_part(part, self.next_sequence, now);
         if let Some(tail) = r.tail {
@@ -725,6 +808,15 @@ impl CmafPipeline {
     /// A finished segment: remuxed (or, with parts, closed) and stored, with its ad markers
     /// and subtitles.
     fn segment(&mut self, segment: &Segment, status: &watch::Sender<OutputStatus>) {
+        self.number(
+            segment.start_pts,
+            segment.discontinuity,
+            segment.duration_90k,
+        );
+        self.numbered = false;
+        if std::mem::take(&mut self.skip) {
+            return;
+        }
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         if let Some(ads) = &self.ads {
@@ -932,6 +1024,15 @@ impl<E: Based> PathRegistry<E> {
             .unwrap_or_else(PoisonError::into_inner)
             .get(base)
             .cloned()
+    }
+
+    pub(crate) fn all(&self) -> Vec<Arc<E>> {
+        self.endpoints
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn bases(&self) -> Vec<String> {

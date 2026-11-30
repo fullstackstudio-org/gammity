@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- ABR ladders (AD-36, task 13.9): an HLS or DASH output lists the streams of other renditions of its transcoder as
+  `variants` and becomes one URL for the whole ladder: a multivariant HLS playlist (TS or fMP4; measured
+  `BANDWIDTH`/`AVERAGE-BANDWIDTH`, `CODECS`, `RESOLUTION`, `FRAME-RATE`, high to low; fMP4 audio renditions of the
+  first member; low-latency rendition reports; AES-128 per variant) or a DASH manifest with one aligned video
+  adaptation set. Member files are served below `{path}/v/{stream}/` with the ladder output's access check and
+  session. Outputs of streams fed by a transcoder cut in grid mode (the first keyframe of each `segment_s` cell of
+  the PTS timeline) and share a `SegmentSync` per transcoder, so equal segments get equal sequence numbers,
+  durations and program date times, and in fMP4/DASH the same decode times; a worker restart starts a new epoch
+  (the manager flags the first PCR of a new worker). Variants that are down are left out until they are back.
+  Validation of `variants` (same type and container, same transcoder for DASH, same `segment_s`, a warning for an
+  unaligned HLS variant) and no `open_gop` for a ladder's transcoder. See `docs/transcoding.md` (Adaptive bitrate)
+  and `docs/hls.md`.
 - Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
   leases with terms, without an external service. A candidate grants each term once and writes the grant to
   `<data_dir>/cluster/term.json` (synced) before it answers; a controller holds grants from a majority, renews them

@@ -18,6 +18,13 @@
 //!   the next segment starts at the next keyframe of the new timeline and is flagged as
 //!   discontinuous.
 //!
+//! - In grid mode ([`CutterConfig::with_grid`], ABR ladders, AD-36) a segment ends at the
+//!   first video keyframe whose PTS lies in a later cell of the grid of `target` long cells
+//!   on the 33-bit PTS timeline (cell = PTS / target), instead of "target after the previous
+//!   cut". Renditions of one transcoder have their keyframes at the same PTS, so they are cut
+//!   at the same points whatever chunks they were fed in. The grid restarts at the PTS wrap
+//!   (every 26.5 hours): the segment over the wrap is shorter, in every rendition alike.
+//!
 //! Segment data are zero-copy slices of the bus chunks (`Bytes`); only the PSI header of a
 //! segment is a separate buffer, shared by all segments until the PAT/PMT change.
 //!
@@ -54,6 +61,9 @@ const SPLIT_TOLERANCE_90K: u64 = 22_500;
 const SPLIT_MIN_90K: u64 = PTS_HZ;
 /// Split points kept at most.
 const MAX_SPLIT_POINTS: usize = 16;
+/// Grid mode: a keyframe this little before a grid line counts as on it (timestamp rounding
+/// of frame rates such as 30000/1001; 5 ms).
+const GRID_SLACK_90K: u64 = 450;
 
 /// Settings of a [`Cutter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,13 +73,31 @@ pub struct CutterConfig {
     /// Target part duration (LL-HLS, AD-28); `None` cuts no parts. Parts only change what
     /// [`Cutter::push_cuts`] reports, never where segments are cut.
     pub part: Option<Duration>,
+    /// Grid mode (ABR ladders, AD-36): cut at the first keyframe in a later cell of the
+    /// `target` grid on the PTS timeline (see the module documentation).
+    pub grid: bool,
 }
 
 impl CutterConfig {
     /// A cutter aiming at `target` long segments.
     #[must_use]
     pub fn new(target: Duration) -> Self {
-        Self { target, part: None }
+        Self {
+            target,
+            part: None,
+            grid: false,
+        }
+    }
+
+    /// The same settings in grid mode (see [`Self::grid`]).
+    #[must_use]
+    pub fn with_grid(self) -> Self {
+        Self { grid: true, ..self }
+    }
+
+    /// The grid cell of `pts` (grid mode).
+    fn grid_cell(&self, pts: u64) -> u64 {
+        ((pts & PTS_MASK) + GRID_SLACK_90K).min(PTS_MASK) / self.target_90k()
     }
 
     /// The same settings with parts of (at least) `part` each.
@@ -172,6 +200,9 @@ pub struct Part {
     /// The segment of this part starts a new timeline (its `discontinuity` flag), known
     /// from its first part on.
     pub discontinuity: bool,
+    /// PTS of the first frame of the part's segment (its `start_pts`), if known: the same in
+    /// every part of a segment, so the segment can be numbered at its first part.
+    pub segment_start_pts: Option<u64>,
 }
 
 impl Part {
@@ -707,8 +738,12 @@ impl Cutter {
             return removed;
         }
         let split = self.split_due(c.at.pts);
+        let due = |elapsed: u64| match (self.cfg.grid, self.cur.start.pts, c.at.pts) {
+            (true, Some(start), Some(pts)) => self.cfg.grid_cell(pts) != self.cfg.grid_cell(start),
+            _ => elapsed + TOLERANCE_90K >= self.cfg.target_90k(),
+        };
         let removed = match span(&self.cur.start, &c.at) {
-            Some(elapsed) if elapsed + TOLERANCE_90K >= self.cfg.target_90k() => {
+            Some(elapsed) if due(elapsed) => {
                 self.cut(c.offset, Some((c.at, true, c.psi)), elapsed, finished)
             }
             Some(elapsed) if split && elapsed >= SPLIT_MIN_90K => {
@@ -882,6 +917,7 @@ impl Cutter {
             duration_90k: duration,
             independent: b.part_independent,
             discontinuity: b.discontinuity,
+            segment_start_pts: b.start.pts,
         }
     }
 
@@ -952,3 +988,7 @@ fn is_cut_point(info: &FrameInfo) -> bool {
 #[cfg(test)]
 #[path = "cutter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cutter_grid_tests.rs"]
+mod grid_tests;

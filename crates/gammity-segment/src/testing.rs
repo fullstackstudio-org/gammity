@@ -412,3 +412,68 @@ pub fn chunks(data: &[u8]) -> Vec<Bytes> {
         .map(|at| all.slice(at..(at + 7 * TS_PACKET_SIZE).min(all.len())))
         .collect()
 }
+
+/// `data` (a TS file of `pass_90k` duration, PCR and PTS/DTS in the packet headers) played
+/// `passes` times on one continuous timeline from `start_90k`: every pass is shifted (PCR,
+/// PTS, DTS) and the continuity counters go on.
+#[must_use]
+pub fn looped(data: &[u8], passes: u64, pass_90k: u64, start_90k: u64) -> Vec<u8> {
+    let mut cc: std::collections::HashMap<u16, u8> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for n in 0..passes {
+        let shift = start_90k + n * pass_90k;
+        let mut pass = data.to_vec();
+        for p in pass.chunks_mut(188) {
+            let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+            let afc = (p[3] >> 4) & 3;
+            if afc & 1 != 0 && pid != 0x1FFF {
+                let c = cc
+                    .entry(pid)
+                    .or_insert((p[3] & 0x0F).wrapping_sub(1) & 0x0F);
+                *c = (*c + 1) & 0x0F;
+                p[3] = (p[3] & 0xF0) | *c;
+            }
+            let mut at = 4;
+            if afc & 2 != 0 {
+                let len = p[4] as usize;
+                if len > 0 && p[5] & 0x10 != 0 {
+                    let base = (u64::from(p[6]) << 25)
+                        | (u64::from(p[7]) << 17)
+                        | (u64::from(p[8]) << 9)
+                        | (u64::from(p[9]) << 1)
+                        | u64::from(p[10] >> 7);
+                    let b = (base + shift) & ((1 << 33) - 1);
+                    p[6] = (b >> 25) as u8;
+                    p[7] = (b >> 17) as u8;
+                    p[8] = (b >> 9) as u8;
+                    p[9] = (b >> 1) as u8;
+                    p[10] = (p[10] & 0x7F) | (((b & 1) as u8) << 7);
+                }
+                at = 5 + len;
+            }
+            if p[1] & 0x40 != 0 && at + 14 <= 188 && p[at..at + 3] == [0, 0, 1] {
+                let flags = p[at + 7] >> 6;
+                let ts = |q: &[u8]| {
+                    (u64::from(q[0] & 0x0E) << 29)
+                        | (u64::from(q[1]) << 22)
+                        | (u64::from(q[2] & 0xFE) << 14)
+                        | (u64::from(q[3]) << 7)
+                        | u64::from(q[4] >> 1)
+                };
+                if flags & 2 != 0 {
+                    let o = at + 9;
+                    let v = (ts(&p[o..o + 5]) + shift) & ((1 << 33) - 1);
+                    let prefix = if flags == 3 { 0x3 } else { 0x2 };
+                    p[o..o + 5].copy_from_slice(&encode_timestamp(prefix, v));
+                }
+                if flags == 3 {
+                    let o = at + 14;
+                    let v = (ts(&p[o..o + 5]) + shift) & ((1 << 33) - 1);
+                    p[o..o + 5].copy_from_slice(&encode_timestamp(0x1, v));
+                }
+            }
+        }
+        out.extend(pass);
+    }
+    out
+}

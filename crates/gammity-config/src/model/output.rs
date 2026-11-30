@@ -671,6 +671,14 @@ pub struct HlsOutput {
     /// cannot be combined with `encryption`. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low_latency: Option<HlsLowLatency>,
+    /// ABR ladder: ids of streams whose HLS output (same container) is offered in this
+    /// output's multivariant playlist next to this stream's own rendition, ordered by
+    /// measured bandwidth. Their playlists and segments are served below this output's path
+    /// (`{path}/v/{stream}/...`) with this output's access check and session. Meant for the
+    /// renditions of one transcoder, whose keyframes and segments are aligned; another
+    /// stream (the untranscoded source) is allowed but not aligned. Default: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<String>,
 }
 
 /// Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
@@ -815,6 +823,12 @@ pub struct DashOutput {
     /// `docs/push.md`. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<HttpPush>,
+    /// ABR ladder: ids of streams whose DASH output is offered as further representations
+    /// of this manifest's video adaptation set (`{path}/v/{stream}/...`, this output's access
+    /// check and session). They and this stream must be renditions of the same transcoder.
+    /// Default: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<String>,
 }
 
 /// How an RTMP output delivers the stream.

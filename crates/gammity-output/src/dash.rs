@@ -68,6 +68,7 @@ use crate::segmented::{
     srt_download, subtitle_pipeline, subtitle_selection, subtitle_store, valid_subtitle_name,
     valid_track_key,
 };
+use crate::sync::SegmentSync;
 use crate::{OutputBuildError, PlayRegistry, PlayRegistryError};
 
 /// Default base path template; `{id}` is the stream id.
@@ -93,6 +94,8 @@ pub enum DashResource {
     Segment(String, u64),
     /// `{track}.srt`: the last minutes of a subtitle track as an SRT file.
     Srt(String),
+    /// `v/{stream}/{track}/...`: a file of variant `stream` of an ABR ladder (`variants`).
+    Variant(String, Box<DashResource>),
 }
 
 impl DashResource {
@@ -101,6 +104,36 @@ impl DashResource {
     #[must_use]
     pub fn is_manifest(&self) -> bool {
         matches!(self, Self::Manifest)
+    }
+
+    /// The track key of an init or media segment (of a variant too).
+    #[must_use]
+    pub fn track(&self) -> Option<&str> {
+        match self {
+            Self::Init(t) | Self::Segment(t, _) => Some(t),
+            Self::Variant(_, inner) => inner.track(),
+            Self::Manifest | Self::Srt(_) => None,
+        }
+    }
+
+    /// Parses what follows `v/` below a base path: `{stream}/{track}/{name}` (an init or
+    /// media segment of a variant of a ladder).
+    pub fn parse_variant(rest: &str) -> Option<Self> {
+        let (stream, rest) = rest.split_once('/')?;
+        let valid = !stream.is_empty()
+            && stream.len() <= 64
+            && stream
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+        if !valid || rest.matches('/').count() != 1 {
+            return None;
+        }
+        match Self::parse(rest)? {
+            r @ (Self::Init(_) | Self::Segment(..)) => {
+                Some(Self::Variant(stream.to_owned(), Box::new(r)))
+            }
+            _ => None,
+        }
     }
 
     /// Parses the part of the path after the base path (without the leading `/`).
@@ -164,6 +197,10 @@ pub struct DashEndpoint {
     ads: Option<SharedTimeline>,
     /// Present for an on-demand output.
     gate: Option<Arc<DemandGate>>,
+    /// Where the outputs of the variants are found.
+    registry: DashRegistry,
+    /// Stream ids of the variants of an ABR ladder (`variants`).
+    variants: Vec<String>,
 }
 
 impl Based for DashEndpoint {
@@ -257,6 +294,11 @@ impl DashEndpoint {
     /// seconds). Does nothing for an output that is not on demand. Call it once the request
     /// is admitted and before [`Self::serve`].
     pub async fn demand(&self, resource: &DashResource) {
+        if let DashResource::Variant(stream, inner) = resource
+            && let Some(member) = self.member(stream)
+        {
+            Box::pin(member.demand(inner)).await;
+        }
         if let Some(gate) = &self.gate {
             gate.touch();
             if resource.is_manifest() {
@@ -290,16 +332,64 @@ impl DashEndpoint {
             text_ttml: self.offer.ttml,
             subtitle_segments: &texts,
         };
+        // The variants that run and have segments (an idle on-demand one is woken).
+        let windows: Vec<(String, Vec<Arc<CmafSegment>>)> = self
+            .variants
+            .iter()
+            .filter_map(|v| {
+                let m = self.member(v)?;
+                if let Some(gate) = &m.gate {
+                    gate.touch();
+                }
+                if m.unsupported().is_some() {
+                    return None;
+                }
+                ready_segments(&m.store, MIN_SEGMENTS).map(|w| (v.clone(), w))
+            })
+            .collect();
+        let members: Vec<mpd::LadderMember<'_>> = windows
+            .iter()
+            .map(|(stream, segments)| mpd::LadderMember { stream, segments })
+            .collect();
         match &self.ads {
-            Some(timeline) => mpd::render_with(segments, &opts, &|period, group| {
+            Some(timeline) => mpd::render_ladder(segments, &members, &opts, &|period, group| {
                 gammity_segment::scte35::event_stream(period, group, &|seq| timeline.marks(seq))
             }),
-            None => mpd::render(segments, &opts),
+            None => mpd::render_ladder(segments, &members, &opts, &|_, _| String::new()),
         }
     }
 
-    /// Answers one request. `head` requests get the same answer but count no bytes.
+    /// The running output of variant `stream` of this ladder, if it is listed in
+    /// `variants` and runs.
+    fn member(&self, stream: &str) -> Option<Arc<DashEndpoint>> {
+        if !self.variants.iter().any(|v| v == stream) {
+            return None;
+        }
+        self.registry.member(stream)
+    }
+
+    /// Answers one request. `head` requests get the same answer but count no bytes. A file
+    /// of a variant (`v/{stream}/...`) is answered by that variant's output, with this
+    /// output's sessions.
     pub fn serve(&self, resource: DashResource, client: DashClient, head: bool) -> DashReply {
+        match resource {
+            DashResource::Variant(stream, inner) => match self.member(&stream) {
+                Some(member) if !matches!(*inner, DashResource::Variant(..)) => {
+                    member.serve_with(*inner, client, head, &self.clients)
+                }
+                _ => DashReply::NotFound,
+            },
+            resource => self.serve_with(resource, client, head, &self.clients),
+        }
+    }
+
+    fn serve_with(
+        &self,
+        resource: DashResource,
+        client: DashClient,
+        head: bool,
+        clients: &ClientSessions,
+    ) -> DashReply {
         if self.cancel.is_cancelled() {
             return DashReply::NotFound;
         }
@@ -347,16 +437,17 @@ impl DashEndpoint {
                     },
                 }
             }
+            DashResource::Variant(..) => return DashReply::NotFound,
         };
-        let Some(session) = self.clients.touch(client) else {
+        let Some(session) = clients.touch(client) else {
             return DashReply::SessionClosed;
         };
         if !head {
             match &reply {
                 DashReply::Segment(data) | DashReply::Init(data) => {
-                    self.clients.sent(&session, data.len());
+                    clients.sent(&session, data.len());
                 }
-                DashReply::Srt(text) => self.clients.sent(&session, text.len()),
+                DashReply::Srt(text) => clients.sent(&session, text.len()),
                 _ => {}
             }
         }
@@ -461,10 +552,36 @@ impl DashRegistry {
         {
             return Some((endpoint, r));
         }
-        let (base, track) = head.rsplit_once('/')?;
-        let endpoint = self.inner.get(base)?;
-        let resource = DashResource::parse(&format!("{track}/{last}"))?;
-        Some((endpoint, resource))
+        if let Some((base, track)) = head.rsplit_once('/')
+            && let Some(endpoint) = self.inner.get(base)
+            && let Some(resource) = DashResource::parse(&format!("{track}/{last}"))
+        {
+            return Some((endpoint, resource));
+        }
+        // A file of a variant of a ladder: `{base}/v/{stream}/{track}/{name}`.
+        let mut from = path.len();
+        while let Some(at) = path[..from].rfind("/v/") {
+            if let Some(endpoint) = self.inner.get(&path[..at])
+                && !endpoint.variants.is_empty()
+                && let Some(resource) = DashResource::parse_variant(&path[at + 3..])
+            {
+                return Some((endpoint, resource));
+            }
+            from = at;
+        }
+        None
+    }
+
+    /// The running output of stream `stream`: a member of a ladder whose manifest lists it.
+    pub fn member(&self, stream: &str) -> Option<Arc<DashEndpoint>> {
+        let mut found: Vec<Arc<DashEndpoint>> = self
+            .inner
+            .all()
+            .into_iter()
+            .filter(|e| e.stream.as_str() == stream && !e.cancel.is_cancelled())
+            .collect();
+        found.sort_by(|a, b| a.base.cmp(&b.base));
+        found.into_iter().next()
     }
 
     /// The endpoint registered at exactly this base path.
@@ -507,9 +624,22 @@ pub struct DashFactory {
     /// HTTP push of the output, and its counters (shared over restarts).
     push: Option<PushConfig>,
     push_stats: Arc<PushStats>,
+    /// The output of a rendition of a transcoder: grid cuts, the ladder's numbering and
+    /// timeline.
+    ladder: Option<SegmentSync>,
+    /// Stream ids of the variants (`variants`).
+    variants: Vec<String>,
 }
 
 impl DashFactory {
+    /// Makes the output a member of an ABR ladder (AD-36): grid cuts, the shared numbering
+    /// and the shared timeline of `sync`.
+    #[must_use]
+    pub fn with_ladder(mut self, sync: Option<SegmentSync>) -> Self {
+        self.ladder = sync;
+        self
+    }
+
     /// Validates the output configuration of stream `stream_id` and builds the factory.
     pub fn new(
         stream_id: &str,
@@ -537,6 +667,8 @@ impl DashFactory {
             idle_s: cfg.idle_s,
             push: cfg.push.as_ref().map(PushConfig::from_push).transpose()?,
             push_stats: Arc::default(),
+            ladder: None,
+            variants: cfg.variants.clone(),
         })
     }
 
@@ -601,6 +733,8 @@ impl Output for DashTask {
             ads: shared,
             gate: gate.clone(),
             offer: f.offer,
+            registry: f.registry.dash().clone(),
+            variants: f.variants.clone(),
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -652,6 +786,7 @@ impl Output for DashTask {
                     .clone()
                     .map(|t| AdMarkers::resume(t, f.split_at_cues)),
             )
+            .with_ladder(f.ladder.clone())
         };
         let mut resume = CmafResume::default();
         // `None` while an on-demand output is idle.

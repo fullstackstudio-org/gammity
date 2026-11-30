@@ -263,6 +263,21 @@ fn adaptation_set(
     segments: &[&Arc<CmafSegment>],
     suffix: &str,
 ) {
+    adaptation_set_head(out, id, track);
+    representation(
+        out,
+        index,
+        track,
+        period,
+        segments,
+        suffix,
+        &track.key,
+        "$RepresentationID$",
+    );
+    out.push_str("    </AdaptationSet>\n");
+}
+
+fn adaptation_set_head(out: &mut String, id: usize, track: &TrackInfo) {
     let kind = track.kind.as_str();
     let _ = write!(
         out,
@@ -273,10 +288,25 @@ fn adaptation_set(
         let _ = write!(out, " lang=\"{}\"", escape(lang));
     }
     out.push_str(">\n");
+}
+
+/// One `Representation` of track `index` of `period`; its files are `{path}/init.mp4` and
+/// `{path}/$Number$.m4s`.
+#[allow(clippy::too_many_arguments)]
+fn representation(
+    out: &mut String,
+    index: usize,
+    track: &TrackInfo,
+    period: &Period,
+    segments: &[&Arc<CmafSegment>],
+    suffix: &str,
+    id: &str,
+    path: &str,
+) {
     let _ = write!(
         out,
         "      <Representation id=\"{}\" codecs=\"{}\" bandwidth=\"{}\"",
-        escape(&track.key),
+        escape(id),
         escape(&track.codecs),
         bandwidth(index, track.timescale, segments)
     );
@@ -316,11 +346,12 @@ fn adaptation_set(
     }
     let start_number = segments.first().map_or(0, |s| s.sequence);
     let suffix = escape(suffix);
+    let path = escape(path);
     let _ = writeln!(
         out,
         "        <SegmentTemplate timescale=\"{}\" presentationTimeOffset=\"{}\" \
-         startNumber=\"{start_number}\" initialization=\"$RepresentationID$/init.mp4{suffix}\" \
-         media=\"$RepresentationID$/$Number$.m4s{suffix}\">",
+         startNumber=\"{start_number}\" initialization=\"{path}/init.mp4{suffix}\" \
+         media=\"{path}/$Number$.m4s{suffix}\">",
         track.timescale,
         period.start_in(track.timescale)
     );
@@ -333,7 +364,17 @@ fn adaptation_set(
         }
     }
     out.push_str("          </SegmentTimeline>\n        </SegmentTemplate>\n");
-    out.push_str("      </Representation>\n    </AdaptationSet>\n");
+    out.push_str("      </Representation>\n");
+}
+
+/// A further member of an ABR ladder in a manifest ([`render_ladder`]).
+#[derive(Debug, Clone, Copy)]
+pub struct LadderMember<'a> {
+    /// Stream id of the member: its files are below `v/{stream}/` and its representation
+    /// ids are `{stream}.{track key}`.
+    pub stream: &'a str,
+    /// Its window of segments, oldest first.
+    pub segments: &'a [Arc<CmafSegment>],
 }
 
 /// Renders the manifest for `segments` (oldest first, as returned by
@@ -347,6 +388,22 @@ pub fn render(segments: &[Arc<CmafSegment>], opts: &MpdOptions<'_>) -> String {
 /// lines (or nothing).
 pub fn render_with(
     segments: &[Arc<CmafSegment>],
+    opts: &MpdOptions<'_>,
+    period_head: &dyn Fn(&Period, &[&Arc<CmafSegment>]) -> String,
+) -> String {
+    render_ladder(segments, &[], opts, period_head)
+}
+
+/// The manifest of an ABR ladder (AD-36): the periods and tracks of `segments` (the owning
+/// output, the first member), plus one more `Representation` per further member in the
+/// video adaptation set (`segmentAlignment="true"`: the members are cut on one grid,
+/// numbered alike and share one timeline). A member is listed in a period with its segments
+/// of that period's range (those of its newest period there); a member without such
+/// segments is left out of that period. Audio and text adaptation sets are those of
+/// the owning output. Without further members this is exactly [`render_with`].
+pub fn render_ladder(
+    segments: &[Arc<CmafSegment>],
+    members: &[LadderMember<'_>],
     opts: &MpdOptions<'_>,
     period_head: &dyn Fn(&Period, &[&Arc<CmafSegment>]) -> String,
 ) -> String {
@@ -384,19 +441,70 @@ pub fn render_with(
             xs_duration(period.start_secs())
         );
         out.push_str(&period_head(period, &group));
+        let first = group.first().map_or(0, |s| s.sequence);
+        let last = group.last().map_or(0, |s| s.sequence);
         for (index, track) in period.tracks.iter().enumerate() {
-            adaptation_set(
+            if members.is_empty() || track.kind != TrackKind::Video {
+                adaptation_set(
+                    &mut out,
+                    index + 1,
+                    index,
+                    track,
+                    period,
+                    &group,
+                    opts.uri_suffix,
+                );
+                continue;
+            }
+            adaptation_set_head(&mut out, index + 1, track);
+            representation(
                 &mut out,
-                index + 1,
                 index,
                 track,
                 period,
                 &group,
                 opts.uri_suffix,
+                &track.key,
+                &track.key,
             );
+            for m in members {
+                // The member's segments of this period's range, of its newest period there (a
+                // member that joined later started its own period later; the timeline is the
+                // same, so they are placed with this period's offset).
+                let in_range: Vec<&Arc<CmafSegment>> = m
+                    .segments
+                    .iter()
+                    .filter(|s| (first..=last).contains(&s.sequence))
+                    .collect();
+                let Some(newest) = in_range.last().map(|s| s.period.id) else {
+                    continue;
+                };
+                let theirs: Vec<&Arc<CmafSegment>> = in_range
+                    .into_iter()
+                    .filter(|s| s.period.id == newest)
+                    .collect();
+                let Some((i, t)) = theirs.first().and_then(|s| {
+                    s.period
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .find(|(_, t)| t.kind == TrackKind::Video)
+                }) else {
+                    continue;
+                };
+                representation(
+                    &mut out,
+                    i,
+                    t,
+                    period,
+                    &theirs,
+                    opts.uri_suffix,
+                    &format!("{}.{}", m.stream, t.key),
+                    &format!("v/{}/{}", m.stream, t.key),
+                );
+            }
+            out.push_str("    </AdaptationSet>\n");
         }
-        let first = group.first().map_or(0, |s| s.sequence);
-        let last = group.last().map_or(0, |s| s.sequence);
         let texts: Vec<&Arc<SubtitleSegment>> = opts
             .subtitle_segments
             .iter()

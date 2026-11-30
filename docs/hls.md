@@ -30,6 +30,8 @@ More about HLS elsewhere:
 - Subtitle renditions: [subtitles.md](subtitles.md).
 - The M3U playlist of all channels: [operations.md](operations.md#m3u-playlists).
 - Testing in a browser (hls.js): [testing.md](testing.md#hls-in-hlsjs).
+- ABR ladders (`variants`): [below](#abr-ladders-variants) and
+  [transcoding.md](transcoding.md#adaptive-bitrate-task-139).
 
 ## AES-128 encryption
 
@@ -259,3 +261,28 @@ ffmpeg -i "https://tv.example.net/hls/news/index.m3u8?token=..." -t 20 -c copy o
 ```
 
 Without the token the key request fails (`401`) and the player cannot decrypt anything.
+
+## ABR ladders (`variants`)
+
+```json
+{ "type": "hls", "id": "hls", "variants": ["tv1-sd", "tv1-ld"] }
+```
+
+An HLS output of one rendition of a transcoder can list the streams of the other renditions as `variants`. Its
+`index.m3u8` is then a multivariant playlist over its own rendition and every variant that runs, from the highest
+average bit rate down, with measured `BANDWIDTH` and `AVERAGE-BANDWIDTH`, `CODECS`, `RESOLUTION` and `FRAME-RATE`.
+The variants' playlists, segments, parts and keys are served below this output's path, at `v/{stream}/` (for
+example `/hls/tv1-hd/v/tv1-sd/media.m3u8`), after this output's access check and in this output's session: one
+token opens the whole ladder. Each variant stream needs an enabled HLS output with the same container.
+
+- **TS** (`container` `ts`): the playlist lists the variants' TS media playlists (audio muxed in each); this output's
+  own media playlist moves to `media.m3u8`.
+- **fMP4**: the playlist lists the variants' video playlists; the audio renditions (all tracks and languages) are
+  this output's, shared by every variant through the group `aud`.
+- **Low latency**: every variant's main media playlist carries `EXT-X-RENDITION-REPORT`s for the others.
+- **Encryption**: every variant keeps its own keys (`v/{stream}/key/{period}.key`).
+- **Alignment**: the renditions of one transcoder are cut on one grid and numbered alike, so equal segments have
+  equal media sequence numbers, durations and `EXT-X-PROGRAM-DATE-TIME`s in every media playlist (see
+  [transcoding.md](transcoding.md#adaptive-bitrate-task-139)). Another stream (the untranscoded source) may be a
+  variant; the validation warns that it is not aligned.
+- A variant that is down is left out of the playlist until it is back.

@@ -80,12 +80,7 @@ pub(super) async fn serve(
         Ok(client) => client,
         Err(response) => return Some(with_cors(state, *response)),
     };
-    let track = match &resource {
-        gammity_output::DashResource::Init(t) | gammity_output::DashResource::Segment(t, _) => {
-            t.as_str()
-        }
-        gammity_output::DashResource::Manifest | gammity_output::DashResource::Srt(_) => "",
-    };
+    let track = resource.track().unwrap_or("");
     let content_type = if track.starts_with("audio") {
         "audio/mp4"
     } else if track.starts_with("sub") {
