@@ -22,6 +22,7 @@
 //! appear in logs, the API or the audit log.
 
 pub mod catalogue;
+pub mod clock;
 pub mod controller;
 pub mod election;
 #[cfg(test)]

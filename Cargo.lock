@@ -889,6 +889,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rust-embed",
+ "rustix",
  "rustls",
  "rustls-webpki",
  "schemars",

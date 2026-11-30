@@ -236,14 +236,18 @@ How it works:
   it holds no unexpired lease of another candidate. Before the answer leaves, it writes the grant to
   `<data_dir>/cluster/term.json` and syncs the file and its directory; a restarted node therefore never grants a
   term twice. With the grant it holds a lease for the candidate: `lease_ms`, counted from the moment it answers.
+  When the write fails (a full or broken disk), it refuses (`storage`) and forgets the grant entirely, lease
+  included: nothing is ever granted from memory alone, renewals and longer leases of the same term included.
 - A candidate with grants from a **majority** (2 of 3, 3 of 5) is controller. It renews its term every second
   (`POST /cluster/v1/election/renew`, at most a third of `lease_ms` apart) and counts itself controller for 90 % of
   a lease from the moment it *sent* the round that reached a majority. When it cannot renew in time it steps down,
   before any voter's lease for it has run out.
 - A candidate that does not win its round (a voter refuses it for another candidate, or a majority cannot be
   reached) gives the round up at once and gives its grants back (`POST /cluster/v1/election/release`); it stands
-  again after a random back-off. A candidate stands only while a majority of candidates answers its heartbeat and no
-  node claims to be controller, so a node cut off from the others does not keep raising its term.
+  again after a random back-off. A candidate stands only while a majority of candidates answered its last heartbeat
+  poll and no answering node names a controller (itself, or the one it follows) whose lease, as that node reported
+  it, still runs. So a node cut off from the others, or only from the controller, does not keep raising its term,
+  and a dead controller stops blocking the election when its own validity ends, not when the others mark it down.
 - One candidate is the static case: it is controller as soon as it starts and asks no one.
 
 **No two controllers.** Any two majorities share a candidate, and that candidate grants nothing to anyone else while
@@ -254,29 +258,62 @@ machine are compared, never the clocks of two machines, so the election does not
 term it granted (its term file) but not the lease, so it assumes the lease of its last grant to another candidate
 still runs for 110 % of its length.
 
+**The clock must run through a suspend.** Leases are counted on the election clock, which is `CLOCK_BOOTTIME` on
+Linux: it keeps counting while the machine is suspended, so a controller that wakes up from a suspend sees at once
+that its validity has run out. (`CLOCK_MONOTONIC`, the clock behind most timers, stops during a suspend; a controller
+counting with it would wake up believing it still is one, next to the controller elected meanwhile.) Development
+builds on macOS use `CLOCK_MONOTONIC`, which there also keeps running during sleep. What no clock in the guest can
+see is a virtual machine that the hypervisor freezes and resumes without telling the guest (some live migrations and
+snapshots do this): keep such pauses far below `lease_ms`, or do not give such a VM the `controller` role. Two
+processes must never share a data directory: the election holds an exclusive lock on
+`<data_dir>/cluster/term.lock`, and a second process (for instance one started by mistake with the same node id)
+takes no part in the election (role `disabled`) instead of sharing the term file.
+
 **Terms fence stale controllers.** Every order of a controller carries its term, and a node refuses orders with a
 term lower than the highest controller term it has seen. A controller that was cut off and comes back has stepped
-down long before; it learns the newer term from the others and follows.
+down long before; it learns the newer term from the others and follows. The fence alone does not stop a stale
+controller whose orders reach a node that has not yet heard of the newer term. So the controller features (shared
+configuration, placement, the balancer) must also accept an order only from the node the receiver currently believes
+is controller, or, better, let the receivers pull the controller's state with the heartbeat (AD-49) instead of the
+controller pushing it: a node then acts only on what the controller it follows publishes.
 
-**How fast.** After a start, the first controller is there about a second after a majority of candidates answer
-each other. When the controller dies, the others wait for the leases they gave to run out (at most `lease_ms`), so a
-new controller is elected within about two leases (6 s with the default). The side of a partition that holds a
-majority elects a new controller the same way; the minority side has none.
+**How fast.** After a restart, the first controller is there about a second after a majority of candidates answer
+each other. The very first start of a cluster takes a little longer: a node without a term file waits 1.1 x
+`lease_ms` first (see below). When the controller dies, the others wait for the leases they gave to run out (at most
+`lease_ms`), so a new controller is elected within about one and a half leases and at most three (about 5 s with
+the default, at most 9 s). The side of a partition that holds a majority elects a new controller the same way; the minority side has
+none.
 
 **The term file** (`<data_dir>/cluster/term.json`) holds the highest term the node granted, to whom, and the lease
 length of that grant. It is the only state of the election. Do not copy it from one node to another and do not
 edit it. A node whose term file cannot be read takes no part in the election (role `disabled`, the reason is shown
-and logged). To repair it, stop the node and write `{ "term": T }` to the file, where `T` is the highest `voted_term`
-the other candidates show in `GET /api/v1/cluster/controller`: every term the node ever granted was stood for by one
-of them, so it is at most `T`, and the node will grant only higher terms. Start it again no sooner than `lease_ms`
-after it stopped. Deleting the file instead could let the node grant a term a second time.
+and logged).
+
+A node whose term file is missing (a first start, or a lost data directory) or names no candidate (repaired by hand)
+does not know which leases it gave before. It is in **quarantine**: it neither grants nor stands until 1.1 x the
+longest `lease_ms` of the other candidates has passed since it started. It learns their `lease_ms` from their status
+documents; a candidate it has not heard from counts with the maximum, 60000 ms, so a candidate without a term file
+whose peers are down waits up to 66 s. `GET /api/v1/cluster/controller` shows the time left as
+`quarantine_remaining_ms`, and a refused ask says `quarantine`. The quarantine protects the leases; the terms need the
+repair below.
+
+To repair an unreadable file, stop the node and write `{ "term": T }` to the file, where `T` is the highest
+`voted_term` the other candidates show in `GET /api/v1/cluster/controller`: every term the node ever granted was stood
+for by one of them, so it is at most `T`, and the node will grant only higher terms. Start it again no sooner than
+1.1 x the longest `lease_ms` of any candidate after it stopped (the quarantine waits that long again after the start,
+as a second guard). Deleting the file instead could let the node grant a term a second time: the quarantine keeps it
+from granting while a lease it forgot still runs, but a term it granted before could be granted once more, and two
+controllers of the same term at different times blur the term fence.
 
 **Changing the candidates.** A candidate grants only to candidates whose list of candidates equals its own, so
 grants never cross two lists. While the list changes, make sure a majority of the old list never keeps the old list
 while a majority of the new list already has the new one: first change the nodes that stop being candidates, then the
 candidates that stay, one at a time, and last the new candidates. Changing the list ends the current term; the
-cluster has a new controller shortly after. `lease_ms` may differ between nodes during a change: a voter always
-holds a lease of the longer of its own and the asking candidate's length.
+cluster has a new controller shortly after. (The simulation of the election checks this order, and finds two
+controllers when the order is turned around.) `lease_ms` may differ between nodes during a change: a voter always
+holds a lease of the longer of its own and the asking candidate's length, and refuses asks with a lease over 60000 ms
+(`invalid_lease`). Changing a node's `lease_ms` ends its term or candidacy, since a round asked for leases of the old
+length.
 
 The election routes accept nothing but cluster signatures, like every route under `/cluster/v1/`; the candidate of
 an ask or a release is the signing node, never a field of the body.
