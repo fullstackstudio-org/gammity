@@ -17,7 +17,8 @@ export interface Adapter {
    * `adapter` number at start-up: USB cards change number between boots. It is only
    * compared with sysfs, never opened. */
   device_path?: string | null;
-  /** DiSEqC switches, satellite systems only. */
+  /** DiSEqC switches, satellite systems only. Ignored on `satip` adapters (the server
+   * drives the switches; `satip.source` selects the satellite position). */
   diseqc?: Diseqc | null;
   /** Size of the kernel DVR buffer in KiB. Default: 4096. */
   dvr_buffer_kb?: number;
@@ -27,7 +28,8 @@ export interface Adapter {
   frontend?: number;
   /** Adapter id, unique in the config; streams refer to it from their `dvb` inputs. */
   id: string;
-  /** The LNB, satellite systems only. Default: a universal LNB. */
+  /** The LNB, satellite systems only. Default: a universal LNB. Ignored on `satip`
+   * adapters (the server drives the LNB). */
   lnb?: Lnb | null;
   /** Seconds to wait for lock after a tune before the adapter counts as not locked. Default: 10. */
   lock_timeout_s?: number;
@@ -46,7 +48,10 @@ export interface Adapter {
   /** Seconds to wait after lock is lost before a full retune (the frontend searches by
    * itself meanwhile). Default: 5. */
   relock_grace_s?: number;
-  /** What to tune to. Required for `linux` adapters; not allowed on `ci` adapters. */
+  /** The SAT>IP server to use. Required for `satip` adapters, not allowed on the others. */
+  satip?: Satip | null;
+  /** What to tune to. Required for `linux` and `satip` adapters; not allowed on `ci`
+   * adapters. */
   tune?: Tune | null;
   /** Backend kind. Default: `linux` (the DVB API of the Linux kernel). */
   type?: AdapterType;
@@ -72,7 +77,7 @@ export interface AdapterCi {
 }
 
 /** The backend that provides the adapter. */
-export type AdapterType = "linux" | "ci";
+export type AdapterType = "linux" | "ci" | "satip";
 
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
@@ -2315,6 +2320,31 @@ export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
 
 /** Satellite modulation. */
 export type SatModulation2 = "auto" | "qpsk" | "8psk" | "16qam";
+
+/** The SAT>IP server of a `satip` adapter, and how to reach it. */
+export interface Satip {
+  /** Frontend of the server to use (`fe`), 1 to 8. Default: the server picks one. */
+  fe?: number | null;
+  /** Host name or IP address of the server (no discovery: gammity does not use SSDP). */
+  host: string;
+  /** Password for Basic or Digest authentication. */
+  password?: Secret | null;
+  /** RTSP port. Default: 554. */
+  port?: number;
+  /** Satellite position (`src`), 1 to 255: 1 is the first DiSEqC position of the server.
+   * Satellite tunings only. Default: 1. */
+  source?: number;
+  /** Seconds to wait for an RTSP response or the connection. Default: 5. */
+  timeout_s?: number;
+  /** How the stream reaches gammity: `udp` (RTP on two UDP ports) or `tcp` (RTP
+   * interleaved in the RTSP connection). Default: `udp`. */
+  transport?: SatipTransport;
+  /** User name for Basic or Digest authentication, when the server asks for it. */
+  username?: string | null;
+}
+
+/** How the RTP stream of a SAT>IP server reaches gammity. */
+export type SatipTransport = "udp" | "tcp";
 
 /** DVB Simulcrypt scrambling of everything a stream (or a multiplex service) sends: CSA with
  * control words that change every crypto period, ECMs from the ECM generator of every CA

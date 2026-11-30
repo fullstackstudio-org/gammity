@@ -5,10 +5,10 @@
 //! ([`SatSetup`]) that the DiSEqC sequence is built from. Nothing here touches a device.
 
 use gammity_config::model::{
-    Adapter, Annex, CableModulation, Diseqc, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune,
-    Fec, GuardInterval, Hierarchy, IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbTone, LnbVoltage, PLS_CODE_MAX,
-    Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation, TransmissionMode,
-    Tune,
+    Adapter, AdapterType, Annex, CableModulation, Diseqc, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune,
+    DvbtTune, Fec, GuardInterval, Hierarchy, IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbTone, LnbVoltage,
+    PLS_CODE_MAX, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation,
+    TransmissionMode, Tune,
 };
 use serde::{Deserialize, Serialize};
 
@@ -269,7 +269,12 @@ pub fn prepare(adapter: &Adapter) -> Result<Prepared, ParamError> {
     let system = DeliverySystem::of(tune);
     let transponder_khz =
         to_u32(tune.frequency_mhz() * 1000.0).ok_or(ParamError::Frequency(tune.frequency_mhz()))?;
+    // A SAT>IP server drives the LNB and the switches itself: no SEC sequence, and the
+    // properties carry the transponder frequency (the backend builds a query from them).
+    let remote_lnb = adapter.kind == AdapterType::Satip;
     let (props, sat, diseqc) = match tune {
+        Tune::Dvbs(t) if remote_lnb => (dvbs_props(t, transponder_khz), None, None),
+        Tune::Dvbs2(t) if remote_lnb => (dvbs2_props(t, transponder_khz)?, None, None),
         Tune::Dvbs(t) => {
             let lnb = adapter.lnb_or_default();
             let sat = sat_setup(t.frequency_mhz, t.polarization, &lnb)?;

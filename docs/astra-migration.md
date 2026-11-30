@@ -28,7 +28,7 @@ configuration, and both restart only the stream that changed. Differences in pri
 | `settings` | `settings`, `http`, `logging` | HTTP listeners and their roles (`api`, `ui`, `play`) are `http.listeners` |
 | `users` | `users` (dashboard and API logins, argon2id hashes) and `api_tokens` | `gammity hash-password`, `gammity token create` |
 | `make_stream` | `streams[]` | one object per stream with `inputs`, `backup`, `processing`, `outputs` |
-| `dvb_tune` | `adapters[]` | an adapter stays tuned without streams; streams use `{ "type": "dvb", "adapter": "<id>", "pnr": ... }` ([dvb.md](dvb.md)) |
+| `dvb_tune` | `adapters[]` | an adapter stays tuned without streams; streams use `{ "type": "dvb", "adapter": "<id>", "pnr": ... }` ([dvb.md](dvb.md)); a SAT>IP tuner is an adapter of `type: "satip"` that is set up by hand ([dvb.md](dvb.md#satip), untested on hardware) |
 | `softcam` | `softcam[]` (newcamd) | used by `descramble: { "type": "cam", "cams": [...] }` ([cas.md](cas.md)) |
 | `cas` (Simulcrypt) | `cas` | see [cas.md](cas.md) for the state of ECMG/EMMG support |
 | `categories` | `streams[].category` | `group-title` in the M3U playlist; also a filter of the mosaic |

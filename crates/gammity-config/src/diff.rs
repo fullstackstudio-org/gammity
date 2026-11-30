@@ -426,6 +426,7 @@ pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
         || old.pid_filter != new.pid_filter
         || old.dvr_buffer_kb != new.dvr_buffer_kb
         || old.multiplex != new.multiplex
+        || old.satip != new.satip
         || old.ci.as_ref().map(|c| (c.device, c.ts_node))
             != new.ci.as_ref().map(|c| (c.device, c.ts_node))
     {

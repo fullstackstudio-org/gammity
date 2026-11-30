@@ -221,7 +221,11 @@
 
   const settingsTab = $derived(adapterTabs.find((t) => t.key === tab)?.settings === true);
   const isCi = $derived(s.draft?.type === 'ci');
+  const isSatip = $derived(s.draft?.type === 'satip');
   const satellite = $derived(isSatellite(s.draft?.tune?.system));
+  $effect.pre(() => {
+    if (s.draft?.type === 'satip' && !s.draft.satip) s.draft.satip = { host: '' };
+  });
   $effect.pre(() => {
     if (s.draft?.type === 'ci' && !s.draft.ci) s.draft.ci = {};
   });
@@ -468,8 +472,12 @@
             </div>
             <Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CI card" required />
           {/if}
+          {#if isSatip}
+            <p class="intro">A frontend of a SAT>IP server on the network. The server drives the LNB and the switches; gammity only asks for the transponder, so the LNB and DiSEqC settings do not apply. Not yet tested against real SAT>IP hardware.</p>
+            <Field node={s.props.satip} bind:value={s.draft.satip} path="satip" label="SAT>IP server" required />
+          {/if}
         </SettingsPanel>
-        {#if !isCi}
+        {#if !isCi && !isSatip}
           <SettingsPanel title="Hardware">
             {#if !s.ctx?.plain}
               <div class="f">
@@ -565,7 +573,7 @@
           intro="The delivery system decides which settings apply. A new tuning retunes the adapter; streams keep running. Satellite adapters also need the LNB and, behind a switch, the DiSEqC ports."
         >
           <Field node={s.props.tune} bind:value={s.draft.tune} path="tune" label="Delivery system" required />
-          {#if satellite}
+          {#if satellite && !isSatip}
             <Field node={s.props.lnb} bind:value={s.draft.lnb} path="lnb" label="LNB (default: universal)" />
             <Field node={s.props.diseqc} bind:value={s.draft.diseqc} path="diseqc" label="DiSEqC switches" />
           {/if}

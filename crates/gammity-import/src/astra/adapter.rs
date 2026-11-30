@@ -128,7 +128,7 @@ impl Conv {
             });
         }
         if entry.get("satip").is_some() || entry.get("mac").is_some() {
-            return Err("network tuners (SAT>IP, MAC address) are not supported".to_owned());
+            return Err("network tuners are not converted: add a SAT>IP server as an adapter of type `satip` by hand (see docs/dvb.md); MAC address tuners are not supported".to_owned());
         }
         if entry.get("unicable").is_some() || entry.get("uni_scr").is_some() {
             return Err("Unicable (EN 50494/50607) is not supported by gammity".to_owned());

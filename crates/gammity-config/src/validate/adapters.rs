@@ -157,7 +157,7 @@ impl Validator {
                     "is not allowed on a ci adapter (it reads a multiplex)",
                 );
             }
-            (None, AdapterType::Linux) => self.error(&tbase, "is required"),
+            (None, AdapterType::Linux | AdapterType::Satip) => self.error(&tbase, "is required"),
             (None, AdapterType::Ci) => {}
             (Some(Tune::Dvbs(t)), _) => self.dvbs_tune(&tbase, a, t),
             (Some(Tune::Dvbs2(t)), _) => self.dvbs2_tune(&tbase, a, t),
@@ -166,7 +166,20 @@ impl Validator {
             (Some(Tune::Dvbc(t)), _) => self.dvbc_tune(&tbase, t),
         }
 
-        if a.is_satellite() {
+        self.satip(base, a);
+
+        if a.kind == AdapterType::Satip {
+            // The server drives the LNB and the switches: the settings are not used.
+            for (name, present) in [("lnb", a.lnb.is_some()), ("diseqc", a.diseqc.is_some())] {
+                if present {
+                    self.warn(
+                        &format!("{base}.{name}"),
+                        "is ignored on a satip adapter: the SAT>IP server controls the LNB and \
+                         the switches (use satip.source to pick the satellite position)",
+                    );
+                }
+            }
+        } else if a.is_satellite() {
             let lnb = a.lnb_or_default();
             self.lnb(&format!("{base}.lnb"), &lnb);
             if let Some(d) = &a.diseqc {
@@ -189,8 +202,87 @@ impl Validator {
         }
     }
 
+    /// The `satip` section: required on a `satip` adapter, not allowed elsewhere.
+    fn satip(&mut self, base: &str, a: &Adapter) {
+        let sbase = format!("{base}.satip");
+        let Some(s) = &a.satip else {
+            if a.kind == AdapterType::Satip {
+                self.error(&sbase, "is required on a satip adapter");
+            }
+            return;
+        };
+        if a.kind != AdapterType::Satip {
+            self.error(&sbase, "is only allowed on a satip adapter");
+            return;
+        }
+        let host = s.host.as_str();
+        if host.is_empty()
+            || host.len() > 253
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'))
+        {
+            self.error(
+                &format!("{sbase}.host"),
+                "must be a host name or an IP address (letters, digits, `.`, `-`, `:`)",
+            );
+        }
+        self.range(&format!("{sbase}.port"), s.port.into(), 1, 65_535);
+        self.range(&format!("{sbase}.source"), s.source.into(), 1, 255);
+        if let Some(fe) = s.fe {
+            self.range(&format!("{sbase}.fe"), fe.into(), 1, 8);
+        }
+        self.range(&format!("{sbase}.timeout_s"), s.timeout_s.into(), 1, 60);
+        if s.source != 1 && !a.is_satellite() {
+            self.warn(
+                &format!("{sbase}.source"),
+                "is ignored: only satellite tunings use a source",
+            );
+        }
+        if s.password.is_some() && s.username.is_none() {
+            self.error(
+                &format!("{sbase}.username"),
+                "is required when a password is set",
+            );
+        }
+        if let Some(user) = &s.username
+            && (user.is_empty() || user.chars().any(char::is_control) || user.len() > 256)
+        {
+            self.error(
+                &format!("{sbase}.username"),
+                "must not be empty or contain control characters",
+            );
+        }
+        if let Some(password) = &s.password {
+            self.secret(&format!("{sbase}.password"), password);
+        }
+    }
+
     /// The `ci` section, and what a `ci` adapter needs (multiplex, bitrate).
     fn adapter_ci(&mut self, base: &str, c: &Config, a: &Adapter) {
+        if a.kind == AdapterType::Satip {
+            if a.ci.is_some() {
+                self.error(
+                    &format!("{base}.ci"),
+                    "is not allowed on a satip adapter (the CAM sits in the server)",
+                );
+            }
+            for (name, present) in [
+                ("multiplex", a.multiplex.is_some()),
+                ("bitrate_mbps", a.bitrate_mbps.is_some()),
+            ] {
+                if present {
+                    self.error(&format!("{base}.{name}"), "is only allowed on a ci adapter");
+                }
+            }
+            if a.device_path.is_some() {
+                self.warn(
+                    &format!("{base}.device_path"),
+                    "is ignored on a satip adapter",
+                );
+            }
+            return;
+        }
         if let Some(ci) = &a.ci {
             let cbase = format!("{base}.ci");
             self.range(&format!("{cbase}.device"), ci.device.into(), 0, 15);

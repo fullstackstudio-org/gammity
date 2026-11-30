@@ -24,6 +24,7 @@ pub mod scenario_epg_export;
 pub mod scenario_external;
 pub mod scenario_mux;
 pub mod scenario_processing;
+pub mod scenario_satip;
 pub mod sender;
 pub mod tools;
 pub mod verify;

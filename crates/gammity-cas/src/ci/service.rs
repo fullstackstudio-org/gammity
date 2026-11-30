@@ -252,6 +252,8 @@ impl CaHook for CiHook {
         let wanted = match adapter.kind {
             AdapterType::Ci => adapter.ci.as_ref().is_none_or(|c| c.enabled),
             AdapterType::Linux => adapter.ci_enabled().is_some(),
+            // The CAM sits in the SAT>IP server, out of reach.
+            AdapterType::Satip => false,
         };
         let mut cam = lock(&self.cam);
         match (cam.is_some(), wanted) {

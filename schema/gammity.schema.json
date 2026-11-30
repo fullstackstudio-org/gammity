@@ -60,7 +60,7 @@
               "type": "null"
             }
           ],
-          "description": "DiSEqC switches, satellite systems only."
+          "description": "DiSEqC switches, satellite systems only. Ignored on `satip` adapters (the server\ndrives the switches; `satip.source` selects the satellite position)."
         },
         "dvr_buffer_kb": {
           "default": 4096,
@@ -96,7 +96,7 @@
               "type": "null"
             }
           ],
-          "description": "The LNB, satellite systems only. Default: a universal LNB."
+          "description": "The LNB, satellite systems only. Default: a universal LNB. Ignored on `satip`\nadapters (the server drives the LNB)."
         },
         "lock_timeout_s": {
           "default": 10,
@@ -149,6 +149,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "satip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Satip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The SAT>IP server to use. Required for `satip` adapters, not allowed on the others."
+        },
         "tune": {
           "anyOf": [
             {
@@ -158,7 +169,7 @@
               "type": "null"
             }
           ],
-          "description": "What to tune to. Required for `linux` adapters; not allowed on `ci` adapters."
+          "description": "What to tune to. Required for `linux` and `satip` adapters; not allowed on `ci`\nadapters."
         },
         "type": {
           "$ref": "#/$defs/AdapterType",
@@ -231,6 +242,11 @@
         {
           "const": "ci",
           "description": "An external CI card: a multiplex is written through it and read back descrambled\n(Astra's \"external CI\"). Needs `multiplex`, has no `tune`.",
+          "type": "string"
+        },
+        {
+          "const": "satip",
+          "description": "A frontend of a SAT>IP server on the network (RTSP + RTP). Needs `satip` and `tune`.",
           "type": "string"
         }
       ]
@@ -8162,6 +8178,92 @@
         {
           "const": "16qam",
           "description": "16-QAM.",
+          "type": "string"
+        }
+      ]
+    },
+    "Satip": {
+      "additionalProperties": false,
+      "description": "The SAT>IP server of a `satip` adapter, and how to reach it.",
+      "properties": {
+        "fe": {
+          "description": "Frontend of the server to use (`fe`), 1 to 8. Default: the server picks one.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "description": "Host name or IP address of the server (no discovery: gammity does not use SSDP).",
+          "type": "string"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Password for Basic or Digest authentication."
+        },
+        "port": {
+          "default": 554,
+          "description": "RTSP port. Default: 554.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "default": 1,
+          "description": "Satellite position (`src`), 1 to 255: 1 is the first DiSEqC position of the server.\nSatellite tunings only. Default: 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 5,
+          "description": "Seconds to wait for an RTSP response or the connection. Default: 5.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "transport": {
+          "$ref": "#/$defs/SatipTransport",
+          "default": "udp",
+          "description": "How the stream reaches gammity: `udp` (RTP on two UDP ports) or `tcp` (RTP\ninterleaved in the RTSP connection). Default: `udp`."
+        },
+        "username": {
+          "description": "User name for Basic or Digest authentication, when the server asks for it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    },
+    "SatipTransport": {
+      "description": "How the RTP stream of a SAT>IP server reaches gammity.",
+      "oneOf": [
+        {
+          "const": "udp",
+          "description": "RTP and RTCP on two UDP ports chosen by gammity (accepted only from the server).",
+          "type": "string"
+        },
+        {
+          "const": "tcp",
+          "description": "RTP interleaved in the RTSP TCP connection.",
           "type": "string"
         }
       ]

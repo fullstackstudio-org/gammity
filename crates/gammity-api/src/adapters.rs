@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gammity_config::ConfigStore;
-use gammity_config::model::{Adapter, Config, Input, Polarization, Tune};
+use gammity_config::model::{Adapter, AdapterType, Config, Input, Polarization, Tune};
 use gammity_dvb::{
     AdapterEvent, AdapterManager, AdapterServices, AdapterState, AdapterStatus, FilterMode,
     FilterPlan, ScanError, ScanMode, ScanProgress, ScanRequest, ScanState, SignalStatus,
@@ -235,6 +235,16 @@ fn row_of(adapter: &Adapter, status: Option<&AdapterStatus>) -> AdapterRow {
         ),
         adapter: adapter.adapter,
         frontend: adapter.frontend,
+        kind: match adapter.kind {
+            AdapterType::Linux => "linux",
+            AdapterType::Ci => "ci",
+            AdapterType::Satip => "satip",
+        }
+        .to_owned(),
+        server: adapter
+            .satip
+            .as_ref()
+            .map(|s| format!("{}:{}", s.host, s.port)),
         status: status.map_or_else(|| idle_status(adapter), status_info),
     }
 }

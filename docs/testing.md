@@ -211,6 +211,53 @@ streams, `devices` shows the fake devices with `used_by`, an observer gets 403 o
 the adapter config can be created, replaced (a retune) and deleted (409 `adapter_in_use` while a stream reads from
 it).
 
+### SAT>IP on the fake server (`crates/gammity-dvb/tests/satip_*.rs`)
+
+Nothing here needs SAT>IP hardware. `gammity_dvb::backend::satip::fake_server::FakeSatipServer` is an in-process
+SAT>IP server on loopback: it accepts `OPTIONS`, `SETUP` with the tuning query, `PLAY` with `pids=`, `addpids=`,
+`delpids=` and a new tuning, and `TEARDOWN`; serves a TS fixture filtered by the requested PIDs as RTP over UDP or
+interleaved in the RTSP connection; sends RTCP APP packets with lock, level and quality; and can refuse a tune,
+forget or drop sessions, ask for Basic credentials and limit the PID list. The tests:
+
+- `satip_session.rs`: the client (`SatipBackend`) against it: setup and play over UDP and TCP, PID changes as
+  `addpids`/`delpids`, a retune on the session, keepalive and teardown, a forgotten session found by the keepalive
+  (about 2 s, the shortest keepalive interval), a dropped connection, a refused tune with the server's reason,
+  credentials, an unreachable or silent server, an abort during a wait, the signal mapping.
+- `satip_adapter.rs`: a `satip` adapter in the adapter manager: lock, signal, the plan reaching the server,
+  the tuning query, a scan of the services of the fixture (and a listed transponder as a retune on the same
+  session), a refused tune showing as `error` with the reason, and recovery from a lost session and from a server
+  that was not there yet.
+- The query builder and the RTCP/RTP parsers have unit tests with exact strings (`backend/satip/query.rs`,
+  `rtcp.rs`); digest authentication is covered by the tests of `gammity-rtsp` (the fake server only asks for Basic).
+- The e2e scenario `tests/satip.rs` runs the binary with a `satip` adapter on the fake server: three streams play,
+  the adapter locks, an `eit` source reads the EPG from the adapter, and the adapter recovers when the server drops
+  its connection.
+
+Optionally, `minisatip` can be run in its file/dummy mode on the Linux VM as a second, independent implementation
+(not a gate, not part of CI): build it from source, serve a `.ts` file, point a `satip` adapter at it and run the
+checklist below.
+
+### SAT>IP against a real server
+
+Not part of CI; nothing in gammity has been confirmed against a real server yet. With any SAT>IP server you can reach
+(a network tuner, or `minisatip` with a DVB card):
+
+1. Add a `satip` adapter for a transponder the server can receive. It locks within `lock_timeout_s`; the level and
+   quality look plausible (percent) and there are no dB or dBm values.
+2. Check the `SETUP` URL in a packet capture or the server's log against the tuning (`src`, `freq`, `pol`, `msys`,
+   `sr`, ...): the server tunes to what you configured. Try DVB-S, DVB-S2 (8PSK, pilots), DVB-T2 and DVB-C if the server
+   has them.
+3. A `current` scan lists the services; a stream made from one plays in VLC without continuity errors; the server's
+   status page shows the PIDs of that stream only, not the whole transport stream.
+4. A second stream on the same transponder adds PIDs (`addpids`) and does not retune; removing it takes them away.
+5. Compare `udp` and `tcp` transport; with `udp` check that nothing but the server's address is accepted.
+6. Pull the network cable or stop the server for longer than its session timeout: the adapter reports the lost
+   session and returns to `locked` afterwards; the streams recover.
+7. A server that wants credentials: with `username` and `password` the adapter locks; without them the error says
+   that credentials are needed.
+8. Note any server that deviates (parameter names, `pids=none`, missing `com.ses.streamID`, no RTCP APP packets) and
+   report it, with the server model.
+
 ### HLS (`tests/hls.rs`)
 
 ffmpeg generates a 7 second clip (H.264 with a keyframe every second, AAC) that a looping file input plays

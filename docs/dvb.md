@@ -30,7 +30,7 @@ Everything is configured in the config file or in the dashboard (Adapters); the 
 | `dvbc` | DVB-C | Cable. `symbol_rate`, `modulation`, and `annex` (`a`, the default, `b` or `c`). |
 
 LNB and DiSEqC settings only apply to the satellite systems; the other systems reject them. Unicable (EN 50494)
-and T2-MI are not supported.
+and T2-MI are not supported. A SAT>IP server as a frontend is described under [SAT>IP](#satip).
 
 ## Configuration
 
@@ -250,6 +250,61 @@ WantedBy=multi-user.target
 `DeviceAllow=char-DVB rw` allows the character devices of the DVB major number. `ReadWritePaths` must include the
 directory of the config file when the dashboard may change it, because gammity writes the config there (and a `.bak` next to it).
 In a container, pass the devices in with `--device /dev/dvb` and add the group with `--group-add video`.
+
+## SAT>IP
+
+An adapter of `type: "satip"` receives a frontend of a SAT>IP server on the network instead of a card in this
+machine. Everything above the tuner works as for a local card: streams with `dvb` inputs, service lists, scans, EPG
+from the transponder, status, signal and events.
+
+> **Untested on hardware.** gammity was built and tested against its own fake SAT>IP server, which follows the SAT>IP
+> specification 1.2.2 as understood. No real server (Fritz!Box cable, Telestar, Digibit, Octopus, minisatip, ...) has
+> been tried yet. Treat the first connection as an experiment and see the checklist in
+> [testing.md](testing.md#satip-against-a-real-server).
+
+```json
+{
+  "adapters": [{
+    "id": "sat1",
+    "type": "satip",
+    "satip": { "host": "192.0.2.30", "source": 1, "transport": "udp" },
+    "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "v", "symbol_rate": 27500 }
+  }]
+}
+```
+
+| `satip` field | Default | Meaning |
+| --- | --- | --- |
+| `host` | required | Host name or IP address of the server. There is no SSDP discovery: the server is configured. |
+| `port` | 554 | RTSP port. |
+| `source` | 1 | Satellite position (`src`), satellite tunings only: the DiSEqC position of the server. |
+| `fe` | the server picks | Frontend number (`fe`, 1 to 8). |
+| `transport` | `udp` | `udp`: RTP on two UDP ports chosen by gammity, accepted only from the server's address. `tcp`: RTP interleaved in the RTSP connection (use it through a firewall or NAT). |
+| `username`, `password` | none | Basic or Digest credentials, sent when the server asks (`password` accepts `${env:NAME}`). |
+| `timeout_s` | 5 | Seconds to wait for the connection and for every RTSP response. |
+
+How the pieces map:
+
+- **Tuning**: the `tune` becomes the query of the RTSP `SETUP` URL (`src`, `fe`, `freq`, `pol`, `ro`, `msys`,
+  `mtype`, `plts`, `sr`, `fec` for DVB-S/S2; `freq`, `bw`, `msys`, `tmode`, `mtype`, `gi`, `fec`, `plp` for DVB-T/T2;
+  `freq`, `msys`, `mtype`, `sr` for DVB-C). `auto` values are left out. The frequency is the transponder frequency,
+  not the intermediate frequency. A retune is a `PLAY` with the new query on the same session. What SAT>IP 1.2.2 has
+  no parameter for is refused with a message in the adapter's error (code rates 1/3, 1/4 and 2/5, multistream
+  `stream_id` and `pls` on DVB-S2, DVB-C annex B and C, unusual bandwidths); the query for DVB-C2 exists in the code
+  but there is no DVB-C2 tuning in the config yet.
+- **PID filters**: the PID plan of the adapter is `PLAY` with `pids=`, later with `addpids=` and `delpids=` (the
+  whole transport stream is `pids=all`). A server that refuses a PID list makes the adapter take the whole stream.
+- **Signal**: the RTCP APP packet of the server (`ver=...;tuner=fe,level,lock,quality,...`) gives lock, level
+  (0 to 255, shown as a percentage) and quality (0 to 15, shown as a percentage in the SNR field). SAT>IP reports no
+  dBm, dB or error counters, so those stay empty. A server that never sends APP packets counts as locked once data
+  has flowed for two seconds.
+- **Session**: `OPTIONS` keeps the session alive at half the session timeout; `TEARDOWN` ends it. When the session is
+  lost (the connection closes, the keepalive gets `454`) the adapter restarts with the usual backoff and sets the
+  session up again with the same tuning and PIDs. A refused tune (`404`, `503`, ...) shows as the adapter state
+  `error` with the server's status and reason, and the adapter keeps trying.
+- **Not applicable**: `lnb`, `diseqc` and `device_path` are ignored (the server drives the LNB and the switches; there
+  is no Unicable either), and validation says so with a warning. `ci` is not allowed (a CAM in the server is out of
+  reach). `descramble` with a softcam works as for any adapter.
 
 ## Troubleshooting
 

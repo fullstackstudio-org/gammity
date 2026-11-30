@@ -11,6 +11,7 @@ use super::{
     cas::{CiDescramble, Descramble},
     defaults::{self as d, is_default},
 };
+use crate::secret::Secret;
 
 /// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
 macro_rules! default_value {
@@ -37,6 +38,9 @@ default_value!(lock_timeout_s: u32 = 10);
 default_value!(relock_grace_s: u32 = 5);
 default_value!(no_data_restart_s: u32 = 10);
 default_value!(ci_delay_s: u32 = 0);
+default_value!(satip_port: u16 = 554);
+default_value!(satip_source: u8 = 1);
+default_value!(satip_timeout_s: u32 = 5);
 
 /// Lowest and highest intermediate frequency (MHz) a satellite tuner accepts.
 pub const IF_MIN_MHZ: f64 = 950.0;
@@ -75,13 +79,19 @@ pub struct Adapter {
     /// compared with sysfs, never opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_path: Option<String>,
-    /// What to tune to. Required for `linux` adapters; not allowed on `ci` adapters.
+    /// What to tune to. Required for `linux` and `satip` adapters; not allowed on `ci`
+    /// adapters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tune: Option<Tune>,
-    /// The LNB, satellite systems only. Default: a universal LNB.
+    /// The SAT>IP server to use. Required for `satip` adapters, not allowed on the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub satip: Option<Satip>,
+    /// The LNB, satellite systems only. Default: a universal LNB. Ignored on `satip`
+    /// adapters (the server drives the LNB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lnb: Option<Lnb>,
-    /// DiSEqC switches, satellite systems only.
+    /// DiSEqC switches, satellite systems only. Ignored on `satip` adapters (the server
+    /// drives the switches; `satip.source` selects the satellite position).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diseqc: Option<Diseqc>,
     /// Hardware PID filtering: `auto` filters per PID and falls back to the whole TS,
@@ -226,7 +236,7 @@ impl Adapter {
         match (&self.descramble, self.kind) {
             (Some(d), _) => Some(d),
             (None, AdapterType::Ci) => Some(&CI),
-            (None, AdapterType::Linux) => None,
+            (None, AdapterType::Linux | AdapterType::Satip) => None,
         }
     }
 
@@ -247,6 +257,61 @@ pub enum AdapterType {
     /// An external CI card: a multiplex is written through it and read back descrambled
     /// (Astra's "external CI"). Needs `multiplex`, has no `tune`.
     Ci,
+    /// A frontend of a SAT>IP server on the network (RTSP + RTP). Needs `satip` and `tune`.
+    Satip,
+}
+
+/// The SAT>IP server of a `satip` adapter, and how to reach it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Satip {
+    /// Host name or IP address of the server (no discovery: gammity does not use SSDP).
+    pub host: String,
+    /// RTSP port. Default: 554.
+    #[serde(default = "satip_port::get", skip_serializing_if = "satip_port::is")]
+    #[schemars(range(min = 1, max = 65535), transform = satip_port::schema)]
+    pub port: u16,
+    /// Satellite position (`src`), 1 to 255: 1 is the first DiSEqC position of the server.
+    /// Satellite tunings only. Default: 1.
+    #[serde(
+        default = "satip_source::get",
+        skip_serializing_if = "satip_source::is"
+    )]
+    #[schemars(range(min = 1, max = 255), transform = satip_source::schema)]
+    pub source: u8,
+    /// Frontend of the server to use (`fe`), 1 to 8. Default: the server picks one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 8))]
+    pub fe: Option<u8>,
+    /// How the stream reaches gammity: `udp` (RTP on two UDP ports) or `tcp` (RTP
+    /// interleaved in the RTSP connection). Default: `udp`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<SatipTransport>)]
+    pub transport: SatipTransport,
+    /// User name for Basic or Digest authentication, when the server asks for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Password for Basic or Digest authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Secret>,
+    /// Seconds to wait for an RTSP response or the connection. Default: 5.
+    #[serde(
+        default = "satip_timeout_s::get",
+        skip_serializing_if = "satip_timeout_s::is"
+    )]
+    #[schemars(range(min = 1, max = 60), transform = satip_timeout_s::schema)]
+    pub timeout_s: u32,
+}
+
+/// How the RTP stream of a SAT>IP server reaches gammity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SatipTransport {
+    /// RTP and RTCP on two UDP ports chosen by gammity (accepted only from the server).
+    #[default]
+    Udp,
+    /// RTP interleaved in the RTSP TCP connection.
+    Tcp,
 }
 
 /// How hardware PID filters are used.

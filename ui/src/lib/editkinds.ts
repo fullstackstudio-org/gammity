@@ -93,6 +93,7 @@ const ADAPTER_TAB_OF: Record<string, AdapterTab> = {
   no_data_restart_s: 'filters',
   descramble: 'ci',
   ci: 'ci',
+  satip: 'overview',
 };
 
 /** Starting tunings, so a new adapter shows the settings of its delivery system at once. */

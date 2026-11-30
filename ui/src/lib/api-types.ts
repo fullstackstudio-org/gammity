@@ -36,7 +36,7 @@ export interface AdapterCiProgram {
 
 /** Everything about one adapter (`GET /adapters/{id}` and the `adapter.detail` message). */
 export interface AdapterDetail {
-  /** The adapter number of the device. */
+  /** The adapter number of the device (0 for a `satip` adapter). */
   adapter: number;
   /** The configuration of the adapter, as in the config file. */
   config: unknown;
@@ -47,14 +47,18 @@ export interface AdapterDetail {
   events: AdapterEventInfo[];
   /** The demux filters that are applied. */
   filters: AdapterFilters;
-  /** The frontend number of the device. */
+  /** The frontend number of the device (0 for a `satip` adapter). */
   frontend: number;
   /** Signal, SNR and bitrate of the last five minutes. */
   history: AdapterHistory;
   /** Adapter id. */
   id: string;
+  /** The backend: `linux`, `ci` or `satip`. */
+  kind: string;
   /** Display name. */
   name?: string | null;
+  /** The SAT>IP server of a `satip` adapter as `host:port`; no passwords. */
+  server?: string | null;
   /** The services of the transponder. */
   services: AdapterServicesInfo;
   /** The status. */
@@ -140,16 +144,20 @@ export interface AdapterHistory {
 
 /** One adapter in a list: what the config says plus the status. */
 export interface AdapterRow {
-  /** The adapter number of the device. */
+  /** The adapter number of the device (0 for a `satip` adapter). */
   adapter: number;
   /** Enabled in the config. */
   enabled: boolean;
-  /** The frontend number of the device. */
+  /** The frontend number of the device (0 for a `satip` adapter). */
   frontend: number;
   /** Adapter id. */
   id: string;
+  /** The backend: `linux`, `ci` or `satip`. */
+  kind: string;
   /** Display name. */
   name?: string | null;
+  /** The SAT>IP server of a `satip` adapter as `host:port`; no passwords. */
+  server?: string | null;
   /** The status. */
   status: AdapterStatusInfo;
   /** The delivery system of the tuning (`dvbs`, `dvbs2`, `dvbt`, `dvbt2`, `dvbc`). */

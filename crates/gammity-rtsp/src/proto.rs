@@ -13,6 +13,8 @@ pub const MAX_HEAD_BYTES: usize = 16 * 1024;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Most header lines in one message.
 pub const MAX_HEADERS: usize = 64;
+/// Longest reason phrase kept from a status line.
+pub const MAX_REASON_BYTES: usize = 128;
 
 /// SAT>IP header that carries the stream id of a session (`com.ses.streamID`).
 pub const STREAM_ID_HEADER: &str = "com.ses.streamID";
@@ -21,6 +23,8 @@ pub const STREAM_ID_HEADER: &str = "com.ses.streamID";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
+    /// The reason phrase of the status line, cut to [`MAX_REASON_BYTES`] (may be empty).
+    pub reason: String,
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
 }
@@ -194,8 +198,10 @@ impl Reader {
                 .and_then(|s| s.parse::<u16>().ok())
                 .filter(|s| (100..=999).contains(s))
                 .ok_or(ProtoError::Malformed("status line"))?;
+            let reason = reason_phrase(rest);
             return Ok(Some(Item::Response(Response {
                 status,
+                reason,
                 headers,
                 body,
             })));
@@ -214,6 +220,25 @@ impl Reader {
             cseq: header(&headers, "CSeq").map(str::to_owned),
         })))
     }
+}
+
+/// The reason phrase of a status line without its `RTSP/` prefix (`1.0 404 Not Found`):
+/// printable text only, at most [`MAX_REASON_BYTES`] bytes.
+fn reason_phrase(rest: &str) -> String {
+    let mut words = rest.trim_start().splitn(3, char::is_whitespace);
+    let (_version, _status) = (words.next(), words.next());
+    let text: String = words
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let mut end = text.len().min(MAX_REASON_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 
 /// Position and length of the blank line that ends a message head (`\r\n\r\n` or `\n\n`).
@@ -487,6 +512,30 @@ mod tests {
     }
 
     #[test]
+    fn the_reason_phrase_is_kept_and_bounded() {
+        let mut r = Reader::default();
+        r.extend(b"RTSP/1.0 503 Service Unavailable\r\nCSeq: 2\r\n\r\n");
+        let Ok(Some(Item::Response(resp))) = r.next_item() else {
+            panic!("expected a response");
+        };
+        assert_eq!(
+            (resp.status, resp.reason.as_str()),
+            (503, "Service Unavailable")
+        );
+        let long = "x".repeat(500);
+        r.extend(format!("RTSP/1.0 404 {long}\r\n\r\n").as_bytes());
+        let Ok(Some(Item::Response(resp))) = r.next_item() else {
+            panic!("expected a response");
+        };
+        assert_eq!(resp.reason.len(), MAX_REASON_BYTES);
+        r.extend(b"RTSP/1.0 200\r\n\r\n");
+        let Ok(Some(Item::Response(resp))) = r.next_item() else {
+            panic!("expected a response");
+        };
+        assert_eq!(resp.reason, "");
+    }
+
+    #[test]
     fn stream_id_header() {
         let mut r = Reader::default();
         r.extend(b"RTSP/1.0 200 OK\r\nCSeq: 2\r\ncom.ses.streamID: 7\r\n\r\n");
@@ -496,6 +545,7 @@ mod tests {
         assert_eq!(resp.stream_id(), Some(7));
         let bad = Response {
             status: 200,
+            reason: String::new(),
             headers: vec![(STREAM_ID_HEADER.to_owned(), "x".to_owned())],
             body: Bytes::new(),
         };

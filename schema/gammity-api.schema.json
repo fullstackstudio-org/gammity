@@ -116,7 +116,7 @@
       "description": "Everything about one adapter (`GET /adapters/{id}` and the `adapter.detail` message).",
       "properties": {
         "adapter": {
-          "description": "The adapter number of the device.",
+          "description": "The adapter number of the device (0 for a `satip` adapter).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -140,7 +140,7 @@
           "description": "The demux filters that are applied."
         },
         "frontend": {
-          "description": "The frontend number of the device.",
+          "description": "The frontend number of the device (0 for a `satip` adapter).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -153,8 +153,19 @@
           "description": "Adapter id.",
           "type": "string"
         },
+        "kind": {
+          "description": "The backend: `linux`, `ci` or `satip`.",
+          "type": "string"
+        },
         "name": {
           "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "description": "The SAT>IP server of a `satip` adapter as `host:port`; no passwords.",
           "type": [
             "string",
             "null"
@@ -191,6 +202,7 @@
         "tune",
         "adapter",
         "frontend",
+        "kind",
         "status",
         "config",
         "filters",
@@ -420,7 +432,7 @@
       "description": "One adapter in a list: what the config says plus the status.",
       "properties": {
         "adapter": {
-          "description": "The adapter number of the device.",
+          "description": "The adapter number of the device (0 for a `satip` adapter).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -430,7 +442,7 @@
           "type": "boolean"
         },
         "frontend": {
-          "description": "The frontend number of the device.",
+          "description": "The frontend number of the device (0 for a `satip` adapter).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -439,8 +451,19 @@
           "description": "Adapter id.",
           "type": "string"
         },
+        "kind": {
+          "description": "The backend: `linux`, `ci` or `satip`.",
+          "type": "string"
+        },
         "name": {
           "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "description": "The SAT>IP server of a `satip` adapter as `host:port`; no passwords.",
           "type": [
             "string",
             "null"
@@ -466,6 +489,7 @@
         "tune",
         "adapter",
         "frontend",
+        "kind",
         "status"
       ],
       "type": "object"

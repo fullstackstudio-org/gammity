@@ -1,6 +1,6 @@
 //! The tuner backends: the traits the adapter layer talks to, and the data types that cross
 //! them. One implementation per backend kind: the Linux DVB API (later), [`fake`] (tests and
-//! development without a card), SAT>IP (optional, later).
+//! development without a card), [`satip`] (a frontend of a SAT>IP server).
 //!
 //! All [`Tuner`] calls are blocking and run on the adapter's control thread; waiting between
 //! SEC steps is the sequencer's job ([`crate::diseqc::run_sequence`]), never the backend's.
@@ -15,6 +15,7 @@ use crate::params::{DeliverySystem, TuneProps};
 pub mod fake;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod satip;
 
 /// The message of an adapter on a platform without the Linux DVB API.
 pub const REQUIRES_LINUX: &str = "DVB requires Linux";

@@ -504,6 +504,9 @@ impl Machine {
                 self.set_state(AdapterState::NoDevice, Some(failure.reason()));
             }
             Failure::Unsupported(_) | Failure::Other(_) => {
+                // The state shows why until the device is open again (a refused tune of a
+                // SAT>IP server, an ioctl error).
+                self.set_state(AdapterState::Error, Some(failure.reason()));
                 self.restart_with_backoff(now, failure.reason());
             }
         }

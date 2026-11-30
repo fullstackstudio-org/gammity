@@ -9,6 +9,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`
+  `udp` or `tcp`, `username`, `password`, `timeout_s`) uses a frontend of a SAT>IP server as a tuner. The tuning
+  becomes the RTSP `SETUP` query (DVB-S/S2, DVB-T/T2, DVB-C), the PID plan becomes `PLAY` with `pids`, `addpids`
+  and `delpids`, the signal comes from the RTCP APP packets, the session is kept alive with `OPTIONS` and recovered
+  with the usual backoff, and a refused tune shows as the adapter state `error` with the server's reason. Streams,
+  scans and the EPG from the transponder work as for a local card; LNB and DiSEqC settings are ignored (validation
+  warns) and `ci` is not allowed. No SSDP discovery. Tested against a fake SAT>IP server only, not on hardware;
+  see docs/dvb.md and docs/testing.md. The adapter list shows the `kind` and `server` of each adapter, and an
+  adapter that fails a device call now shows the reason as its `error` state until it is open again.
 - DVR catch-up over HLS: the archive of a stream plays at `/dvr/{stream}/` as a VOD playlist
   (`index-{from}-{duration}.m3u8`, `archive-...`), a growing EVENT playlist (`index-{from}-now.m3u8`,
   `timeshift_abs-{from}.m3u8`) and a sliding timeshift playlist (`timeshift_rel-{seconds}.m3u8`), with the archived

@@ -29,8 +29,8 @@ pub use adapter::{
     Adapter, AdapterCi, AdapterType, Annex, BandChoice, CableModulation, CiTsNode, Diseqc,
     DiseqcOrder, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy,
     IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX,
-    PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation,
-    ToneBurst, TransmissionMode, Tune, parse_hex_command,
+    PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, Satip,
+    SatipTransport, TerrModulation, ToneBurst, TransmissionMode, Tune, parse_hex_command,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, CountryRules,

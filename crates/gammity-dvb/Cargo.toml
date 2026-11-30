@@ -12,17 +12,19 @@ async-trait.workspace = true
 bytes.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
+gammity-rtsp.workspace = true
 gammity-ts.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time", "sync", "rt", "macros", "net"] }
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros", "net", "io-util"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["time", "sync", "rt", "rt-multi-thread", "macros", "test-util", "net"] }
+tokio = { workspace = true, features = ["time", "sync", "rt", "rt-multi-thread", "macros", "test-util", "net", "io-util"] }
 
 [lints]
 workspace = true

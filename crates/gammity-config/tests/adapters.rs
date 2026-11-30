@@ -1047,3 +1047,147 @@ fn ci_adapter_errors() {
         .remove("bitrate_mbps");
     support::assert_warning(&c, "adapters[0].bitrate_mbps", "is not set");
 }
+
+// -- satip ---------------------------------------------------------------------------------
+
+/// A valid SAT>IP adapter.
+fn satip() -> Value {
+    json!({
+        "id": "s1", "type": "satip",
+        "satip": { "host": "satip.example.net" },
+        "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "v", "symbol_rate": 27500 }
+    })
+}
+
+fn satip_with(f: impl FnOnce(&mut Value)) -> Value {
+    let mut a = satip();
+    f(&mut a);
+    with(a)
+}
+
+#[test]
+fn a_satip_adapter_needs_a_server_and_a_tuning_and_no_device() {
+    assert_valid(&with(satip()));
+    let config = parse_value(&with(satip())).unwrap();
+    let a = &config.adapters[0];
+    assert_eq!(a.kind, gammity_config::model::AdapterType::Satip);
+    let s = a.satip.as_ref().unwrap();
+    assert_eq!((s.port, s.source, s.timeout_s), (554, 1, 5));
+    assert_eq!(s.transport, gammity_config::model::SatipTransport::Udp);
+    // The defaults stay out of a saved config.
+    let text = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        text["adapters"][0]["satip"],
+        json!({ "host": "satip.example.net" })
+    );
+
+    assert_error(
+        &satip_with(|a| {
+            a.as_object_mut().unwrap().remove("satip");
+        }),
+        "adapters[0].satip",
+        "is required",
+    );
+    assert_error(
+        &satip_with(|a| {
+            a.as_object_mut().unwrap().remove("tune");
+        }),
+        "adapters[0].tune",
+        "is required",
+    );
+    assert_error(
+        &satip_with(|a| a["satip"]["host"] = json!("bad host/x")),
+        "adapters[0].satip.host",
+        "host name or an IP address",
+    );
+    assert_error(
+        &satip_with(|a| a["satip"]["host"] = json!("")),
+        "adapters[0].satip.host",
+        "host name",
+    );
+    assert_error(
+        &satip_with(|a| a["satip"]["password"] = json!("x")),
+        "adapters[0].satip.username",
+        "required when a password is set",
+    );
+    assert_error(
+        &satip_with(|a| a["satip"]["fe"] = json!(9)),
+        "adapters[0].satip.fe",
+        "between 1 and 8",
+    );
+}
+
+#[test]
+fn the_satip_section_belongs_to_satip_adapters_only() {
+    assert_error(
+        &sat_with(|a| a["satip"] = json!({ "host": "h" })),
+        "adapters[0].satip",
+        "only allowed on a satip adapter",
+    );
+}
+
+#[test]
+fn what_the_server_does_is_ignored_with_a_warning() {
+    assert_warning(
+        &satip_with(|a| a["lnb"] = json!({ "type": "universal" })),
+        "adapters[0].lnb",
+        "ignored on a satip adapter",
+    );
+    assert_warning(
+        &satip_with(|a| a["diseqc"] = json!({ "committed": 1 })),
+        "adapters[0].diseqc",
+        "ignored on a satip adapter",
+    );
+    assert_warning(
+        &satip_with(|a| a["device_path"] = json!("/sys/devices/x")),
+        "adapters[0].device_path",
+        "ignored on a satip adapter",
+    );
+    assert_error(
+        &satip_with(|a| a["ci"] = json!({})),
+        "adapters[0].ci",
+        "not allowed on a satip adapter",
+    );
+    assert_warning(
+        &satip_with(|a| {
+            a["tune"] = json!({ "system": "dvbt", "frequency_mhz": 474 });
+            a["satip"]["source"] = json!(2);
+        }),
+        "adapters[0].satip.source",
+        "only satellite tunings",
+    );
+}
+
+#[test]
+fn a_satip_server_change_restarts_the_adapter_and_a_tuning_change_retunes() {
+    let old = parse_value(&with(satip())).unwrap();
+    let mut moved = satip();
+    moved["satip"]["host"] = json!("other.example.net");
+    let new = parse_value(&with(moved)).unwrap();
+    assert_eq!(
+        adapter_change(&old.adapters[0], &new.adapters[0]),
+        Some(AdapterChange::Restart)
+    );
+    let mut retuned = satip();
+    retuned["tune"]["frequency_mhz"] = json!(12188);
+    let new = parse_value(&with(retuned)).unwrap();
+    assert_eq!(
+        adapter_change(&old.adapters[0], &new.adapters[0]),
+        Some(AdapterChange::Retune)
+    );
+}
+
+#[test]
+fn the_satip_password_is_redacted() {
+    let mut v = serde_json::to_value(
+        parse_value(&satip_with(|a| {
+            a["satip"]["username"] = json!("tv");
+            a["satip"]["password"] = json!("s3cret");
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    gammity_config::redact::redact(&mut v);
+    assert_eq!(v["adapters"][0]["satip"]["password"], "***");
+    assert_eq!(v["adapters"][0]["satip"]["username"], "tv");
+}

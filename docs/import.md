@@ -191,7 +191,8 @@ with a warning.
 | `budget` | `pid_filter: "off"` |
 | `biss` | `descramble` of the adapter |
 | `ca_pmt_delay` | `ci.ca_delay_s` (at most 60) |
-| `unicable`, `uni_*`, `satip`, `mac`, `virtual` | unsupported |
+| `unicable`, `uni_*`, `mac`, `virtual` | unsupported |
+| `satip` | not converted: the adapter is skipped with a pointer to the `satip` adapter type, which is set up by hand (`docs/dvb.md`, "SAT>IP") |
 | `timeout`, `buffer_size`, `raw_signal`, `log_signal`, `no_event`, `dvb_api_v3` | info: not converted |
 
 ### Softcams (`softcam`, Lua `newcamd`)

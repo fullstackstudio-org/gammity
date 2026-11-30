@@ -39,7 +39,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    backend::{DeviceRef, FeStatus, FilterPlan, TsReader, Tuner, TunerBackend},
+    backend::{
+        DeviceRef, FeStatus, FilterPlan, TsReader, Tuner, TunerBackend, satip::SatipBackend,
+    },
     ci_adapter::{CI_QUEUE, CiControl, MuxFeeds, feeder},
     detect,
     diseqc::{SecOutcome, run_sequence},
@@ -466,6 +468,7 @@ impl UncCounter {
 struct Control {
     shared: Arc<Shared>,
     backend: Arc<dyn TunerBackend>,
+    runtime: tokio::runtime::Handle,
     sleeper: Arc<dyn Sleeper>,
     unit: Duration,
     adapter: Arc<Adapter>,
@@ -496,6 +499,7 @@ impl Control {
         Self {
             shared,
             backend: Arc::clone(&env.backend),
+            runtime: env.runtime.clone(),
             sleeper: Arc::clone(&env.sleeper),
             unit: env.time_unit,
             prepared: prepare(&adapter),
@@ -613,6 +617,9 @@ impl Control {
     }
 
     fn device(&self) -> Result<DeviceRef, Failure> {
+        if self.adapter.kind == AdapterType::Satip {
+            return Ok(crate::backend::satip::device());
+        }
         let configured = DeviceRef {
             adapter: self.adapter.adapter,
             frontend: self.adapter.frontend,
@@ -626,6 +633,7 @@ impl Control {
 
     fn open(&mut self) {
         let now = self.now();
+        let satip = self.adapter.kind == AdapterType::Satip;
         let dev = match self.device() {
             Ok(dev) => dev,
             Err(failure) => {
@@ -633,7 +641,15 @@ impl Control {
                 return;
             }
         };
-        let opened = self.backend.open(&dev).and_then(|mut tuner| {
+        let opening = if satip {
+            // The server of a SAT>IP adapter comes from its own settings, not from the
+            // device list of the backend.
+            SatipBackend::for_adapter(&self.adapter, self.runtime.clone(), Arc::clone(&self.abort))
+                .and_then(|backend| backend.open(&dev))
+        } else {
+            self.backend.open(&dev)
+        };
+        let opened = opening.and_then(|mut tuner| {
             let kb = usize::try_from(self.adapter.dvr_buffer_kb).unwrap_or(4096);
             tuner.set_dvr_buffer(kb.saturating_mul(1024));
             let reader = tuner.ts_reader()?;

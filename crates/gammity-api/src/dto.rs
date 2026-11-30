@@ -2540,10 +2540,14 @@ pub struct AdapterRow {
     pub system: String,
     /// A short description of the transponder, for example `11778 V 27500`.
     pub tune: String,
-    /// The adapter number of the device.
+    /// The adapter number of the device (0 for a `satip` adapter).
     pub adapter: u32,
-    /// The frontend number of the device.
+    /// The frontend number of the device (0 for a `satip` adapter).
     pub frontend: u32,
+    /// The backend: `linux`, `ci` or `satip`.
+    pub kind: String,
+    /// The SAT>IP server of a `satip` adapter as `host:port`; no passwords.
+    pub server: Option<String>,
     /// The status.
     pub status: AdapterStatusInfo,
 }
