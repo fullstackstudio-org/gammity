@@ -9,19 +9,25 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cas;
+mod cluster;
+mod dvr;
 mod geoip;
 mod monitoring;
 mod mux;
 mod rtmp;
 mod scte35;
 mod stats;
+mod subscribers;
 pub use cas::*;
+pub use cluster::*;
+pub use dvr::*;
 pub use geoip::*;
 pub use monitoring::*;
 pub use mux::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
+pub use subscribers::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
 
@@ -185,6 +191,9 @@ pub struct StreamRow {
     /// Picture and audio quality at a glance, when the stream is monitored.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub quality: Option<QualityBadge>,
+    /// The DVR archive of the stream, when it records or has recorded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dvr: Option<DvrBadge>,
 }
 
 /// Broad role of a PID, for the PID table.
@@ -768,6 +777,50 @@ pub struct InputInfo {
     /// Descrambling of this input, when it has `descramble`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub descramble: Option<DescrambleInfo>,
+    /// T2-MI decapsulation of this input, when it has `t2mi`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub t2mi: Option<T2miInfo>,
+}
+
+/// The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
+/// `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
+/// Untested on real feeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct T2miInfo {
+    /// The PID of the outer stream that carries the T2-MI packets.
+    pub pid: u16,
+    /// The PLP that is extracted.
+    pub plp: u8,
+    /// The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the
+    /// setting is wrong.
+    pub plps: Vec<T2miPlp>,
+    /// Packets of the T2-MI PID received.
+    pub ts_packets: u64,
+    /// Packets of the T2-MI PID dropped (continuity jump, transport error).
+    pub ts_errors: u64,
+    /// T2-MI packets that passed the CRC-32.
+    pub t2mi_packets: u64,
+    /// T2-MI packets whose CRC-32 failed.
+    pub crc_errors: u64,
+    /// Times the T2-MI packet counter did not continue.
+    pub count_gaps: u64,
+    /// T2-MI packets lost, as the packet counter jumps tell.
+    pub lost_packets: u64,
+    /// Baseband frames of the selected PLP that were decoded.
+    pub frames: u64,
+    /// Baseband frames dropped for a header error or an unsupported format.
+    pub bad_frames: u64,
+    /// Inner transport stream packets delivered.
+    pub inner_packets: u64,
+}
+
+/// A PLP seen in a T2-MI feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct T2miPlp {
+    /// PLP id.
+    pub plp: u8,
+    /// Baseband frames seen.
+    pub frames: u64,
 }
 
 /// Health of an input as the failover controller sees it.
@@ -950,6 +1003,56 @@ pub struct OutputInfo {
     /// Segment encryption of an HLS output with `encryption` (never any key material).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub encryption: Option<OutputEncryption>,
+    /// The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
+    /// `push` (never a URL or a credential).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub push: Option<OutputPush>,
+    /// Low-latency HLS figures of a running HLS output with `low_latency`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub low_latency: Option<OutputLowLatency>,
+}
+
+/// The state of an HTTP push, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputPush {
+    /// Files uploaded (HLS and DASH).
+    pub uploaded: u64,
+    /// Requests that failed for good, after their retries.
+    pub failed: u64,
+    /// Uploads dropped because the destination was too slow (queue full).
+    pub dropped: u64,
+    /// Attempts repeated after a failure.
+    pub retried: u64,
+    /// Files deleted from the destination.
+    pub deleted: u64,
+    /// Bytes sent.
+    pub bytes: u64,
+    /// Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`).
+    pub queued: u64,
+    /// Milliseconds the latest finished upload waited and took.
+    pub lag_ms: u64,
+    /// Unix time in milliseconds of the last successful request.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_success_ms: Option<u64>,
+    /// Unix time in milliseconds of the last failure.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_failure_ms: Option<u64>,
+    /// The last failure, without URLs or credentials.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error: Option<String>,
+}
+
+/// The low-latency HLS state of a running output, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputLowLatency {
+    /// The `PART-TARGET` the playlist announces now, in milliseconds: the configured part
+    /// length, or the longest listed part when that is longer (a part ends at the first
+    /// frame at or after the target).
+    pub part_target_ms: u64,
+    /// Estimated latency of a player that keeps the `PART-HOLD-BACK` of the playlist
+    /// (three part targets) behind the live edge, plus the one part that is always in
+    /// progress, in milliseconds.
+    pub latency_ms: u64,
 }
 
 /// The segment encryption of an output, in the stream detail.
@@ -1062,6 +1165,9 @@ pub struct StreamStatus {
     /// Picture and audio quality monitoring, when the stream is monitored.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub quality: Option<QualityInfo>,
+    /// The DVR archive of the stream, when it records or has recorded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dvr: Option<DvrStatus>,
 }
 
 /// Network interface rates.
@@ -2437,6 +2543,25 @@ pub struct AdapterStatusInfo {
     /// The CI module, for adapters with an enabled `ci` section and `ci` adapters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<AdapterCi>,
+    /// The T2-MI decapsulation, for adapters with a `t2mi` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2miInfo>,
+    /// The Unicable setup, for adapters behind a Unicable LNB or multiswitch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unicable: Option<AdapterUnicable>,
+}
+
+/// What an adapter behind a Unicable LNB or multiswitch is doing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterUnicable {
+    /// 1 (EN 50494) or 2 (EN 50607).
+    pub version: u8,
+    /// The user band (SCR) number, from 1.
+    pub scr: u8,
+    /// The user band frequency in MHz, where the frontend tunes.
+    pub user_band_mhz: f64,
+    /// The last channel change command sent, as hex bytes; `null` before the first one.
+    pub last_command: Option<String>,
 }
 
 /// The state of a CI slot.
@@ -2991,6 +3116,16 @@ struct ApiTypes {
     scramble_info: ScrambleInfo,
     session_records: SessionRecords,
     audit_records: AuditRecords,
+    subscriber: SubscriberView,
+    subscriber_list: SubscriberList,
+    create_subscriber: CreateSubscriberRequest,
+    update_subscriber: UpdateSubscriberRequest,
+    subscriber_deleted: SubscriberDeleted,
+    subscriber_kicked: SubscriberKicked,
+    bulk_subscribers: BulkSubscribersRequest,
+    bulk_subscribers_result: BulkSubscribersResult,
+    subscriber_import: SubscriberImportResult,
+    package_list: PackageList,
     config_versions: ConfigVersions,
     config_version_content: ConfigVersionContent,
     config_version_diff: ConfigVersionDiff,
@@ -2999,10 +3134,16 @@ struct ApiTypes {
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,
     rtmp: RtmpOverview,
+    dvr_overview: DvrOverview,
+    stream_dvr: StreamDvrInfo,
+    dvr_deleted: DvrDeleted,
+    dvr_urls_request: DvrUrlsRequest,
+    dvr_urls: DvrUrls,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
     geoip: GeoIpStatus,
     transcoding_capabilities: gammity_transcode::Capabilities,
+    cluster: ClusterOverview,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

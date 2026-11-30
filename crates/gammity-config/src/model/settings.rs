@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 
 use super::{
     defaults::{self as d, is_default, is_false},
+    dvr::DvrSettings,
     net::Cidr,
     quality::QualityDefaults,
     stream::Failover,
@@ -113,6 +114,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<TranscodingSettings>)]
     pub transcoding: TranscodingSettings,
+    /// The DVR archives of the streams: directory, writer threads and disk limits. See
+    /// `docs/dvr.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<DvrSettings>)]
+    pub dvr: DvrSettings,
 }
 
 /// `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
@@ -255,6 +261,7 @@ impl Default for Settings {
             subtitles: SubtitleSettings::default(),
             geoip: GeoIpSettings::default(),
             transcoding: TranscodingSettings::default(),
+            dvr: DvrSettings::default(),
         }
     }
 }
@@ -325,6 +332,9 @@ pub enum ListenerRole {
     Ui,
     /// Stream delivery (HTTP-TS, HLS, DASH, preview).
     Play,
+    /// Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with
+    /// the cluster secret. Never part of the default roles; needs a `cluster` section.
+    Cluster,
 }
 
 /// One HTTP listener.

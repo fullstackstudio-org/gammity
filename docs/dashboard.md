@@ -1,8 +1,8 @@
 # The dashboard
 
 The dashboard is served by the gammity binary itself (`http.listeners` with the `ui` role). It is light only: a white
-page, grey table headers, one blue accent for actions, links and the active item, and green, amber and red for status
-only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
+page, cool grey surfaces, one deep navy blue (the rail, buttons, links, focus and the active tab), and green, amber and
+red for status only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
 
 ![The streams list](images/dashboard/streams-list.png)
 
@@ -40,12 +40,13 @@ Error. A chip filters; the same chip again turns the filter off.
 The table shows per stream the name (a link) with "Always on" or "On demand" and the status word, the active input with
 one dot per input (green is on air, grey standby, red when every input is down, a ring for a disabled input), uptime
 and bit rate, what the stream's processing does, and the outputs with the clients watching and a "More" list of every
-output. At the right are restart, preview and the on/off switch. The footer pages the list (25 to 500 per page).
+output. The DVR column shows the state of the stream's archive and how far back it reaches ("Archive from ...", or
+"Archive disabled" for a stream without DVR). At the right are restart, preview and the on/off switch. The footer pages the list (25 to 500 per page).
 Ticking rows opens the bulk bar (enable, disable, restart, input, tags, category, export, delete).
 
 ## The stream page
 
-Tabs: Overview, Input, Processing, Output, EPG, Auth, CAS, Analysis, Play sessions, Logs and Advanced. The footer is
+Tabs: Overview, Input, Processing, Output, EPG, Auth, CAS, DVR, Analysis, Play sessions, Logs and Advanced. The footer is
 always there: **Delete stream** at the left and **Save**, which stays grey until something changed and opens the
 review dialog that shows the diff and what restarts, as before.
 
@@ -62,6 +63,10 @@ Output starts with the playback addresses: one row per output that listens or se
 HTTP-TS, the JPEG preview, SRT listeners, UDP, RTP and SRT callers), with a check while the output runs and a copy
 button. They are worked out from the stream's outputs and the `http.listeners` that have the `play` role, with the
 host of the address bar; an access policy that asks for a token is not added to them.
+
+The DVR tab shows the archive of the stream (state, how far it reaches, the recorded ranges, size, dropped
+segments, limits), the recording settings as a form (`dvr`) and, for administrators, **Delete before...**, which
+deletes the archive files that end before a chosen time. See [dvr.md](dvr.md).
 
 ## Config
 

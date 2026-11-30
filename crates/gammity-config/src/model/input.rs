@@ -10,6 +10,7 @@ use super::{
     cas::Descramble,
     defaults::{self as d, is_default},
     net::RtpMode,
+    t2mi::T2mi,
 };
 use crate::secret::Secret;
 
@@ -134,6 +135,18 @@ impl Input {
         }
     }
 
+    /// The T2-MI decapsulation of a network or file input, if configured.
+    #[must_use]
+    pub fn t2mi(&self) -> Option<&T2mi> {
+        match self {
+            Self::Udp(i) => i.t2mi.as_ref(),
+            Self::Http(i) => i.t2mi.as_ref(),
+            Self::Srt(i) => i.t2mi.as_ref(),
+            Self::File(i) => i.t2mi.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The configured failover priority, if set (1 = highest).
     #[must_use]
     pub fn priority(&self) -> Option<u32> {
@@ -222,6 +235,10 @@ pub struct UdpInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+    /// feeds; see docs/dvb.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2mi>,
 }
 
 /// MPEG-TS over HTTP(S).
@@ -277,6 +294,10 @@ pub struct HttpInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+    /// feeds; see docs/dvb.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2mi>,
 }
 
 /// Named HLS variant choices.
@@ -466,6 +487,10 @@ pub struct SrtInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+    /// feeds; see docs/dvb.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2mi>,
 }
 
 /// How an RTMP input gets its stream.
@@ -673,6 +698,10 @@ pub struct FileInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+    /// feeds; see docs/dvb.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2mi>,
 }
 
 /// A DVB adapter input: a program of the transponder an adapter is tuned to.

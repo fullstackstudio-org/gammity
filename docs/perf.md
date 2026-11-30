@@ -139,6 +139,26 @@ Commands: `scripts/loadtest.sh -n 100 -w 20 -d 40`, `-n 500`, `-n 20 -b 8 -w 15 
   then fails with `ECONNREFUSED` (ICMP port unreachable), which also splits `sendmmsg` batches.
 - The real feeds come from outside the VM; their bitrate varies a little between runs.
 
+## HLS cutter and low-latency parts (phase 11.1)
+
+Cost per TS packet of the segment cutter (`gammity_segment::Cutter`), release build, measured with
+`cargo test --release -p gammity-segment --lib cutter_throughput -- --ignored --nocapture` (10 minutes of
+synthetic 25 fps H.264 + AAC in bus chunks of 7 packets, 4 s segments; the best of five rounds).
+Measured 2026-11-30.
+
+| | Apple M5 Max | Test VM (Xeon E7-4870, load average 13 to 37 from other jobs) |
+|---|---:|---:|
+| Before parts existed (`main` before 11.1) | 21.3 ns | not measured |
+| With part support, output without `low_latency` | 19.9 ns | 142 ns |
+| With 500 ms parts (`low_latency`) | 22.8 ns | 167 ns |
+
+Outputs without `low_latency` pay nothing for parts: the part logic is compiled out for the
+segment-only entry point (`Cutter::push`), and the difference to the old cutter is within the
+noise. With parts the cutter costs about 15 % more per packet (a slice list per part, two per
+second); at 8 Mbit/s that is about 0.02 % of an M5 core. The VM numbers vary by 10 to 20 % between
+rounds because other jobs were running. Memory: a part holds slices of the segment's buffers, so
+the store only adds a few dozen bytes of bookkeeping per kept part.
+
 ## Idle SRT listeners
 
 Every SRT listener output binds its own UDP port, so libsrt runs one multiplexer per output with
@@ -230,3 +250,23 @@ cores for hashing alone, so with the default of two I/O threads this VM sustains
 8 Mbit/s); above that the queues (64 segments, 6.4 minutes per archive) fill slowly and segments are dropped. A CPU with
 SHA extensions (Intel since Ice Lake / Goldmont, AMD since Zen) hashes at well over 1 GB/s per core, where two threads
 are plenty. On older hardware raise `io_threads` (4 kept up here with no backlog).
+
+## Subscriber store (AD-30)
+
+100,000 subscribers (two packages, an expiry and one address rule each), release profile,
+`cargo test -p gammity-api --release --lib -- --ignored subscriber_store_perf --nocapture`
+(`crates/gammity-api/src/subscribers/store_tests.rs`). Measured 2026-11-30 on the test VM (Xeon E7-4870, 8 vCPU,
+LVM on SSD, shared with other builds at the time) and on an Apple M5 Max.
+
+| | Test VM | Apple M5 Max |
+|---|---:|---:|
+| Load (snapshot of 23 MB) | 0.78 s | 0.06 s |
+| Lookup by username | 476 ns | 27 ns |
+| Lookup by id | 140 ns | 94 ns |
+| One update (median of 20, includes `fdatasync`) | 94 µs | (macOS `F_FULLFSYNC`, not representative) |
+| Compaction (snapshot written, log emptied) | 1.35 s | |
+| Create 100,000 in bulks of 10,000 (each bulk is one log write and one sync) | 4.8 s | 0.56 s |
+
+The targets (load under 2 s, lookup under 1 µs, a mutation under 5 ms) are met. A compaction runs on the
+writer thread after 5,000 log lines or 8 MiB: mutations that arrive meanwhile wait for it (reads do not), so at
+100,000 subscribers roughly one mutation in 5,000 takes about a second longer.

@@ -106,6 +106,31 @@ enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// The cluster this gammity belongs to.
+    Cluster {
+        #[command(subcommand)]
+        command: ClusterCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ClusterCommand {
+    /// Show the nodes of the cluster as the running gammity sees them (its API).
+    Status {
+        /// Configuration file: its first listener with the api role is asked.
+        #[arg(short, long, value_name = "PATH", conflicts_with = "url")]
+        config: Option<PathBuf>,
+        /// Base URL of the API instead (default: http://127.0.0.1:8000).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// API token (any dashboard role) [env: GAMMITY_TOKEN]. Not needed on localhost while
+        /// no users are configured.
+        #[arg(long, value_name = "TOKEN")]
+        token: Option<String>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -389,6 +414,19 @@ fn main() -> ExitCode {
             report,
             report_format,
         }),
+        Command::Cluster { command } => match command {
+            ClusterCommand::Status {
+                config,
+                url,
+                token,
+                json,
+            } => cli::cluster::status(&cli::cluster::StatusOptions {
+                config,
+                url,
+                token: token.or_else(|| std::env::var("GAMMITY_TOKEN").ok()),
+                json,
+            }),
+        },
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
             TokenCommand::Sign {

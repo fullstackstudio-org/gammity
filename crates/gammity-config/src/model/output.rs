@@ -10,6 +10,7 @@ use super::{
     cas::OutputScramble,
     defaults::{self as d, is_default, is_false},
     input::SrtMode,
+    push::{HttpPush, HttpPushOutput},
 };
 use crate::secret::Secret;
 
@@ -25,6 +26,9 @@ pub enum Output {
     Hls(HlsOutput),
     /// DASH.
     Dash(DashOutput),
+    /// Internet radio: the audio of the stream over HTTP with ICY metadata (Icecast and
+    /// SHOUTcast players).
+    Icecast(IcecastOutput),
     /// SRT, as caller or listener.
     Srt(SrtOutput),
     /// JPEG preview images.
@@ -33,6 +37,8 @@ pub enum Output {
     Rtmp(RtmpOutput),
     /// A DVB modulator card (experimental, see `docs/modulators.md`).
     Modulator(ModulatorOutput),
+    /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
+    HttpPush(HttpPushOutput),
 }
 
 impl Output {
@@ -44,10 +50,12 @@ impl Output {
             Self::HttpTs(o) => &o.id,
             Self::Hls(o) => &o.id,
             Self::Dash(o) => &o.id,
+            Self::Icecast(o) => &o.id,
             Self::Srt(o) => &o.id,
             Self::Preview(o) => &o.id,
             Self::Rtmp(o) => &o.id,
             Self::Modulator(o) => &o.id,
+            Self::HttpPush(o) => &o.id,
         }
     }
 
@@ -59,10 +67,12 @@ impl Output {
             Self::HttpTs(_) => "http_ts",
             Self::Hls(_) => "hls",
             Self::Dash(_) => "dash",
+            Self::Icecast(_) => "icecast",
             Self::Srt(_) => "srt",
             Self::Preview(_) => "preview",
             Self::Rtmp(_) => "rtmp",
             Self::Modulator(_) => "modulator",
+            Self::HttpPush(_) => "http_push",
         }
     }
 
@@ -74,10 +84,12 @@ impl Output {
             Self::HttpTs(o) => o.enabled,
             Self::Hls(o) => o.enabled,
             Self::Dash(o) => o.enabled,
+            Self::Icecast(o) => o.enabled,
             Self::Srt(o) => o.enabled,
             Self::Preview(o) => o.enabled,
             Self::Rtmp(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
+            Self::HttpPush(o) => o.enabled,
         }
     }
 
@@ -89,8 +101,13 @@ impl Output {
             Self::HttpTs(o) => (&o.path, "/play/{id}"),
             Self::Hls(o) => (&o.path, "/hls/{id}"),
             Self::Dash(o) => (&o.path, "/dash/{id}"),
+            Self::Icecast(o) => (&o.path, "/radio/{id}"),
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
-            Self::Udp(_) | Self::Srt(_) | Self::Rtmp(_) | Self::Modulator(_) => return None,
+            Self::Udp(_)
+            | Self::Srt(_)
+            | Self::Rtmp(_)
+            | Self::Modulator(_)
+            | Self::HttpPush(_) => return None,
         };
         let template = path.as_deref().unwrap_or(default);
         Some(template.replace("{id}", stream_id))
@@ -255,6 +272,45 @@ pub struct HttpTsOutput {
     /// Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track).
     #[serde(default, skip_serializing_if = "TsSubtitles::is_empty")]
     pub subtitles: TsSubtitles,
+}
+
+/// Internet radio output: the audio elementary stream of the stream (ADTS AAC as
+/// `audio/aac`, MPEG audio as `audio/mpeg`) over HTTP with ICY headers, for Icecast and
+/// SHOUTcast players. The audio is passed on as it is (no re-encoding); a stream whose
+/// audio is AC-3, E-AC-3, DTS or Opus shows the output status `unsupported_codec` (use a
+/// transcoder profile that produces AAC). The same stream is also answered at
+/// `/{stream id}/shoutcast`. A client that sends `Icy-MetaData: 1` gets `StreamTitle`
+/// metadata: the programme on air from the EPG, else the stream name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IcecastOutput {
+    /// Output id, unique within the stream.
+    pub id: String,
+    /// Disabled outputs are not started.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// URL path. Default: `/radio/{id}` with the stream id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Maximum number of simultaneous listeners. Default: unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_clients: Option<u32>,
+    /// Station name sent as `icy-name`. Default: the name of the stream, else its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Genre sent as `icy-genre`. Default: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    /// Audio language to serve (ISO 639-2, for example `nld`): the first audio track with
+    /// this language that the output can carry. Default (or when no track has the
+    /// language): the first audio track that can be carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Access policy for this output; replaces the stream's `play` and `auth.play`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<PlayPolicy>,
 }
 
 /// Segment container of an HLS output.
@@ -599,6 +655,33 @@ pub struct HlsOutput {
     /// client; serve the play listener over HTTPS. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
+    /// Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
+    /// `docs/push.md`. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<HttpPush>,
+    /// Low-latency HLS (partial segments): present enables it, with TS and fMP4 segments;
+    /// cannot be combined with `encryption`. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_latency: Option<HlsLowLatency>,
+}
+
+/// Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
+/// `part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,
+/// `{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a
+/// player can stay a few parts behind the live edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsLowLatency {
+    /// Target part duration in milliseconds (200 to 2000): a part ends at the first video
+    /// frame at or after it (radio: the first audio frame). At most half of `segment_s`.
+    /// Default: 500.
+    #[serde(
+        default = "d::hls_part_ms::get",
+        skip_serializing_if = "d::hls_part_ms::is"
+    )]
+    #[schemars(transform = d::hls_part_ms::schema)]
+    #[schemars(range(min = 200, max = 2000))]
+    pub part_ms: u32,
 }
 
 /// AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media
@@ -720,6 +803,10 @@ pub struct DashOutput {
     #[schemars(transform = d::segmented_idle_s::schema)]
     #[schemars(range(min = 1))]
     pub idle_s: u32,
+    /// Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
+    /// `docs/push.md`. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<HttpPush>,
 }
 
 /// How an RTMP output delivers the stream.

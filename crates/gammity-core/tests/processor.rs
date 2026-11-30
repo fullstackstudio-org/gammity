@@ -1044,6 +1044,7 @@ fn eit_is_rewritten_and_si_policies_apply() {
             eit: EitPolicy::Pass,
             cat: SiPolicy::Drop,
             tdt: TdtPolicy::Drop,
+            tot: None,
         },
         ..ProcessingSpec::default()
     };
@@ -1112,6 +1113,40 @@ fn eit_drop_and_tdt_generate() {
     let s = &sdts(&run)[0].1.services[0];
     assert_eq!(s.name().as_deref(), Some("Mine"));
     assert!(!s.eit_present_following, "no EIT, so no EIT flag");
+}
+
+#[test]
+fn tdt_generate_with_a_tot() {
+    use gammity_core::time_offset::{TotOffset, TotSpec};
+    let spec = ProcessingSpec {
+        tables: SiTables {
+            tdt: TdtPolicy::Generate,
+            tot: Some(TotSpec {
+                country: *b"NLD",
+                region_id: 0,
+                offset: TotOffset::Zone("Europe/Amsterdam".to_owned()),
+            }),
+            ..SiTables::default()
+        },
+        ..ProcessingSpec::default()
+    };
+    let run = run_with(spec, named("Mine"));
+    let all = sections(&run, 0x14);
+    let tots: Vec<_> = all.iter().filter(|(_, s)| s[0] == 0x73).collect();
+    assert!(all.iter().any(|(_, s)| s[0] == 0x70), "TDT still generated");
+    assert!(!tots.is_empty(), "TOT generated");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    for (_, t) in tots {
+        let tot = gammity_ts::Tot::parse(t).expect("TOT with a valid CRC");
+        assert!((now - tot.utc.to_unix().expect("time")).abs() < 60);
+        let entries = tot.local_time_offsets();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].country, *b"NLD");
+        assert!(matches!(entries[0].offset(), 60 | 120), "CET or CEST");
+    }
 }
 
 #[test]

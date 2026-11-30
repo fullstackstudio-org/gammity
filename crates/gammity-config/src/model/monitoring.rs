@@ -236,6 +236,12 @@ pub enum WebhookEvent {
     RtmpPublishStart,
     /// The RTMP publisher of a listener input went away. Only sent when listed in `events`.
     RtmpPublishEnd,
+    /// The DVR archive of a stream ran out of disk space and stopped recording. Only sent
+    /// when listed in `events`.
+    DvrDiskFull,
+    /// The DVR archive of a stream records (again): at the start of the recorder and when it
+    /// recovers from a full disk or a write error. Only sent when listed in `events`.
+    DvrRecording,
 }
 
 impl WebhookEvent {
@@ -262,6 +268,8 @@ impl WebhookEvent {
             Self::LoudnessInRange => "loudness_in_range",
             Self::RtmpPublishStart => "rtmp_publish_start",
             Self::RtmpPublishEnd => "rtmp_publish_end",
+            Self::DvrDiskFull => "dvr_disk_full",
+            Self::DvrRecording => "dvr_recording",
         }
     }
 
@@ -271,12 +279,17 @@ impl WebhookEvent {
     pub fn opt_in(self) -> bool {
         matches!(
             self,
-            Self::SessionStart | Self::SessionEnd | Self::RtmpPublishStart | Self::RtmpPublishEnd
+            Self::SessionStart
+                | Self::SessionEnd
+                | Self::RtmpPublishStart
+                | Self::RtmpPublishEnd
+                | Self::DvrDiskFull
+                | Self::DvrRecording
         )
     }
 
     /// Every event.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -296,6 +309,8 @@ impl WebhookEvent {
         Self::LoudnessInRange,
         Self::RtmpPublishStart,
         Self::RtmpPublishEnd,
+        Self::DvrDiskFull,
+        Self::DvrRecording,
     ];
 }
 
@@ -316,8 +331,8 @@ pub struct WebhookExporter {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, Secret>,
     /// Events to send. Default: all of them, except `session_start`, `session_end`,
-    /// `rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they
-    /// are one event per viewer or publisher).
+    /// `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are
+    /// only sent when listed here (they are one event per viewer, publisher or archive).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
     /// Send `errors_high` when a stream's continuity errors over the last minute reach this

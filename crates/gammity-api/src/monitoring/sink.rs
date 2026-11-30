@@ -547,11 +547,15 @@ mod tests {
             K::SessionEnd,
             K::RtmpPublishStart,
             K::RtmpPublishEnd,
+            K::DvrDiskFull,
+            K::DvrRecording,
         ] {
             assert!(!cfg.accepts(&AlertEvent::new(kind, "s")), "{kind:?}");
         }
         assert!(cfg.accepts(&AlertEvent::new(K::InputSwitch, "s")));
-        let cfg = config(vec![K::SessionEnd, K::RtmpPublishStart]);
+        let cfg = config(vec![K::SessionEnd, K::RtmpPublishStart, K::DvrDiskFull]);
+        assert!(cfg.accepts(&AlertEvent::new(K::DvrDiskFull, "s")));
+        assert!(!cfg.accepts(&AlertEvent::new(K::DvrRecording, "s")));
         assert!(cfg.accepts(&AlertEvent::new(K::SessionEnd, "s")));
         assert!(cfg.accepts(&AlertEvent::new(K::RtmpPublishStart, "s")));
         assert!(!cfg.accepts(&AlertEvent::new(K::SessionStart, "s")));

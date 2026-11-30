@@ -68,6 +68,10 @@ pub struct Stream {
     /// EPG for this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epg: Option<StreamEpg>,
+    /// DVR: record the outgoing transport stream of this stream into an archive. A change
+    /// restarts only the recorder. See `docs/dvr.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<super::dvr::StreamDvr>,
     /// Picture and audio quality monitoring (black, frozen picture, silence, loudness):
     /// overrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,
     /// never the stream. See `docs/quality.md`.
@@ -411,8 +415,70 @@ pub enum TdtMode {
     Pass,
     /// Remove.
     Drop,
-    /// Generate a TDT from the system clock (no TOT).
+    /// Generate a TDT from the system clock. Add `psi.tot` to send a TOT as well.
     Generate,
+}
+
+/// The TOT (time offset table) that gammity generates next to a generated TDT. It carries one
+/// `local_time_offset_descriptor` (EN 300 468 section 5.2.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamTot {
+    /// ISO 3166-1 alpha-3 country code, for example `NLD`.
+    #[schemars(regex(pattern = r"^[A-Z]{3}$"))]
+    pub country: String,
+    /// `country_region_id` (0..=63). Default: 0.
+    #[serde(default, skip_serializing_if = "d::is_zero_u8")]
+    #[schemars(range(min = 0, max = 63))]
+    pub region_id: u8,
+    /// `auto` derives the current offset, the next daylight saving change and the offset after
+    /// it from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without
+    /// a change. Default: `auto`.
+    #[serde(default = "default_tot_offset", skip_serializing_if = "is_auto_offset")]
+    #[schemars(extend("default" = "auto"))]
+    pub offset: String,
+    /// IANA time zone, for example `Europe/Amsterdam`. Required with `offset: "auto"`, not
+    /// allowed with a fixed offset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+}
+
+fn default_tot_offset() -> String {
+    "auto".to_owned()
+}
+
+fn is_auto_offset(v: &str) -> bool {
+    v == "auto"
+}
+
+impl StreamTot {
+    /// True when the offset is derived from the time zone.
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        self.offset == "auto"
+    }
+
+    /// The fixed offset in minutes east of UTC; `None` for `auto` or an invalid value.
+    #[must_use]
+    pub fn fixed_minutes(&self) -> Option<i32> {
+        parse_fixed_offset(&self.offset)
+    }
+}
+
+/// Parses `+HH:MM` or `-HH:MM` (at most 14:00) into minutes east of UTC.
+#[must_use]
+pub fn parse_fixed_offset(s: &str) -> Option<i32> {
+    let (sign, rest) = match s.as_bytes().first()? {
+        b'+' => (1, &s[1..]),
+        b'-' => (-1, &s[1..]),
+        _ => return None,
+    };
+    let (h, m) = rest.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 || !(h.bytes().chain(m.bytes())).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+    (m < 60 && h * 60 + m <= 14 * 60).then_some(sign * (h * 60 + m))
 }
 
 /// PSI handling.
@@ -454,6 +520,10 @@ pub struct Psi {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<TdtMode>)]
     pub tdt: TdtMode,
+    /// TOT generated next to the TDT, with the same interval. Needs `tdt: "generate"`. Without
+    /// it only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tot: Option<StreamTot>,
 }
 
 // NIT and CAT default to `drop`, the opposite of `PassDrop::default()`.
@@ -472,6 +542,7 @@ impl Default for Psi {
             eit: None,
             cat: PassDrop::Drop,
             tdt: TdtMode::default(),
+            tot: None,
         }
     }
 }

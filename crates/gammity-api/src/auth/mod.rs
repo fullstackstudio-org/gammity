@@ -28,6 +28,7 @@ pub mod play_policy;
 pub mod rate_limit;
 pub mod roles;
 pub mod session;
+pub mod subscriber;
 pub mod token_format;
 
 use std::net::{IpAddr, SocketAddr};
@@ -124,6 +125,7 @@ struct Inner {
     config: ConfigStore,
     sessions: session::SessionStore,
     limiter: rate_limit::LoginLimiter,
+    subscribers: subscriber::SubscriberAccess,
 }
 
 /// Login sessions, the login rate limit and credential checks. Cheap to clone; clones share
@@ -142,8 +144,17 @@ impl AuthState {
                 config,
                 sessions: session::SessionStore::default(),
                 limiter: rate_limit::LoginLimiter::default(),
+                subscribers: subscriber::SubscriberAccess::new(),
             }),
         }
+    }
+
+    /// The state of the `subscribers` access backend (connection limits, denial counters).
+    /// It refuses every subscriber until [`subscriber::SubscriberAccess::attach`] connects it
+    /// to the store and the sessions.
+    #[must_use]
+    pub fn subscriber_access(&self) -> &subscriber::SubscriberAccess {
+        &self.inner.subscribers
     }
 
     pub(crate) fn sessions(&self) -> &session::SessionStore {

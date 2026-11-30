@@ -505,6 +505,8 @@ impl StatsHub {
                     failures: stats.map_or(0, |s| s.failures),
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
                     encryption: None,
+                    push: None,
+                    low_latency: None,
                 }
             })
             .collect();

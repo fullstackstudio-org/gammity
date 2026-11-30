@@ -24,6 +24,7 @@ tracing-subscriber.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
+gammity-dvr.workspace = true
 gammity-epg.workspace = true
 gammity-import.workspace = true
 gammity-input.workspace = true

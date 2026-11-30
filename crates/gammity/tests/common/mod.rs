@@ -71,6 +71,7 @@ impl Server {
         std::fs::write(&path, text).expect("write config");
         let store = ConfigStore::open(&path).expect("open config");
         let mut engine = Engine::new(store.boot_settings(), TaskTracker::new());
+        engine.set_config_path(&path);
         let mut events = store.subscribe();
         let cancel = CancellationToken::new();
         let (api, mut commands) = ApiState::new(
@@ -81,7 +82,8 @@ impl Server {
         );
         let api = api
             .with_cas(engine.cas().clone())
-            .with_rtmp(engine.rtmp().clone());
+            .with_rtmp(engine.rtmp().clone())
+            .with_dvr(engine.dvr().clone());
         engine
             .play()
             .sessions()

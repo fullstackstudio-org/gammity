@@ -46,8 +46,9 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `black_start`, `black_end`, `freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range`, `loudness_in_range` | quality monitoring ([quality.md](quality.md)) | `reason` |
 | `session_start`, `session_end` | a client session started or ended (opt-in) | `session` (webhook only) |
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (opt-in) | `input`, `reason` |
+| `dvr_disk_full`, `dvr_recording` | the DVR archive of a stream stopped recording because the disk is full, and records again (opt-in; see [dvr.md](dvr.md)) | `reason` |
 
-The opt-in events occur once per viewer or per publisher, so they are only sent when they are listed in `events`.
+The opt-in events occur once per viewer, publisher or archive, so they are only sent when they are listed in `events`.
 An exporter without an `events` list never sends them.
 
 ## Templates

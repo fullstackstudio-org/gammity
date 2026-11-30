@@ -317,3 +317,301 @@ fn a_stalled_source_does_not_trigger_the_emergency_cut() {
     }
     assert!(out.is_empty(), "{out:?}");
 }
+
+// --- Parts (LL-HLS, AD-28) ---
+
+fn part_cutter(target_s: u64, part_ms: u64) -> Cutter {
+    Cutter::new(
+        CutterConfig::new(Duration::from_secs(target_s)).with_part(Duration::from_millis(part_ms)),
+    )
+}
+
+fn feed_cuts(c: &mut Cutter, data: &[u8]) -> Vec<Cut> {
+    let mut out = Vec::new();
+    let now = Instant::now();
+    for chunk in chunks(data) {
+        c.push_cuts(&chunk, now, &mut out);
+    }
+    out
+}
+
+/// Groups the reported parts by segment and checks what holds for every segment: part
+/// indices count from 0, the parts concatenated are the segment's bytes, and their durations
+/// add up to the segment's duration. Parts of the segment still in progress are dropped.
+fn by_segment(cuts: Vec<Cut>) -> Vec<(Segment, Vec<Part>)> {
+    let mut out = Vec::new();
+    let mut parts: Vec<Part> = Vec::new();
+    for cut in cuts {
+        match cut {
+            Cut::Part(p) => {
+                assert_eq!(p.index as usize, parts.len(), "part indices count up");
+                assert_eq!(p.len, p.parts.iter().map(Bytes::len).sum::<usize>());
+                assert_eq!(p.len % TS_PACKET_SIZE, 0, "whole packets");
+                parts.push(p);
+            }
+            Cut::Segment(s) => {
+                assert!(!parts.is_empty(), "a segment has at least one part");
+                let joined: Vec<u8> = parts.iter().flat_map(Part::to_vec).collect();
+                assert_eq!(joined, s.to_vec(), "parts concatenated = segment");
+                let total: u64 = parts.iter().map(|p| p.duration_90k).sum();
+                assert_eq!(total, s.duration_90k, "part durations add up");
+                out.push((s, std::mem::take(&mut parts)));
+            }
+        }
+    }
+    out
+}
+
+fn segments_of(cuts: &[Cut]) -> Vec<Segment> {
+    cuts.iter()
+        .filter_map(|c| match c {
+            Cut::Segment(s) => Some(s.clone()),
+            Cut::Part(_) => None,
+        })
+        .collect()
+}
+
+fn part_packets(p: &Part) -> Vec<[u8; TS_PACKET_SIZE]> {
+    p.to_vec().as_chunks::<TS_PACKET_SIZE>().0.to_vec()
+}
+
+/// The first packet of a part that is not PAT/PMT.
+fn first_media_packet(p: &Part) -> [u8; TS_PACKET_SIZE] {
+    part_packets(p)
+        .into_iter()
+        .find(|pk| {
+            let pid = TsPacket::new(pk).pid();
+            pid != 0 && pid != PMT_PID
+        })
+        .unwrap()
+}
+
+#[test]
+fn parts_close_at_video_access_unit_starts_after_the_part_target() {
+    // 25 fps (40 ms frames), 1 s GOP, 2 s segments, 500 ms parts: a part closes at the first
+    // frame at or after 500 ms, i.e. after 13 frames (520 ms); the last one is the rest.
+    let mut synth = Synth::video(25, 25);
+    let mut c = part_cutter(2, 500);
+    let segs = by_segment(feed_cuts(&mut c, &synth.frames(25 * 9)));
+    assert_eq!(segs.len(), 4);
+    for (s, parts) in &segs {
+        let durations: Vec<u64> = parts.iter().map(|p| p.duration_90k).collect();
+        assert_eq!(durations, vec![46_800, 46_800, 46_800, 39_600], "{s:?}");
+        for (i, p) in parts.iter().enumerate() {
+            let first = first_media_packet(p);
+            let t = TsPacket::new(&first);
+            assert_eq!(t.pid(), VIDEO_PID, "part {i} starts on the video PID");
+            assert!(t.pusi(), "part {i} starts with a PES start");
+            if i > 0 {
+                // Only part 0 carries the PAT/PMT header.
+                assert_eq!(TsPacket::new(&part_packets(p)[0]).pid(), VIDEO_PID);
+            }
+        }
+        assert_eq!(
+            parts[0].to_vec()[..s.parts[0].len()],
+            s.parts[0][..],
+            "PSI first"
+        );
+    }
+}
+
+#[test]
+fn parts_are_independent_when_they_start_with_a_keyframe() {
+    // Keyframes every 26 frames (1.04 s); parts start at frames 0, 13, 26 and 39.
+    let mut synth = Synth::video(25, 26);
+    let mut c = part_cutter(2, 500);
+    let segs = by_segment(feed_cuts(&mut c, &synth.frames(25 * 9)));
+    assert!(segs.len() >= 3);
+    for (s, parts) in &segs {
+        assert_eq!(s.duration_90k, 187_200, "cut at the keyframe after 2 s");
+        let independent: Vec<bool> = parts.iter().map(|p| p.independent).collect();
+        assert_eq!(independent, vec![true, false, true, false]);
+    }
+}
+
+#[test]
+fn parts_are_timed_on_the_decode_clock_with_b_frames() {
+    // Frames in decode order I P B B P B B ...: the PTS jumps back and forth, the DTS moves
+    // one frame at a time. Parts follow the DTS, so they come out as without B-frames.
+    let mut synth = Synth::video(25, 25);
+    synth.b_frames = true;
+    let mut c = part_cutter(2, 500);
+    let segs = by_segment(feed_cuts(&mut c, &synth.frames(25 * 9)));
+    assert_eq!(segs.len(), 4);
+    for (s, parts) in &segs {
+        assert_eq!(s.duration_90k, 180_000);
+        let durations: Vec<u64> = parts.iter().map(|p| p.duration_90k).collect();
+        assert_eq!(durations, vec![46_800, 46_800, 46_800, 39_600], "{s:?}");
+        let independent: Vec<bool> = parts.iter().map(|p| p.independent).collect();
+        assert_eq!(independent, vec![true, false, false, false]);
+    }
+    // The segments are the same as without parts.
+    let mut synth = Synth::video(25, 25);
+    synth.b_frames = true;
+    let data = synth.frames(25 * 9);
+    let cuts = feed_cuts(&mut part_cutter(2, 500), &data);
+    assert_eq!(segments_of(&cuts), feed(&mut cutter(2), &data));
+}
+
+#[test]
+fn radio_parts_close_on_time_and_are_all_independent() {
+    let mut synth = Synth::radio(25);
+    let mut c = part_cutter(2, 500);
+    let segs = by_segment(feed_cuts(&mut c, &synth.frames(25 * 7)));
+    assert_eq!(segs.len(), 3);
+    for (_, parts) in &segs {
+        assert_eq!(parts.len(), 4);
+        assert!(parts.iter().all(|p| p.independent));
+        for p in parts {
+            assert_eq!(TsPacket::new(&first_media_packet(p)).pid(), AUDIO_PID);
+        }
+    }
+}
+
+#[test]
+fn a_discontinuity_mid_part_closes_the_part_with_the_segment() {
+    let mut synth = Synth::video(25, 25);
+    let mut c = part_cutter(2, 500);
+    let mut data = synth.frames(25 * 3 + 5); // 2 s segment, then 1.2 s in progress
+    synth.jump(90_000 * 100);
+    data.extend(synth.frames(25 * 5));
+    let segs = by_segment(feed_cuts(&mut c, &data));
+    // The segment cut by the jump: 30 frames = 1.2 s, parts 13 + 13 + 4 frames.
+    let (cut, parts) = &segs[1];
+    assert_eq!(cut.duration_90k, 108_000);
+    let durations: Vec<u64> = parts.iter().map(|p| p.duration_90k).collect();
+    assert_eq!(durations, vec![46_800, 46_800, 14_400]);
+    // The next segment starts its parts from 0 again, flagged as discontinuous.
+    let (next, parts) = &segs[2];
+    assert!(next.discontinuity);
+    assert!(parts.iter().all(|p| p.discontinuity));
+    assert!(segs[1].1.iter().all(|p| !p.discontinuity));
+    assert_eq!(parts[0].index, 0);
+    assert!(parts[0].independent);
+    // An external discontinuity (lost chunks) mid-part does the same.
+    let mut c = part_cutter(2, 500);
+    let mut synth = Synth::video(25, 25);
+    let mut cuts = feed_cuts(&mut c, &synth.frames(25 * 2 + 20));
+    c.discontinuity_cuts(&mut cuts);
+    cuts.extend(feed_cuts(&mut c, &synth.frames(25 * 4)));
+    let segs = by_segment(cuts);
+    let durations: Vec<u64> = segs[1].1.iter().map(|p| p.duration_90k).collect();
+    assert_eq!(durations, vec![46_800, 25_200], "20 frames: 13 + 7");
+    assert!(segs[2].0.discontinuity);
+}
+
+#[test]
+fn parts_do_not_change_the_segments() {
+    let jumped = {
+        let mut s = Synth::video(25, 25);
+        let mut d = s.frames(25 * 3 + 5);
+        s.jump(90_000 * 100);
+        d.extend(s.frames(25 * 5));
+        d
+    };
+    let streams: Vec<Vec<u8>> = vec![
+        Synth::video(25, 25).frames(25 * 11),
+        Synth::video(25, 125).frames(25 * 13), // hard-limit cuts
+        Synth::video(25, 30).frames(25 * 12),
+        Synth::radio(25).frames(25 * 7),
+        jumped,
+    ];
+    for (i, data) in streams.iter().enumerate() {
+        for part_ms in [200, 500, 1000, 2000] {
+            let plain = feed(&mut cutter(2), data);
+            let cuts = feed_cuts(&mut part_cutter(2, part_ms), data);
+            assert_eq!(segments_of(&cuts), plain, "stream {i}, {part_ms} ms parts");
+            by_segment(cuts);
+        }
+    }
+    // A cutter fed with `push` reports no parts even with a part target.
+    let mut c = part_cutter(2, 500);
+    assert_eq!(feed(&mut c, &streams[0]), feed(&mut cutter(2), &streams[0]));
+}
+
+#[test]
+fn parts_are_the_same_whatever_the_chunking() {
+    let data = Synth::video(25, 10).frames(25 * 7);
+    let by_chunk = feed_cuts(&mut part_cutter(2, 300), &data);
+    let mut c = part_cutter(2, 300);
+    let mut by_packet = Vec::new();
+    let all = Bytes::copy_from_slice(&data);
+    for at in (0..all.len()).step_by(TS_PACKET_SIZE) {
+        c.push_cuts(
+            &all.slice(at..at + TS_PACKET_SIZE),
+            Instant::now(),
+            &mut by_packet,
+        );
+    }
+    let flat = |cuts: &[Cut]| -> Vec<(bool, Vec<u8>, u64)> {
+        cuts.iter()
+            .map(|c| match c {
+                Cut::Part(p) => (true, p.to_vec(), p.duration_90k),
+                Cut::Segment(s) => (false, s.to_vec(), s.duration_90k),
+            })
+            .collect()
+    };
+    assert_eq!(flat(&by_chunk), flat(&by_packet));
+}
+
+#[test]
+fn parts_share_the_buffers_of_the_segment() {
+    let data = Bytes::from(Synth::video(25, 25).frames(25 * 5));
+    let mut c = part_cutter(2, 500);
+    let mut cuts = Vec::new();
+    // One chunk: every part and segment slice points into it, except the PAT/PMT header.
+    c.push_cuts(&data, Instant::now(), &mut cuts);
+    let range = data.as_ptr() as usize..data.as_ptr() as usize + data.len();
+    let mut psi = 0;
+    for cut in &cuts {
+        let parts = match cut {
+            Cut::Part(p) => &p.parts,
+            Cut::Segment(s) => &s.parts,
+        };
+        for b in parts {
+            if range.contains(&(b.as_ptr() as usize)) {
+                continue;
+            }
+            psi += 1;
+            assert_eq!(
+                b.len(),
+                2 * TS_PACKET_SIZE,
+                "only the PAT/PMT header is separate"
+            );
+        }
+    }
+    assert!(psi > 0);
+}
+
+/// Cost per packet of the cutter, with and without parts. Run with
+/// `cargo test --release -p gammity-segment cutter_throughput -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing, run in release by hand"]
+fn cutter_throughput() {
+    let data = Synth::video(25, 50).frames(25 * 600); // 10 minutes
+    let chunks = chunks(&data);
+    let packets = data.len() / TS_PACKET_SIZE;
+    let run = |c: &mut Cutter, parts: bool| {
+        let start = Instant::now();
+        let now = Instant::now();
+        let mut segs = Vec::new();
+        let mut cuts = Vec::new();
+        for chunk in &chunks {
+            if parts {
+                c.push_cuts(chunk, now, &mut cuts);
+                cuts.clear();
+            } else {
+                c.push(chunk, now, &mut segs);
+                segs.clear();
+            }
+        }
+        start.elapsed().as_secs_f64() * 1e9 / packets as f64
+    };
+    for round in 0..5 {
+        let plain = run(&mut cutter(4), false);
+        let parts = run(&mut part_cutter(4, 500), true);
+        println!(
+            "round {round}: {plain:.1} ns/packet without parts, {parts:.1} ns/packet with 500 ms parts"
+        );
+    }
+}

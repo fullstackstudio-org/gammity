@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use gammity_api::{ApiState, PlayState, Roles};
-use gammity_config::model::{Listener, ListenerRole};
+use gammity_config::model::{ClusterTls, Listener, ListenerRole};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -32,6 +32,8 @@ pub struct Listeners {
     play: PlayState,
     api: Option<ApiState>,
     running: Vec<Running>,
+    /// `cluster.tls` of the boot config: listeners with the cluster role speak mutual TLS.
+    cluster_tls: Option<ClusterTls>,
 }
 
 /// Roles of a listener as the API crate understands them.
@@ -69,7 +71,14 @@ impl Listeners {
             play,
             api,
             running: Vec::new(),
+            cluster_tls: None,
         }
+    }
+
+    /// Listeners with the `cluster` role present the certificate of `tls` and demand client
+    /// certificates that chain to its CA (`cluster.tls`, fixed at start-up).
+    pub fn set_cluster_tls(&mut self, tls: Option<ClusterTls>) {
+        self.cluster_tls = tls;
     }
 
     /// Addresses currently served.
@@ -103,8 +112,21 @@ impl Listeners {
             }
             // The certificate is read before binding, so a bad pair is reported as the reason
             // this listener did not start.
-            let tls = match &l.tls {
-                Some(t) => match gammity_api::tls::TlsServer::load(&t.cert, &t.key) {
+            let cluster_role = l.roles.contains(&ListenerRole::Cluster);
+            let mtls = self.cluster_tls.as_ref().filter(|_| cluster_role);
+            let tls = match (mtls, &l.tls) {
+                (Some(m), _) => {
+                    match gammity_api::tls::TlsServer::load_mtls(&m.cert, &m.key, &m.ca) {
+                        Ok(server) => Some(server),
+                        Err(e) => {
+                            let reason = format!("cluster TLS: {e}");
+                            tracing::error!(bind = %l.bind, "{reason}");
+                            failed.push((l.bind, reason));
+                            continue;
+                        }
+                    }
+                }
+                (None, Some(t)) => match gammity_api::tls::TlsServer::load(&t.cert, &t.key) {
                     Ok(server) => Some(server),
                     Err(e) => {
                         let reason = format!("TLS: {e}");
@@ -113,20 +135,25 @@ impl Listeners {
                         continue;
                     }
                 },
-                None => None,
+                (None, None) => None,
             };
             match tokio::net::TcpListener::bind(l.bind).await {
                 Ok(socket) => {
                     let r = roles(&l);
                     tracing::info!(
-                        bind = %l.bind, api = r.api, ui = r.ui, play = r.play, tls = tls.is_some(),
+                        bind = %l.bind, api = r.api, ui = r.ui, play = r.play,
+                        cluster = cluster_role, tls = tls.is_some(), mtls = mtls.is_some(),
                         "listening"
                     );
                     if (r.api || r.ui) && !l.bind.ip().to_canonical().is_loopback() {
                         warn_non_loopback(l.bind, users);
                     }
-                    let router =
+                    let mut router =
                         gammity_api::router_with_api(r, Some(self.play.clone()), self.api.clone());
+                    if cluster_role && let Some(api) = &self.api {
+                        // Node-to-node routes: only cluster signatures, never sessions or tokens.
+                        router = router.merge(gammity_api::cluster::peer_router(api.clone()));
+                    }
                     let cancel = CancellationToken::new();
                     let token = cancel.clone();
                     let bind = l.bind;

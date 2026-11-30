@@ -6,6 +6,9 @@
 //! - Per wanted program: its PMT PID, PCR PID, elementary streams and ECM PIDs, plus the EIT
 //!   (`0x0012`) once at least one program is wanted.
 //! - Every PID of [`Demand::pids`].
+//! - With T2-MI (`t2mi` on the adapter) the subscribers' demand is about the inner stream, which
+//!   no hardware filter can select from: the plan is the PAT and the T2-MI PID of the outer TS
+//!   (the PID is configured, so the outer PMT is not needed), or the whole TS in budget mode.
 //! - The whole TS (`0x2000`) when a subscriber wants every program (`programs: None`), in
 //!   budget mode (`pid_filter: off`) with at least one subscriber, or when the plan would need
 //!   more than `max_filters` PIDs.
@@ -38,6 +41,9 @@ pub struct PlanInput<'a> {
     pub mode: PidFilterMode,
     /// Most PID filters before the whole TS is taken.
     pub max_filters: usize,
+    /// The PID that carries T2-MI, when the adapter decapsulates it. `services` then describes
+    /// the inner stream.
+    pub t2mi_pid: Option<u16>,
 }
 
 /// Why the plan is what it is.
@@ -75,6 +81,21 @@ pub struct Planned {
     pub reason: PlanReason,
 }
 
+/// The plan of an adapter with T2-MI: PAT and the T2-MI PID, or everything in budget mode
+/// while somebody listens.
+fn plan_t2mi(input: &PlanInput<'_>, pid: u16) -> Planned {
+    if input.demand.is_some() && input.mode == PidFilterMode::Off {
+        return Planned {
+            plan: FilterPlan::WholeTs,
+            reason: PlanReason::BudgetMode,
+        };
+    }
+    Planned {
+        plan: FilterPlan::Pids(BTreeSet::from([PAT_PID, pid & 0x1FFF])),
+        reason: PlanReason::Pids,
+    }
+}
+
 /// The PIDs the program subscribers and the base need, before any fallback.
 #[must_use]
 pub fn wanted_pids(demand: Option<&Demand>, services: &AdapterServices) -> BTreeSet<u16> {
@@ -106,6 +127,9 @@ pub fn wanted_pids(demand: Option<&Demand>, services: &AdapterServices) -> BTree
 /// Computes the filter plan. See the [module documentation](self).
 #[must_use]
 pub fn plan(input: &PlanInput<'_>) -> Planned {
+    if let Some(pid) = input.t2mi_pid {
+        return plan_t2mi(input, pid);
+    }
     if let Some(d) = input.demand {
         if d.programs.is_none() {
             return Planned {
@@ -164,6 +188,7 @@ mod tests {
             services,
             mode: PidFilterMode::Auto,
             max_filters: 64,
+            t2mi_pid: None,
         }
     }
 
@@ -249,6 +274,40 @@ mod tests {
             ..input(Some(&one), &s)
         });
         assert_eq!(p.reason, PlanReason::Pids);
+    }
+
+    #[test]
+    fn t2mi_filters_the_pat_and_the_t2mi_pid_only() {
+        fn t2mi_plan<'a>(
+            demand: Option<&'a Demand>,
+            mode: PidFilterMode,
+            services: &'a AdapterServices,
+        ) -> Planned {
+            plan(&PlanInput {
+                t2mi_pid: Some(0x1000),
+                mode,
+                ..input(demand, services)
+            })
+        }
+        let s = services();
+        // The inner programs do not matter for the hardware filter.
+        let demands = [None, Some(Demand::all()), Some(Demand::programs([101]))];
+        for demand in &demands {
+            let p = t2mi_plan(demand.as_ref(), PidFilterMode::Auto, &s);
+            assert_eq!(p.plan, pids(&[0x00, 0x1000]));
+            assert_eq!(p.reason, PlanReason::Pids);
+        }
+        // Budget mode takes everything, but only while somebody listens.
+        assert_eq!(
+            t2mi_plan(None, PidFilterMode::Off, &s).plan,
+            pids(&[0x00, 0x1000])
+        );
+        let all = Demand::all();
+        let p = t2mi_plan(Some(&all), PidFilterMode::Off, &s);
+        assert_eq!(
+            (p.plan, p.reason),
+            (FilterPlan::WholeTs, PlanReason::BudgetMode)
+        );
     }
 
     #[test]

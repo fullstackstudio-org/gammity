@@ -1689,6 +1689,278 @@ fn hls_encryption_method_must_be_known() {
     assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
 }
 
+#[test]
+fn hls_low_latency_part_length_and_combinations() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "segment_s": 2, "low_latency": {} }
+    ]);
+    assert_valid(&c);
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    let gammity_config::model::Output::Hls(o) = &parsed.streams[0].outputs[0] else {
+        panic!("hls output");
+    };
+    assert_eq!(o.low_latency.as_ref().unwrap().part_ms, 500, "default");
+    // The range.
+    c["streams"][0]["outputs"][0]["segment_s"] = json!(6);
+    for bad in [0, 199, 2001] {
+        c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": bad });
+        assert_error(
+            &c,
+            "streams[0].outputs[0].low_latency.part_ms",
+            "between 200 and 2000",
+        );
+    }
+    // At most half a segment: 2 s segments allow 1000 ms parts, not 1001.
+    c["streams"][0]["outputs"][0]["segment_s"] = json!(2);
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 1000 });
+    assert_valid(&c);
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 1001 });
+    assert_error(
+        &c,
+        "streams[0].outputs[0].low_latency.part_ms",
+        "half of segment_s",
+    );
+    // Not with encryption.
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500 });
+    c["streams"][0]["outputs"][0]["encryption"] = json!({ "method": "aes-128" });
+    assert_error(&c, "streams[0].outputs[0].low_latency", "encryption");
+    c["streams"][0]["outputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("encryption");
+    // Both containers have parts.
+    c["streams"][0]["outputs"][0]["container"] = json!("fmp4");
+    assert_valid(&c);
+    c["streams"][0]["outputs"][0]["container"] = json!("ts");
+    assert_valid(&c);
+    // Unknown fields are refused.
+    c["streams"][0]["outputs"][0]["container"] = json!("ts");
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500, "parts": 3 });
+    assert!(gammity_config::parse_value(&c).is_err());
+}
+
+#[test]
+fn subscriber_backends_warn_while_the_store_is_off_and_never_admit_publishers() {
+    let mut c = base();
+    c["auth"] = json!({
+        "backends": [{ "type": "subscribers", "id": "lines" }],
+        "play": { "backend": "lines" },
+        "publish": { "backend": "lines" }
+    });
+    assert_warning(&c, "auth.backends[0]", "subscriber store is off");
+    assert_error(&c, "auth.publish.backend", "cannot publish");
+    c["subscribers"] = json!({ "enabled": true });
+    assert!(
+        !warnings(&c).iter().any(|w| w.path == "auth.backends[0]"),
+        "no warning once the store is on"
+    );
+    c["auth"]["publish"] = json!({});
+    assert_valid(&c);
+}
+
+#[test]
+fn icecast_outputs_have_a_default_path_and_a_checked_language() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "radio", "type": "icecast", "language": "nld", "genre": "Talk" }));
+    assert_valid(&c);
+
+    // The default path is /radio/<stream id>: a second one collides.
+    let mut dup = c.clone();
+    stream(&mut dup, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "radio2", "type": "icecast" }));
+    assert_error(&dup, "streams[0].outputs[2].path", "/radio/a");
+
+    for bad in ["NL", "nl", "dutch", "n1d"] {
+        let mut c = c.clone();
+        stream(&mut c, 0)["outputs"][1]["language"] = json!(bad);
+        assert_error(&c, "streams[0].outputs[1].language", "ISO 639-2");
+    }
+    let mut c2 = c.clone();
+    stream(&mut c2, 0)["outputs"][1]["name"] = json!("two\nlines");
+    assert_error(&c2, "streams[0].outputs[1].name", "single line");
+    let mut c3 = c.clone();
+    stream(&mut c3, 0)["outputs"][1]["max_clients"] = json!(0);
+    assert_error(&c3, "streams[0].outputs[1].max_clients", "at least 1");
+    let mut c4 = c;
+    stream(&mut c4, 0)["outputs"][1]["bogus"] = json!(1);
+    assert!(gammity_config::parse_value(&c4).is_err());
+}
+
+// ---- HTTP push (task 16.7) ----
+
+fn push_config(output: Value) -> Value {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([output]);
+    c
+}
+
+#[test]
+fn hls_and_dash_push_defaults_and_roundtrip() {
+    let c = push_config(json!({
+        "type": "hls", "id": "h",
+        "push": { "url": "https://origin.example.net/live/a" }
+    }));
+    assert_valid(&c);
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    let gammity_config::model::Output::Hls(o) = &parsed.streams[0].outputs[0] else {
+        panic!("hls output");
+    };
+    let push = o.push.as_ref().unwrap();
+    assert_eq!(push.method, gammity_config::model::PushMethod::Put);
+    assert_eq!((push.timeout_s, push.retries, push.queue), (10, 3, 64));
+    assert!(!push.delete_old && push.auth.is_none());
+    // Defaults are not written back.
+    let written = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(
+        written["streams"][0]["outputs"][0]["push"],
+        json!({ "url": "https://origin.example.net/live/a" })
+    );
+    let c = push_config(json!({
+        "type": "dash", "id": "d",
+        "push": { "url": "https://origin.example.net/dash", "method": "POST", "delete_old": true }
+    }));
+    assert_valid(&c);
+}
+
+#[test]
+fn push_url_must_be_http_and_plain_http_gets_a_warning() {
+    let mut c = push_config(json!({
+        "type": "hls", "id": "h", "push": { "url": "ftp://x/y" }
+    }));
+    assert_error(&c, "streams[0].outputs[0].push.url", "http");
+    c["streams"][0]["outputs"][0]["push"]["url"] = json!("http://origin.example.net/");
+    assert_valid(&c);
+    assert_warning(&c, "streams[0].outputs[0].push.url", "not encrypted");
+    c["streams"][0]["outputs"][0]["push"]["url"] = json!("https://user:pw@origin.example.net/");
+    assert_warning(
+        &c,
+        "streams[0].outputs[0].push.url",
+        "credentials in the URL",
+    );
+}
+
+#[test]
+fn push_limits_and_headers_are_checked() {
+    let mut c = push_config(json!({
+        "type": "hls", "id": "h",
+        "push": { "url": "https://o.example.net/", "timeout_s": 0, "queue": 0, "retries": 99,
+                  "headers": { "Host": "x", "Authorization": "y", "bad name": "z" } }
+    }));
+    c["streams"][0]["outputs"][0]["push"]["auth"] = json!({ "type": "bearer", "token": "t" });
+    for (path, needle) in [
+        ("streams[0].outputs[0].push.timeout_s", "at least 1"),
+        ("streams[0].outputs[0].push.queue", "between 1"),
+        ("streams[0].outputs[0].push.retries", "between 0"),
+        ("streams[0].outputs[0].push.headers.Host", "set by gammity"),
+        (
+            "streams[0].outputs[0].push.headers.Authorization",
+            "set by `auth`",
+        ),
+        (
+            "streams[0].outputs[0].push.headers.bad name",
+            "valid header name",
+        ),
+    ] {
+        assert_error(&c, path, needle);
+    }
+}
+
+#[test]
+fn push_auth_variants_are_validated() {
+    let mut c = push_config(json!({
+        "type": "dash", "id": "d",
+        "push": { "url": "https://o.example.net/", "auth": {
+            "type": "sigv4", "region": "eu west", "access_key": "AK",
+            "secret_key": "${env:GAMMITY_PUSH_VALIDATION_UNSET}"
+        } }
+    }));
+    assert_error(&c, "streams[0].outputs[0].push.auth.region", "region");
+    assert_warning(
+        &c,
+        "streams[0].outputs[0].push.auth.secret_key",
+        "GAMMITY_PUSH_VALIDATION_UNSET",
+    );
+    c["streams"][0]["outputs"][0]["push"]["auth"] = json!({
+        "type": "sigv4", "region": "eu-west-1", "access_key": "AK", "secret_key": "SK"
+    });
+    assert_valid(&c);
+    c["streams"][0]["outputs"][0]["push"]["auth"] =
+        json!({ "type": "basic", "username": "a:b", "password": "p" });
+    assert_error(&c, "streams[0].outputs[0].push.auth.username", "colon");
+    // Unknown keys are refused, as everywhere.
+    c["streams"][0]["outputs"][0]["push"]["auth"] = json!({ "type": "basic", "user": "a" });
+    assert!(gammity_config::parse_value(&c).is_err());
+}
+
+#[test]
+fn http_push_output_is_validated_and_cannot_be_on_demand() {
+    let c = push_config(json!({
+        "type": "http_push", "id": "p", "url": "https://ingest.example.net/in"
+    }));
+    assert_valid(&c);
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    let gammity_config::model::Output::HttpPush(o) = &parsed.streams[0].outputs[0] else {
+        panic!("http_push output");
+    };
+    assert_eq!(o.method, gammity_config::model::PushMethod::Post);
+    assert_eq!((o.timeout_s, o.reconnect_s), (10, 5));
+    let mut bad = c.clone();
+    bad["streams"][0]["outputs"][0]["url"] = json!("srt://x");
+    assert_error(&bad, "streams[0].outputs[0].url", "http");
+    bad["streams"][0]["outputs"][0]["url"] = json!("https://x/");
+    bad["streams"][0]["outputs"][0]["reconnect_s"] = json!(0);
+    assert_error(&bad, "streams[0].outputs[0].reconnect_s", "at least 1");
+    // A stream that runs on demand cannot have outputs that push.
+    let mut c = c;
+    c["streams"][0]["on_demand"] = json!({ "idle_timeout_s": 30 });
+    assert_error(&c, "streams[0].outputs[0]", "on_demand");
+    let mut c = push_config(json!({
+        "type": "hls", "id": "h", "push": { "url": "https://o.example.net/" }
+    }));
+    c["streams"][0]["on_demand"] = json!({ "idle_timeout_s": 30 });
+    assert_error(&c, "streams[0].outputs[0]", "hls push");
+}
+
+#[test]
+fn push_credentials_are_redacted() {
+    let c = push_config(json!({
+        "type": "hls", "id": "h",
+        "push": {
+            "url": "https://u:pw@o.example.net/live?sig=abc",
+            "headers": { "X-Key": "k" },
+            "auth": { "type": "sigv4", "region": "r", "access_key": "AKIDEXAMPLE",
+                       "secret_key": "SECRETEXAMPLE", "session_token": "TOKENEXAMPLE" }
+        }
+    }));
+    let mut shown = c;
+    gammity_config::redact::redact(&mut shown);
+    let text = shown.to_string();
+    for secret in [
+        "u:pw",
+        "sig=abc",
+        "\"k\"",
+        "AKIDEXAMPLE",
+        "SECRETEXAMPLE",
+        "TOKENEXAMPLE",
+    ] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    // The basic password and bearer token are redacted too; the user name is not.
+    let mut c = push_config(json!({
+        "type": "http_push", "id": "p", "url": "https://o.example.net/",
+        "auth": { "type": "basic", "username": "me", "password": "PASSWORDEXAMPLE" }
+    }));
+    gammity_config::redact::redact(&mut c);
+    assert!(!c.to_string().contains("PASSWORDEXAMPLE"));
+    assert!(c.to_string().contains("\"me\""));
+}
+
 fn rtmp_play_config(output: Value) -> Value {
     let mut c = base();
     c["rtmp"] = json!({ "listeners": [{ "bind": "127.0.0.1:19350" }] });

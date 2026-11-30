@@ -292,6 +292,22 @@ export interface AdapterStatusInfo {
   state: AdapterRunState;
   /** Sources attached to the adapter (all streams of an adapter share one source). */
   subscribers: number;
+  /** The T2-MI decapsulation, for adapters with a `t2mi` setting. */
+  t2mi?: T2miInfo | null;
+  /** The Unicable setup, for adapters behind a Unicable LNB or multiswitch. */
+  unicable?: AdapterUnicable | null;
+}
+
+/** What an adapter behind a Unicable LNB or multiswitch is doing. */
+export interface AdapterUnicable {
+  /** The last channel change command sent, as hex bytes; `null` before the first one. */
+  last_command?: string | null;
+  /** The user band (SCR) number, from 1. */
+  scr: number;
+  /** The user band frequency in MHz, where the frontend tunes. */
+  user_band_mhz: number;
+  /** 1 (EN 50494) or 2 (EN 50607). */
+  version: number;
 }
 
 /** A stream input that reads from an adapter. */
@@ -530,6 +546,52 @@ export interface BulkSessionsResult {
   results: BulkItemResult[];
 }
 
+/** What `POST /subscribers/bulk` does. */
+export type BulkSubscribersAction = "create" | "extend" | "set_expiry" | "enable" | "disable" | "add_package" | "remove_package" | "delete";
+
+/** Body of `POST /subscribers/bulk`: one action on up to 10,000 subscribers, applied as one
+ * batch (all of them or none). Every action but `create` selects its subscribers with `ids`
+ * or `filter` (not both). */
+export interface BulkSubscribersRequest {
+  /** What to do. */
+  action: BulkSubscribersAction;
+  /** `create`: how many (1 to 10,000). */
+  count?: number | null;
+  /** `extend`: days to add (1 to 36,500). */
+  days?: number | null;
+  /** `set_expiry`: Unix seconds, or `null` for never. */
+  expires_at?: number | null;
+  /** The subscribers by filter. */
+  filter?: SubscriberFilter | null;
+  /** The subscribers by id. */
+  ids?: number[] | null;
+  /** `add_package` and `remove_package`: the package name. */
+  package?: string | null;
+  /** `create`: the username prefix; the names are the prefix plus a number. */
+  prefix?: string | null;
+  /** `create`: the first number; default 1. The numbers are padded with zeros to the width
+   * of the last one. */
+  start?: number | null;
+  /** `create`: the other fields of every new subscriber (no username; a password given
+   * here is shared, otherwise each one gets its own). */
+  template?: CreateSubscriberRequest | null;
+}
+
+/** Answer of `POST /subscribers/bulk`. */
+export interface BulkSubscribersResult {
+  /** The action done. */
+  action: BulkSubscribersAction;
+  /** Subscribers created, changed or deleted. */
+  count: number;
+  /** The ids of the subscribers that were changed or deleted, or created. */
+  ids: number[];
+  /** `create` only: the new subscribers with their credentials. */
+  items?: SubscriberView[];
+  /** Selected subscribers that needed no change (already enabled, package already held,
+   * no expiry to extend, ...). */
+  skipped: number;
+}
+
 /** Data of a successful bulk change of the config (streams, multiplexes, adapters, users). */
 export interface BulkWrite {
   /** The action that was applied. */
@@ -674,6 +736,72 @@ export type ClientMessage = {
 } | {
   type: "ping";
 };
+
+/** A group of the cluster. */
+export interface ClusterGroupView {
+  /** Group id. */
+  id: string;
+  /** Member nodes. */
+  nodes: string[];
+  /** Shared roles. */
+  roles: ClusterRole[];
+}
+
+/** One node as this node sees it (`GET /api/v1/cluster/nodes`). */
+export interface ClusterNodeView {
+  /** Streams in the last catalogue fetched from the node. */
+  catalogue_streams?: number | null;
+  /** Estimated clock difference (node minus this node), milliseconds. */
+  clock_skew_ms?: number | null;
+  /** The clock skew is above 5 s. */
+  clock_warning: boolean;
+  /** Why the last poll failed. */
+  error?: string | null;
+  /** Groups the node is a member of (from the config). */
+  groups: string[];
+  /** Node id. */
+  id: string;
+  /** Milliseconds since the last answer; absent when never reached. */
+  last_seen_ms_ago?: number | null;
+  /** Play URL (from the config). */
+  play_url?: string | null;
+  /** Roles (from the config). */
+  roles: ClusterRole[];
+  /** Round trip of the last status poll, milliseconds. */
+  rtt_ms?: number | null;
+  /** Whether this is the node answering. */
+  self: boolean;
+  /** State. */
+  state: NodeState;
+  /** Unix milliseconds since when the node is in this state. */
+  state_since_ms: number;
+  /** The last status document of the node. */
+  status?: NodeStatus | null;
+  /** Cluster URL (from the config). */
+  url: string;
+  /** Location label (from the config). */
+  zone?: string | null;
+}
+
+/** Answer of `GET /api/v1/cluster`. */
+export interface ClusterOverview {
+  /** Whether this node has a `cluster` section. */
+  enabled: boolean;
+  /** The groups from the config. */
+  groups: ClusterGroupView[];
+  /** This node's id. */
+  node?: string | null;
+  /** Every node, this one first. */
+  nodes: ClusterNodeView[];
+  /** Cluster protocol version of this node. */
+  protocol: string;
+  /** Nodes per state. */
+  states: StateCount[];
+}
+
+/** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
+ * them. */
+export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
 
 /** One line of `ffmpeg -encoders` or `-decoders`. */
 export interface CodecEntry {
@@ -835,6 +963,51 @@ export interface ConfigView {
   writable: boolean;
 }
 
+/** Controller state as one node sees it. */
+export interface ControllerInfo {
+  /** The node the node believes is controller. */
+  id?: string | null;
+  /** Highest term the node has seen (0: none yet). */
+  term?: number;
+}
+
+/** Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A
+ * client whose country is in `deny` is refused (wins); when `allow` is not empty the client's
+ * country must be in it. A client with an unknown country follows `unknown` alone. */
+export interface CountryRules {
+  /** Countries that may play. Empty means every country (subject to `deny`). */
+  allow?: string[];
+  /** Countries that may never play. Wins over `allow`. */
+  deny?: string[];
+  /** What to do with a client whose country is unknown. Default: admit. */
+  unknown?: UnknownCountry;
+}
+
+/** Body of `POST /subscribers`. Every field is optional: a missing username (10 characters)
+ * and password (12 characters) are generated from an alphabet without look-alike characters. */
+export interface CreateSubscriberRequest {
+  /** CIDR networks; default empty (any address). */
+  allowed_ips?: string[] | null;
+  /** Substrings of the user agent; default empty (any). */
+  allowed_user_agents?: string[] | null;
+  /** Default `true`. */
+  enabled?: boolean | null;
+  /** Unix seconds after which the subscriber is refused. Default: never. */
+  expires_at?: number | null;
+  /** Default 1; 0 = unlimited. */
+  max_connections?: number | null;
+  /** Free text. */
+  notes?: string | null;
+  /** Package names; default empty. */
+  packages?: string[] | null;
+  /** Default: generated. */
+  password?: string | null;
+  /** A trial line. Without `expires_at` it expires `subscribers.trial_hours` from now. */
+  trial?: boolean | null;
+  /** Default: generated. */
+  username?: string | null;
+}
+
 /** `POST /users` request body. The password is hashed on the server. */
 export interface CreateUserRequest {
   /** Networks the user may log in from. Default: anywhere. */
@@ -945,6 +1118,149 @@ export interface DescriptorInfo {
   name: string;
   /** Descriptor tag. */
   tag: number;
+}
+
+/** One archive in `GET /dvr`. */
+export interface DvrArchiveEntry {
+  /** Bytes on disk. */
+  bytes: number;
+  /** The stream still has a `dvr` section; otherwise the archive is a leftover that
+   * retention removes in time. */
+  configured: boolean;
+  /** Segments lost since the archive was loaded. */
+  dropped_segments: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** Seconds of recorded data. */
+  seconds: number;
+  /** State of the archive. */
+  state: DvrState;
+  /** Archive name (the id of the stream it belongs to). */
+  stream: string;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
+/** The archive of a stream in the stream table. */
+export interface DvrBadge {
+  /** Start of the oldest recorded data, Unix milliseconds; absent while the archive is
+   * empty. The depth of the archive is the time from here until now. */
+  from_ms?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+}
+
+/** Answer of `DELETE /streams/{id}/dvr?before=`. */
+export interface DvrDeleted {
+  /** Bytes freed. */
+  bytes: number;
+  /** Extents deleted. */
+  extents: number;
+}
+
+/** Answer of `GET /dvr`. */
+export interface DvrOverview {
+  /** Every archive on disk, configured or not. */
+  archives: DvrArchiveEntry[];
+  /** Free space on the archive disk in bytes, as the last janitor run saw it. */
+  disk_free_bytes?: number | null;
+  /** Why the archive directory cannot be used, if it cannot. */
+  error?: string | null;
+  /** Free space that is kept (`settings.dvr.min_free_gb`) in bytes. */
+  min_free_bytes: number;
+  /** What happens when the disk is full (`delete_oldest` or `pause`). */
+  on_full: string;
+  /** The archive writer runs (it starts when a stream records or archives exist). */
+  running: boolean;
+  /** All archives together, in bytes. */
+  total_bytes: number;
+}
+
+/** One continuous recorded range. */
+export interface DvrRange {
+  /** Start, Unix milliseconds. */
+  from_ms: number;
+  /** End (exclusive), Unix milliseconds. */
+  to_ms: number;
+}
+
+/** State of the archive of a stream. */
+export type DvrState = "recording" | "disk_full" | "error" | "paused" | "disabled" | "starting";
+
+/** The archive of a stream in the stream status. */
+export interface DvrStatus {
+  /** Bytes on disk. */
+  bytes: number;
+  /** Segments lost because the writer could not keep up or the disk refused them. */
+  dropped_segments: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
+/** One set of catch-up URLs (paths with the token query, relative to a play listener). */
+export interface DvrUrlSet {
+  /** Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one
+   * file, unpaced. */
+  clip: string;
+  /** Growing playlist from the start of the range to the live edge
+   * (`index-{from}-now.m3u8`). */
+  event: string;
+  /** JPEG of the keyframe at the start of the range (`{from}-preview.jpg`). */
+  thumbnail: string;
+  /** The same keyframe as a one-frame MP4 (`{from}-preview.mp4`). */
+  thumbnail_mp4: string;
+  /** WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
+   * with a scrub bar. */
+  thumbnails: string;
+  /** Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`). */
+  timeshift: string;
+  /** Continuous HTTP-TS stream delayed by `delay_s`, paced at real time
+   * (`timeshift_rel-{delay}.ts`). */
+  timeshift_ts: string;
+  /** VOD playlist of the range (`index-{from}-{duration}.m3u8`). */
+  vod: string;
+}
+
+/** Answer of `POST /streams/{id}/dvr/urls`. */
+export interface DvrUrls {
+  /** Delay of the timeshift playlist, seconds. */
+  delay_s: number;
+  /** Length of the range, seconds. */
+  duration_s: number;
+  /** The token expires at this Unix time (signed URLs only). */
+  expires?: number | null;
+  /** The same files at `/{stream}/` (`settings.dvr.flussonic_urls`). */
+  flussonic?: DvrUrlSet | null;
+  /** Start of the range, Unix seconds. */
+  from: number;
+  /** The policy needs a logged-in user: the URLs only work where that user is logged in. */
+  requires_user: boolean;
+  /** The URLs carry a signed token (the effective policy has `require: "token"`). */
+  signed: boolean;
+  /** The stream. */
+  stream: string;
+  /** The URLs below `/dvr/{stream}/`. */
+  urls: DvrUrlSet;
+}
+
+/** Body of `POST /streams/{id}/dvr/urls`: what to build catch-up URLs for. Every field is
+ * optional. */
+export interface DvrUrlsRequest {
+  /** Delay of the timeshift playlist in seconds. Default: 60. */
+  delay_s?: number | null;
+  /** Length of the catch-up range in seconds. Default: 3600, at most `max_clip_h` hours. */
+  duration_s?: number | null;
+  /** Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour
+   * before the end of the recording (or its start, when it is shorter). */
+  from?: string | null;
+  /** Client address to bind the token to (required when the policy has `token_bind_ip`). */
+  ip?: string | null;
+  /** Token lifetime in seconds. Default: the policy's `token_ttl_s`. */
+  ttl_s?: number | null;
 }
 
 /** Channel parameters the ECMG gave in `channel_status`. */
@@ -1444,6 +1760,18 @@ export interface GpuDevice {
   vendor: GpuVendor;
 }
 
+/** Sessions and memory of one GPU. */
+export interface GpuReport {
+  /** Index of the GPU on the node. */
+  index?: number;
+  /** Memory in bytes. */
+  memory_bytes?: number;
+  /** Model name. */
+  name?: string;
+  /** Encoder/decoder sessions. */
+  sessions?: number;
+}
+
 /** GPU vendor. */
 export type GpuVendor = "nvidia" | "intel" | "amd" | "other";
 
@@ -1566,6 +1894,8 @@ export interface InputInfo {
   running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
+  /** T2-MI decapsulation of this input, when it has `t2mi`. */
+  t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
 }
@@ -1576,6 +1906,16 @@ export interface InputRef {
   id: string;
   /** Input type (`udp`, `http`, `file`, ...). */
   kind: string;
+}
+
+/** A job a node runs (filled by the scheduler packages). */
+export interface JobReport {
+  /** Generation of the assignment the node runs. */
+  generation?: number;
+  /** Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`). */
+  id?: string;
+  /** State of the job. */
+  state?: string;
 }
 
 /** Trust in the key of the packets last seen scrambled. */
@@ -1955,6 +2295,88 @@ export interface NitTransportInfo {
   transport_stream_id: number;
 }
 
+/** Load of a node. */
+export interface NodeLoad {
+  /** CPU use of gammity, percent of the whole machine. */
+  cpu_percent?: number | null;
+  /** CPU use of the whole machine, percent. */
+  host_cpu_percent?: number | null;
+  /** Bitrate received by the active inputs, Mbit/s. */
+  mbps_in?: number;
+  /** Bitrate sent to viewers, Mbit/s. */
+  mbps_out?: number;
+  /** Viewer sessions. */
+  sessions?: number;
+  /** Enabled streams. */
+  streams?: number;
+  /** Streams on air. */
+  streams_onair?: number;
+}
+
+/** An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or
+ * unlimited. */
+export interface NodeResources {
+  /** CPU cores. */
+  cpu?: number | null;
+  /** Archive space, GB (capacity: the declared limit or the free space; usage: the space
+   * the archive takes). */
+  dvr_gb?: number | null;
+  /** GPUs (filled by the GPU manager where it runs). */
+  gpus?: GpuReport[];
+  /** Incoming bandwidth, Mbit/s. */
+  mbps_in?: number | null;
+  /** Outgoing bandwidth, Mbit/s. */
+  mbps_out?: number | null;
+  /** Viewer sessions. */
+  sessions?: number | null;
+  /** Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
+   * enabled streams use). */
+  tuners?: string[];
+}
+
+/** State of a node as seen from this node (AD-46). */
+export type NodeState = "up" | "suspect" | "down" | "draining" | "incompatible" | "unauthorized";
+
+/** The status document of a node (`GET /cluster/v1/status`), polled by every other node once
+ * a second. Small by design: the catalogue and the DVR ranges are fetched separately and
+ * only when their generation changed. */
+export interface NodeStatus {
+  /** Capacity per resource: declared in the config or probed. */
+  capacity?: NodeResources;
+  /** Generation of the stream catalogue; it changes when the catalogue does. */
+  catalogue_gen?: number;
+  /** Revision of the node's config. */
+  config_revision?: string;
+  /** The controller term and who the node believes is controller. */
+  controller?: ControllerInfo;
+  /** Whether the node is moving its work away. */
+  draining?: boolean;
+  /** Generation of the DVR range table. */
+  dvr_gen?: number;
+  /** Groups the node is a member of. */
+  groups?: string[];
+  /** The jobs the node runs, with their generation. */
+  jobs?: JobReport[];
+  /** Current load. */
+  load?: NodeLoad;
+  /** Node id. */
+  node?: string;
+  /** The node's clock (Unix milliseconds) when it answered; gives the clock skew. */
+  now_ms?: number;
+  /** Cluster protocol version, `major.minor`; another major version is `incompatible`. */
+  protocol?: string;
+  /** Roles of the node (from its config). */
+  roles?: ClusterRole[];
+  /** Seconds since the node started. */
+  uptime_s?: number;
+  /** Usage per resource. */
+  usage?: NodeResources;
+  /** gammity version. */
+  version?: string;
+  /** Location label. */
+  zone?: string | null;
+}
+
 /** OCR of a DVB subtitle track. */
 export interface OcrInfo {
   /** Average recognition time, microseconds. */
@@ -1998,6 +2420,11 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
+  /** Low-latency HLS figures of a running HLS output with `low_latency`. */
+  low_latency?: OutputLowLatency | null;
+  /** The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
+   * `push` (never a URL or a credential). */
+  push?: OutputPush | null;
   /** Why it failed or could not start. */
   reason?: string | null;
   /** Client sessions on this output. */
@@ -2008,8 +2435,71 @@ export interface OutputInfo {
   target?: string | null;
 }
 
+/** The low-latency HLS state of a running output, in the stream detail. */
+export interface OutputLowLatency {
+  /** Estimated latency of a player that keeps the `PART-HOLD-BACK` of the playlist
+   * (three part targets) behind the live edge, plus the one part that is always in
+   * progress, in milliseconds. */
+  latency_ms: number;
+  /** The `PART-TARGET` the playlist announces now, in milliseconds: the configured part
+   * length, or the longest listed part when that is longer (a part ends at the first
+   * frame at or after the target). */
+  part_target_ms: number;
+}
+
+/** The state of an HTTP push, in the stream detail. */
+export interface OutputPush {
+  /** Bytes sent. */
+  bytes: number;
+  /** Files deleted from the destination. */
+  deleted: number;
+  /** Uploads dropped because the destination was too slow (queue full). */
+  dropped: number;
+  /** Requests that failed for good, after their retries. */
+  failed: number;
+  /** Milliseconds the latest finished upload waited and took. */
+  lag_ms: number;
+  /** The last failure, without URLs or credentials. */
+  last_error?: string | null;
+  /** Unix time in milliseconds of the last failure. */
+  last_failure_ms?: number | null;
+  /** Unix time in milliseconds of the last successful request. */
+  last_success_ms?: number | null;
+  /** Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`). */
+  queued: number;
+  /** Attempts repeated after a failure. */
+  retried: number;
+  /** Files uploaded (HLS and DASH). */
+  uploaded: number;
+}
+
 /** State of an output. */
 export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "unsupported_codec" | "disabled";
+
+/** One package of `GET /packages`. */
+export interface PackageInfo {
+  /** Country rules of a declared package that has any. */
+  countries?: CountryRules | null;
+  /** Whether `packages[]` declares it; otherwise the name is only used by streams or
+   * subscribers. */
+  declared: boolean;
+  /** The package name `streams[].packages` and the subscribers use. */
+  id: string;
+  /** Display name of a declared package. */
+  name?: string | null;
+  /** The streams that list the package in `streams[].packages`. */
+  streams: string[];
+  /** Subscribers that list the package. */
+  subscribers: number;
+}
+
+/** Answer of `GET /packages`. */
+export interface PackageList {
+  /** Declared packages and names used by streams or subscribers, sorted by id. */
+  packages: PackageInfo[];
+  /** Subscribers that hold `"*"` (every stream). */
+  wildcard_subscribers: number;
+}
 
 /** The PAT. */
 export interface PatInfo {
@@ -3131,6 +3621,14 @@ export interface SoftcamUser {
   stream: string;
 }
 
+/** How many nodes are in one state. */
+export interface StateCount {
+  /** Number of nodes. */
+  count: number;
+  /** The state. */
+  state: NodeState;
+}
+
 /** Datapath counters of a stream. */
 export interface StreamCounters {
   /** Input chunks missed because the stream task lagged. */
@@ -3156,6 +3654,43 @@ export interface StreamDetail {
   stream: string;
   /** Server time, Unix milliseconds. */
   time_ms: number;
+}
+
+/** Answer of `GET /streams/{id}/dvr`. */
+export interface StreamDvrInfo {
+  /** Bytes on disk. */
+  bytes: number;
+  /** The stream has a `dvr` section in the config (otherwise this is the archive of a
+   * stream that is gone). */
+  configured: boolean;
+  /** Segments lost since the archive was loaded. */
+  dropped_segments: number;
+  /** `dvr.enabled` of the stream. */
+  enabled: boolean;
+  /** Number of extents (files of up to 10 minutes). */
+  extents: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** Why the archive is in `error` or `disk_full`. */
+  last_error?: string | null;
+  /** Size limit in GB (`dvr.max_size_gb`). */
+  max_size_gb?: number | null;
+  /** Segments waiting to be written. */
+  queue_depth: number;
+  /** The recorded ranges, oldest first; a gap between two of them is time without data. */
+  ranges: DvrRange[];
+  /** Retention in hours (`dvr.retention_h`). */
+  retention_h?: number | null;
+  /** Seconds of recorded data (the ranges added up). */
+  seconds: number;
+  /** Target segment length in seconds (`dvr.segment_s`). */
+  segment_s?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+  /** Stream id. */
+  stream: string;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
 }
 
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
@@ -3239,6 +3774,8 @@ export interface StreamRow {
   cc_errors_1m: number;
   /** Free-form description from the config. */
   description?: string | null;
+  /** The DVR archive of the stream, when it records or has recorded. */
+  dvr?: DvrBadge | null;
   /** Whether the stream is enabled in the config. */
   enabled: boolean;
   /** Stream id. */
@@ -3295,6 +3832,8 @@ export interface StreamStatus {
   backup: BackupInfo;
   /** Datapath counters. */
   counters: StreamCounters;
+  /** The DVR archive of the stream, when it records or has recorded. */
+  dvr?: DvrStatus | null;
   /** All inputs, in config order (each carries its priority). */
   inputs: InputInfo[];
   /** Numbers and PSI of the outgoing transport stream. */
@@ -3339,6 +3878,106 @@ export interface StreamsUpdate {
   removed: string[];
   /** Sequence number. */
   seq: number;
+}
+
+/** Number of subscribers per state. */
+export interface SubscriberCounts {
+  /** Enabled, not expired, not a trial. */
+  active: number;
+  /** Switched off. */
+  disabled: number;
+  /** Enabled and past `expires_at`. */
+  expired: number;
+  /** Every subscriber. */
+  total: number;
+  /** Enabled, not expired, a trial. */
+  trial: number;
+}
+
+/** Answer of `DELETE /subscribers/{id}`. */
+export interface SubscriberDeleted {
+  /** The removed subscriber's id. */
+  id: number;
+  /** Its username. */
+  username: string;
+}
+
+/** A selection of subscribers by the same filters as `GET /subscribers`. */
+export interface SubscriberFilter {
+  /** Holds exactly this package. */
+  package?: string | null;
+  /** Substring of the username or the notes (case-insensitive). */
+  search?: string | null;
+  /** In this state. */
+  state?: SubscriberState | null;
+}
+
+/** Answer of `POST /subscribers/import`. */
+export interface SubscriberImportResult {
+  /** Lines that created a subscriber. */
+  created: number;
+  /** Lines that replaced an existing subscriber (`mode=replace`). */
+  replaced: number;
+  /** Lines whose username exists already (`mode=skip`). */
+  skipped: number;
+}
+
+/** Answer of `POST /subscribers/{id}/kick`. */
+export interface SubscriberKicked {
+  /** Sessions closed; the client may connect again. */
+  closed: number;
+}
+
+/** Answer of `GET /subscribers`. */
+export interface SubscriberList {
+  /** Subscribers per state over the whole store, whatever the filters are. */
+  counts: SubscriberCounts;
+  /** This page. */
+  items: SubscriberView[];
+  /** Pass this as `cursor` (with the same `sort` and `order`) to get the next page; absent
+   * on the last page. */
+  next_cursor?: string | null;
+  /** Subscribers that match the filters (all pages). */
+  total: number;
+}
+
+/** The state of a subscriber at a moment, in the order the checks apply. */
+export type SubscriberState = "active" | "expired" | "disabled" | "trial";
+
+/** One subscriber as the API shows it: the stored record plus what is derived from it. */
+export interface SubscriberView {
+  /** Connection slots held right now (reserved or confirmed). */
+  active_connections: number;
+  /** Client networks the subscriber may connect from (CIDR); empty = any. */
+  allowed_ips: string[];
+  /** Case-insensitive substrings of which the user agent must contain one; empty = any. */
+  allowed_user_agents: string[];
+  /** Unix seconds. */
+  created_at: number;
+  /** A disabled subscriber is refused. */
+  enabled: boolean;
+  /** Unix seconds after which the subscriber is refused; absent = never expires. */
+  expires_at?: number | null;
+  /** Allocated by the store, never reused. */
+  id: number;
+  /** Unix seconds of the last admission, since gammity started or the last compaction. */
+  last_seen?: number | null;
+  /** Most distinct client sessions at the same time; 0 = unlimited. */
+  max_connections: number;
+  /** Free text. */
+  notes: string;
+  /** Package names; `"*"` = every stream. */
+  packages: string[];
+  /** The password. Absent for the `observer` role. */
+  password?: string | null;
+  /** `active`, `expired`, `disabled` or `trial` right now. */
+  state: SubscriberState;
+  /** A trial line. */
+  trial: boolean;
+  /** Unix seconds of the last change. */
+  updated_at: number;
+  /** Unique; 1 to 64 of `A-Z a-z 0-9 . _ @ -`. */
+  username: string;
 }
 
 /** What a detected subtitle track is. */
@@ -3505,6 +4144,45 @@ export interface SystemStats {
   uptime_s: number;
 }
 
+/** The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
+ * `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
+ * Untested on real feeds. */
+export interface T2miInfo {
+  /** Baseband frames dropped for a header error or an unsupported format. */
+  bad_frames: number;
+  /** Times the T2-MI packet counter did not continue. */
+  count_gaps: number;
+  /** T2-MI packets whose CRC-32 failed. */
+  crc_errors: number;
+  /** Baseband frames of the selected PLP that were decoded. */
+  frames: number;
+  /** Inner transport stream packets delivered. */
+  inner_packets: number;
+  /** T2-MI packets lost, as the packet counter jumps tell. */
+  lost_packets: number;
+  /** The PID of the outer stream that carries the T2-MI packets. */
+  pid: number;
+  /** The PLP that is extracted. */
+  plp: number;
+  /** The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the
+   * setting is wrong. */
+  plps: T2miPlp[];
+  /** T2-MI packets that passed the CRC-32. */
+  t2mi_packets: number;
+  /** Packets of the T2-MI PID dropped (continuity jump, transport error). */
+  ts_errors: number;
+  /** Packets of the T2-MI PID received. */
+  ts_packets: number;
+}
+
+/** A PLP seen in a T2-MI feed. */
+export interface T2miPlp {
+  /** Baseband frames seen. */
+  frames: number;
+  /** PLP id. */
+  plp: number;
+}
+
 /** Modulation of a terrestrial channel. */
 export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
 
@@ -3608,6 +4286,10 @@ export interface UiServerInfo {
   url: string;
 }
 
+/** What happens to a client whose country is not known: a private or loopback address, an
+ * address the GeoIP database does not list, or no GeoIP database at all. */
+export type UnknownCountry = "allow" | "deny";
+
 /** A newer gammity release than the running one (the dashboard's "update available" notice). */
 export interface UpdateNotice {
   /** Tag of the newer release, `vX.Y.Z`. */
@@ -3635,6 +4317,30 @@ export interface UpdateStatus {
   update_available: boolean;
   /** Web page of `latest`. */
   url?: string | null;
+}
+
+/** Body of `PUT /subscribers/{id}`: the fields present are changed, the others stay. */
+export interface UpdateSubscriberRequest {
+  /** New address rules (CIDR); empty = any. */
+  allowed_ips?: string[] | null;
+  /** New user-agent rules; empty = any. */
+  allowed_user_agents?: string[] | null;
+  /** Switch on or off. */
+  enabled?: boolean | null;
+  /** New expiry in Unix seconds; `null` removes it. */
+  expires_at?: number | null;
+  /** New connection limit; 0 = unlimited. */
+  max_connections?: number | null;
+  /** New notes. */
+  notes?: string | null;
+  /** New packages. */
+  packages?: string[] | null;
+  /** New password. */
+  password?: string | null;
+  /** Mark or unmark as trial. */
+  trial?: boolean | null;
+  /** New username (must stay unique); the subscriber's running sessions close. */
+  username?: string | null;
 }
 
 /** `PUT /users/{name}` request body: every field is optional. */

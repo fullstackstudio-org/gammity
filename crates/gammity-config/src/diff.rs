@@ -17,12 +17,15 @@
 //! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
-//! Global sections: `users`, `api_tokens`, `auth`, `packages`, `logging`, `epg` and `monitoring` are applied
+//! Global sections: `users`, `api_tokens`, `auth`, `packages`, `subscribers`, `logging`, `epg` and `monitoring` are applied
 //! live (so is `settings.geoip`: the database is read again);
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
 //! restart.
+//!
+//! A changed `dvr` section of a stream restarts only its recorder (an output with the reserved id
+//! `dvr`, [`StreamChange::ReconcileOutputs`]); `settings.dvr` needs a process restart.
 //!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
 //! publishers reconnect, streams keep running.
@@ -113,7 +116,7 @@ pub enum AdapterChange {
     /// the adapter, which starts, stops or reconfigures its CAM.
     Live,
     /// The tuning or its monitoring changed (`tune`, `lnb`, `diseqc`, `lock_timeout_s`,
-    /// `relock_grace_s`, `no_data_restart_s`): retune in place. Streams do not restart; they
+    /// `relock_grace_s`, `no_data_restart_s`, `t2mi`): retune in place. Streams do not restart; they
     /// see new PSI or `no_data`.
     Retune,
     /// The device handling changed (`type`, `adapter`, `frontend`, `device_path`, `pid_filter`,
@@ -182,6 +185,11 @@ pub enum Section {
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
+    /// `cluster`: the node's identity, secrets and TLS need a restart; nodes, groups and the
+    /// timings are live (AD-44..AD-47).
+    Cluster,
+    /// `subscribers`.
+    Subscribers,
 }
 
 impl Section {
@@ -203,6 +211,8 @@ impl Section {
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
             Self::Transcoders => "transcoders",
+            Self::Cluster => "cluster",
+            Self::Subscribers => "subscribers",
         }
     }
 }
@@ -430,6 +440,7 @@ pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
         || old.lock_timeout_s != new.lock_timeout_s
         || old.relock_grace_s != new.relock_grace_s
         || old.no_data_restart_s != new.no_data_restart_s
+        || old.t2mi != new.t2mi
     {
         Some(AdapterChange::Retune)
     } else {
@@ -445,7 +456,7 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
     }
     if datapath(old) != datapath(new) {
         StreamChange::Restart
-    } else if old.outputs != new.outputs {
+    } else if old.outputs != new.outputs || old.dvr != new.dvr {
         StreamChange::ReconcileOutputs
     } else {
         StreamChange::UpdateMeta
@@ -489,6 +500,8 @@ fn datapath(s: &Stream) -> Stream {
             max_bitrate_kbps: None,
         }),
         play: None,
+        // The recorder is an output of its own (id `dvr`): it restarts alone.
+        dvr: None,
         backup: crate::model::Backup::default(),
         quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
@@ -538,6 +551,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::Live,
     );
     whole(
+        Section::Subscribers,
+        old.subscribers != new.subscribers,
+        SectionAction::Live,
+    );
+    whole(
         Section::Rtmp,
         old.rtmp != new.rtmp,
         SectionAction::RestartRtmpServer,
@@ -557,6 +575,7 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
             fields: transcoding,
         });
     }
+    cluster_sections(old, new, &mut out);
     let cams = softcam_fields(old, new);
     if !cams.is_empty() {
         out.push(SectionDiff {
@@ -585,6 +604,59 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         });
     }
     out
+}
+
+/// The changes of `cluster`. Its presence, the node's id, the secrets and the TLS material
+/// need a restart of gammity; everything else is read live by the cluster service.
+fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
+    let (process, live): (Vec<String>, Vec<String>) = match (&old.cluster, &new.cluster) {
+        (None, None) => return,
+        (Some(o), Some(n)) => {
+            let mut process = Vec::new();
+            let mut live = Vec::new();
+            let mut field = |changed: bool, name: &str, restart: bool| {
+                if changed {
+                    let path = format!("cluster.{name}");
+                    if restart {
+                        process.push(path);
+                    } else {
+                        live.push(path);
+                    }
+                }
+            };
+            field(o.id != n.id, "id", true);
+            field(o.secret != n.secret, "secret", true);
+            field(
+                o.previous_secret != n.previous_secret,
+                "previous_secret",
+                true,
+            );
+            field(o.tls != n.tls, "tls", true);
+            field(
+                o.allow_plaintext != n.allow_plaintext,
+                "allow_plaintext",
+                false,
+            );
+            field(o.dead_after_ms != n.dead_after_ms, "dead_after_ms", false);
+            field(o.lease_ms != n.lease_ms, "lease_ms", false);
+            field(o.nodes != n.nodes, "nodes", false);
+            field(o.groups != n.groups, "groups", false);
+            (process, live)
+        }
+        _ => (vec!["cluster".to_owned()], Vec::new()),
+    };
+    for (action, fields) in [
+        (SectionAction::ProcessRestartRequired, process),
+        (SectionAction::Live, live),
+    ] {
+        if !fields.is_empty() {
+            out.push(SectionDiff {
+                section: Section::Cluster,
+                action,
+                fields,
+            });
+        }
+    }
 }
 
 /// The CA systems that were added, removed or changed, as `cas[<id>]` (removed ones first,
@@ -662,6 +734,31 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         old.stream_bus_chunks != new.stream_bus_chunks,
         "stream_bus_chunks",
         &mut process,
+    );
+    // The DVR manager is built once at start (directory, threads, disk limits).
+    // `flussonic_urls` and `max_exports` are read on every request.
+    field(
+        crate::model::DvrSettings {
+            flussonic_urls: true,
+            max_exports: 0,
+            ..old.dvr.clone()
+        } != crate::model::DvrSettings {
+            flussonic_urls: true,
+            max_exports: 0,
+            ..new.dvr.clone()
+        },
+        "dvr",
+        &mut process,
+    );
+    field(
+        old.dvr.flussonic_urls != new.dvr.flussonic_urls,
+        "dvr.flussonic_urls",
+        &mut live,
+    );
+    field(
+        old.dvr.max_exports != new.dvr.max_exports,
+        "dvr.max_exports",
+        &mut live,
     );
     field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);
     field(
@@ -831,6 +928,20 @@ mod tests {
         let b = config(&stream("a", encrypted), "");
         let c = config(&stream("a", rotated), "");
         for (x, y) in [(&a, &b), (&b, &c), (&b, &a)] {
+            assert_eq!(diff(x, y).stream("a"), Some(StreamChange::ReconcileOutputs));
+        }
+    }
+
+    #[test]
+    fn hls_low_latency_change_only_reconciles_outputs() {
+        let plain = r#", "outputs": [{ "type": "hls", "id": "h" }]"#;
+        let ll = r#", "outputs": [{ "type": "hls", "id": "h", "low_latency": {} }]"#;
+        let shorter = r#", "outputs": [{ "type": "hls", "id": "h",
+            "low_latency": { "part_ms": 300 } }]"#;
+        let a = config(&stream("a", plain), "");
+        let b = config(&stream("a", ll), "");
+        let c = config(&stream("a", shorter), "");
+        for (x, y) in [(&a, &b), (&b, &c), (&c, &a)] {
             assert_eq!(diff(x, y).stream("a"), Some(StreamChange::ReconcileOutputs));
         }
     }
@@ -1021,5 +1132,62 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Rtmp);
         assert_eq!(d.sections[0].fields, vec!["rtmp"]);
+    }
+
+    #[test]
+    fn subscribers_changes_apply_live() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""subscribers": { "enabled": true, "on_limit": "kick_oldest" },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Subscribers);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+    }
+
+    #[test]
+    fn a_dvr_change_reconciles_the_outputs_and_never_restarts_the_stream() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let with = format!(r#"{OUT_UDP}, "dvr": {{ "retention_h": 24 }}"#);
+        let b = config(&stream("a", &with), "");
+        assert_eq!(
+            changes(&diff(&a, &b)),
+            vec![("a", StreamChange::ReconcileOutputs)]
+        );
+        let more = format!(r#"{OUT_UDP}, "dvr": {{ "retention_h": 48 }}"#);
+        let c = config(&stream("a", &more), "");
+        assert_eq!(
+            changes(&diff(&b, &c)),
+            vec![("a", StreamChange::ReconcileOutputs)]
+        );
+        let off = format!(r#"{OUT_UDP}, "dvr": {{ "enabled": false, "retention_h": 48 }}"#);
+        let d = config(&stream("a", &off), "");
+        assert_eq!(
+            changes(&diff(&c, &d)),
+            vec![("a", StreamChange::ReconcileOutputs)]
+        );
+        assert_eq!(
+            changes(&diff(&c, &c.clone())),
+            vec![("a", StreamChange::Unchanged)]
+        );
+    }
+
+    #[test]
+    fn settings_dvr_needs_a_process_restart() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""settings": { "dvr": { "min_free_gb": 20 } },"#,
+        );
+        let d = diff(&a, &b);
+        assert!(d.needs(SectionAction::ProcessRestartRequired));
+        assert_eq!(
+            restart_required(&a.settings, &b.settings),
+            vec!["settings.dvr"]
+        );
+        assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
     }
 }

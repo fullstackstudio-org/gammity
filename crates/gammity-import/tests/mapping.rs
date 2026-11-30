@@ -395,15 +395,69 @@ fn ids_are_sanitized_unique_and_reported() {
 }
 
 #[test]
-fn disabled_streams_stay_disabled_and_mpts_is_unsupported() {
+fn disabled_streams_stay_disabled_and_multi_service_mpts_is_unsupported() {
     let r = import(&json!({ "make_stream": [
         { "id": "a", "enable": false, "input": [ "udp://239.255.1.1" ] },
-        { "id": "m", "type": "mpts", "input": [ "udp://239.255.1.2" ] }
+        { "id": "m", "type": "mpts", "input": [ "udp://239.255.1.2" ],
+          "sdt": [ { "name": "A", "pnr": 1 }, { "name": "B", "pnr": 2 } ] },
+        { "id": "n", "type": "mpts", "input": [ "udp://239.255.1.3" ] }
     ] }));
     let c = config(&r);
     assert_eq!(c["streams"].as_array().unwrap().len(), 1);
     assert_eq!(c["streams"][0]["enabled"], false);
-    assert!(r.has_unsupported());
+    assert!(has(&r, ReportSeverity::Unsupported, "MPTS with 2 services"));
+    assert!(has(
+        &r,
+        ReportSeverity::Unsupported,
+        "without an `sdt` service"
+    ));
+}
+
+#[test]
+fn single_service_mpts_becomes_a_stream() {
+    let r = import(&json!({ "make_stream": [ {
+        "type": "mpts", "id": 3663, "name": "RTL", "enable": false,
+        "tsid": 3663, "onid": 3000, "country": "NLD", "offset": "60", "nit_other": [],
+        "sdt": [ { "type": 1, "name": "RTL", "pnr": 3663, "provider": "Example" } ],
+        "input": [ "srt://192.0.2.10:3663#ua=headend&latency=3000", "udp://lo@239.255.9.1:3663" ],
+        "output": [ "udp://multicast@239.255.0.30:1234" ]
+    } ] }));
+    let c = config(&r);
+    let s = &c["streams"][0];
+    assert_eq!(s["id"], "3663");
+    assert_eq!(s["enabled"], false);
+    assert_eq!(s["inputs"].as_array().unwrap().len(), 1);
+    assert_eq!(s["inputs"][0]["type"], "srt");
+    assert_eq!(s["inputs"][0]["host"], "192.0.2.10");
+    assert_eq!(s["inputs"][0]["latency_ms"], 3000);
+    let p = &s["processing"];
+    assert_eq!(p["set_pnr"], 3663);
+    assert_eq!(p["set_tsid"], 3663);
+    assert_eq!(p["set_onid"], 3000);
+    assert_eq!(p["service"]["name"], "RTL");
+    assert_eq!(p["service"]["provider"], "Example");
+    assert_eq!(p["service"]["type"], 1);
+    assert_eq!(p["psi"]["tdt"], "generate");
+    assert_eq!(s["outputs"][0]["interface"], "multicast");
+    assert_eq!(s["outputs"][0]["address"], "239.255.0.30");
+    assert!(has(&r, ReportSeverity::Info, "EIT feed not converted"));
+    assert!(has(&r, ReportSeverity::Unsupported, "`ua=headend`"));
+    assert_eq!(
+        p["psi"]["tot"],
+        json!({ "country": "NLD", "offset": "+01:00" })
+    );
+    assert!(has(&r, ReportSeverity::Info, "TOT offsets"));
+}
+
+#[test]
+fn mpts_keeps_a_real_backup_input() {
+    let r = import(&json!({ "make_stream": [ {
+        "type": "mpts", "id": "m", "sdt": [ { "name": "A", "pnr": 1 } ],
+        "input": [ "udp://239.255.1.1:1234", "udp://127.0.0.1:5000", "udp://239.255.1.2:1234" ]
+    } ] }));
+    let c = config(&r);
+    assert_eq!(c["streams"][0]["inputs"].as_array().unwrap().len(), 2);
+    assert_eq!(c["streams"][0]["inputs"][1]["address"], "239.255.1.2");
 }
 
 #[test]
@@ -426,10 +480,133 @@ make_channel({ name = "One", input = { "dvb://sat#pnr=1&cam=cam" }, output = { "
 }
 
 #[test]
+fn t2mi_options_become_the_t2mi_setting_of_network_and_file_inputs() {
+    let r = import(&stream(
+        &[
+            "udp://239.255.1.1:5000#t2mi_pid=4096&plp=2",
+            "http://cdn.example.com/feed.ts#t2mi_pid=100",
+            "file:///srv/feed.ts#t2mi=4096",
+        ],
+        &[],
+    ));
+    let inputs = &config(&r)["streams"][0]["inputs"];
+    assert_eq!(inputs[0]["t2mi"], json!({ "pid": 4096, "plp": 2 }));
+    assert_eq!(inputs[1]["t2mi"], json!({ "pid": 100 }));
+    assert_eq!(inputs[2]["t2mi"], json!({ "pid": 4096 }));
+    assert!(has(&r, ReportSeverity::Warning, "synthetic streams"));
+    // Nothing of the options is left over as "not converted".
+    assert!(!has(&r, ReportSeverity::Unsupported, "input option"));
+}
+
+#[test]
+fn t2mi_without_a_pid_or_on_a_dvb_input_is_not_imported() {
+    let r = import(&stream(
+        &["udp://239.255.1.1:5000#t2mi", "udp://239.255.1.2:5000"],
+        &[],
+    ));
+    let inputs = &config(&r)["streams"][0]["inputs"];
+    assert_eq!(inputs.as_array().unwrap().len(), 1, "{inputs}");
+    assert!(has(&r, ReportSeverity::Unsupported, "needs the PID"));
+
+    let source = json!({
+        "dvb_tune": [ { "id": "sat", "type": "S2", "tp": "11778:v:27500", "lof1": 9750 } ],
+        "make_stream": [ { "id": "s", "name": "S",
+            "input": ["dvb://sat#t2mi_pid=4096", "udp://239.255.1.2:5000"] } ],
+    });
+    let r = import(&source);
+    assert!(has(
+        &r,
+        ReportSeverity::Unsupported,
+        "only converted on udp, http, srt and file"
+    ));
+}
+
+#[test]
 fn unreadable_input_is_an_error() {
     assert!(gammity_import::import(Platform::Astra, b"").is_err());
     let err = gammity_import::import(Platform::Astra, b"{ \"make_stream\": [ }").unwrap_err();
     assert_eq!(err.line, Some(1));
     assert!(gammity_import::import(Platform::Astra, b"print('hello')").is_err());
     assert!(gammity_import::import(Platform::Astra, &[0xff, 0xfe, 0x00]).is_err());
+}
+
+#[test]
+fn mpts_tot_offset_becomes_a_fixed_tot() {
+    let mpts = |id: &str, extra: Value| {
+        let mut e = json!({
+            "type": "mpts", "id": id, "sdt": [ { "name": "A", "pnr": 1 } ],
+            "input": [ "udp://239.255.1.2:1234" ],
+        });
+        e.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        e
+    };
+    let r = import(&json!({ "make_stream": [
+        mpts("a", json!({ "country": "NLD", "offset": "60" })),
+        mpts("b", json!({ "country": "BRA", "offset": -180 })),
+        mpts("c", json!({ "country": "NLD", "offset": "60", "no_tdt": true })),
+        mpts("d", json!({ "country": "nl", "offset": "60" })),
+    ] }));
+    let c = config(&r);
+    let psi = |i: usize| &c["streams"][i]["processing"]["psi"];
+    assert_eq!(
+        psi(0)["tot"],
+        json!({ "country": "NLD", "offset": "+01:00" })
+    );
+    assert_eq!(
+        psi(1)["tot"],
+        json!({ "country": "BRA", "offset": "-03:00" })
+    );
+    assert_eq!(psi(2)["tdt"], "drop");
+    assert!(psi(2).get("tot").is_none());
+    assert!(psi(3).get("tot").is_none());
+    // The daylight saving hint appears once; only the invalid country is reported.
+    let infos = r
+        .report
+        .iter()
+        .filter(|i| i.severity == ReportSeverity::Info && i.message.contains("TOT offsets"))
+        .count();
+    assert_eq!(infos, 1);
+    assert!(has(&r, ReportSeverity::Unsupported, "country `nl`"));
+}
+
+#[test]
+fn unicable_options_become_lnb_unicable() {
+    let r = import(&json!({ "dvb_tune": [
+        { "id": "u1", "type": "S2", "adapter": 0, "tp": "11954:H:27500",
+          "unicable": 1, "uni_scr": 3, "uni_frequency": 1400, "uni_pos": "b", "uni_pin": 7,
+          "diseqc": 1, "tone": true },
+        { "id": "u2", "type": "S2", "adapter": 1, "tp": "11954:H:27500",
+          "unicable": "EN50607", "uni_scr": 12, "uni_frequency": "1516", "uni_pos": 9 },
+        { "id": "u3", "type": "S2", "adapter": 2, "tp": "11954:H:27500", "unicable": "2:1210" },
+        { "id": "u4", "type": "S2", "adapter": 3, "tp": "11954:H:27500", "unicable": 1 },
+        { "id": "off", "type": "S2", "adapter": 4, "tp": "11954:H:27500", "unicable": false }
+    ] }));
+    let a = &config(&r)["adapters"];
+    assert_eq!(
+        a[0]["lnb"],
+        json!({ "unicable": { "version": 1, "scr": 3, "frequency_mhz": 1400.0, "position": "b", "pin": 7 } })
+    );
+    assert!(
+        a[0].get("diseqc").is_none(),
+        "diseqc does not apply with Unicable"
+    );
+    assert_eq!(
+        a[1]["lnb"]["unicable"],
+        json!({ "version": 2, "scr": 12, "frequency_mhz": 1516.0, "position": 9 })
+    );
+    // The `scr:frequency` shorthand; the version stays 1 unless asked.
+    assert_eq!(a[2]["lnb"]["unicable"]["scr"], 2);
+    assert_eq!(a[2]["lnb"]["unicable"]["frequency_mhz"], 1210.0);
+    // Without scr and frequency nothing can be converted: reported, adapter kept.
+    assert!(a[3].get("lnb").is_none());
+    assert!(has(
+        &r,
+        ReportSeverity::Unsupported,
+        "without `uni_scr` and `uni_frequency`"
+    ));
+    assert!(a[4].get("lnb").is_none());
+    assert!(has(&r, ReportSeverity::Warning, "Unicable converted"));
+    assert!(has(&r, ReportSeverity::Warning, "diseqc does not apply"));
 }

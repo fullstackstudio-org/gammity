@@ -58,6 +58,10 @@ pub enum StreamEventKind {
     RtmpPublishStart,
     /// The RTMP publisher of a listener input went away.
     RtmpPublishEnd,
+    /// The DVR archive of the stream ran out of disk space and stopped recording.
+    DvrDiskFull,
+    /// The DVR archive of the stream records (again).
+    DvrRecording,
 }
 
 impl StreamEventKind {
@@ -80,6 +84,8 @@ impl StreamEventKind {
             Self::LoudnessInRange => "loudness_in_range",
             Self::RtmpPublishStart => "rtmp_publish_start",
             Self::RtmpPublishEnd => "rtmp_publish_end",
+            Self::DvrDiskFull => "dvr_disk_full",
+            Self::DvrRecording => "dvr_recording",
         }
     }
 

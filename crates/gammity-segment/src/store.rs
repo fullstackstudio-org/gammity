@@ -11,15 +11,63 @@
 //! A store made with [`SegmentStore::encrypted`] encrypts every segment once, on the output
 //! task, before it enters the window (AES-128, AD-25): it keeps only the ciphertext, so
 //! memory and per-request work stay what they are without encryption.
+//!
+//! Low-latency HLS (AD-28): the output task also pushes the [`Part`]s of the segment in
+//! progress ([`SegmentStore::push_part`]). The store keeps the parts of that open segment
+//! and of the newest [`PART_SEGMENTS`] complete segments (zero-copy slices of the same
+//! buffers as the segments, so only the bookkeeping costs memory). A generation counter
+//! ([`SegmentStore::subscribe`]) moves on with every part and segment, for requests that
+//! wait for the next one. An encrypting store ignores parts (low latency and encryption do
+//! not go together, AD-25).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use tokio::sync::watch;
 
 use crate::crypto::SegmentCipher;
-use crate::cutter::{PTS_HZ, Segment};
+use crate::cutter::{PTS_HZ, Part, Segment};
+
+/// Complete segments whose parts are kept (besides those of the open segment).
+pub const PART_SEGMENTS: usize = 3;
+
+/// A wall-clock start this far before the end of the previous segment is taken as is;
+/// closer starts follow on from the previous segment exactly (`EXT-X-PROGRAM-DATE-TIME`).
+const PROGRAM_TIME_SLACK: Duration = Duration::from_secs(1);
+
+fn duration_of(duration_90k: u64) -> Duration {
+    Duration::from_micros(duration_90k * 1_000_000 / PTS_HZ)
+}
+
+/// The program time of something that ended at `end` after `duration_90k`: exactly the end
+/// of the previous segment (`follows`) when that is at most [`PROGRAM_TIME_SLACK`] before
+/// the wall-clock estimate, else the estimate.
+///
+/// The chain is never allowed to run ahead of the estimate: the estimate comes from the
+/// moment the data arrived, so a later start would date media after it was received. A
+/// source clock that runs fast against the wall clock (durations that add up to more than
+/// the time that passed) would otherwise push the chained times further ahead with every
+/// segment, until the slack is used up: with LL-HLS the newest part was dated about 300 ms
+/// in the future. Re-anchoring on the estimate whenever the chain gets ahead keeps the
+/// error within the arrival jitter, and only ever moves the dates back by that much.
+pub(crate) fn program_time(
+    end: SystemTime,
+    duration_90k: u64,
+    follows: Option<SystemTime>,
+) -> SystemTime {
+    let wall = end.checked_sub(duration_of(duration_90k)).unwrap_or(end);
+    match follows {
+        Some(chained)
+            if chained <= wall
+                && wall.duration_since(chained).unwrap_or_default() <= PROGRAM_TIME_SLACK =>
+        {
+            chained
+        }
+        _ => wall,
+    }
+}
 
 /// Extra segments kept behind the playlist window.
 pub const DEFAULT_MARGIN: usize = 2;
@@ -68,6 +116,143 @@ pub struct StoredSegment {
     /// The key period of an encrypted segment (its data is then the ciphertext); `None` when
     /// the store does not encrypt.
     pub key_period: Option<u64>,
+    /// Wall-clock time of the start of the segment: its end (when it was pushed) minus its
+    /// duration, or exactly the end of the previous segment when that is up to a second
+    /// earlier (never later) and no discontinuity lies between (`EXT-X-PROGRAM-DATE-TIME`).
+    pub program_time: SystemTime,
+}
+
+impl StoredSegment {
+    /// Wall-clock time of the end of the segment.
+    #[must_use]
+    pub fn program_end(&self) -> SystemTime {
+        self.program_time + duration_of(self.segment.duration_90k)
+    }
+}
+
+/// A part in the store (LL-HLS): `{sequence}.{index}.ts`.
+#[derive(Debug)]
+pub struct StoredPart {
+    /// Sequence number of the segment the part belongs to.
+    pub sequence: u64,
+    /// The part (its index, data, duration and independent flag).
+    pub part: Part,
+}
+
+impl StoredPart {
+    /// Index of the part within its segment.
+    #[must_use]
+    pub fn index(&self) -> u32 {
+        self.part.index
+    }
+
+    /// The data, as zero-copy slices.
+    #[must_use]
+    pub fn parts(&self) -> &[Bytes] {
+        &self.part.parts
+    }
+
+    /// Length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.part.len
+    }
+
+    /// True for a part without data (never stored in practice).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.part.len == 0
+    }
+
+    /// Bookkeeping held for the part (its data belong to the segment buffers).
+    fn memory(&self) -> usize {
+        self.part.parts.capacity() * std::mem::size_of::<Bytes>() + std::mem::size_of::<Self>()
+    }
+}
+
+/// The parts of one segment.
+#[derive(Debug, Clone)]
+pub struct SegmentParts {
+    /// Sequence number of the segment.
+    pub sequence: u64,
+    /// Its parts so far (complete segment: all of them), in order.
+    pub parts: Vec<Arc<StoredPart>>,
+    /// The segment starts a new timeline.
+    pub discontinuity: bool,
+    /// Wall-clock time of the start of the segment, once its first part is in.
+    pub program_time: Option<SystemTime>,
+}
+
+impl SegmentParts {
+    fn empty(sequence: u64) -> Self {
+        Self {
+            sequence,
+            parts: Vec::new(),
+            discontinuity: false,
+            program_time: None,
+        }
+    }
+
+    /// Bytes in the parts.
+    fn len(&self) -> usize {
+        self.parts.iter().map(|p| p.len()).sum()
+    }
+}
+
+/// What a low-latency playlist lists, taken at one moment: the playlist window, the parts
+/// of its newest complete segments and the open segment.
+#[derive(Debug, Clone)]
+pub struct PartWindow {
+    /// The newest `window` segments, oldest first.
+    pub segments: Vec<Arc<StoredSegment>>,
+    /// The parts of the newest complete segments of the window that have them, oldest first.
+    pub complete: Vec<SegmentParts>,
+    /// The segment in progress: its sequence number and the parts it has so far.
+    pub open: SegmentParts,
+}
+
+impl PartWindow {
+    /// The parts of complete segment `sequence`, if kept.
+    #[must_use]
+    pub fn parts_of(&self, sequence: u64) -> Option<&SegmentParts> {
+        self.complete.iter().find(|p| p.sequence == sequence)
+    }
+}
+
+/// Where the live edge of a store is, in numbers only (no segment data): what a blocking
+/// playlist request (`_HLS_msn`, `_HLS_part`) or a request for the hinted part waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveEdge {
+    /// Sequence number of the newest complete segment, if any is kept.
+    pub latest: Option<u64>,
+    /// Number of parts of that segment, when its parts are kept.
+    pub latest_parts: Option<u32>,
+    /// Sequence number of the segment in progress.
+    pub open_sequence: u64,
+    /// Parts of the segment in progress so far.
+    pub open_parts: u32,
+}
+
+impl LiveEdge {
+    /// Whether segment `msn` (or a later one) is complete.
+    #[must_use]
+    pub fn has_segment(&self, msn: u64) -> bool {
+        self.latest.is_some_and(|l| l >= msn)
+    }
+
+    /// Whether part `part` of segment `msn`, or a later part, exists: a part index beyond
+    /// the last part of a complete segment stands for the first part of the next one.
+    #[must_use]
+    pub fn has_part(&self, msn: u64, part: u32) -> bool {
+        if self.latest.is_some_and(|l| l > msn) {
+            return true;
+        }
+        if self.latest == Some(msn) && self.latest_parts.is_none_or(|n| part < n) {
+            return true;
+        }
+        self.open_parts > 0
+            && (self.open_sequence > msn || (self.open_sequence == msn && self.open_parts > part))
+    }
 }
 
 impl StoredSegment {
@@ -106,6 +291,31 @@ struct Inner {
     memory: usize,
     /// The next pushed segment starts a new timeline (the store was cleared).
     pending_discontinuity: bool,
+    /// The parts of the segment in progress (its sequence is `next_sequence`).
+    open: SegmentParts,
+    /// The parts of the open segment did not arrive in order: none are offered for it.
+    open_broken: bool,
+    /// The parts of the newest complete segments, oldest first.
+    complete: VecDeque<SegmentParts>,
+}
+
+impl Inner {
+    fn parts_memory(&self) -> usize {
+        self.complete
+            .iter()
+            .chain(std::iter::once(&self.open))
+            .flat_map(|p| &p.parts)
+            .map(|p| p.memory())
+            .sum()
+    }
+
+    /// The end of the newest segment, when the segment numbered `sequence` follows on
+    /// from it without a break in the timeline.
+    fn follows(&self, sequence: u64, discontinuity: bool) -> Option<SystemTime> {
+        let prev = self.segments.back()?;
+        (!discontinuity && !self.pending_discontinuity && prev.sequence + 1 == sequence)
+            .then(|| prev.program_end())
+    }
 }
 
 /// The sliding window of segments; see the module documentation. Shared via `Arc`.
@@ -114,6 +324,8 @@ pub struct SegmentStore {
     cfg: StoreConfig,
     inner: RwLock<Inner>,
     cipher: Option<Arc<SegmentCipher>>,
+    /// Moves on with every part and segment pushed and every clear.
+    generation: watch::Sender<u64>,
 }
 
 impl SegmentStore {
@@ -127,9 +339,13 @@ impl SegmentStore {
                 discontinuities: 0,
                 memory: 0,
                 pending_discontinuity: false,
+                open: SegmentParts::empty(cfg.first_sequence),
+                open_broken: false,
+                complete: VecDeque::with_capacity(PART_SEGMENTS + 1),
             }),
             cfg,
             cipher: None,
+            generation: watch::Sender::new(0),
         }
     }
 
@@ -191,6 +407,11 @@ impl SegmentStore {
             key_period = Some(period);
         }
         let mut inner = self.write();
+        let program_time = program_time(
+            now,
+            segment.duration_90k,
+            inner.follows(inner.next_sequence, segment.discontinuity),
+        );
         if std::mem::take(&mut inner.pending_discontinuity) {
             segment.discontinuity = true;
         }
@@ -203,12 +424,25 @@ impl SegmentStore {
         if segment.discontinuity {
             inner.discontinuities += 1;
         }
+        // The parts collected for this segment become the parts of a complete segment, if
+        // they arrived in order and add up to it.
+        let mut parts = std::mem::replace(&mut inner.open, SegmentParts::empty(sequence + 1));
+        let broken = std::mem::take(&mut inner.open_broken);
+        if !parts.parts.is_empty() && !broken && parts.len() == segment.len {
+            parts.discontinuity = segment.discontinuity;
+            parts.program_time = Some(program_time);
+            inner.complete.push_back(parts);
+            while inner.complete.len() > PART_SEGMENTS {
+                inner.complete.pop_front();
+            }
+        }
         let stored = Arc::new(StoredSegment {
             sequence,
             discontinuities: inner.discontinuities,
             segment,
             added: Instant::now(),
             key_period,
+            program_time,
         });
         inner.memory += stored.memory();
         inner.segments.push_back(stored);
@@ -217,7 +451,49 @@ impl SegmentStore {
                 inner.memory -= old.memory();
             }
         }
+        drop(inner);
+        self.bump();
         sequence
+    }
+
+    fn bump(&self) {
+        self.generation.send_modify(|g| *g += 1);
+    }
+
+    /// Adds a part of the segment in progress (LL-HLS, AD-28), as the cutter reports it: in
+    /// order, the last one right before [`Self::push`] of its segment. Returns the
+    /// sequence number of that segment, or `None` when the part is not kept: an encrypting
+    /// store keeps no parts, and a part that does not follow on from the previous one
+    /// (index out of order) leaves the whole segment without parts.
+    pub fn push_part(&self, part: Part) -> Option<u64> {
+        self.push_part_at(part, SystemTime::now())
+    }
+
+    /// [`Self::push_part`] for a part that closed at `now` (the program time of the open
+    /// segment comes from its first part).
+    pub fn push_part_at(&self, part: Part, now: SystemTime) -> Option<u64> {
+        if self.cipher.is_some() {
+            return None;
+        }
+        let mut inner = self.write();
+        if inner.open_broken || part.index as usize != inner.open.parts.len() {
+            inner.open_broken = true;
+            inner.open.parts.clear();
+            return None;
+        }
+        let sequence = inner.open.sequence;
+        if part.index == 0 {
+            let follows = inner.follows(sequence, part.discontinuity);
+            inner.open.program_time = Some(program_time(now, part.duration_90k, follows));
+            inner.open.discontinuity = part.discontinuity || inner.pending_discontinuity;
+        }
+        inner
+            .open
+            .parts
+            .push(Arc::new(StoredPart { sequence, part }));
+        drop(inner);
+        self.bump();
+        Some(sequence)
     }
 
     /// Drops every segment and frees their memory. Sequence numbers keep increasing and the
@@ -231,6 +507,12 @@ impl SegmentStore {
         inner.segments.clear();
         inner.segments.shrink_to(self.cfg.capacity() + 1);
         inner.memory = 0;
+        let next = inner.next_sequence;
+        inner.open = SegmentParts::empty(next);
+        inner.open_broken = false;
+        inner.complete.clear();
+        drop(inner);
+        self.bump();
     }
 
     /// The segment with this sequence number, while it is kept.
@@ -284,10 +566,80 @@ impl SegmentStore {
             .any(|s| s.key_period == Some(period))
     }
 
-    /// Approximate memory held by the kept segments (data plus bookkeeping).
+    /// Approximate memory held by the kept segments (data plus bookkeeping, including the
+    /// bookkeeping of the kept parts, whose data are the segments' buffers).
     #[must_use]
     pub fn memory(&self) -> usize {
-        self.read().memory
+        let inner = self.read();
+        inner.memory + inner.parts_memory()
+    }
+
+    /// The segment in progress: its sequence number and the parts pushed for it so far.
+    #[must_use]
+    pub fn open_segment(&self) -> SegmentParts {
+        self.read().open.clone()
+    }
+
+    /// Part `index` of segment `sequence`, while it is kept (open segment or one of the
+    /// newest [`PART_SEGMENTS`] complete segments).
+    #[must_use]
+    pub fn part(&self, sequence: u64, index: u32) -> Option<Arc<StoredPart>> {
+        let inner = self.read();
+        let list = if inner.open.sequence == sequence {
+            &inner.open
+        } else {
+            inner.complete.iter().find(|p| p.sequence == sequence)?
+        };
+        list.parts.get(index as usize).cloned()
+    }
+
+    /// The playlist window with the kept parts, taken under one lock (what a low-latency
+    /// playlist lists).
+    #[must_use]
+    pub fn part_window(&self) -> PartWindow {
+        let inner = self.read();
+        let skip = inner.segments.len().saturating_sub(self.cfg.window);
+        let segments: Vec<_> = inner.segments.iter().skip(skip).cloned().collect();
+        let first = segments.first().map_or(u64::MAX, |s| s.sequence);
+        PartWindow {
+            complete: inner
+                .complete
+                .iter()
+                .filter(|p| p.sequence >= first)
+                .cloned()
+                .collect(),
+            open: inner.open.clone(),
+            segments,
+        }
+    }
+
+    /// The live edge, in numbers (no segment data is held by the answer).
+    #[must_use]
+    pub fn live_edge(&self) -> LiveEdge {
+        let inner = self.read();
+        let latest = inner.segments.back().map(|s| s.sequence);
+        LiveEdge {
+            latest,
+            latest_parts: inner
+                .complete
+                .back()
+                .filter(|p| Some(p.sequence) == latest)
+                .map(|p| u32::try_from(p.parts.len()).unwrap_or(u32::MAX)),
+            open_sequence: inner.open.sequence,
+            open_parts: u32::try_from(inner.open.parts.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The generation: moves on with every part and segment pushed and every clear.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        *self.generation.borrow()
+    }
+
+    /// A receiver that sees the generation move on (requests waiting for a part or segment).
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
     }
 }
 
@@ -406,5 +758,297 @@ mod tests {
         plain.push(seg(188, false));
         assert_eq!(plain.latest().unwrap().key_period, None);
         assert_eq!(plain.latest().unwrap().len(), 188);
+    }
+
+    /// A part of `packets` TS packets.
+    pub(crate) fn part(index: u32, packets: usize, duration_90k: u64) -> Part {
+        Part {
+            index,
+            parts: vec![Bytes::from(vec![0x47u8; packets * 188])],
+            len: packets * 188,
+            duration_90k,
+            independent: index == 0,
+            discontinuity: false,
+        }
+    }
+
+    /// Pushes the parts of a segment of `n` one-packet parts of 0.5 s, then the segment.
+    fn push_with_parts(store: &SegmentStore, n: u32) -> u64 {
+        for i in 0..n {
+            store.push_part(part(i, 1, 45_000));
+        }
+        let mut s = seg(188 * n as usize, false);
+        s.duration_90k = 45_000 * u64::from(n);
+        store.push(s)
+    }
+
+    #[test]
+    fn open_segment_collects_parts_that_become_the_parts_of_the_segment() {
+        let store = SegmentStore::new(StoreConfig::new(3, 100));
+        let open = store.open_segment();
+        assert_eq!(open.sequence, 100);
+        assert!(open.parts.is_empty());
+        assert_eq!(store.push_part(part(0, 1, 45_000)), Some(100));
+        assert_eq!(store.push_part(part(1, 1, 45_000)), Some(100));
+        let open = store.open_segment();
+        assert_eq!(open.parts.len(), 2);
+        assert_eq!(store.part(100, 1).unwrap().index(), 1);
+        assert!(store.part(100, 2).is_none(), "not yet");
+        let mut s = seg(376, false);
+        s.duration_90k = 90_000;
+        assert_eq!(store.push(s), 100);
+        // The parts stay addressable as parts of the complete segment.
+        assert_eq!(store.part(100, 0).unwrap().sequence, 100);
+        assert_eq!(store.part(100, 1).unwrap().len(), 188);
+        let open = store.open_segment();
+        assert_eq!(open.sequence, 101);
+        assert!(open.parts.is_empty());
+        let window = store.part_window();
+        assert_eq!(window.parts_of(100).unwrap().parts.len(), 2);
+        assert_eq!(window.open.sequence, 101);
+    }
+
+    #[test]
+    fn parts_of_the_newest_three_segments_are_kept() {
+        let store = SegmentStore::new(StoreConfig::new(5, 0));
+        for _ in 0..6 {
+            push_with_parts(&store, 2);
+        }
+        assert_eq!(store.len(), 6, "segments are kept as before");
+        for sequence in 0..3 {
+            assert!(
+                store.part(sequence, 0).is_none(),
+                "{sequence}: parts dropped"
+            );
+            assert!(store.get(sequence).is_some(), "{sequence}: segment kept");
+        }
+        for sequence in 3..6 {
+            assert!(store.part(sequence, 1).is_some(), "{sequence}");
+        }
+        let window = store.part_window();
+        let with_parts: Vec<u64> = window.complete.iter().map(|p| p.sequence).collect();
+        assert_eq!(with_parts, vec![3, 4, 5]);
+        // A window smaller than three segments lists only the parts of listed segments.
+        let small = SegmentStore::new(StoreConfig::new(1, 0));
+        for _ in 0..4 {
+            push_with_parts(&small, 2);
+        }
+        let with_parts: Vec<u64> = small
+            .part_window()
+            .complete
+            .iter()
+            .map(|p| p.sequence)
+            .collect();
+        assert_eq!(with_parts, vec![3]);
+    }
+
+    #[test]
+    fn parts_out_of_order_or_not_adding_up_leave_the_segment_without_parts() {
+        let store = SegmentStore::new(StoreConfig::new(3, 0));
+        store.push_part(part(0, 1, 45_000));
+        assert_eq!(store.push_part(part(2, 1, 45_000)), None, "index 1 missing");
+        assert!(store.open_segment().parts.is_empty());
+        assert_eq!(store.push_part(part(3, 1, 45_000)), None, "still broken");
+        store.push(seg(4 * 188, false));
+        assert!(store.part(0, 0).is_none());
+        // The next segment is fine again.
+        assert_eq!(store.push_part(part(0, 1, 45_000)), Some(1));
+        // Parts that do not add up to the segment are not offered either.
+        store.push(seg(5 * 188, false));
+        assert!(store.part(1, 0).is_none());
+        assert!(store.part_window().complete.is_empty());
+    }
+
+    #[test]
+    fn generation_moves_on_with_every_part_segment_and_clear() {
+        let store = SegmentStore::new(StoreConfig::new(3, 0));
+        let mut rx = store.subscribe();
+        assert_eq!(store.generation(), 0);
+        store.push_part(part(0, 1, 45_000));
+        assert_eq!(store.generation(), 1);
+        assert!(rx.has_changed().unwrap());
+        rx.mark_unchanged();
+        store.push(seg(188, false));
+        assert_eq!(store.generation(), 2);
+        assert!(rx.has_changed().unwrap());
+        store.push(seg(188, false)); // a segment without parts counts as well
+        assert_eq!(store.generation(), 3);
+        store.clear();
+        assert_eq!(store.generation(), 4);
+        // A part that is not kept does not move it.
+        store.push_part(part(5, 1, 45_000));
+        assert_eq!(store.generation(), 4);
+    }
+
+    #[test]
+    fn clear_drops_the_parts_and_flags_the_next_open_segment() {
+        let store = SegmentStore::new(StoreConfig::new(3, 0));
+        push_with_parts(&store, 2);
+        store.push_part(part(0, 1, 45_000));
+        let before = store.memory();
+        store.clear();
+        assert!(store.part(0, 0).is_none());
+        assert!(store.part(1, 0).is_none());
+        assert_eq!(store.memory(), 0);
+        assert!(before > 0);
+        let open = store.open_segment();
+        assert_eq!(open.sequence, 1, "numbering continues");
+        store.push_part(part(0, 1, 45_000));
+        assert!(store.open_segment().discontinuity, "a new timeline");
+    }
+
+    #[test]
+    fn parts_add_only_bookkeeping_to_the_memory() {
+        let plain = SegmentStore::new(StoreConfig::new(3, 0));
+        let ll = SegmentStore::new(StoreConfig::new(3, 0));
+        for _ in 0..10 {
+            let mut s = seg(4 * 188, false);
+            s.duration_90k = 180_000;
+            plain.push(s);
+            push_with_parts(&ll, 4);
+        }
+        let extra = ll.memory() - plain.memory();
+        // 12 kept parts of a few dozen bytes each, against 5 segments of data.
+        assert!(extra < 12 * 128, "{extra}");
+    }
+
+    #[test]
+    fn encrypted_store_ignores_parts() {
+        use crate::crypto::{KeyDeriver, SegmentCipher};
+        let cipher = Arc::new(SegmentCipher::new(
+            Arc::new(KeyDeriver::from_secret([7; 32])),
+            "tv1",
+            "hls",
+            10,
+        ));
+        let store = SegmentStore::encrypted(StoreConfig::new(3, 0), cipher);
+        assert_eq!(store.push_part(part(0, 1, 45_000)), None);
+        assert!(store.open_segment().parts.is_empty());
+        assert_eq!(store.generation(), 0);
+    }
+
+    #[test]
+    fn program_time_follows_on_unless_far_off_or_discontinuous() {
+        use std::time::Duration;
+        let store = SegmentStore::new(StoreConfig::new(5, 0));
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_764_300_004);
+        store.push_at(seg(188, false), t0); // 4 s: starts at ...000
+        // Pushed 30 ms late: still follows on exactly.
+        store.push_at(seg(188, false), t0 + Duration::from_millis(4_030));
+        // Pushed 3 s late: taken from the wall clock.
+        store.push_at(seg(188, false), t0 + Duration::from_secs(11));
+        // A discontinuity always starts from the wall clock.
+        store.push_at(seg(188, true), t0 + Duration::from_millis(15_020));
+        let starts: Vec<u64> = store
+            .segments()
+            .iter()
+            .map(|s| {
+                s.program_time
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64
+                    - 1_764_300_000_000
+            })
+            .collect();
+        assert_eq!(starts, vec![0, 4_000, 11_000, 15_020]);
+        // The open segment's first part follows on from the newest segment the same way.
+        let mut first = part(0, 1, 45_000);
+        first.duration_90k = 45_000;
+        store.push_part_at(first, t0 + Duration::from_millis(15_530));
+        let open = store.open_segment();
+        assert_eq!(
+            open.program_time.unwrap(),
+            store.latest().unwrap().program_end()
+        );
+    }
+
+    #[test]
+    fn program_time_never_runs_ahead_of_the_wall_clock() {
+        use std::time::Duration;
+        // A source whose clock runs 1 % fast against the wall clock: every 2 s segment (by
+        // its timestamps) arrives after 1.98 s. Chaining the durations alone would put the
+        // program time of the newest segment 20 ms further ahead with every segment.
+        let store = SegmentStore::new(StoreConfig::new(60, 0));
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_764_300_000);
+        let mut end = t0;
+        for _ in 0..60 {
+            end += Duration::from_millis(1_980);
+            let mut s = seg(188, false);
+            s.duration_90k = 180_000;
+            store.push_at(s, end);
+            let latest = store.latest().unwrap();
+            // The segment ended (was pushed) at `end`: its program end may not be later.
+            assert!(
+                latest.program_end() <= end,
+                "segment {} ends {:?} after it arrived",
+                latest.sequence,
+                latest.program_end().duration_since(end).unwrap()
+            );
+        }
+        // The open segment's first part is dated the same way.
+        store.push_part_at(part(0, 1, 45_000), end + Duration::from_millis(480));
+        let open = store.open_segment().program_time.unwrap();
+        assert!(open + Duration::from_millis(500) <= end + Duration::from_millis(480));
+        // A source that runs slow stays chained exactly (no jumps), up to the slack.
+        let slow = SegmentStore::new(StoreConfig::new(5, 0));
+        let mut end = t0;
+        for _ in 0..5 {
+            end += Duration::from_millis(2_020);
+            let mut s = seg(188, false);
+            s.duration_90k = 180_000;
+            slow.push_at(s, end);
+        }
+        let all = slow.segments();
+        for w in all.windows(2) {
+            assert_eq!(w[1].program_time, w[0].program_end());
+        }
+    }
+
+    #[test]
+    fn live_edge_answers_what_blocking_requests_wait_for() {
+        let store = SegmentStore::new(StoreConfig::new(3, 100));
+        let edge = store.live_edge();
+        assert_eq!(
+            edge,
+            LiveEdge {
+                latest: None,
+                latest_parts: None,
+                open_sequence: 100,
+                open_parts: 0
+            }
+        );
+        assert!(!edge.has_segment(100));
+        assert!(!edge.has_part(100, 0));
+        store.push_part(part(0, 1, 45_000));
+        let edge = store.live_edge();
+        assert!(edge.has_part(100, 0));
+        assert!(!edge.has_part(100, 1));
+        assert!(!edge.has_segment(100));
+        store.push_part(part(1, 1, 45_000));
+        let mut s = seg(376, false);
+        s.duration_90k = 90_000;
+        store.push(s);
+        let edge = store.live_edge();
+        assert_eq!(edge.latest, Some(100));
+        assert_eq!(edge.latest_parts, Some(2));
+        assert!(edge.has_segment(100));
+        assert!(!edge.has_segment(101));
+        assert!(edge.has_part(100, 1));
+        // Part 2 of a segment that closed with two parts is part 0 of the next one.
+        assert!(!edge.has_part(100, 2));
+        assert!(!edge.has_part(101, 0));
+        store.push_part(part(0, 1, 45_000));
+        let edge = store.live_edge();
+        assert!(edge.has_part(100, 2));
+        assert!(edge.has_part(101, 0));
+        assert!(edge.has_part(99, 7), "older segments are complete");
+        // After a clear the numbering moves on; old positions count as reached once new
+        // parts arrive.
+        store.clear();
+        assert!(!store.live_edge().has_part(101, 0));
+        store.push_part(part(0, 1, 45_000));
+        let edge = store.live_edge();
+        assert_eq!(edge.open_sequence, 101);
+        assert!(edge.has_part(101, 0));
     }
 }

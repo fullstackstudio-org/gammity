@@ -60,17 +60,33 @@ const MAX_SPLIT_POINTS: usize = 16;
 pub struct CutterConfig {
     /// Target segment duration.
     pub target: Duration,
+    /// Target part duration (LL-HLS, AD-28); `None` cuts no parts. Parts only change what
+    /// [`Cutter::push_cuts`] reports, never where segments are cut.
+    pub part: Option<Duration>,
 }
 
 impl CutterConfig {
     /// A cutter aiming at `target` long segments.
     #[must_use]
     pub fn new(target: Duration) -> Self {
-        Self { target }
+        Self { target, part: None }
+    }
+
+    /// The same settings with parts of (at least) `part` each.
+    #[must_use]
+    pub fn with_part(self, part: Duration) -> Self {
+        Self {
+            part: Some(part),
+            ..self
+        }
     }
 
     fn target_90k(&self) -> u64 {
         duration_to_90k(self.target).max(1)
+    }
+
+    fn part_90k(&self) -> Option<u64> {
+        self.part.map(|p| duration_to_90k(p).max(1))
     }
 
     /// Segments without a keyframe are cut at the next video PES start after this.
@@ -132,6 +148,80 @@ impl Segment {
     }
 }
 
+/// A part of the segment in progress (LL-HLS, AD-28), reported by [`Cutter::push_cuts`] as it
+/// closes.
+///
+/// A part closes at the first video access-unit start (a PES start on the video PID) at or
+/// after the part target (radio: the first audio PES start), and always with its segment.
+/// Its data are zero-copy slices of the same buffers the segment holds; the parts of a
+/// segment, concatenated in order, are exactly the segment's bytes (part 0 starts with the
+/// PAT/PMT header), and their durations add up to the segment's duration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// Index of the part within its segment, from 0.
+    pub index: u32,
+    /// The data: whole TS packets.
+    pub parts: Vec<Bytes>,
+    /// Total length in bytes.
+    pub len: usize,
+    /// Duration on the 90 kHz clock.
+    pub duration_90k: u64,
+    /// The part starts with a video keyframe (radio: always true, every audio frame
+    /// decodes on its own).
+    pub independent: bool,
+    /// The segment of this part starts a new timeline (its `discontinuity` flag), known
+    /// from its first part on.
+    pub discontinuity: bool,
+}
+
+impl Part {
+    /// Copies the part into one contiguous buffer (tests, small consumers).
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(self.len);
+        for p in &self.parts {
+            v.extend_from_slice(p);
+        }
+        v
+    }
+}
+
+/// What [`Cutter::push_cuts`] reports, in stream order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cut {
+    /// A part of the segment in progress closed.
+    Part(Part),
+    /// A segment closed (after its last part).
+    Segment(Segment),
+}
+
+/// Where the cutter reports what it cut. Implemented for `Vec<Segment>` (segments only:
+/// the part logic compiles away) and `Vec<Cut>`.
+trait Sink {
+    /// Whether this sink takes parts.
+    const PARTS: bool;
+    fn segment(&mut self, segment: Segment);
+    fn part(&mut self, part: Part);
+}
+
+impl Sink for Vec<Segment> {
+    const PARTS: bool = false;
+    fn segment(&mut self, segment: Segment) {
+        self.push(segment);
+    }
+    fn part(&mut self, _part: Part) {}
+}
+
+impl Sink for Vec<Cut> {
+    const PARTS: bool = true;
+    fn segment(&mut self, segment: Segment) {
+        self.push(Cut::Segment(segment));
+    }
+    fn part(&mut self, part: Part) {
+        self.push(Cut::Part(part));
+    }
+}
+
 /// A moment on the stream's clocks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct TimePoint {
@@ -181,6 +271,16 @@ struct Builder {
     /// Wall-clock time during which data arrived since the start (gaps of a second or more
     /// in the input are left out, so a stalled source does not count).
     active_90k: u64,
+    /// Parts (only when they are reported): offset in `parts` where the current part starts.
+    part_offset: usize,
+    /// Where the current part starts on the clocks.
+    part_start: TimePoint,
+    /// Index of the current part.
+    part_index: u32,
+    /// The current part starts with a keyframe (or the stream is radio).
+    part_independent: bool,
+    /// Sum of the durations of the parts reported for this segment.
+    parts_90k: u64,
 }
 
 impl Builder {
@@ -211,6 +311,25 @@ impl Builder {
         let rest = self.parts.split_off(index);
         self.len = at;
         rest
+    }
+
+    /// The bytes `from..to` as zero-copy slices.
+    fn slice(&self, from: usize, to: usize) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        let mut acc = 0;
+        for part in &self.parts {
+            let end = acc + part.len();
+            if end > from && acc < to {
+                let a = from.saturating_sub(acc);
+                let b = (to - acc).min(part.len());
+                out.push(part.slice(a..b));
+            }
+            if end >= to {
+                break;
+            }
+            acc = end;
+        }
+        out
     }
 
     /// The parts from byte `at` on, without removing them.
@@ -367,8 +486,21 @@ impl Cutter {
     }
 
     /// Feeds the next chunk of the stream (whole TS packets) that arrived at `recv`. Finished
-    /// segments are appended to `finished`.
+    /// segments are appended to `finished`. No parts are reported, even with
+    /// [`CutterConfig::part`] set (use [`Self::push_cuts`] for those).
     pub fn push(&mut self, data: &Bytes, recv: Instant, finished: &mut Vec<Segment>) {
+        self.push_into(data, recv, finished);
+    }
+
+    /// [`Self::push`] that also reports the parts (LL-HLS, AD-28) when [`CutterConfig::part`]
+    /// is set: every part is appended as it closes, and the last part of a segment comes
+    /// right before the segment itself. Without a part target only segments are appended.
+    /// Use either this or [`Self::push`] on one cutter, not both.
+    pub fn push_cuts(&mut self, data: &Bytes, recv: Instant, out: &mut Vec<Cut>) {
+        self.push_into(data, recv, out);
+    }
+
+    fn push_into<O: Sink>(&mut self, data: &Bytes, recv: Instant, finished: &mut O) {
         let data = data.slice(..data.len() - data.len() % TS_PACKET_SIZE);
         if data.is_empty() {
             return;
@@ -401,13 +533,20 @@ impl Cutter {
         self.break_timeline(end, finished);
     }
 
+    /// [`Self::discontinuity`] for a cutter fed with [`Self::push_cuts`]: the last part of the
+    /// segment in progress is reported before the segment.
+    pub fn discontinuity_cuts(&mut self, out: &mut Vec<Cut>) {
+        let end = self.cur.len;
+        self.break_timeline(end, out);
+    }
+
     /// Handles one packet at byte `offset` of the segment in progress. Returns how many bytes
     /// were removed from the front of the segment in progress (by a cut or a trim).
-    fn packet(
+    fn packet<O: Sink>(
         &mut self,
         raw: &[u8; TS_PACKET_SIZE],
         start_offset: usize,
-        finished: &mut Vec<Segment>,
+        finished: &mut O,
     ) -> usize {
         let mut offset = start_offset;
         let packet = TsPacket::new(raw);
@@ -455,6 +594,7 @@ impl Cutter {
             offset -= self.video_packet(&packet, pes_pts, offset, finished);
         } else if program.video_pid.is_none() && Some(pid) == program.audio_pid && packet.pusi() {
             offset -= self.time_candidate(pes_pts, offset, finished);
+            self.part_boundary(pes_pts, offset, finished);
         }
         offset -= self.emergency(offset, finished);
         start_offset - offset
@@ -471,7 +611,7 @@ impl Cutter {
     }
 
     /// A new DTS/PTS on the clock PID: detects jumps and estimates the frame duration.
-    fn on_clock(&mut self, clock: u64, offset: usize, finished: &mut Vec<Segment>) -> usize {
+    fn on_clock<O: Sink>(&mut self, clock: u64, offset: usize, finished: &mut O) -> usize {
         let mut removed = 0;
         if let Some(last) = self.last_clock {
             let forward = clock.wrapping_sub(last) & PTS_MASK;
@@ -507,18 +647,20 @@ impl Cutter {
     }
 
     /// A packet of the video PID.
-    fn video_packet(
+    fn video_packet<O: Sink>(
         &mut self,
         packet: &TsPacket<'_>,
         pes_pts: Option<u64>,
         offset: usize,
-        finished: &mut Vec<Segment>,
+        finished: &mut O,
     ) -> usize {
         let mut removed = 0;
         if packet.pusi() {
             if self.scanner.is_none() {
                 // A codec the scanner does not know: cut on time at PES starts.
-                return self.time_candidate(pes_pts, offset, finished);
+                let removed = self.time_candidate(pes_pts, offset, finished);
+                self.part_boundary(pes_pts, offset - removed, finished);
+                return removed;
             }
             let at = self.at(pes_pts);
             if self.cur.started {
@@ -537,6 +679,9 @@ impl Cutter {
                 at,
                 psi: self.psi.packets(),
             });
+            // Before the scanner judges this PES: a keyframe found in its first packet must
+            // see the part that starts here.
+            self.part_boundary(pes_pts, offset - removed, finished);
         }
         if let Some(scanner) = &mut self.scanner
             && let Some(info) = scanner.push(packet)
@@ -548,7 +693,7 @@ impl Cutter {
     }
 
     /// The scanner judged the current video PES to be a keyframe.
-    fn on_keyframe(&mut self, finished: &mut Vec<Segment>) -> usize {
+    fn on_keyframe<O: Sink>(&mut self, finished: &mut O) -> usize {
         let Some(c) = self.candidate.take() else {
             return 0;
         };
@@ -571,6 +716,9 @@ impl Cutter {
             }
             Some(_) => {
                 self.keyframe_offset = Some(c.offset);
+                if c.offset == self.cur.part_offset {
+                    self.cur.part_independent = true;
+                }
                 return 0;
             }
             None => {
@@ -585,11 +733,11 @@ impl Cutter {
     }
 
     /// A PES start where a radio stream (or video the scanner cannot judge) may be cut.
-    fn time_candidate(
+    fn time_candidate<O: Sink>(
         &mut self,
         pes_pts: Option<u64>,
         offset: usize,
-        finished: &mut Vec<Segment>,
+        finished: &mut O,
     ) -> usize {
         let psi = self.psi.packets();
         if psi.is_empty() {
@@ -610,7 +758,7 @@ impl Cutter {
     }
 
     /// Cuts at the current packet when no regular cut point came for far too long.
-    fn emergency(&mut self, offset: usize, finished: &mut Vec<Segment>) -> usize {
+    fn emergency<O: Sink>(&mut self, offset: usize, finished: &mut O) -> usize {
         if !self.cur.started {
             return 0;
         }
@@ -634,7 +782,7 @@ impl Cutter {
 
     /// Ends the current timeline at `offset`: the segment in progress is closed there and
     /// the next segment (from the next keyframe) is flagged as discontinuous.
-    fn break_timeline(&mut self, offset: usize, finished: &mut Vec<Segment>) -> usize {
+    fn break_timeline<O: Sink>(&mut self, offset: usize, finished: &mut O) -> usize {
         let removed = if self.cur.started {
             let duration = self.fallback_duration();
             self.cut(offset, None, duration, finished)
@@ -668,7 +816,73 @@ impl Cutter {
         self.cur.psi = psi;
         self.cur.discontinuity = std::mem::take(&mut self.pending_discontinuity);
         self.cur.max_pts_offset = at.pts.map(|_| 0);
+        self.cur.part_offset = 0;
+        self.cur.part_start = self.decode_point(at);
+        self.cur.part_index = 0;
+        self.cur.part_independent = keyframe || self.radio();
+        self.cur.parts_90k = 0;
         self.started_once = true;
+    }
+
+    /// `at` on the decode clock: parts are timed by the DTS of the frames they start with
+    /// (frames come in decode order; with B-frames the PTS jumps back and forth). Only for a
+    /// point at a PES start (one with a PTS): its DTS (or PTS) is then `last_clock`.
+    fn decode_point(&self, at: TimePoint) -> TimePoint {
+        TimePoint {
+            pts: at.pts.and(self.last_clock),
+            ..at
+        }
+    }
+
+    /// The program has no video: every audio frame decodes on its own.
+    fn radio(&self) -> bool {
+        self.program.is_some_and(|p| p.video_pid.is_none())
+    }
+
+    /// A PES start on the clock PID at `offset` of the started segment in progress: closes
+    /// the current part there once it is at least the part target long. Only when parts are
+    /// reported; never changes the segment cut decisions.
+    fn part_boundary<O: Sink>(&mut self, pes_pts: Option<u64>, offset: usize, out: &mut O) {
+        if !O::PARTS || !self.cur.started || offset <= self.cur.part_offset {
+            return;
+        }
+        let Some(target) = self.cfg.part_90k() else {
+            return;
+        };
+        let at = self.decode_point(self.at(pes_pts));
+        let Some(elapsed) = span(&self.cur.part_start, &at) else {
+            return;
+        };
+        if elapsed + TOLERANCE_90K < target {
+            return;
+        }
+        let part = self.part_until(offset, elapsed);
+        out.part(part);
+        self.cur.parts_90k += elapsed;
+        self.cur.part_index += 1;
+        self.cur.part_offset = offset;
+        self.cur.part_start = at;
+        self.cur.part_independent = self.radio();
+    }
+
+    /// The current part of the segment in progress, up to byte `end`, lasting `duration`.
+    fn part_until(&self, end: usize, duration: u64) -> Part {
+        let b = &self.cur;
+        let mut parts = Vec::with_capacity(4);
+        let mut len = end - b.part_offset;
+        if b.part_index == 0 {
+            parts.push(b.psi.clone());
+            len += b.psi.len();
+        }
+        parts.extend(b.slice(b.part_offset, end));
+        Part {
+            index: b.part_index,
+            parts,
+            len,
+            duration_90k: duration,
+            independent: b.part_independent,
+            discontinuity: b.discontinuity,
+        }
     }
 
     /// Drops the data before `at` from the (not yet started) segment in progress.
@@ -683,13 +897,26 @@ impl Cutter {
 
     /// Closes the segment in progress at byte `at` with `duration`, and continues with the
     /// rest, started at `next` when given.
-    fn cut(
+    fn cut<O: Sink>(
         &mut self,
         at: usize,
         next: Option<(TimePoint, bool, Bytes)>,
         duration: u64,
-        finished: &mut Vec<Segment>,
+        finished: &mut O,
     ) -> usize {
+        let end = at.min(self.cur.len);
+        if O::PARTS
+            && self.cfg.part.is_some()
+            && self.cur.started
+            && !self.cur.psi.is_empty()
+            && end > self.cur.part_offset
+        {
+            // The last part closes with the segment (nothing is left when the previous
+            // part closed exactly here).
+            let duration = duration.saturating_sub(self.cur.parts_90k);
+            let part = self.part_until(end, duration);
+            finished.part(part);
+        }
         let tail = self.cur.split_off(at);
         let mut old = std::mem::take(&mut self.cur);
         self.cur.len = tail.iter().map(Bytes::len).sum();
@@ -700,7 +927,7 @@ impl Cutter {
             let mut parts = Vec::with_capacity(old.parts.len() + 1);
             parts.push(old.psi.clone());
             parts.append(&mut old.parts);
-            finished.push(Segment {
+            finished.segment(Segment {
                 parts,
                 len: old.psi.len() + old.len,
                 duration_90k: duration,

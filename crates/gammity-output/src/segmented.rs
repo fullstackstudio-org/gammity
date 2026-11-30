@@ -23,8 +23,8 @@ use gammity_segment::subtitles::{
     Window,
 };
 use gammity_segment::{
-    CmafSegment, CmafStore, Cutter, CutterConfig, Packaged, Packager, PackagerConfig,
-    PackagerResume, Segment,
+    CmafSegment, CmafStore, Cut, Cutter, CutterConfig, Packaged, Packager, PackagerConfig,
+    PackagerResume, PartOutcome, Segment,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -107,7 +107,7 @@ enum Entry {
 
 /// What [`ClientSessions::touch_existing`] found.
 #[derive(Debug)]
-pub(crate) enum KnownClient {
+pub enum KnownClient {
     /// A live session (now marked as seen).
     Live(Arc<Session>),
     /// Closed by an administrator.
@@ -127,7 +127,7 @@ fn client_key(client: &SegmentClient) -> ClientKey {
 /// query parameter, else by its address plus `User-Agent`; its session opens at the first
 /// request and ends after three segment durations without one.
 #[derive(Debug)]
-pub(crate) struct ClientSessions {
+pub struct ClientSessions {
     stream: StreamId,
     output: OutputId,
     protocol: SessionProtocol,
@@ -136,11 +136,36 @@ pub(crate) struct ClientSessions {
     stats: Arc<OutputStats>,
     sessions: SessionRegistry,
     clients: Mutex<HashMap<ClientKey, Entry>>,
+    /// Requests waiting (LL-HLS blocking requests) per client key. A client with a waiting
+    /// request is active: its session does not expire meanwhile.
+    waiters: Mutex<HashMap<ClientKey, usize>>,
+}
+
+/// One waiting request of a client, counted in [`ClientSessions::begin_wait`]; dropping it
+/// (the answer is ready, or the client went away) ends the wait.
+#[derive(Debug)]
+pub(crate) struct WaitGuard<'a> {
+    sessions: &'a ClientSessions,
+    key: ClientKey,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut waiters = self.sessions.lock_waiters();
+        if let Some(n) = waiters.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                waiters.remove(&self.key);
+            }
+        }
+    }
 }
 
 impl ClientSessions {
+    /// Sessions of `output` of `stream` with `protocol`; they expire after three times
+    /// `segment_s` without a request and end when `cancel` fires.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub fn new(
         stream: StreamId,
         output: OutputId,
         protocol: SessionProtocol,
@@ -158,15 +183,56 @@ impl ClientSessions {
             stats,
             sessions,
             clients: Mutex::default(),
+            waiters: Mutex::default(),
         }
+    }
+
+    fn lock_waiters(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, usize>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a waiting request of `client`, unless it already has `cap` of them (then
+    /// `None`). The wait counts as activity of the client until the guard is dropped.
+    pub(crate) fn begin_wait(&self, client: &SegmentClient, cap: usize) -> Option<WaitGuard<'_>> {
+        let key = client_key(client);
+        let mut waiters = self.lock_waiters();
+        let n = waiters.entry(key.clone()).or_insert(0);
+        if *n >= cap {
+            if *n == 0 {
+                waiters.remove(&key);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(WaitGuard {
+            sessions: self,
+            key,
+        })
+    }
+
+    /// Requests of `client` waiting now.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self, client: &SegmentClient) -> usize {
+        self.lock_waiters()
+            .get(&client_key(client))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, Entry>> {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn len(&self) -> usize {
+    /// Number of known clients (live and recently closed).
+    #[must_use]
+    pub fn len(&self) -> usize {
         self.lock().len()
+    }
+
+    /// No client is known.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
     }
 
     fn expire_after(&self) -> Duration {
@@ -175,7 +241,7 @@ impl ClientSessions {
 
     /// Finds or opens the session of `client` and marks it as seen. `None` when the session
     /// was closed by an administrator.
-    pub(crate) fn touch(&self, client: SegmentClient) -> Option<Arc<Session>> {
+    pub fn touch(&self, client: SegmentClient) -> Option<Arc<Session>> {
         let key = client_key(&client);
         let now = Instant::now();
         let admission = client.admission.clone();
@@ -228,7 +294,7 @@ impl ClientSessions {
 
     /// Marks the session of `client` as seen, if it has one; never opens a session (a key
     /// request belongs to the session its playlist and segments opened).
-    pub(crate) fn touch_existing(&self, client: &SegmentClient) -> KnownClient {
+    pub fn touch_existing(&self, client: &SegmentClient) -> KnownClient {
         let key = client_key(client);
         let now = Instant::now();
         let mut clients = self.lock();
@@ -250,7 +316,7 @@ impl ClientSessions {
     }
 
     /// Counts `len` bytes sent to `session` (and to the output).
-    pub(crate) fn sent(&self, session: &Session, len: usize) {
+    pub fn sent(&self, session: &Session, len: usize) {
         session.bytes_sent.add(len as u64);
         session.chunks_sent.inc();
         self.stats.bytes.add(len as u64);
@@ -259,17 +325,24 @@ impl ClientSessions {
 
     /// Ends the sessions of clients that made no request for three segment durations, and
     /// forgets refused clients after [`CLOSED_LINGER`].
-    pub(crate) fn expire(&self, now: Instant) {
+    pub fn expire(&self, now: Instant) {
         let expire = self.expire_after();
         let wall = SystemTime::now();
         let segment = Duration::from_secs(u64::from(self.segment_s.max(1)));
         let mut clients = self.lock();
-        clients.retain(|_, entry| match entry {
+        // Lock order: clients, then waiters (`begin_wait` and `WaitGuard` take only waiters).
+        let waiters = self.lock_waiters();
+        clients.retain(|key, entry| match entry {
             Entry::Live { guard, last_seen } => {
                 if guard.session().is_closed() {
                     *entry = Entry::Closed {
                         last_seen: *last_seen,
                     };
+                    return true;
+                }
+                if waiters.contains_key(key) {
+                    // A request of the client is waiting: it is still watching.
+                    *last_seen = now;
                     return true;
                 }
                 let idle = now.saturating_duration_since(*last_seen);
@@ -290,7 +363,7 @@ impl ClientSessions {
     }
 
     /// Ends every session (the output stops).
-    pub(crate) fn close_all(&self) {
+    pub fn close_all(&self) {
         let mut clients = self.lock();
         for entry in clients.values() {
             if let Entry::Live { guard, .. } = entry {
@@ -519,13 +592,20 @@ pub(crate) struct CmafResume {
 }
 
 /// Feeds the stream to a cutter and a CMAF packager and keeps the results in a store.
+///
+/// With a part target (LL-HLS, AD-28) the cutter also reports parts and the packager makes
+/// one CMAF chunk per part and track of them as they close; the segment is then the
+/// concatenation of its chunks (see [`Packager::push_part`]).
 #[derive(Debug)]
 pub(crate) struct CmafPipeline {
     cutter: Cutter,
     packager: Packager,
     store: Arc<CmafStore>,
+    /// Sequence number of the segment in progress.
     next_sequence: u64,
     finished: Vec<Segment>,
+    /// With a part target: what the cutter reports (parts and segments), in order.
+    cuts: Option<Vec<Cut>>,
     /// Why the program cannot be remuxed (shared with the endpoint).
     unsupported: Arc<RwLock<Option<String>>>,
     subtitles: Option<SubtitlePipeline>,
@@ -535,20 +615,27 @@ pub(crate) struct CmafPipeline {
 impl CmafPipeline {
     /// A pipeline for an output that starts (`CmafResume::default()`) or carries on after an
     /// on-demand stop: sequence numbers keep increasing, the manifest keeps its availability
-    /// start time and the first segment starts a new period.
+    /// start time and the first segment starts a new period. `part` is the part target of
+    /// an output with low latency.
     pub(crate) fn resume(
         segment_s: u32,
+        part: Option<Duration>,
         store: Arc<CmafStore>,
         unsupported: Arc<RwLock<Option<String>>>,
         resume: CmafResume,
     ) -> Self {
         let target = Duration::from_secs(u64::from(segment_s.max(1)));
+        let mut cutter_cfg = CutterConfig::new(target);
+        if let Some(part) = part {
+            cutter_cfg = cutter_cfg.with_part(part);
+        }
         Self {
-            cutter: Cutter::new(CutterConfig::new(target)),
+            cutter: Cutter::new(cutter_cfg),
             packager: Packager::new(PackagerConfig { target }).with_resume(resume.packager),
             store,
             next_sequence: first_sequence().max(resume.next_sequence),
             finished: Vec::new(),
+            cuts: part.map(|_| Vec::new()),
             unsupported,
             subtitles: None,
             ads: None,
@@ -580,35 +667,87 @@ impl CmafPipeline {
         if let Some(ads) = &mut self.ads {
             ads.push(data, &mut self.cutter);
         }
-        self.cutter.push(data, recv, &mut self.finished);
+        match self.cuts.as_mut() {
+            Some(cuts) => self.cutter.push_cuts(data, recv, cuts),
+            None => self.cutter.push(data, recv, &mut self.finished),
+        }
     }
 
     /// The bus dropped chunks.
     pub(crate) fn lagged(&mut self) {
-        self.cutter.discontinuity(&mut self.finished);
+        match self.cuts.as_mut() {
+            Some(cuts) => self.cutter.discontinuity_cuts(cuts),
+            None => self.cutter.discontinuity(&mut self.finished),
+        }
     }
 
-    /// Remuxes the finished segments and updates the status.
+    /// Remuxes the finished segments (and parts) and updates the status.
     pub(crate) fn drain(&mut self, status: &watch::Sender<OutputStatus>) {
-        for segment in std::mem::take(&mut self.finished) {
-            let sequence = self.next_sequence;
-            self.next_sequence += 1;
-            if let Some(ads) = &self.ads {
-                ads.on_segment(sequence, &segment);
-            }
-            let mut window = None;
-            match self.packager.push(&segment, sequence, SystemTime::now()) {
-                Packaged::Segment(s) => {
-                    self.set_unsupported(None, status);
-                    window = cmaf_window(&segment, &s);
-                    self.store.push(s);
+        if let Some(mut cuts) = self.cuts.take() {
+            for cut in cuts.drain(..) {
+                match cut {
+                    Cut::Part(part) => self.part(&part, status),
+                    Cut::Segment(segment) => self.segment(&segment, status),
                 }
-                Packaged::Unsupported(reason) => self.set_unsupported(Some(reason), status),
-                Packaged::Pending => {}
             }
-            if let Some(subs) = &mut self.subtitles {
-                subs.push(&segment, sequence, window);
+            self.cuts = Some(cuts);
+        }
+        for segment in std::mem::take(&mut self.finished) {
+            self.segment(&segment, status);
+        }
+    }
+
+    /// A part of the segment in progress (low latency): its chunks go into the store as it
+    /// closes.
+    fn part(&mut self, part: &gammity_segment::Part, status: &watch::Sender<OutputStatus>) {
+        let now = SystemTime::now();
+        let r = self.packager.push_part(part, self.next_sequence, now);
+        if let Some(tail) = r.tail {
+            self.store.push_part_at(tail, now);
+        }
+        if let Some(closed) = r.closed {
+            // A new period starts within the segment: the packager closed the segment in
+            // progress and the rest of the cutter's segment gets the next number.
+            self.set_unsupported(None, status);
+            self.store.push_at(closed, now);
+            self.next_sequence += 1;
+        }
+        match r.outcome {
+            PartOutcome::Part(p) => {
+                self.set_unsupported(None, status);
+                self.store.push_part_at(p, now);
             }
+            PartOutcome::Unsupported(reason) => self.set_unsupported(Some(reason), status),
+            PartOutcome::Pending => {}
+        }
+    }
+
+    /// A finished segment: remuxed (or, with parts, closed) and stored, with its ad markers
+    /// and subtitles.
+    fn segment(&mut self, segment: &Segment, status: &watch::Sender<OutputStatus>) {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        if let Some(ads) = &self.ads {
+            ads.on_segment(sequence, segment);
+        }
+        let now = SystemTime::now();
+        let packaged = if self.cutter.config().part.is_some() {
+            self.packager.finish_segment(sequence, now)
+        } else {
+            self.packager.push(segment, sequence, now)
+        };
+        let mut window = None;
+        match packaged {
+            Packaged::Segment(s) => {
+                self.set_unsupported(None, status);
+                window = cmaf_window(segment, &s);
+                self.store.push_at(s, now);
+            }
+            Packaged::Unsupported(reason) => self.set_unsupported(Some(reason), status),
+            Packaged::Pending => {}
+        }
+        if let Some(subs) = &mut self.subtitles {
+            subs.push(segment, sequence, window);
         }
     }
 

@@ -50,6 +50,28 @@
         <span class="k">Encryption</span> {output.encryption.method}, key {output.encryption.key_period}
       </span>
     {/if}
+    {#if output.push}
+      {@const push = output.push}
+      <span class="fact num" title={push.last_success_ms ? `Last success ${new Date(push.last_success_ms).toLocaleTimeString()}` : 'Nothing sent yet'}>
+        <span class="k">Pushed</span> {int(push.uploaded)} files, {bytes(push.bytes)}
+      </span>
+      <span class="fact num" class:bad={push.failed > 0} title={push.last_error ?? ''}>
+        <span class="k">Push failures</span> {int(push.failed)}
+      </span>
+      {#if push.dropped > 0}
+        <span class="fact num bad" title="Uploads dropped because the destination was too slow">
+          <span class="k">Push dropped</span> {int(push.dropped)}
+        </span>
+      {/if}
+      {#if push.queued > 0 || push.lag_ms > 0}
+        <span class="fact num"><span class="k">Push queue</span> {int(push.queued)}, lag {int(push.lag_ms)} ms</span>
+      {/if}
+    {/if}
+    {#if output.low_latency}
+      <span class="fact num" title="Part target the playlist announces, and the latency of a player that keeps the part hold-back (three part targets) plus the part in progress">
+        <span class="k">Low latency</span> parts {int(output.low_latency.part_target_ms)} ms, about {(output.low_latency.latency_ms / 1000).toFixed(1)} s behind live
+      </span>
+    {/if}
     {#if output.reason}<span class="bad reason" title={output.reason}>{output.reason}</span>{/if}
   </div>
 {/if}

@@ -23,11 +23,15 @@ gammity-segment.workspace = true
 gammity-srt.workspace = true
 gammity-ts.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
+http-body.workspace = true
 # tz-system: the daily `reload` of UDP outputs follows the local time zone.
 jiff = { workspace = true, features = ["tz-system"] }
 libc.workspace = true
+reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
+sha2.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "sync", "process"] }
@@ -41,7 +45,7 @@ gammity-ocr.workspace = true
 gammity-output = { workspace = true, features = ["test-util"] }
 gammity-core = { workspace = true, features = ["test-util"] }
 gammity-segment = { workspace = true, features = ["test-util"] }
-tokio = { workspace = true, features = ["net", "time", "fs", "io-util", "rt", "rt-multi-thread", "macros", "sync", "process"] }
+tokio = { workspace = true, features = ["net", "time", "fs", "io-util", "rt", "rt-multi-thread", "macros", "sync", "process", "test-util"] }
 
 [lints]
 workspace = true

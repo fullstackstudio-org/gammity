@@ -20,7 +20,7 @@ use tracing::warn;
 
 use crate::extent::{MAX_SEGMENT_LEN, extent_paths};
 use crate::format::{Record, flags};
-use crate::index::{ArchiveShared, ExtentInfo, invalid, read};
+use crate::index::{ArchiveShared, ExtentDiscontinuities, ExtentInfo, invalid, lock, read};
 
 /// Default chunk size of [`RangeReader`].
 pub const DEFAULT_CHUNK: usize = 256 * 1024;
@@ -185,6 +185,92 @@ impl ArchiveReader {
         Ok(out)
     }
 
+    /// The number of segments that start before `start_ms` and begin a discontinuity (a
+    /// segment the playlists mark with `EXT-X-DISCONTINUITY`: [`SegmentMeta::discontinuity`]
+    /// or [`SegmentMeta::gap_before`]), counted from the oldest extent still in the archive.
+    /// This is the `EXT-X-DISCONTINUITY-SEQUENCE` of a sliding playlist whose first segment
+    /// starts at `start_ms`.
+    ///
+    /// The counts of sealed extents are cached (they never change), so only the extent being
+    /// written is read on every call. When retention removes an extent that held
+    /// discontinuities, the count drops by those.
+    pub fn discontinuities_before(&self, start_ms: i64) -> io::Result<u64> {
+        let extents = self.extents();
+        let tol = self.gap_tolerance_ms;
+        let mut prev: Option<(i64, u64)> = None;
+        let mut force_gap = false;
+        let mut count = 0u64;
+        let boundary = |prev: Option<(i64, u64)>, start: i64, seq: u64| {
+            prev.is_some_and(|(end, last)| start - end > tol || seq != last.wrapping_add(1))
+        };
+        for e in &extents {
+            if e.start_ms >= start_ms {
+                break;
+            }
+            // Every record of the extent starts before its end.
+            let whole = e.sealed() && e.end_ms <= start_ms;
+            if whole {
+                let cached = lock(&self.shared.disc_counts).get(&e.name_secs).copied();
+                if let Some(c) = cached {
+                    if c.first_flagged || force_gap || boundary(prev, e.start_ms, e.first_seq) {
+                        count += 1;
+                    }
+                    count += c.internal;
+                    prev = Some((e.end_ms, e.last_seq));
+                    force_gap = false;
+                    continue;
+                }
+            }
+            let Some(recs) = self.shared.records(e)? else {
+                // Removed meanwhile: the next segment follows a gap.
+                force_gap = true;
+                prev = None;
+                continue;
+            };
+            let mut first_flagged = false;
+            let mut internal = 0u64;
+            for (i, r) in recs.iter().enumerate() {
+                if r.start_unix_ms >= start_ms {
+                    break;
+                }
+                let flagged = r.flags & (flags::DISCONTINUITY | flags::GAP_BEFORE) != 0;
+                if i == 0 {
+                    first_flagged = flagged;
+                    if flagged || force_gap || boundary(prev, r.start_unix_ms, r.sequence) {
+                        count += 1;
+                    }
+                } else if flagged || boundary(prev, r.start_unix_ms, r.sequence) {
+                    internal += 1;
+                    count += 1;
+                }
+                prev = Some((r.end_unix_ms(), r.sequence));
+                force_gap = false;
+            }
+            if whole {
+                let mut cache = lock(&self.shared.disc_counts);
+                if cache.len() > extents.len() + 16 {
+                    let names: std::collections::HashSet<i64> =
+                        extents.iter().map(|x| x.name_secs).collect();
+                    cache.retain(|k, _| names.contains(k));
+                }
+                cache.insert(
+                    e.name_secs,
+                    ExtentDiscontinuities {
+                        first_flagged,
+                        internal,
+                    },
+                );
+            }
+        }
+        Ok(count)
+    }
+
+    /// [`ArchiveReader::discontinuities_before`] on the blocking pool.
+    pub async fn discontinuities_before_async(&self, start_ms: i64) -> io::Result<u64> {
+        let r = self.clone();
+        blocking(move || r.discontinuities_before(start_ms)).await
+    }
+
     /// The segment starting exactly at `start_ms`.
     pub fn segment_at(&self, start_ms: i64) -> io::Result<Option<SegmentMeta>> {
         Ok(self
@@ -195,6 +281,14 @@ impl ArchiveReader {
 
     /// Reads one segment. `None` when its extent was removed.
     pub fn read(&self, meta: &SegmentMeta) -> io::Result<Option<Bytes>> {
+        self.read_prefix(meta, usize::MAX)
+    }
+
+    /// Reads the first `max_len` bytes of one segment (the whole segment when it is
+    /// shorter), rounded down to whole TS packets when the segment was cut. For pictures
+    /// of the first keyframe, which should not load a whole segment. `None` when its extent
+    /// was removed.
+    pub fn read_prefix(&self, meta: &SegmentMeta, max_len: usize) -> io::Result<Option<Bytes>> {
         let path = extent_paths(&self.shared.dir(), meta.extent).ts;
         let f = match File::open(&path) {
             Ok(f) => f,
@@ -203,7 +297,11 @@ impl ArchiveReader {
         };
         let file_len = f.metadata()?.len();
         check_bounds(meta, file_len)?;
-        let mut buf = vec![0u8; meta.len as usize];
+        let mut len = meta.len as usize;
+        if max_len < len {
+            len = max_len / TS_PACKET * TS_PACKET;
+        }
+        let mut buf = vec![0u8; len];
         f.read_exact_at(&mut buf, meta.offset)?;
         Ok(Some(Bytes::from(buf)))
     }
@@ -237,6 +335,16 @@ impl ArchiveReader {
     pub async fn segment_at_async(&self, start_ms: i64) -> io::Result<Option<SegmentMeta>> {
         let r = self.clone();
         blocking(move || r.segment_at(start_ms)).await
+    }
+
+    /// [`ArchiveReader::read_prefix`] on the blocking pool.
+    pub async fn read_prefix_async(
+        &self,
+        meta: SegmentMeta,
+        max_len: usize,
+    ) -> io::Result<Option<Bytes>> {
+        let r = self.clone();
+        blocking(move || r.read_prefix(&meta, max_len)).await
     }
 
     /// [`ArchiveReader::read`] on the blocking pool.

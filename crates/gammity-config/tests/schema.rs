@@ -96,10 +96,12 @@ fn schema_is_strict_and_complete() {
             "http_ts",
             "hls",
             "dash",
+            "icecast",
             "srt",
             "preview",
             "rtmp",
-            "modulator"
+            "modulator",
+            "http_push"
         ]
     );
 

@@ -1,0 +1,65 @@
+// The DVR in the dashboard (task 10.2): the DVR column of the stream table (state and depth of
+// the archive, or "Archive disabled"), the DVR tab of a stream (state, ranges, size, the schema
+// form) and, for administrators only, deleting the archive up to a time. Against a real
+// `gammity run` whose stream `second` records into an archive (see e2e/serve.mjs).
+
+import { expect, test, type Page } from '@playwright/test';
+
+const PASSWORD = 'e2e-password-1';
+
+async function login(page: Page, user: string) {
+  await page.goto('/');
+  await page.getByLabel('User name').fill(user);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeVisible();
+}
+
+test('the stream table has a DVR column: the archive of a recording stream, muted text for the rest', async ({ page }) => {
+  await login(page, 'observer');
+  await page.goto('/#/streams');
+  await expect(page.getByRole('columnheader', { name: 'DVR' })).toBeVisible();
+  const recording = page.locator('tbody tr.row', { hasText: 'Second channel' });
+  await expect(recording.locator('[data-dvr="recording"]')).toBeVisible({ timeout: 30_000 });
+  await expect(recording.getByText(/Archive from/)).toBeVisible({ timeout: 30_000 });
+  // The other streams (earlier tests renamed some) have no DVR section.
+  await expect(page.locator('tbody tr.row').getByText('Archive disabled').first()).toBeVisible();
+  await expect(recording.getByText('Archive disabled')).toHaveCount(0);
+});
+
+test('the DVR tab shows the archive and the recording settings', async ({ page }) => {
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByRole('region', { name: /DVR archive of/ })).toBeVisible();
+  await expect(page.locator('[data-dvr-state="recording"]')).toBeVisible({ timeout: 30_000 });
+  // Ranges appear once some segments are written.
+  await expect(page.getByRole('heading', { name: 'Recorded ranges' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Size on disk')).toBeVisible();
+  await expect(page.getByText('Dropped segments')).toBeVisible();
+  // The settings form comes from the schema: retention is set.
+  await expect(page.getByRole('heading', { name: 'Recording' })).toBeVisible();
+  const form = page.getByRole('group', { name: 'Record this stream (DVR)' });
+  await expect(form).toBeVisible();
+  await expect(form).toContainText(/Retention h\s*1/);
+  // Operators cannot delete recordings.
+  await expect(page.getByRole('button', { name: 'Delete before…' })).toHaveCount(0);
+  // A stream without DVR has the tab too, with the form to turn it on.
+  await page.goto('/#/streams/demo/dvr');
+  await expect(page.getByRole('heading', { name: 'Recording' })).toBeVisible();
+  await expect(page.getByRole('region', { name: /DVR archive of/ })).toBeVisible();
+});
+
+test('administrators delete the archive up to a time', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByRole('heading', { name: 'Recorded ranges' })).toBeVisible({ timeout: 30_000 });
+  const del = page.getByRole('button', { name: 'Delete before…' });
+  // Nothing to delete without a time.
+  await expect(del).toBeDisabled();
+  await page.getByRole('button', { name: 'Now', exact: true }).click();
+  await expect(del).toBeEnabled();
+  await del.click();
+  await page.getByRole('button', { name: 'Yes' }).click();
+  // The answer comes as a message; the files being written stay, so there may be nothing to delete.
+  await expect(page.getByText(/Nothing of Second channel to delete|Deleted \d+ recording file/)).toBeVisible();
+});

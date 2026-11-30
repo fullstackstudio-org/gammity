@@ -1,0 +1,402 @@
+//! The HTTP-TS side of the DVR routes (AD-19, task 10.4): `timeshift_abs-{from}.ts` and
+//! `timeshift_rel-{seconds}.ts` (an endless TS paced at real time that follows the archive),
+//! `archive-{from}-{duration}.ts` (a clip download, unpaced) and `recording_status.json`.
+//!
+//! Every stream or export is one session with protocol `http_ts` and output `dvr`, supervised
+//! like a live HTTP-TS client (`max_duration`, periodic re-checks). The archive is read by a
+//! feed task of the `gammity-dvr` crate that hands chunks to a small bounded channel read by
+//! the response body: a client that does not read is closed as a slow consumer, memory per
+//! client is one segment plus the channel. `HEAD` answers the status line and headers
+//! without a session or an export slot.
+
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+use std::task::{Context, Poll};
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use gammity_config::model::StreamDvr;
+use gammity_core::access::supervise;
+use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
+use gammity_core::stats::OutputStats;
+use gammity_core::{NewSession, OutputId, Session, SessionProtocol, StreamId};
+use gammity_dvr::{
+    ArchiveReader, ArchiveState, End, FeedOptions, SegmentMeta, SegmentSource, run_export,
+    run_timeshift,
+};
+use gammity_output::SegmentClient;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::time::timeout;
+
+use super::{DvrFile, DvrPlay, PlayState, lock, now_ms, plain};
+use crate::auth::play_policy::DVR_OUTPUT;
+
+/// Chunks a client may have queued (of at most 256 KiB each): the write buffer of a stream.
+const CHANNEL_CHUNKS: usize = 4;
+/// Close reason when reading the archive failed during a stream.
+const REASON_ARCHIVE_ERROR: &str = "archive_error";
+
+/// One admitted request for a TS form or the status file.
+pub(super) struct TsRequest<'a> {
+    pub(super) state: &'a PlayState,
+    pub(super) dvr: &'a Arc<DvrPlay>,
+    pub(super) stream: &'a str,
+    pub(super) stream_dvr: &'a StreamDvr,
+    pub(super) client: SegmentClient,
+    pub(super) permit: OwnedSemaphorePermit,
+    pub(super) head: bool,
+}
+
+/// What a session streams.
+enum Feed {
+    Timeshift(SegmentMeta),
+    Export(Vec<SegmentMeta>),
+}
+
+impl TsRequest<'_> {
+    pub(super) async fn serve(self, reader: ArchiveReader, file: DvrFile) -> io::Result<Response> {
+        match file {
+            DvrFile::TsAbs { from_s } => self.timeshift(&reader, from_s * 1000, true).await,
+            DvrFile::TsRel { delay_s } => {
+                let from_ms = now_ms() - delay_s * 1000;
+                self.timeshift(&reader, from_ms, false).await
+            }
+            DvrFile::Export { from_s, duration_s } => {
+                self.export(&reader, from_s, duration_s).await
+            }
+            _ => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
+        }
+    }
+
+    async fn timeshift(
+        self,
+        reader: &ArchiveReader,
+        from_ms: i64,
+        absolute: bool,
+    ) -> io::Result<Response> {
+        if absolute && from_ms < now_ms() - i64::from(self.stream_dvr.max_event_h) * 3_600_000 {
+            return Ok(plain(
+                StatusCode::BAD_REQUEST,
+                "the start is older than max_event_h\n",
+            ));
+        }
+        let Some(first) = reader.first(from_ms).await? else {
+            return Ok(plain(
+                StatusCode::NOT_FOUND,
+                "nothing recorded in this range\n",
+            ));
+        };
+        if self.head {
+            return Ok(ts_response(Body::empty(), None, None));
+        }
+        let feed = Feed::Timeshift(first);
+        Ok(self.start(reader.clone(), feed, None, None))
+    }
+
+    async fn export(
+        self,
+        reader: &ArchiveReader,
+        from_s: i64,
+        duration_s: i64,
+    ) -> io::Result<Response> {
+        if duration_s > i64::from(self.stream_dvr.max_clip_h) * 3600 {
+            return Ok(plain(
+                StatusCode::BAD_REQUEST,
+                "the range is longer than max_clip_h\n",
+            ));
+        }
+        let from_ms = from_s * 1000;
+        let to_ms = from_ms + duration_s * 1000;
+        let metas = reader.segments_async(from_ms, to_ms).await?;
+        let (Some(first), Some(last)) = (metas.first(), metas.last()) else {
+            return Ok(plain(
+                StatusCode::NOT_FOUND,
+                "nothing recorded in this range\n",
+            ));
+        };
+        // The length is known when the clip covers the whole range without a gap: no marker
+        // packet is inserted then, so the body is exactly the segments.
+        let complete = first.start_ms <= from_ms
+            && last.end_ms() >= to_ms
+            && metas
+                .iter()
+                .skip(1)
+                .all(|m| !m.gap_before && !m.discontinuity);
+        let length = complete.then(|| metas.iter().map(|m| u64::from(m.len)).sum::<u64>());
+        let disposition = format!(
+            "attachment; filename=\"{}-{from_s}-{duration_s}.ts\"",
+            self.stream
+        );
+        if self.head {
+            return Ok(ts_response(Body::empty(), length, Some(&disposition)));
+        }
+        let max = self.dvr.config.config().settings.dvr.max_exports;
+        let Some(slot) = self.dvr.export_slot(max) else {
+            let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many exports running\n");
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return Ok(r);
+        };
+        Ok(self.start(
+            reader.clone(),
+            Feed::Export(metas),
+            Some((length, disposition)),
+            Some(slot),
+        ))
+    }
+
+    /// Opens the session and starts the feed task; returns the streaming response.
+    fn start(
+        self,
+        reader: ArchiveReader,
+        feed: Feed,
+        export: Option<(Option<u64>, String)>,
+        slot: Option<ExportSlot>,
+    ) -> Response {
+        let sessions = self.state.registry.sessions();
+        let guard = match sessions.open(
+            NewSession {
+                stream: StreamId::new(self.stream),
+                output: OutputId::new(DVR_OUTPUT),
+                remote: self.client.remote,
+                user_agent: self.client.user_agent.clone(),
+                protocol: SessionProtocol::HttpTs,
+                peer_info: None,
+                user: self.client.user.clone(),
+                query: self.client.query.clone(),
+                parent_cancel: self.dvr.cancel.child_token(),
+            },
+            None,
+        ) {
+            Ok(guard) => guard,
+            Err(_) => {
+                let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many clients\n");
+                r.headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+                return r;
+            }
+        };
+        let session = Arc::clone(guard.session());
+        if let Some(adm) = &self.client.admission {
+            supervise(sessions.access(), &adm.request, &adm.decision, &session);
+        }
+        self.dvr.track(self.stream, &session);
+
+        let (tx, rx) = mpsc::channel(CHANNEL_CHUNKS);
+        let stats = Arc::clone(&self.dvr.stats);
+        {
+            let session = Arc::clone(&session);
+            let stats = Arc::clone(&stats);
+            let stream = self.stream.to_owned();
+            let permit = self.permit;
+            tokio::spawn(async move {
+                // The feed task owns what the client occupies (session, request slot, export
+                // slot), so it is freed when the feed ends, also for a client that stopped
+                // reading and leaves the response stuck in the connection.
+                let _held = (guard, permit, slot);
+                let cancel = session.cancel_token().clone();
+                let opts = FeedOptions::default();
+                let end = match &feed {
+                    Feed::Timeshift(first) => {
+                        run_timeshift(&reader, *first, &tx, &cancel, opts).await
+                    }
+                    Feed::Export(metas) => run_export(&reader, metas, &tx, &cancel, opts).await,
+                };
+                match end {
+                    End::Finished => {
+                        // Let the client take what is queued before the session ends.
+                        tokio::select! {
+                            () = cancel.cancelled() => {}
+                            _ = timeout(opts.stall, tx.reserve_many(CHANNEL_CHUNKS)) => {}
+                        }
+                    }
+                    End::SlowConsumer => {
+                        session.lag_events.inc();
+                        stats.lag_events.inc();
+                        session.close(REASON_SLOW_CONSUMER);
+                    }
+                    End::ClientGone => session.close(REASON_CLIENT_CLOSED),
+                    End::Failed(e) => {
+                        tracing::warn!(%stream, error = %e, "reading the DVR archive failed");
+                        session.close(REASON_ARCHIVE_ERROR);
+                    }
+                    End::Cancelled => {}
+                }
+                // `tx` goes out of scope: the body ends once the queue is drained.
+            });
+        }
+        let (length, disposition) = match export {
+            Some((length, disposition)) => (length, Some(disposition)),
+            None => (None, None),
+        };
+        ts_response(
+            Body::from_stream(TsBody {
+                rx,
+                session,
+                stats,
+                ended: false,
+            }),
+            length,
+            disposition.as_deref(),
+        )
+    }
+}
+
+fn ts_response(body: Body, length: Option<u64>, disposition: Option<&str>) -> Response {
+    let mut r = Response::new(body);
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Tell reverse proxies not to buffer a stream.
+    h.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    if let Some(len) = length {
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
+    if let Some(d) = disposition.and_then(|d| HeaderValue::from_str(d).ok()) {
+        h.insert(header::CONTENT_DISPOSITION, d);
+    }
+    r
+}
+
+/// The response body of one stream or export: the feed's channel, counted into the session.
+struct TsBody {
+    rx: mpsc::Receiver<Bytes>,
+    session: Arc<Session>,
+    stats: Arc<OutputStats>,
+    ended: bool,
+}
+
+impl TsBody {
+    /// The end of the body: an error (the connection is dropped, not finished politely) when
+    /// the session was thrown out, a normal end otherwise.
+    fn end(&mut self) -> Poll<Option<io::Result<Bytes>>> {
+        self.ended = true;
+        match self.session.close_reason() {
+            Some(REASON_STREAM_STOPPED | REASON_CLIENT_CLOSED) | None => Poll::Ready(None),
+            Some(reason) => Poll::Ready(Some(Err(io::Error::other(reason.to_owned())))),
+        }
+    }
+}
+
+impl futures_core::Stream for TsBody {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        if self.session.is_closed() {
+            // Stop at once, also when data is still queued.
+            return self.end();
+        }
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(bytes)) => {
+                self.session.bytes_sent.add(bytes.len() as u64);
+                self.session.chunks_sent.inc();
+                self.stats.bytes.add(bytes.len() as u64);
+                self.stats.chunks.inc();
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            Poll::Ready(None) => self.end(),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for TsBody {
+    fn drop(&mut self) {
+        // The client left (or the export is done): the first close reason wins.
+        self.session.close(REASON_CLIENT_CLOSED);
+    }
+}
+
+/// One of the `settings.dvr.max_exports` places of running exports.
+#[derive(Debug)]
+pub(super) struct ExportSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ExportSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl DvrPlay {
+    /// A place for one more export, or `None` when `max` are running.
+    pub(super) fn export_slot(&self, max: u32) -> Option<ExportSlot> {
+        let before = self.exports.fetch_add(1, Ordering::AcqRel);
+        let slot = ExportSlot(Arc::clone(&self.exports));
+        (before < max as usize).then_some(slot)
+    }
+
+    /// Remembers a running TS session of `stream`, so the sweeper can end it when the stream
+    /// loses its `dvr` section.
+    fn track(self: &Arc<Self>, stream: &str, session: &Arc<Session>) {
+        self.start_sweeper();
+        let mut live = lock(&self.live);
+        live.retain(|(_, s)| s.upgrade().is_some_and(|s| !s.is_closed()));
+        live.push((stream.to_owned(), Arc::downgrade(session)));
+    }
+
+    /// Ends the TS sessions of streams without a `dvr` section.
+    pub(super) fn close_orphans(&self, has_dvr: impl Fn(&str) -> bool) {
+        let mut live = lock(&self.live);
+        live.retain(|(stream, session)| {
+            let Some(s) = Weak::upgrade(session) else {
+                return false;
+            };
+            if s.is_closed() {
+                return false;
+            }
+            if has_dvr(stream) {
+                return true;
+            }
+            s.close(REASON_STREAM_STOPPED);
+            false
+        });
+    }
+}
+
+/// `recording_status.json`: the state of the archive and its recorded ranges (merged),
+/// as `{"stream", "state", "ranges": [{"from", "duration"}]}` with Unix seconds.
+pub(super) async fn status(
+    stream: &str,
+    reader: Option<&ArchiveReader>,
+    state: Option<ArchiveState>,
+    head: bool,
+) -> io::Result<Response> {
+    let ranges = match reader {
+        Some(r) => r.ranges_async().await?,
+        None => Vec::new(),
+    };
+    let ranges: Vec<serde_json::Value> = ranges
+        .iter()
+        .map(|r| {
+            let from = r.start_ms.div_euclid(1000);
+            let to = (r.end_ms + 999).div_euclid(1000);
+            serde_json::json!({ "from": from, "duration": to - from })
+        })
+        .collect();
+    let body = serde_json::json!({
+        "stream": stream,
+        "state": state.map_or("none", ArchiveState::as_str),
+        "ranges": ranges,
+    })
+    .to_string();
+    let len = body.len();
+    let mut r = Response::new(if head {
+        Body::empty()
+    } else {
+        Body::from(body)
+    });
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    Ok(r)
+}

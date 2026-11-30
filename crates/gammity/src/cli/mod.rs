@@ -3,6 +3,7 @@
 use gammity_config::{ConfigError, Issue};
 
 pub mod check;
+pub mod cluster;
 pub mod hash_password;
 pub mod import;
 pub mod init;

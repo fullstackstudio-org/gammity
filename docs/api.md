@@ -79,7 +79,8 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
 - `token`: `?token=<hex>&expires=<unix seconds>` with `token = hex(HMAC-SHA256(token_secret, "<stream id>|<expires>"))`,
   or `"<stream id>|<expires>|<client ip>"` with `token_bind_ip`. One token covers every URL of the stream,
   including the AES-128 key of an HLS output with `encryption` (`{base}/key/{period}.key`, checked like a segment;
-  see [hls.md](hls.md#aes-128-encryption)).
+  see [hls.md](hls.md#aes-128-encryption)). The `_HLS_msn`/`_HLS_part` parameters of a low-latency playlist
+  request do not affect the token check.
   `GAMMITY_TOKEN_SECRET=... gammity token sign --stream a --ttl 3600 [--ip 192.0.2.1]` prints the query string.
 
 `require` applies to HTTP protocols only; SRT callers are checked by `allow`/`deny` (a refused caller is
@@ -110,6 +111,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /audit` | the audit log, newest first (administrators only), see [Audit log](#audit-log) |
+| `GET /subscribers`, `POST /subscribers`, `GET`, `PUT`, `DELETE /subscribers/{id}`, `POST /subscribers/bulk`, `POST /subscribers/{id}/kick`, `GET /subscribers/{id}/sessions`, `GET /subscribers/export`, `POST /subscribers/import` | subscriber accounts, see [Subscribers and packages](#subscribers-and-packages) |
+| `GET /packages` | packages with their streams and subscriber counts, see [Subscribers and packages](#subscribers-and-packages) |
 | `GET /config/history`, `GET /config/history/{rev}`, `GET /config/history/{rev}/diff`, `POST /config/history/{rev}/plan`, `POST /config/history/{rev}/restore` | config versions and rollback (administrators only), see [Config versions](#config-versions) |
 | `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
@@ -136,7 +139,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /users/{name}` | remove a user |
 | `POST /users/{name}/password` | `{ "password" }`: set a user's password |
 | `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
-| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption)), analyzer numbers, PID table, PAT/PMT model, sessions |
+| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls); an output that pushes over HTTP adds `push` with the counters and the last error, see [push.md](push.md#status)), analyzer numbers, PID table, PAT/PMT model, sessions |
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
@@ -152,6 +155,10 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
 | `GET /rtmp` | the RTMP server: `running`, `app`, `listeners` (`bind`, `tls`, `bound`, `error`), `names` (publish names of the running listener inputs: `name`, `stream`, `input`, `key_required`, `publisher`) and `publishers` (`id`, `name`, `stream`, `input`, `remote`, `tls`, `user`, `started_ms`, `video_codec`, `audio_codec`, `bytes`, `video_frames`, `audio_frames`, `keyframes`, `dropped_frames`, `discontinuities`); stream keys never appear. See [rtmp.md](rtmp.md) |
 | `GET /transcoding/capabilities`, `POST /transcoding/capabilities/refresh` | what this node's ffmpeg and GPUs can do: `ffmpeg` (`path`, `version`, `error`), `encoders`, `decoders`, `filters`, `hwaccels`, `devices` (NVIDIA through `nvidia-smi`, DRM render nodes), `tests` (one short test encode per device and encoder) and `av1_ts`. The first call probes and caches the result; `refresh` probes again. See [transcoding.md](transcoding.md) |
+| `GET /dvr` | the DVR archives (every dashboard role): `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`, `on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`, `dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md) |
+| `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; 404 `dvr_not_found` |
+| `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts` (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a play listener), signed when the archive's policy needs a token; body (optional) `from`, `duration_s`, `delay_s`, `ip`, `ttl_s`; answers `{ stream, from, duration_s, delay_s, signed, expires?, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h`, 409 `token_unavailable` (see [dvr.md](dvr.md#access)) |
+| `DELETE /streams/{id}/dvr?before=` | admin: deletes the closed extents that ended at or before `before` (Unix seconds or RFC 3339, required; 400 without it); answers `{ extents, bytes }`; audited as `dvr.delete` (see [dvr.md](dvr.md#api)) |
 | `GET /geoip` | the GeoIP database of `settings.geoip` (every dashboard role): `state` (`not_configured`, `loaded` or `failed`), `database` (the resolved path), `database_type` (such as `GeoLite2-Country`), `build_date`, `loaded_at` and `error` (why the last read failed; with `loaded` the previous database keeps answering). It shows no client address or country. See [auth-backend.md](auth-backend.md#countries) |
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /monitoring` | the monitoring exporters of the config (admin): `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`, `last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md) |
@@ -164,6 +171,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /streams/{id}/image` | the picture of the stream (`image` in its config): a local PNG/JPEG (relative paths resolved against `settings.data_dir`) with `ETag` and `Cache-Control: no-cache`, or a 302 to an `http(s)://` picture; 404 `image_not_set` |
 | `POST /streams/{id}/image` | operator: the body is the raw PNG or JPEG (at most 1 MiB; 413 `image_too_large`, 415 `image_type`), stored as `<data_dir>/images/<id>.png\|.jpg`; sets `image` to `images/<id>.<ext>` in the config (revision required, like enable/disable) |
 | `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
+| `GET /cluster` | the cluster as this node sees it (see [docs/cluster.md](cluster.md)): `enabled` (false without a `cluster` section), `node`, `protocol`, `states` (nodes per state), `groups`, `nodes`; aggregated on the server, no browser-to-peer calls |
+| `GET /cluster/nodes`, `GET /cluster/nodes/{id}` | every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`, `clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per resource); 404 `not_found` for an unknown id |
 | `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the admin role; operators and observers use `GET /servers/overview` or paste a token of their own |
 | `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
@@ -183,7 +192,8 @@ Outside `/api/v1`:
 
 Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured
 `http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file), and `subtitles`: whether the outgoing stream
-carries subtitles.
+carries subtitles. They also carry `dvr` (`state`, `from_ms`) for a stream that records or has an archive, and the stream
+status `dvr` (`state`, `from_ms`, `to_ms`, `bytes`, `dropped_segments`); see [dvr.md](dvr.md).
 
 Every `AnalyzerInfo` (stream detail, `GET /streams/{id}/pids`) lists the subtitle tracks it found in `subtitles`:
 `kind` (`teletext`, `cea608`, `cea708`, `dvb_subtitle`), `program`, `pid`, the teletext `page` or caption `channel`,
@@ -415,6 +425,84 @@ curl -H "Authorization: Bearer $TOKEN" \
   "http://127.0.0.1:8000/api/v1/audit?action=stream&target=news&from=2026-11-01&limit=20"
 ```
 
+## Subscribers and packages
+
+Subscribers (Xtream "lines") are data in `<data_dir>/subscribers/`, switched on with `subscribers.enabled`. While it is
+off, every `/subscribers` route answers 404 `subscribers_disabled`; `GET /packages` still works. Mutations do not need
+`If-Match` (they do not touch the config). They are audited as `subscriber.*` (see below); an audit record names the
+fields that changed and never a password.
+
+| Route | Role | Purpose |
+|---|---|---|
+| `GET /subscribers` | observer | list; the observer's answers have no `password` |
+| `GET /subscribers/{id}` | observer | one subscriber |
+| `POST /subscribers` | operator | create |
+| `PUT /subscribers/{id}` | operator | change the fields present (partial) |
+| `DELETE /subscribers/{id}` | operator | delete; its running sessions close |
+| `POST /subscribers/bulk` | operator | one action on up to 10,000 subscribers |
+| `POST /subscribers/{id}/kick` | operator | close the subscriber's sessions (`closed_by_admin`); the client may reconnect |
+| `GET /subscribers/{id}/sessions` | operator | the live sessions that hold a connection slot of the subscriber |
+| `GET /subscribers/export` | admin | JSON Lines of every subscriber, passwords included (audited as `subscriber.export`) |
+| `POST /subscribers/import` | admin | JSON Lines import |
+| `GET /packages` | observer | packages: declared, used by streams or held by subscribers |
+
+A subscriber (`SubscriberView`): `id`, `username`, `password` (administrators and operators only), `enabled`, `trial`,
+`expires_at` (Unix seconds; absent = never), `max_connections` (0 = unlimited), `allowed_ips` (CIDR), `allowed_user_agents`
+(case-insensitive substrings), `packages` (`"*"` = every stream), `notes`, `created_at`, `updated_at`, and derived:
+`state` (`active`, `expired`, `disabled`, `trial`), `active_connections` and `last_seen` (Unix seconds of the last
+admission; kept in memory and written with a compaction).
+
+**Create** (`POST /subscribers`): every field is optional. Without a `username` (10 characters) or `password`
+(12 characters) they are generated from `23456789abcdefghjkmnpqrstuvwxyz` (no `0 1 i l o`). `"trial": true` sets
+`expires_at` to now plus `subscribers.trial_hours` unless `expires_at` is given. Defaults: `enabled: true`,
+`max_connections: 1`. Problems come as 422 `subscriber_invalid` with `details[].path` naming the field (`username`,
+`allowed_ips[1]`, `packages[0]`, `expires_at`); a taken username is 409 `username_taken`. An unknown field is 400.
+
+**Update** (`PUT /subscribers/{id}`): the fields present replace the stored ones; `"expires_at": null` removes the
+expiry. Changing a username, password, `enabled`, expiry, address or user-agent rules, packages, or deleting, re-checks
+the subscriber's running sessions at once.
+
+**List** (`GET /subscribers`): `search` (substring of username or notes, any case), `package`, `state`
+(`active|expired|disabled|trial`), `sort` (`username` (default), `expires_at`, `created_at`, `id`; no expiry sorts
+last), `order` (`asc|desc`), `limit` (1 to 1000, default 50) and `cursor`. The answer is `{ "items", "total" (matches),
+"counts": { "total", "active", "expired", "disabled", "trial" } (whole store), "next_cursor" }`. A cursor is a position
+in the sort order, not an offset: subscribers created or deleted between two pages never repeat or skip the ones that
+stay. Use the `next_cursor` with the same `sort` and `order` (400 otherwise).
+
+**Bulk** (`POST /subscribers/bulk`): `{ "action", ... }`, applied as one batch: all of them or none. Actions other than
+`create` select subscribers with `ids` or with `filter` (`{ "search", "package", "state" }`, an empty filter selects
+everyone), at most 10,000 (422 `too_many_subscribers` otherwise; unknown ids are 404 with `ids[i]` paths).
+
+| Action | Parameters |
+|---|---|
+| `create` | `count` (1 to 10,000), `prefix`, `start` (default 1), `template` (the fields of `POST /subscribers`, no `username`). The names are the prefix plus the number, padded to the width of the last one (`demo-01`, `demo-02`); every subscriber gets its own password unless the template has one |
+| `extend` | `days` (1 to 36,500): the expiry moves forward from the later of the expiry and now; subscribers without an expiry are skipped |
+| `set_expiry` | `expires_at` (Unix seconds, or `null` for never) |
+| `enable`, `disable`, `delete` | none |
+| `add_package`, `remove_package` | `package` |
+
+The answer is `{ "action", "count" (changed), "skipped" (selected, nothing to do), "ids", "items" (create only: the new
+subscribers with their credentials) }`.
+
+**Export and import**: `GET /subscribers/export` returns `application/x-ndjson`, one subscriber per line with all fields
+(`id`, `created_at` and `updated_at` are informational). `POST /subscribers/import?mode=skip|replace` takes the same
+format as the raw body (at most 32 MiB and 100,000 subscribers); only `username` and `password` are required, and
+`id`, `created_at`, `updated_at` are ignored. Every line is checked first: any bad line refuses the whole import with
+422 `import_invalid` and `details` of the form `{ "path": "line 12.allowed_ips[0]", "message" }` (line numbers start at
+1; at most 100 are listed, then an entry "and N more"). A username that exists is skipped (`mode=skip`, the default) or
+replaced as a whole record (`mode=replace`). The answer is `{ "created", "replaced", "skipped" }`. The checked lines
+are written in batches of 5,000 so other API calls are answered meanwhile; a failure part-way (a concurrent change, a
+write error) leaves the earlier batches in place and running the import again with `mode=skip` finishes it.
+
+**Packages** (`GET /packages`): `{ "packages": [{ "id", "name"?, "declared", "countries"?, "streams", "subscribers" }],
+"wildcard_subscribers" }`, sorted by id. It merges `packages[]` (`declared: true`, with the display name and the country
+rules), the names in `streams[].packages` and the names subscribers hold (`declared: false`); `wildcard_subscribers`
+counts the subscribers that hold `"*"`.
+
+Audit actions: `subscriber.create`, `subscriber.update`, `subscriber.delete`, `subscriber.kick`, `subscriber.import`,
+`subscriber.export`, and for bulk actions `subscriber.<action>` (`subscriber.extend`, `subscriber.add_package`, ...)
+with `detail.bulk`, `count`, `skipped`, the first 1,000 `ids` and the first 200 `usernames`.
+
 ## WebSocket `/api/v1/ws`
 
 Client to server: `{"type":"subscribe","topics":["streams","multiplexes","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
@@ -455,6 +543,11 @@ adds `id`, `name`, `enabled`, `system`, `tune` (a short description such as `117
 `adapter` and `frontend`. `filter_mode` is `none`, `pids` or `whole_ts`. `subscribers` counts the subscriptions to
 the source of the adapter (the stream tasks and their input monitors), not the streams. Input rows of a stream
 (`GET /streams/{id}/status`) have an `adapter` field when the input is a `dvb` input.
+
+An adapter with `t2mi` adds `t2mi` to its status, and so does an input of a stream with `t2mi` (`udp`, `http`,
+`srt`, `file`) in the stream status: `{ "pid": 4096, "plp": 0, "plps": [{ "plp": 0, "frames": 812 }],
+"ts_packets", "ts_errors", "t2mi_packets", "crc_errors", "count_gaps", "lost_packets", "frames", "bad_frames",
+"inner_packets" }`: counters since the source started, and the PLPs seen in the feed (see [dvb.md](dvb.md#t2-mi)).
 
 `adapter.detail` (and `GET /adapters/{id}`) is the row plus `config`, `filters` (`mode`, `pids`), `services`
 (per `pnr`: name, provider, `service_type`, `scrambled`, CA system ids, PMT PID, PCR PID, elementary streams; names
@@ -720,7 +813,7 @@ that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is
 ## Sessions
 
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
-`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `rtmp`), the client `ip`
+`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
 the `user` (from the access decision), the `country` of the client address (ISO 3166-1 alpha-2, from the GeoIP database; absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).

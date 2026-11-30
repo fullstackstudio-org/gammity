@@ -27,6 +27,7 @@
   import Sparkline from '../lib/components/Sparkline.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import CaBadge from '../lib/components/CaBadge.svelte';
+  import DvrBadge from '../lib/components/DvrBadge.svelte';
   import QualityBadge from '../lib/components/QualityBadge.svelte';
   import StreamTile from '../lib/components/StreamTile.svelte';
   import Switch from '../lib/components/Switch.svelte';
@@ -479,6 +480,7 @@
               </button>
             </th>
             <th class="wide">Processing</th>
+            <th class="wide">DVR</th>
             <th aria-sort={ariaSort('sessions')}>
               <button type="button" onclick={() => sortBy('sessions')}>
                 Output <span class="dir" aria-hidden="true">{sortKey === 'sessions' ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
@@ -563,6 +565,9 @@
                 {/each}
                 {#if s.scrambled && !s.ca}<div class="scr">Scrambled</div>{/if}
               </td>
+              <td class="c-dvr wide">
+                <DvrBadge dvr={s.dvr} now={live.now} />
+              </td>
               <td class="c-out">
                 <div class="viewers num" class:zero={s.sessions === 0}>
                   <strong>{int(s.sessions)}</strong> {s.sessions === 1 ? 'client' : 'clients'} watching
@@ -630,7 +635,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="8" class="emptycell">{emptyText}</td></tr>
+            <tr><td colspan="9" class="emptycell">{emptyText}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -839,6 +844,7 @@
   .row.off .c-stream .name,
   .row.off .c-src,
   .row.off .c-proc,
+  .row.off .c-dvr,
   .row.off .c-out {
     opacity: 0.6;
   }
@@ -965,6 +971,9 @@
   .scr {
     color: var(--caution);
     font-weight: 600;
+  }
+  .c-dvr {
+    min-width: 150px;
   }
   .c-out {
     min-width: 170px;
