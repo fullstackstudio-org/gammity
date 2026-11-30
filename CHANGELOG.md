@@ -10,7 +10,7 @@ All notable changes to gammity are documented in this file. The format is based 
 ### Added
 
 - Updates from the API and the dashboard (AD-73): admins can start an update with "Update now" in the update notice
-  or `POST /api/v1/system/update` (`{ "version": "latest" | "vX.Y.Z", "allow_downgrade"?: bool }`, audited as
+  or `POST /api/v1/system/update` (`{ "version": "latest" | "vX.Y.Z" }`, audited as
   `system.update`). The service only writes a request file under `/var/lib/gammity/update/`; the new root helper
   `gammity update --from-request` (started by `gammity-update.path` / `gammity-update.service`) checks the file's
   owner and mode, trusts only the version, verifies the release with the key embedded in the installed binary,
@@ -19,8 +19,10 @@ All notable changes to gammity are documented in this file. The format is based 
   Off by default: `settings.update.api: true` turns it on and `settings.update.pre` allows pre-releases (also for
   the update check). `gammity service install` writes and enables the helper units (`--no-api-update` skips and
   removes them), `gammity service uninstall` removes them, and release archives include them. Refused with `409`
-  when the helper is missing (containers), an update is under way, the version is the running one or a
-  downgrade without `allow_downgrade`; one request per 10 minutes.
+  when the helper is missing (containers), an update is under way, or the version is the running one or older
+  (downgrades stay a root action on the host: `gammity update --version` / `--rollback`; the helper refuses
+  them too); one request per 10 minutes. A new version that is not healthy within 60 s, or restarts in that
+  time, is rolled back.
 - SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`
   `udp` or `tcp`, `username`, `password`, `timeout_s`) uses a frontend of a SAT>IP server as a tuner. The tuning
   becomes the RTSP `SETUP` query (DVB-S/S2, DVB-T/T2, DVB-C), the PID plan becomes `PLAY` with `pids`, `addpids`

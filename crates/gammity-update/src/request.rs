@@ -2,10 +2,11 @@
 //! `gammity update --from-request <file>` (AD-73).
 //!
 //! The helper trusts nothing in the file except the version string, which must be `latest` or
-//! a strict `vX.Y.Z`. Two booleans can only widen what the helper accepts towards other
-//! *official, signed* releases: `allow_downgrade` (an older release) and `allow_prerelease`
-//! (a release GitHub marks as a pre-release). Everything else (`id`, `actor`) is echoed into
-//! the status file as data, after length and character checks.
+//! a strict `vX.Y.Z`. A release older than the installed one is always refused (downgrades are
+//! for root on the host: `gammity update --version` or `--rollback`). `allow_prerelease` only
+//! counts when the root-read config also has `settings.update.pre` (see [`check_release`]).
+//! Everything else (`id`, `actor`) is echoed into the status file as data, after length and
+//! character checks.
 //!
 //! Before the helper parses the file it checks it: a regular file (not a symlink, a single
 //! link), owned by root or the service user, not writable by group or others, at most
@@ -51,9 +52,6 @@ pub struct UpdateRequest {
     pub id: String,
     /// `latest` or `vX.Y.Z`.
     pub version: String,
-    /// Allow installing a release older than the running one.
-    #[serde(default)]
-    pub allow_downgrade: bool,
     /// Allow a release GitHub marks as a pre-release.
     #[serde(default)]
     pub allow_prerelease: bool,
@@ -181,6 +179,35 @@ impl UpdateRequest {
         }
         serde_json::from_slice(bytes)
             .map_err(|e| UpdateError::Invalid(format!("the request file is not valid: {e}")))
+    }
+}
+
+/// Whether the helper may install `wanted` over `running`: never the same version, never an
+/// older one (whatever the request says), and a pre-release only when the request allows it
+/// *and* `pre_setting` (`settings.update.pre`) is on.
+///
+/// # Errors
+///
+/// A message for people naming the refusal.
+pub fn check_release(
+    running: &semver::Version,
+    wanted: &semver::Version,
+    tag: &str,
+    prerelease: bool,
+    allow_prerelease: bool,
+    pre_setting: bool,
+) -> std::result::Result<(), String> {
+    if prerelease && !(allow_prerelease && pre_setting) {
+        return Err(format!(
+            "{tag} is a pre-release; set settings.update.pre to allow pre-releases"
+        ));
+    }
+    match crate::compare(running, wanted) {
+        crate::Comparison::Same => Err(format!("gammity {running} is already installed")),
+        crate::Comparison::Older => Err(format!(
+            "{tag} is older than the installed {running}; downgrades are refused from the API (on the host: `sudo gammity update --version {tag}` or `sudo gammity update --rollback`)"
+        )),
+        crate::Comparison::Newer => Ok(()),
     }
 }
 
@@ -394,7 +421,6 @@ mod tests {
             format: REQUEST_FORMAT,
             id: "a1b2-c3".to_owned(),
             version: version.to_owned(),
-            allow_downgrade: false,
             allow_prerelease: false,
             actor: "admin".to_owned(),
             requested_at_ms: NOW - 1000,
@@ -470,16 +496,36 @@ mod tests {
     }
 
     #[test]
+    fn downgrades_and_prereleases() {
+        let v = |s: &str| crate::parse_version(s).expect("version");
+        assert!(check_release(&v("1.0.0"), &v("1.1.0"), "v1.1.0", false, false, false).is_ok());
+        // Never older or the same, whatever the flags.
+        for (a, b) in [(true, true), (false, false)] {
+            let e = check_release(&v("1.0.0"), &v("0.9.0"), "v0.9.0", false, a, b)
+                .expect_err("downgrade");
+            assert!(e.contains("--rollback"), "{e}");
+            assert!(check_release(&v("1.0.0"), &v("1.0.0"), "v1.0.0", false, a, b).is_err());
+        }
+        // A pre-release needs both the request and the setting.
+        assert!(check_release(&v("1.0.0"), &v("1.1.0"), "v1.1.0", true, true, true).is_ok());
+        assert!(check_release(&v("1.0.0"), &v("1.1.0"), "v1.1.0", true, true, false).is_err());
+        assert!(check_release(&v("1.0.0"), &v("1.1.0"), "v1.1.0", true, false, true).is_err());
+    }
+
+    #[test]
     fn malformed_and_oversized_files_are_refused() {
         let ok = serde_json::to_vec(&request("v1.2.3")).expect("json");
         assert!(UpdateRequest::from_bytes(&ok).is_ok());
         assert!(UpdateRequest::from_bytes(b"").is_err());
         assert!(UpdateRequest::from_bytes(b"{").is_err());
         assert!(UpdateRequest::from_bytes(b"[]").is_err());
-        // Unknown fields (a repository or URL smuggled in) are refused.
-        let mut v: serde_json::Value = serde_json::from_slice(&ok).expect("json");
-        v["repo"] = serde_json::json!("evil/fork");
-        assert!(UpdateRequest::from_bytes(&serde_json::to_vec(&v).expect("json")).is_err());
+        // Unknown fields (a repository or URL smuggled in, or the removed downgrade flag) are
+        // refused.
+        for field in ["repo", "allow_downgrade"] {
+            let mut v: serde_json::Value = serde_json::from_slice(&ok).expect("json");
+            v[field] = serde_json::json!(true);
+            assert!(UpdateRequest::from_bytes(&serde_json::to_vec(&v).expect("json")).is_err());
+        }
         // A missing version.
         let mut v: serde_json::Value = serde_json::from_slice(&ok).expect("json");
         v.as_object_mut().expect("object").remove("version");

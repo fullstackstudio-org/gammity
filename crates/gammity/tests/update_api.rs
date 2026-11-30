@@ -140,12 +140,12 @@ fn code(r: &Reply) -> String {
     r.json()["error"]["code"].as_str().unwrap_or("").to_owned()
 }
 
-async fn post(s: &Setup, version: &str, downgrade: bool) -> Reply {
+async fn post(s: &Setup, version: &str) -> Reply {
     call(
         &s.server,
         &s.admin,
         Method::POST,
-        Some(json!({ "version": version, "allow_downgrade": downgrade })),
+        Some(json!({ "version": version })),
     )
     .await
 }
@@ -158,13 +158,13 @@ fn request_file(dir: &Path) -> PathBuf {
 async fn disabled_or_without_helper_is_refused() {
     let s = setup("upd-off", false).await;
     std::fs::write(&s.unit, "[Path]\n").unwrap();
-    let r = post(&s, "latest", false).await;
+    let r = post(&s, "latest").await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
     assert_eq!(code(&r), "update_api_disabled");
     s.server.cancel.cancel();
 
     let s = setup("upd-nohelper", true).await;
-    let r = post(&s, "latest", false).await;
+    let r = post(&s, "latest").await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
     assert_eq!(code(&r), "update_helper_missing");
     assert!(
@@ -204,23 +204,23 @@ async fn admin_request_is_validated_and_written() {
     let r = call(&s.server, &s.admin, Method::POST, Some(json!({ "v": 1 }))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
     for bad in ["v1.2", "1.2.3", "v1.2.3-rc.1", "v1.2.3;id", "../latest"] {
-        let r = post(&s, bad, false).await;
+        let r = post(&s, bad).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.text);
         assert_eq!(code(&r), "invalid_version");
     }
     // Unknown release, pre-release, the running version, a downgrade.
-    let r = post(&s, "v7.7.7", false).await;
+    let r = post(&s, "v7.7.7").await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
-    let r = post(&s, "v8.5.0", false).await;
+    let r = post(&s, "v8.5.0").await;
     assert_eq!(code(&r), "prerelease_refused", "{}", r.text);
-    let r = post(&s, "v1.0.0", false).await;
+    let r = post(&s, "v1.0.0").await;
     assert_eq!(code(&r), "up_to_date", "{}", r.text);
-    let r = post(&s, "v0.0.1", false).await;
+    let r = post(&s, "v0.0.1").await;
     assert_eq!(code(&r), "downgrade_refused", "{}", r.text);
     assert!(!request_file(&s.update_dir).exists());
 
     // Accepted: "latest" is resolved to the tag the admin gets.
-    let r = post(&s, "latest", false).await;
+    let r = post(&s, "latest").await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
     let data = r.json()["data"].clone();
     assert_eq!(data["to"], json!("v9.0.0"));
@@ -233,7 +233,7 @@ async fn admin_request_is_validated_and_written() {
     assert_eq!(req["format"], json!(1));
     assert_eq!(req["version"], json!("v9.0.0"));
     assert_eq!(req["actor"], json!("root"));
-    assert_eq!(req["allow_downgrade"], json!(false));
+    assert!(req.get("allow_downgrade").is_none());
     assert_eq!(req["id"], data["id"]);
     // The file passes the helper's checks (owned by this user, not writable by others).
     let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
@@ -247,7 +247,7 @@ async fn admin_request_is_validated_and_written() {
     assert_eq!(g.json()["data"]["api"]["helper"], json!(true));
 
     // One at a time.
-    let r = post(&s, "latest", false).await;
+    let r = post(&s, "latest").await;
     assert_eq!(code(&r), "update_in_progress", "{}", r.text);
 
     // The helper finished; the next request still waits for the rate limit.
@@ -262,7 +262,7 @@ async fn admin_request_is_validated_and_written() {
     )
     .unwrap();
     gammity_update::status::write_status(&s.update_dir, &done).unwrap();
-    let r = post(&s, "v0.0.1", true).await;
+    let r = post(&s, "latest").await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
     assert_eq!(code(&r), "rate_limited");
 
@@ -291,14 +291,27 @@ async fn admin_request_is_validated_and_written() {
 }
 
 #[tokio::test]
-async fn downgrade_needs_the_flag() {
+async fn downgrades_are_refused() {
     let s = setup("upd-down", true).await;
     std::fs::write(&s.unit, "[Path]\n").unwrap();
-    let r = post(&s, "v0.0.1", true).await;
-    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
-    let req: Value =
-        serde_json::from_slice(&std::fs::read(request_file(&s.update_dir)).unwrap()).unwrap();
-    assert_eq!(req["version"], json!("v0.0.1"));
-    assert_eq!(req["allow_downgrade"], json!(true));
+    let r = post(&s, "v0.0.1").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    assert_eq!(code(&r), "downgrade_refused");
+    let message = r.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("gammity update --version v0.0.1"),
+        "{message}"
+    );
+    assert!(message.contains("--rollback"), "{message}");
+    // The removed flag is an unknown field now.
+    let r = call(
+        &s.server,
+        &s.admin,
+        Method::POST,
+        Some(json!({ "version": "v0.0.1", "allow_downgrade": true })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(!request_file(&s.update_dir).exists());
     s.server.cancel.cancel();
 }

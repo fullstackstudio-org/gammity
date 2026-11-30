@@ -259,14 +259,14 @@ It needs two things:
 
 What happens:
 
-1. `POST /api/v1/system/update` with `{ "version": "latest" }` (or `"vX.Y.Z"`, plus `"allow_downgrade": true`
-   for an older release) is for admins only (`403` for operators and observers), is audited as `system.update`
+1. `POST /api/v1/system/update` with `{ "version": "latest" }` (or `"vX.Y.Z"`) is for admins only (`403` for operators and observers), is audited as `system.update`
    and is refused when the feature is off (`409 update_api_disabled`), the helper is missing
    (`409 update_helper_missing`), an update is under way (`409 update_in_progress`), the last request was less
    than 10 minutes ago (`429 rate_limited`), the version is malformed (`400 invalid_version`), the release does
    not exist (`404 release_not_found`), is a pre-release without `settings.update.pre`
-   (`409 prerelease_refused`), is the running version (`409 up_to_date`) or is older without `allow_downgrade`
-   (`409 downgrade_refused`). `latest` is resolved to its tag at this point, so the request names exactly what
+   (`409 prerelease_refused`), is the running version (`409 up_to_date`) or is older (`409 downgrade_refused`: downgrades
+   are never done from the API; on the host use `sudo gammity update --version vX.Y.Z` or
+   `sudo gammity update --rollback`). `latest` is resolved to its tag at this point, so the request names exactly what
    the admin saw. The answer is `202` with `id`, `from`, `to` and `state: "requested"`.
 2. The service writes `/var/lib/gammity/update/request.json` (mode 0640, owned by the service user; version,
    id, actor, time) and `status.json` with `state: "requested"`.
@@ -275,14 +275,17 @@ What happens:
    The helper takes one update at a time (a lock), refuses a request file that is a symlink, has another owner
    than root or the service user, is writable by group or others, has more than one link, is larger than 4 KiB,
    has unknown fields or is older than 15 minutes, and removes it once read. It trusts only the version string
-   (`latest` or exactly `vX.Y.Z`); `allow_downgrade` and `allow_prerelease` can only widen the choice to other
-   official signed releases. Nothing from the request reaches a shell.
+   (`latest` or exactly `vX.Y.Z`): it refuses a release older than the installed one whatever the request
+   says, and installs a pre-release only when the request allows it and `settings.update.pre` is on in the
+   config file it reads itself. Nothing from the request reaches a shell.
 4. It looks the release up on the official repository, then follows the same verified path as
    `gammity update`: the minisign signature of `SHA256SUMS` with the key embedded in the *installed* binary, the
    SHA-256 of the tarball, `<new binary> version`, the atomic replacement keeping `gammity.old`.
 5. It restarts `gammity` and waits up to 60 seconds for `GET /api/v1/health` on the config's api listener (it
    must stay healthy for 5 more seconds with the same process). If the new version does not come up healthy it
-   restores `gammity.old`, restarts again and reports `rolled_back`.
+   restores `gammity.old`, restarts again and reports `rolled_back`. A version that systemd restarts within
+   that minute (a crash, a new main process) also counts as not healthy and is rolled back, even if it would
+   have settled later.
 
 Each step is written to `/var/lib/gammity/update/status.json`, which `GET /api/v1/system/update` shows as
 `api.run`: `state` (`requested`, `downloading`, `verifying`, `installing`, `restarting`, then `done`,

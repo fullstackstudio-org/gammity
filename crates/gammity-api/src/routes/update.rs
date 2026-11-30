@@ -174,7 +174,7 @@ pub(crate) async fn post(
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
-            "expected { \"version\": \"latest\" | \"vX.Y.Z\", \"allow_downgrade\"?: bool }",
+            "expected { \"version\": \"latest\" | \"vX.Y.Z\" }",
             &[],
         );
     };
@@ -298,15 +298,15 @@ pub(crate) async fn post(
                 &format!("gammity {running} is already running"),
             );
         }
-        Comparison::Older if !body.allow_downgrade => {
+        Comparison::Older => {
             return conflict(
                 "downgrade_refused",
                 &format!(
-                    "{tag} is older than the running {running}; send \"allow_downgrade\": true to downgrade"
+                    "{tag} is older than the running {running}; downgrades are not possible from the API. On the host: `sudo gammity update --version {tag}`, or `sudo gammity update --rollback` for the previous binary"
                 ),
             );
         }
-        Comparison::Older | Comparison::Newer => {}
+        Comparison::Newer => {}
     }
 
     let actor = principal
@@ -318,7 +318,6 @@ pub(crate) async fn post(
         format: request::REQUEST_FORMAT,
         id: request_id(),
         version: tag.clone(),
-        allow_downgrade: body.allow_downgrade,
         allow_prerelease: settings.update.pre,
         actor: actor.clone(),
         requested_at_ms: now,
@@ -354,7 +353,6 @@ pub(crate) async fn post(
             detail: Some(json!({
                 "from": config.running,
                 "to": tag,
-                "allow_downgrade": body.allow_downgrade,
                 "id": req.id,
             })),
         });

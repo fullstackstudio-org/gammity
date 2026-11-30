@@ -27,8 +27,7 @@ use anyhow::{Context, Result, bail};
 use gammity_update::request::{self, Target, UpdateRequest};
 use gammity_update::status::{self, AfterRestart, UpdateState, UpdateStatusFile};
 use gammity_update::{
-    Comparison, GitHub, RELEASE_PUBLIC_KEY, Stage, UpdateError, compare, health, install,
-    parse_version, systemd,
+    GitHub, RELEASE_PUBLIC_KEY, Stage, UpdateError, health, install, parse_version, systemd,
 };
 
 /// The lock that keeps a second helper from running at the same time.
@@ -221,20 +220,20 @@ async fn update(
         Ok(g) => g,
         Err(e) => return reporter.fail(&e.to_string()),
     };
+    // A pre-release needs the request *and* the config (read by root) to allow it.
+    let pre_setting = options
+        .config
+        .as_deref()
+        .and_then(|c| gammity_config::load_file(c).ok())
+        .is_some_and(|l| l.config.settings.update.pre);
     let release = match target {
-        Target::Latest => github.latest(req.allow_prerelease).await,
+        Target::Latest => github.latest(req.allow_prerelease && pre_setting).await,
         Target::Tag(tag) => github.by_tag(tag).await,
     };
     let release = match release {
         Ok(r) => r,
         Err(e) => return reporter.fail(&e.to_string()),
     };
-    if release.prerelease && !req.allow_prerelease {
-        return reporter.fail(&format!(
-            "{} is a pre-release; set settings.update.pre to allow pre-releases",
-            release.tag_name
-        ));
-    }
     let (running, wanted) = match (
         parse_version(env!("CARGO_PKG_VERSION")),
         parse_version(&release.tag_name),
@@ -243,17 +242,15 @@ async fn update(
         (Err(e), _) | (_, Err(e)) => return reporter.fail(&e.to_string()),
     };
     reporter.status.to = Some(release.tag_name.clone());
-    match compare(&running, &wanted) {
-        Comparison::Same => {
-            return reporter.fail(&format!("gammity {running} is already installed"));
-        }
-        Comparison::Older if !req.allow_downgrade => {
-            return reporter.fail(&format!(
-                "{} is older than the running {running}; a downgrade must be asked for explicitly (allow_downgrade)",
-                release.tag_name
-            ));
-        }
-        Comparison::Older | Comparison::Newer => {}
+    if let Err(e) = request::check_release(
+        &running,
+        &wanted,
+        &release.tag_name,
+        release.prerelease,
+        req.allow_prerelease,
+        pre_setting,
+    ) {
+        return reporter.fail(&e);
     }
     let arch = match gammity_update::release_arch() {
         Ok(a) => a,

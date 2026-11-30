@@ -1296,9 +1296,6 @@ pub struct ApiUpdateInfo {
 pub struct SystemUpdateRequest {
     /// `"latest"` or a release tag `vX.Y.Z`.
     pub version: String,
-    /// Allow a release older than the running one (admins only, like the whole route).
-    #[serde(default)]
-    pub allow_downgrade: bool,
 }
 
 /// `POST /system/update` answer (202): the request the helper will pick up.
