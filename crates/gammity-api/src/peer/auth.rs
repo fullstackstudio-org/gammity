@@ -93,9 +93,28 @@ pub const LINK: Domain = Domain {
 /// Unix milliseconds now.
 #[must_use]
 pub fn now_ms() -> u64 {
-    SystemTime::now()
+    let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    #[cfg(feature = "test-faults")]
+    let ms = ms.saturating_add_signed(test_clock_offset_ms());
+    ms
+}
+
+/// Environment variable of the test-only clock offset (milliseconds, may be negative): with
+/// the cargo feature `test-faults`, [`now_ms`] is shifted by it, so the integration tests can
+/// give nodes skewed clocks. A release build has no such code.
+pub const CLOCK_OFFSET_ENV: &str = "GAMMITY_TEST_CLOCK_OFFSET_MS";
+
+#[cfg(feature = "test-faults")]
+fn test_clock_offset_ms() -> i64 {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        std::env::var(CLOCK_OFFSET_ENV)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
 }
 
 /// Hex of `bytes`, lowercase.

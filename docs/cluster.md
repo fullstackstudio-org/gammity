@@ -2,9 +2,9 @@
 
 Several gammity servers can form a cluster: they know each other from their config, authenticate every request
 between them, and keep a live view of each other's state, load and capacity. This page describes that foundation:
-membership, the node-to-node transport, the heartbeat and what the API shows. Controller election, shared
-configuration, placement of streams, internal stream transport, DVR replication, the balancer and the hot-standby
-pair build on it and are documented as they arrive.
+membership, the node-to-node transport, the heartbeat, the election of the controller and what the API shows.
+Shared configuration, placement of streams, internal stream transport, DVR replication, the balancer and the
+hot-standby pair build on it and are documented as they arrive.
 
 Without a `cluster` section gammity is a single server and none of this runs.
 
@@ -53,7 +53,7 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `tls` | none | `{ "ca", "cert", "key" }`: mutual TLS for the cluster links (see below). Needs a restart. |
 | `allow_plaintext` | `false` | Allow `http://` node URLs without `tls`. Only for a private network. |
 | `dead_after_ms` | `4000` | A node that has not answered for this long is `down`. |
-| `lease_ms` | `3000` | Length of a controller lease (used by the controller election). |
+| `lease_ms` | `3000` | Length of a controller lease, 1000 to 60000 (see [Controller election](#controller-election)). |
 | `nodes[]` | required | Every node, this one included, at most 64. |
 | `groups[]` | none | Named sets of nodes that share work for some roles. |
 
@@ -138,8 +138,8 @@ even when both are made from the same secret bytes, and each protocol has its ow
 is a peer id of `link.peers` and the receiving id (the audience) is the publisher's link id; see [link.md](link.md).
 
 **Limits.** A cluster listener checks the signing headers, the time window and the sender before it reads a byte of
-the body; cluster routes are reads and accept no body at all (a non-GET peer route accepts at most 64 KiB, read before
-the signature can be checked). One gammity handles at most 64 peer requests at once (more get `503 busy`, unsigned),
+the body; GET routes accept no body at all and the election routes (`POST`) at most 64 KiB, read before the signature
+can be checked. One gammity handles at most 64 peer requests at once (more get `503 busy`, unsigned),
 and a listener with only the `cluster` role accepts at most 256 open connections (more are closed at once). Each
 sender may have at most 16,384 nonces within the window; beyond that it gets a `503 busy` that is signed (it is only
 given after its signature verified); the polling node shows it as the node's last error and makes the node at worst
@@ -221,15 +221,85 @@ all nodes synchronised (NTP).
 
 All cluster decisions read this in-memory view; none does network I/O on a request path.
 
+## Controller election
+
+The nodes with the `controller` role are the **candidates**: one, three or five of them. They elect one
+**controller** among themselves by leases with terms, the election half of Raft and nothing more; no external
+service, no replicated log. Shared configuration, placement and the balancer of later releases act only through the
+controller; streams never depend on it (a node keeps running what it runs while there is no controller).
+
+How it works:
+
+- A candidate that sees no controller **stands** for a new term `t` (one above every term it knows): it grants
+  itself `t`, writes that to its term file, and asks every other candidate (`POST /cluster/v1/election/request`).
+- A candidate **grants** term `t` to one candidate only, and only when `t` is above every term it granted before and
+  it holds no unexpired lease of another candidate. Before the answer leaves, it writes the grant to
+  `<data_dir>/cluster/term.json` and syncs the file and its directory; a restarted node therefore never grants a
+  term twice. With the grant it holds a lease for the candidate: `lease_ms`, counted from the moment it answers.
+- A candidate with grants from a **majority** (2 of 3, 3 of 5) is controller. It renews its term every second
+  (`POST /cluster/v1/election/renew`, at most a third of `lease_ms` apart) and counts itself controller for 90 % of
+  a lease from the moment it *sent* the round that reached a majority. When it cannot renew in time it steps down,
+  before any voter's lease for it has run out.
+- A candidate that does not win its round (a voter refuses it for another candidate, or a majority cannot be
+  reached) gives the round up at once and gives its grants back (`POST /cluster/v1/election/release`); it stands
+  again after a random back-off. A candidate stands only while a majority of candidates answers its heartbeat and no
+  node claims to be controller, so a node cut off from the others does not keep raising its term.
+- One candidate is the static case: it is controller as soon as it starts and asks no one.
+
+**No two controllers.** Any two majorities share a candidate, and that candidate grants nothing to anyone else while
+the lease it gave runs. Its lease starts when it answers, after the controller sent its round, and lasts a full
+`lease_ms`, while the controller counts only 90 % of a lease from the send time. Only durations measured on one
+machine are compared, never the clocks of two machines, so the election does not depend on synchronised clocks
+(their rates may differ by a few percent; 1 % is covered with a wide margin). A node that restarts remembers the
+term it granted (its term file) but not the lease, so it assumes the lease of its last grant to another candidate
+still runs for 110 % of its length.
+
+**Terms fence stale controllers.** Every order of a controller carries its term, and a node refuses orders with a
+term lower than the highest controller term it has seen. A controller that was cut off and comes back has stepped
+down long before; it learns the newer term from the others and follows.
+
+**How fast.** After a start, the first controller is there about a second after a majority of candidates answer
+each other. When the controller dies, the others wait for the leases they gave to run out (at most `lease_ms`), so a
+new controller is elected within about two leases (6 s with the default). The side of a partition that holds a
+majority elects a new controller the same way; the minority side has none.
+
+**The term file** (`<data_dir>/cluster/term.json`) holds the highest term the node granted, to whom, and the lease
+length of that grant. It is the only state of the election. Do not copy it from one node to another and do not
+edit it. A node whose term file cannot be read takes no part in the election (role `disabled`, the reason is shown
+and logged). To repair it, stop the node and write `{ "term": T }` to the file, where `T` is the highest `voted_term`
+the other candidates show in `GET /api/v1/cluster/controller`: every term the node ever granted was stood for by one
+of them, so it is at most `T`, and the node will grant only higher terms. Start it again no sooner than `lease_ms`
+after it stopped. Deleting the file instead could let the node grant a term a second time.
+
+**Changing the candidates.** A candidate grants only to candidates whose list of candidates equals its own, so
+grants never cross two lists. While the list changes, make sure a majority of the old list never keeps the old list
+while a majority of the new list already has the new one: first change the nodes that stop being candidates, then the
+candidates that stay, one at a time, and last the new candidates. Changing the list ends the current term; the
+cluster has a new controller shortly after. `lease_ms` may differ between nodes during a change: a voter always
+holds a lease of the longer of its own and the asking candidate's length.
+
+The election routes accept nothing but cluster signatures, like every route under `/cluster/v1/`; the candidate of
+an ask or a release is the signing node, never a field of the body.
+
 ## API, metrics and the command line
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the
-  groups and the nodes.
+  groups, the nodes and the controller.
+- `GET /api/v1/cluster/controller`: the election as this node sees it: the controller (`id`, `self`), the highest
+  controller `term` seen, this node's `role` (`controller`, `candidate`, `follower`, `observer` for a node without
+  the `controller` role, `disabled`), how long the controller's lease still runs (`lease_remaining_ms`, and
+  `lease_expires_ms` on this node's clock), since when this node is controller, the candidates and the majority, and
+  the content of its term file (`voted_term`, `voted_for`). A node without the `controller` role learns the
+  controller from the status documents of the others. Every status document carries the node's view as well
+  (`controller.id`, `controller.term`, `controller.lease_remaining_ms`).
 - `GET /api/v1/cluster/nodes` and `GET /api/v1/cluster/nodes/{id}`: every node with its configured roles, groups and
   zone, its state and since when, the time since its last answer, round trip, clock skew, the last error, the number
   of streams in its catalogue and its last status document.
 - Metrics (label `node`): `gammity_cluster_node_up` (1 when up or draining), `gammity_cluster_rtt_seconds` and
-  `gammity_cluster_clock_skew_seconds`.
+  `gammity_cluster_clock_skew_seconds`; `gammity_cluster_controller` (per candidate: 1 for the controller this node
+  knows, 0 for the others) and `gammity_cluster_term` (the highest controller term seen).
+- The alert event `cluster_controller_changed` (`input`: the new controller, absent when there is none; `from`: the
+  previous one) when another node becomes controller, or when there has been no controller for a whole lease.
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
@@ -240,5 +310,14 @@ All cluster decisions read this in-memory view; none does network I/O on a reque
 The multi-node tests (`crates/gammity/tests/cluster.rs`) start several `gammity run` processes on loopback with
 generated configs, data directories and ports, and cut the network between them with a test-only fault hook: when
 the environment variable `GAMMITY_CLUSTER_FAULTS` names a file, the cluster client drops its requests to the node ids
-listed in that file. The hook exists only in builds with the cargo feature `test-faults` of `gammity-api`, which only
-the integration tests enable; a release build ignores the variable.
+listed in that file, and `GAMMITY_TEST_CLOCK_OFFSET_MS` shifts the node's wall clock (for the clock skew tests). The
+hooks exist only in builds with the cargo feature `test-faults` of `gammity-api`, which only the integration tests
+enable; a release build ignores both variables.
+
+The election has two more layers of tests. The state machine is pure (messages and timer ticks in, messages and
+"persist this" out), and a deterministic simulation (`crates/gammity-api/src/cluster/election_sim.rs`) runs thousands
+of seeded schedules with message loss, delay, duplication, crashes and restarts, partitions, misleading hints and
+clocks whose rates differ by up to 1 %, checking that two nodes are never controller at the same real time and that a
+connected majority elects within three leases. `crates/gammity/tests/cluster_election.rs` does the same with real
+processes: election, killing the controller, a minority partition and its heal, flapping partitions, skewed clocks,
+stale terms and the single candidate.

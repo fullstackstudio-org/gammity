@@ -115,6 +115,8 @@ pub struct Options {
     pub extra: Vec<(usize, Value)>,
     /// Extra keys of the `cluster` section per node (merged into it).
     pub cluster_extra: Vec<(usize, Value)>,
+    /// Extra environment variables per node (name, value).
+    pub env: Vec<(usize, String, String)>,
 }
 
 /// One gammity process.
@@ -130,6 +132,8 @@ pub struct Node {
     pub dir: PathBuf,
     /// The fault file of the node.
     pub faults: PathBuf,
+    /// Extra environment variables of the process.
+    pub env: Vec<(String, String)>,
     child: Option<Child>,
 }
 
@@ -301,12 +305,19 @@ impl TestCluster {
                 serde_json::to_string_pretty(&config).unwrap(),
             )
             .unwrap();
+            let env = options
+                .env
+                .iter()
+                .filter(|(k, _, _)| *k == i)
+                .map(|(_, n, v)| (n.clone(), v.clone()))
+                .collect();
             let mut node = Node {
                 id,
                 api_port,
                 cluster_port,
                 dir,
                 faults,
+                env,
                 child: None,
             };
             node.child = Some(spawn(&node));
@@ -442,6 +453,7 @@ fn spawn(node: &Node) -> Child {
     Command::new(env!("CARGO_BIN_EXE_gammity"))
         .args(["run", "-c"])
         .arg(node.config_path())
+        .envs(node.env.iter().map(|(n, v)| (n.as_str(), v.as_str())))
         .env("GAMMITY_CLUSTER_FAULTS", &node.faults)
         .env("RUST_LOG", "info")
         .stdin(Stdio::null())

@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
+  leases with terms, without an external service. A candidate grants each term once and writes the grant to
+  `<data_dir>/cluster/term.json` (synced) before it answers; a controller holds grants from a majority, renews them
+  every second (`cluster.lease_ms`, default 3000) and steps down before any of them can run out, so two nodes are
+  never controller at the same time, also across partitions and with skewed clocks (only local durations count).
+  When the controller dies or is cut off, the majority side elects a new one within about two leases; the minority
+  side has none. Every controller order carries its term and nodes refuse lower terms than they have seen. One
+  candidate is controller at once. New: `GET /api/v1/cluster/controller` (also `controller` in `GET /cluster` and in
+  the status documents), the metrics `gammity_cluster_controller{node}` and `gammity_cluster_term`, the alert event
+  `cluster_controller_changed`, and the controller line of `gammity cluster status`. The peer routes
+  `POST /cluster/v1/election/{request,renew,release}` accept only cluster signatures.
 - Updates from the API and the dashboard (AD-73): admins can start an update with "Update now" in the update notice
   or `POST /api/v1/system/update` (`{ "version": "latest" | "vX.Y.Z" }`, audited as
   `system.update`). The service only writes a request file under `/var/lib/gammity/update/`; the new root helper

@@ -284,6 +284,7 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::TranscoderUp => WebhookEvent::TranscoderUp,
             StreamEventKind::TranscoderSlow => WebhookEvent::TranscoderSlow,
             StreamEventKind::LinkPeerRefused => WebhookEvent::LinkPeerRefused,
+            StreamEventKind::ClusterControllerChanged => WebhookEvent::ClusterControllerChanged,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

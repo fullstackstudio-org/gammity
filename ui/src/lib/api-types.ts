@@ -761,6 +761,8 @@ export interface ClusterNodeView {
 
 /** Answer of `GET /api/v1/cluster`. */
 export interface ClusterOverview {
+  /** The controller election as this node sees it (task 15.2). */
+  controller?: ControllerView | null;
   /** Whether this node has a `cluster` section. */
   enabled: boolean;
   /** The groups from the config. */
@@ -943,8 +945,43 @@ export interface ConfigView {
 export interface ControllerInfo {
   /** The node the node believes is controller. */
   id?: string | null;
+  /** How long, as far as the node knows, the controller's lease still runs (on the
+   * controller itself: its own validity), milliseconds. */
+  lease_remaining_ms?: number | null;
   /** Highest term the node has seen (0: none yet). */
   term?: number;
+}
+
+/** `GET /api/v1/cluster/controller`: the controller election as this node sees it. Times are
+ * measured on this node; the expiry as a wall-clock time is an estimate for people. */
+export interface ControllerView {
+  /** The candidates (nodes with the `controller` role). */
+  candidates: string[];
+  /** Why the node cannot take part, for `disabled`. */
+  error?: string | null;
+  /** The controller this node knows of, if any. */
+  id?: string | null;
+  /** When that lease ends on this node's clock (Unix milliseconds). */
+  lease_expires_ms?: number | null;
+  /** `cluster.lease_ms`. */
+  lease_ms: number;
+  /** How long the controller's lease still runs, as far as this node knows, milliseconds. */
+  lease_remaining_ms?: number | null;
+  /** How many candidates make a majority. */
+  majority: number;
+  /** This node's role in the election. */
+  role: ElectionRole;
+  /** Whether that is this node. */
+  self: boolean;
+  /** Since when this node is controller (Unix milliseconds). */
+  since_ms?: number | null;
+  /** The highest controller term this node has seen; orders of a controller with a lower
+   * term are refused. */
+  term: number;
+  /** The candidate it granted that term to. */
+  voted_for?: string | null;
+  /** The term this node last granted (its term file). */
+  voted_term: number;
 }
 
 /** Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A
@@ -1333,6 +1370,9 @@ export interface EitPfInfo {
   /** Version. */
   version: number;
 }
+
+/** The role of a node in the controller election. */
+export type ElectionRole = "controller" | "candidate" | "follower" | "observer" | "disabled";
 
 /** An EMM generator connected to a CA system. */
 export interface EmmgClientDto {

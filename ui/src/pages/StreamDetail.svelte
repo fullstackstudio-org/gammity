@@ -311,6 +311,7 @@
     transcoder_up: 'Transcoder running',
     transcoder_slow: 'Transcoder slow',
     link_peer_refused: 'Link peer refused',
+    cluster_controller_changed: 'Cluster controller changed',
   };
 
   /** Microseconds as milliseconds with one decimal. */
