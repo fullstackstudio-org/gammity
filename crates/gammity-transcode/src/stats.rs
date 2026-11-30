@@ -303,6 +303,8 @@ pub struct TranscoderStatus {
     pub hw: Option<String>,
     /// The GPU it runs on (`nvidia:0`, a render node).
     pub device: Option<String>,
+    /// The second GPU of a split ladder (`on_full: "split"`).
+    pub split_device: Option<String>,
     /// Where the source is decoded: `software`, `cuda`, `vaapi`, `qsv (h264_qsv)`.
     pub decoder: Option<String>,
     /// Where frames go through system memory on a hardware pipeline (empty: all on the device).

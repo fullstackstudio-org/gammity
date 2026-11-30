@@ -1220,6 +1220,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-ts",
+ "proptest",
  "rustix",
  "schemars",
  "serde",

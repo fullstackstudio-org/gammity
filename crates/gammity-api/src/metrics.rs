@@ -400,6 +400,7 @@ pub fn render(api: &ApiState) -> String {
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(&transcoders.list(), transcoders.processes(), &mut out);
+        render_gpus(&transcoders.gpus().snapshot(), &mut out);
     }
     if let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get) {
         let config = api.config().config();
@@ -618,6 +619,68 @@ fn render_transcoders(
         &bytes,
         &subscribers,
     ] {
+        family.render(out);
+    }
+}
+
+/// GPU families (task 13.6). Label `device`: `nvidia:<index>` or a render node path.
+fn render_gpus(gpus: &[gammity_transcode::GpuStatus], out: &mut String) {
+    let mut sessions = gauge(
+        "gammity_gpu_sessions",
+        "Sessions gammity reserved on the GPU (kind: decode or encode).",
+    );
+    let mut limit = gauge(
+        "gammity_gpu_sessions_limit",
+        "Most sessions gammity starts on the GPU.",
+    );
+    let mut memory = gauge(
+        "gammity_gpu_memory_bytes",
+        "Video memory: reserved (gammity's estimate), used and total (measured), limit.",
+    );
+    let mut util = gauge(
+        "gammity_gpu_utilization",
+        "Measured utilisation of the GPU (engine: gpu, encoder, decoder), 0 to 1.",
+    );
+    let mut degraded = gauge(
+        "gammity_gpu_degraded",
+        "1 while the GPU is avoided after a device error.",
+    );
+    let mib = |mb: u64| mb.saturating_mul(1024 * 1024);
+    for g in gpus {
+        let d = g.id.as_str();
+        sessions.add(&[("device", d), ("kind", "decode")], g.decode_sessions);
+        sessions.add(&[("device", d), ("kind", "encode")], g.encode_sessions);
+        limit.add(&[("device", d)], g.max_sessions);
+        memory.add(
+            &[("device", d), ("kind", "reserved")],
+            mib(g.memory_reserved_mb),
+        );
+        if let Some(m) = g.max_memory_mb {
+            memory.add(&[("device", d), ("kind", "limit")], mib(m));
+        }
+        if let Some(u) = &g.usage {
+            if let Some(v) = u.memory_used_mb {
+                memory.add(&[("device", d), ("kind", "used")], mib(v));
+            }
+            if let Some(v) = u.memory_total_mb {
+                memory.add(&[("device", d), ("kind", "total")], mib(v));
+            }
+            for (engine, v) in [
+                ("gpu", u.utilization),
+                ("encoder", u.encoder_utilization),
+                ("decoder", u.decoder_utilization),
+            ] {
+                if let Some(v) = v {
+                    util.add(
+                        &[("device", d), ("engine", engine)],
+                        format!("{:.3}", v / 100.0),
+                    );
+                }
+            }
+        }
+        degraded.add(&[("device", d)], flag(g.degraded));
+    }
+    for family in [&sessions, &limit, &memory, &util, &degraded] {
         family.render(out);
     }
 }

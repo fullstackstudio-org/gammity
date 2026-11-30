@@ -30,7 +30,7 @@ mod qsv;
 mod select;
 mod vaapi;
 
-pub use select::{SelectError, Selection, select};
+pub use select::{Candidate, Choice, SelectError, Selection, candidates, no_gpu_note, select};
 
 use gammity_config::model::{
     DeinterlaceRate, HwKind, Interlace, PixFmt, RateControl, Resize, Video, VideoCodec, VideoEncode,
@@ -183,6 +183,20 @@ pub struct HwPipeline {
     pub decode_reason: Option<String>,
     /// Renditions encoded on the CPU.
     pub cpu_renditions: Vec<CpuRendition>,
+    /// Renditions encoded on a second GPU (`on_full: "split"`, task 13.6).
+    pub split: Option<SplitDevice>,
+}
+
+/// The second GPU of a split ladder: the renditions that did not fit on the first one. The
+/// frames reach it through system memory: the one download that also feeds the CPU renditions,
+/// then one upload per rendition to the second device. Only CUDA devices can be split this way
+/// (`hwupload_cuda` takes a device index; the generic upload only knows the filter device).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitDevice {
+    /// The second device.
+    pub device: HwDevice,
+    /// The renditions it encodes.
+    pub renditions: Vec<String>,
 }
 
 /// A copy of the frames to or through system memory.
@@ -218,6 +232,8 @@ pub struct PipelineSummary {
     pub decoder: String,
     /// The copies to system memory (empty on a full-device path and in software).
     pub sw_hops: Vec<SwHop>,
+    /// The second GPU of a split ladder (`on_full: "split"`).
+    pub split_device: Option<String>,
 }
 
 impl PipelineSummary {
@@ -229,6 +245,7 @@ impl PipelineSummary {
             device: None,
             decoder: "software".into(),
             sw_hops: Vec::new(),
+            split_device: None,
         }
     }
 }
@@ -337,21 +354,37 @@ pub(in crate::command) fn video(
         id: &'v str,
         v: &'v VideoEncode,
         cpu: bool,
+        split: bool,
     }
+    // The second GPU of a split ladder: a CUDA index other than the first device.
+    let split_index = match &hw.split {
+        None => None,
+        Some(split) => match (hw.family, &split.device, &hw.device) {
+            (HwFamily::Nvidia, HwDevice::Index(j), HwDevice::Index(i)) if i != j => Some(*j),
+            _ => return Err(BuildError::BadSplit),
+        },
+    };
+    let on_split = |id: &str| {
+        hw.split
+            .as_ref()
+            .is_some_and(|s| s.renditions.iter().any(|r| r == id))
+    };
     let mut items = Vec::new();
     for (index, r) in t.renditions.iter().enumerate() {
         if let Video::Encode(v) = &r.video {
             let ordinal = items.len();
+            let cpu = on_cpu(&r.id).is_some() || hw.family.encoder(v.codec).is_none();
             items.push(Item {
                 index,
                 ordinal,
                 id: &r.id,
                 v,
-                cpu: on_cpu(&r.id).is_some() || hw.family.encoder(v.codec).is_none(),
+                cpu,
+                split: !cpu && on_split(&r.id),
             });
         }
     }
-    if !items.iter().any(|i| !i.cpu) {
+    if !items.iter().any(|i| !i.cpu && !i.split) {
         // Nothing for the device: the selection should not have chosen it.
         return Err(BuildError::NoDeviceRendition);
     }
@@ -418,8 +451,9 @@ pub(in crate::command) fn video(
         Some(c) => Some(filters::crop_filter(c, src)?),
         None => None,
     };
-    let device_items: Vec<&Item<'_>> = items.iter().filter(|i| !i.cpu).collect();
+    let device_items: Vec<&Item<'_>> = items.iter().filter(|i| !i.cpu && !i.split).collect();
     let cpu_items: Vec<&Item<'_>> = items.iter().filter(|i| i.cpu).collect();
+    let split_items: Vec<&Item<'_>> = items.iter().filter(|i| i.split).collect();
 
     // Chains per encoded rendition, plus encoder plans.
     let mut chains: Vec<(usize, Vec<String>)> = Vec::new();
@@ -453,6 +487,7 @@ pub(in crate::command) fn video(
         Some(api) => {
             let dl_fmt = if cpu_items
                 .iter()
+                .chain(&split_items)
                 .any(|i| i.v.pix_fmt.is_some_and(PixFmt::is_10bit))
             {
                 "p010le"
@@ -502,6 +537,34 @@ pub(in crate::command) fn video(
                 cpu_chains.push((item.ordinal, chain));
                 plans[item.index] = Some(plan);
             }
+            // Branches of the second GPU: the frames come from system memory (the shared
+            // download, or the software decoder) and go up once to that device.
+            if let Some(j) = split_index {
+                let upload_j = format!("hwupload_cuda=device={j}");
+                for item in &split_items {
+                    let mut chain = vec![
+                        format!("format={}", device_format(item.v)),
+                        upload_j.clone(),
+                    ];
+                    // Any upload inside the device chain (a pad on the CPU) must go to the
+                    // second device too: the generic `hwupload` uses the filter device.
+                    chain.extend(
+                        device_chain(&mut ctx, api, item.id, item.v, None)?
+                            .into_iter()
+                            .map(|f| if f == "hwupload" { upload_j.clone() } else { f }),
+                    );
+                    ctx.hops.push(SwHop {
+                        stage: "split",
+                        rendition: Some(item.id.to_owned()),
+                        detail: format!(
+                            "encoded on the second GPU nvidia:{j}: one upload from system memory"
+                        ),
+                    });
+                    let plan = device_plan(&ctx, item.id, item.v, item.ordinal, &shared_sw)?;
+                    cpu_chains.push((item.ordinal, chain));
+                    plans[item.index] = Some(plan);
+                }
+            }
 
             let mut g = Graph::default();
             let mut head: Vec<String> = Vec::new();
@@ -509,6 +572,7 @@ pub(in crate::command) fn video(
                 .into_iter()
                 .map(|(o, c)| (format!("v{o}"), c))
                 .collect();
+            cpu_chains.sort_by_key(|(o, _)| *o);
             let cpu_tails: Vec<(String, Vec<String>)> = cpu_chains
                 .into_iter()
                 .map(|(o, c)| (format!("v{o}"), c))
@@ -550,13 +614,26 @@ pub(in crate::command) fn video(
                             dl.push(c.clone());
                         }
                         let ids: Vec<&str> = cpu_items.iter().map(|i| i.id).collect();
+                        let split_ids: Vec<&str> = split_items.iter().map(|i| i.id).collect();
                         ctx.hops.push(SwHop {
                             stage: "cpu_renditions",
                             rendition: None,
-                            detail: format!(
-                                "one hwdownload feeds the renditions encoded on the CPU: {}",
-                                ids.join(", ")
-                            ),
+                            detail: match (ids.is_empty(), split_ids.is_empty()) {
+                                (_, true) => format!(
+                                    "one hwdownload feeds the renditions encoded on the CPU: {}",
+                                    ids.join(", ")
+                                ),
+                                (true, false) => format!(
+                                    "one hwdownload feeds the renditions of the second GPU: {}",
+                                    split_ids.join(", ")
+                                ),
+                                (false, false) => format!(
+                                    "one hwdownload feeds the renditions encoded on the CPU: {} \
+                                     and those of the second GPU: {}",
+                                    ids.join(", "),
+                                    split_ids.join(", ")
+                                ),
+                            },
                         });
                         let cpu = g.label("d");
                         tails.push((cpu.clone(), dl));
@@ -612,6 +689,7 @@ pub(in crate::command) fn video(
         device: Some(hw.device.probe_id()),
         decoder,
         sw_hops: ctx.hops,
+        split_device: split_index.map(|j| HwDevice::Index(j).probe_id()),
     };
     Ok(VideoPart {
         input,

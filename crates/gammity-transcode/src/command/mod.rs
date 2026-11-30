@@ -32,8 +32,8 @@ mod video;
 use gammity_config::model::{AudioCodec, Fps, RateControl, Video, VideoCodec};
 
 pub use hw::{
-    CpuRendition, DecodeOn, HwDevice, HwFamily, HwPipeline, PipelineSummary, SelectError,
-    Selection, SwHop, select,
+    Candidate, Choice, CpuRendition, DecodeOn, HwDevice, HwFamily, HwPipeline, PipelineSummary,
+    SelectError, Selection, SplitDevice, SwHop, candidates, no_gpu_note, select,
 };
 
 use crate::probe::Capabilities;
@@ -388,6 +388,9 @@ pub enum BuildError {
     /// A hardware pipeline without a rendition the device encodes.
     #[error("the hardware pipeline has no rendition to encode on the device")]
     NoDeviceRendition,
+    /// A split ladder on a family other than NVIDIA, or a second device that is the first one.
+    #[error("a split ladder needs two different NVIDIA devices")]
+    BadSplit,
     /// The device handle does not fit the family (an index for VAAPI, a node for NVIDIA).
     #[error("the device does not fit the {family} pipeline")]
     DeviceMismatch {

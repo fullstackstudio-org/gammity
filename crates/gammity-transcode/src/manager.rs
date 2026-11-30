@@ -27,13 +27,17 @@
 //! - **Stopping.** SIGTERM to the process group, SIGKILL after 2 s, and the child is always
 //!   awaited. The socket directory is removed after every run and the whole runtime
 //!   directory is cleaned when the manager first uses it and at shutdown.
+//! - **GPUs.** Before a worker starts, the [`GpuManager`] places the ladder by free sessions
+//!   and memory (`device: "auto"`, `on_full`) and reserves its sessions; they are released when
+//!   the worker has exited. A worker that dies with a device error marks the GPU `degraded`
+//!   (event `gpu_degraded`) and is restarted on another GPU or on the CPU (task 13.6, AD-61).
 //! - **Containment.** A panic in a transcoder's supervisor is caught; its worker is killed
 //!   with it and the supervisor starts again after a short pause.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -55,6 +59,7 @@ use tokio_util::task::TaskTracker;
 use crate::command::{
     BuildNote, BuildRequest, FfmpegCommand, MAX_SOCKET_PATH, OutputTarget, SourceFacts,
 };
+use crate::gpu::{FaultKind, GpuManager, PlaceError, Reservation, UsageSources};
 use crate::probe::{Capabilities, ProbeCache, ProbeOptions};
 use crate::profile::{ResolvedTranscoder, resolve};
 use crate::source::{SourceLookup, SourceView};
@@ -144,6 +149,10 @@ pub struct ManagerOptions {
     pub timing: Timing,
     /// Fixed capabilities instead of probing ffmpeg (tests).
     pub capabilities: Option<Arc<Capabilities>>,
+    /// The GPU table (tests pass one with a short degraded period); `None`: a new one.
+    pub gpus: Option<GpuManager>,
+    /// How often the GPU usage is read (`None`: never).
+    pub gpu_poll: Option<Duration>,
 }
 
 impl ManagerOptions {
@@ -157,6 +166,8 @@ impl ManagerOptions {
             tracker,
             timing: Timing::default(),
             capabilities: None,
+            gpus: None,
+            gpu_poll: Some(crate::gpu::POLL_INTERVAL),
         }
     }
 }
@@ -335,6 +346,10 @@ struct Inner {
     timing: Timing,
     capabilities: Option<Arc<Capabilities>>,
     probe: Mutex<ProbeCache>,
+    gpus: GpuManager,
+    gpu_poll: Option<Duration>,
+    gpu_sources: Arc<Mutex<UsageSources>>,
+    poller_started: AtomicBool,
     entries: Mutex<HashMap<String, Entry>>,
     slots: Arc<Slots>,
     /// Runtime directories already cleaned by this manager.
@@ -397,6 +412,12 @@ impl TranscoderManager {
                 timing: options.timing,
                 capabilities: options.capabilities,
                 probe: Mutex::new(ProbeCache::new()),
+                gpus: options.gpus.unwrap_or_default(),
+                gpu_poll: options.gpu_poll,
+                gpu_sources: Arc::new(Mutex::new(UsageSources::from_probe(&ProbeOptions::detect(
+                    None,
+                )))),
+                poller_started: AtomicBool::new(false),
                 entries: Mutex::new(HashMap::new()),
                 slots: Arc::new(Slots {
                     state: Mutex::new((0, 8)),
@@ -406,6 +427,12 @@ impl TranscoderManager {
                 cancel: CancellationToken::new(),
             }),
         }
+    }
+
+    /// The GPU table: devices, limits, sessions, usage and degraded marks.
+    #[must_use]
+    pub fn gpus(&self) -> &GpuManager {
+        &self.inner.gpus
     }
 
     /// Shares the capability probe with the API (`GET /transcoding/capabilities`), so a
@@ -433,6 +460,21 @@ impl TranscoderManager {
             run_dir,
             nice: t.nice.min(19),
         });
+        self.inner.gpus.set_limits(&t.gpus);
+        *self
+            .inner
+            .gpu_sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = UsageSources::from_probe(&settings.probe);
+        if let Some(every) = self.inner.gpu_poll
+            && !self.inner.poller_started.swap(true, Ordering::Relaxed)
+        {
+            self.inner.tracker.spawn(self.inner.gpus.clone().run_poller(
+                Arc::clone(&self.inner.gpu_sources),
+                every,
+                self.inner.cancel.child_token(),
+            ));
+        }
         let mut entries = self.inner.entries();
         let mut keep = Vec::new();
         for tc in &config.transcoders {
@@ -700,6 +742,7 @@ fn status_of(shared: &Shared) -> TranscoderStatus {
         notes: cell.notes.clone(),
         hw: cell.pipeline.as_ref().map(|p| p.hw.to_owned()),
         device: cell.pipeline.as_ref().and_then(|p| p.device.clone()),
+        split_device: cell.pipeline.as_ref().and_then(|p| p.split_device.clone()),
         decoder: cell.pipeline.as_ref().map(|p| p.decoder.clone()),
         sw_hops: cell
             .pipeline
@@ -859,6 +902,15 @@ enum Outcome {
     },
     /// The worker cannot run (bad config, device, missing encoder).
     Permanent(String),
+    /// The worker died with a device error on a GPU: the devices are marked degraded and the
+    /// worker restarts after the backoff on another device or the CPU.
+    DeviceFault {
+        reason: String,
+        kind: FaultKind,
+        devices: Vec<String>,
+        ran_for: Duration,
+        delivered: bool,
+    },
     /// ffmpeg is missing.
     Unavailable(String),
 }
@@ -918,6 +970,44 @@ async fn run_loop(
                 (
                     TranscoderState::Backoff,
                     reason,
+                    backoff.next_delay(ran_for),
+                )
+            }
+            Outcome::DeviceFault {
+                reason,
+                kind,
+                devices,
+                ran_for,
+                delivered,
+            } => {
+                shared.stats.failures.inc();
+                for device in &devices {
+                    let why = format!("{} ({}): {reason}", kind.as_str(), shared.id);
+                    if inner.gpus.degrade(device, &why) {
+                        tracing::warn!(transcoder = %shared.id, device = %device, "GPU degraded: {reason}");
+                        inner.emit(
+                            StreamEventKind::GpuDegraded,
+                            &want.source,
+                            &shared.id,
+                            format!("{device}: {}: {reason}", kind.as_str()),
+                        );
+                    }
+                }
+                if delivered {
+                    inner.emit(
+                        StreamEventKind::TranscoderDown,
+                        &want.source,
+                        &shared.id,
+                        reason.clone(),
+                    );
+                }
+                (
+                    TranscoderState::Backoff,
+                    format!(
+                        "device error on {} ({}): {reason}; restarting on another GPU or the CPU",
+                        devices.join(", "),
+                        kind.as_str()
+                    ),
                     backoff.next_delay(ran_for),
                 )
             }
@@ -1011,36 +1101,54 @@ async fn attempt(
             service_provider: None,
         })
         .collect();
-    // The pipeline from the probe (task 13.5): a GPU family, or the CPU.
-    let selection = match crate::command::select(resolved, &caps, &facts) {
-        Ok(selection) => selection,
-        Err(e) => return Outcome::Permanent(e.to_string()),
+    // What the probe allows (task 13.5): GPU candidates, or the CPU.
+    inner.gpus.sync(&caps);
+    let choice = crate::command::candidates(resolved, &caps, &facts);
+    if let crate::command::Choice::Error(e) = &choice {
+        return Outcome::Permanent(e.to_string());
+    }
+
+    // A process slot, then room on a GPU (task 13.6). Without room (`on_full: "fail"`) the
+    // slot is given back and the placement is tried again every tick, so a GPU that frees up
+    // (or stops being degraded) is used at once.
+    let (slot, placement) = loop {
+        let slot = loop {
+            if let Some(slot) = inner.slots.try_acquire() {
+                break slot;
+            }
+            shared.set_state(
+                TranscoderState::Queued,
+                Some("settings.transcoding.max_processes workers run already".into()),
+            );
+            match wait(inner, shared, desired, cancel, inner.timing.tick).await {
+                Wake::Cancelled => return Outcome::Cancelled,
+                Wake::Now | Wake::NoDemand => return Outcome::Planned,
+                Wake::Elapsed => {}
+            }
+        };
+        match inner.gpus.place(&shared.id, resolved, &choice, &facts) {
+            Ok(p) => break (slot, p),
+            Err(PlaceError::Select(e)) => return Outcome::Permanent(e.to_string()),
+            Err(PlaceError::Full(reason)) => {
+                drop(slot);
+                shared.set_state(TranscoderState::Queued, Some(reason));
+                match wait(inner, shared, desired, cancel, inner.timing.tick).await {
+                    Wake::Cancelled => return Outcome::Cancelled,
+                    Wake::Now | Wake::NoDemand => return Outcome::Planned,
+                    Wake::Elapsed => {}
+                }
+            }
+        }
     };
     let cmd = match crate::command::build(&BuildRequest {
         transcoder: resolved,
         capabilities: &caps,
         source: &facts,
         outputs: &outputs,
-        pipeline: selection.pipeline,
+        pipeline: placement.pipeline,
     }) {
         Ok(cmd) => cmd,
         Err(e) => return Outcome::Permanent(format!("cannot build the ffmpeg command: {e}")),
-    };
-
-    // A process slot.
-    let slot = loop {
-        if let Some(slot) = inner.slots.try_acquire() {
-            break slot;
-        }
-        shared.set_state(
-            TranscoderState::Queued,
-            Some("settings.transcoding.max_processes workers run already".into()),
-        );
-        match wait(inner, shared, desired, cancel, inner.timing.tick).await {
-            Wake::Cancelled => return Outcome::Cancelled,
-            Wake::Now | Wake::NoDemand => return Outcome::Planned,
-            Wake::Elapsed => {}
-        }
     };
 
     let run = WorkerRun {
@@ -1054,8 +1162,10 @@ async fn attempt(
         renditions,
         view,
         facts,
-        notes: selection.notes,
+        notes: placement.notes,
+        reservation: placement.reservation,
     };
+    // The run releases the GPU sessions once the worker has exited.
     let outcome = run.run(desired, cancel).await;
     drop(slot);
     outcome
@@ -1084,6 +1194,8 @@ struct WorkerRun<'a> {
     facts: SourceFacts,
     /// Notes of the pipeline selection (fallbacks).
     notes: Vec<String>,
+    /// The GPU sessions of this worker; released when the run ends (after the exit).
+    reservation: Option<Reservation>,
 }
 
 /// Why the watch loop of a running worker ended.
@@ -1096,7 +1208,7 @@ enum Stop {
 
 impl WorkerRun<'_> {
     async fn run(
-        self,
+        mut self,
         desired: &mut watch::Receiver<Arc<Desired>>,
         cancel: &CancellationToken,
     ) -> Outcome {
@@ -1171,6 +1283,7 @@ impl WorkerRun<'_> {
         let mut tasks = JoinSet::new();
         let (sig_tx, mut sig_rx) = mpsc::channel::<Signal>(8);
         let permanent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let fault: Arc<Mutex<Option<(FaultKind, String)>>> = Arc::new(Mutex::new(None));
         let last_input = Arc::new(AtomicU64::new(0));
         if let Some(stdin) = process.take_stdin() {
             let (queue_tx, queue_rx) = mpsc::channel::<TsChunk>(FEED_QUEUE);
@@ -1198,6 +1311,7 @@ impl WorkerRun<'_> {
                 stderr,
                 Arc::clone(shared),
                 Arc::clone(&permanent),
+                Arc::clone(&fault),
                 token.clone(),
             ))
         });
@@ -1229,6 +1343,8 @@ impl WorkerRun<'_> {
 
         // Stop: SIGTERM, grace, SIGKILL, always await.
         let exit = stop_process(&mut *process, timing.stop_grace).await;
+        // The process has exited: its GPU sessions are free for the next start.
+        drop(self.reservation.take());
         if let Some(task) = stderr_task.as_mut()
             && tokio::time::timeout(STDERR_DRAIN, &mut *task).await.is_ok()
         {
@@ -1269,6 +1385,28 @@ impl WorkerRun<'_> {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .take();
+                let fault = fault.lock().unwrap_or_else(PoisonError::into_inner).take();
+                // A device error on a GPU pipeline is not permanent: another device or the
+                // CPU may run the ladder.
+                let devices: Vec<String> = self
+                    .cmd
+                    .pipeline
+                    .device
+                    .iter()
+                    .chain(self.cmd.pipeline.split_device.iter())
+                    .cloned()
+                    .collect();
+                if let Some((kind, line)) = fault
+                    && !devices.is_empty()
+                {
+                    return Outcome::DeviceFault {
+                        reason: line,
+                        kind,
+                        devices,
+                        ran_for,
+                        delivered,
+                    };
+                }
                 match permanent {
                     Some(line) if !delivered => Outcome::Permanent(line),
                     _ => Outcome::Failed {
@@ -1581,6 +1719,7 @@ async fn read_stderr(
     stderr: crate::worker::WorkerStderr,
     shared: Arc<Shared>,
     permanent: Arc<Mutex<Option<String>>>,
+    fault: Arc<Mutex<Option<(FaultKind, String)>>>,
     token: CancellationToken,
 ) {
     let mut lines = LineReader::new(stderr);
@@ -1598,6 +1737,12 @@ async fn read_stderr(
             Some(Some(progress)) => store_progress(&shared, progress),
             Some(None) => {}
             None => {
+                if let Some(kind) = crate::gpu::classify_failure(&line) {
+                    let mut f = fault.lock().unwrap_or_else(PoisonError::into_inner);
+                    if f.is_none() {
+                        *f = Some((kind, line.clone()));
+                    }
+                }
                 if crate::worker::is_permanent_error(&line) {
                     let mut p = permanent.lock().unwrap_or_else(PoisonError::into_inner);
                     if p.is_none() {

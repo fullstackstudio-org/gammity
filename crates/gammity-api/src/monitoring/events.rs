@@ -283,6 +283,7 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::TranscoderDown => WebhookEvent::TranscoderDown,
             StreamEventKind::TranscoderUp => WebhookEvent::TranscoderUp,
             StreamEventKind::TranscoderSlow => WebhookEvent::TranscoderSlow,
+            StreamEventKind::GpuDegraded => WebhookEvent::GpuDegraded,
             StreamEventKind::LinkPeerRefused => WebhookEvent::LinkPeerRefused,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };

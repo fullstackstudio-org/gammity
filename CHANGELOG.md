@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- GPU manager for transcoding (task 13.6, AD-61; untested on real GPUs): a device table with the limits of
+  `settings.transcoding.gpus[]` (default 16 sessions and the probed memory), exact session and memory accounting
+  (reserved before a worker is spawned, released after it exits), usage read every 5 s from `nvidia-smi` and sysfs
+  where available, `device: "auto"` placement on the GPU with the most free sessions (ties by free memory), and
+  `on_full` per rendition: `cpu` encodes what does not fit in software in the same process, `split` puts it on a
+  second NVIDIA GPU (one download, one `hwupload_cuda` per rendition), `fail` keeps the transcoder `queued` until a GPU
+  has room. A worker that dies with a device error (encoder open failed, out of memory, device lost) marks the GPU
+  `degraded` for 5 minutes (new event `gpu_degraded`) and restarts on another GPU or the CPU. Per-GPU status in
+  `GET /api/v1/transcoding/capabilities` (`gpus`), `split_device` in the transcoder status, and new metrics
+  `gammity_gpu_sessions`, `gammity_gpu_sessions_limit`, `gammity_gpu_memory_bytes`, `gammity_gpu_utilization` and
+  `gammity_gpu_degraded`.
 - Updates from the API and the dashboard (AD-73): admins can start an update with "Update now" in the update notice
   or `POST /api/v1/system/update` (`{ "version": "latest" | "vX.Y.Z" }`, audited as
   `system.update`). The service only writes a request file under `/var/lib/gammity/update/`; the new root helper

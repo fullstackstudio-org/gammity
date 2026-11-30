@@ -584,32 +584,6 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
-/** Everything the probe found. */
-export interface Capabilities {
-  /** AV1 in MPEG-TS. */
-  av1_ts: Av1TsMux;
-  /** Decoders, as `ffmpeg -decoders` lists them. */
-  decoders: CodecEntry[];
-  /** Decode and filter tests per device (task 13.5). */
-  device_tests?: DeviceTest[];
-  /** GPUs. */
-  devices: GpuDevice[];
-  /** Encoders, as `ffmpeg -encoders` lists them. */
-  encoders: CodecEntry[];
-  /** ffmpeg. */
-  ffmpeg: FfmpegInfo;
-  /** Filter names, as `ffmpeg -filters` lists them. */
-  filters: string[];
-  /** Hardware acceleration methods, as `ffmpeg -hwaccels` lists them. */
-  hwaccels: string[];
-  /** When the probe ran, in milliseconds since the Unix epoch. */
-  probed_at_ms: number;
-  /** One test per device and encoder. */
-  tests: EncodeTest[];
-  /** How long it took. */
-  took_ms: number;
-}
-
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
 export interface CasSnapshot {
@@ -1742,6 +1716,62 @@ export interface GpuReport {
   name?: string;
   /** Encoder/decoder sessions. */
   sessions?: number;
+}
+
+/** One GPU in `GET /transcoding/capabilities` (`gpus`) and the metrics. */
+export interface GpuStatus {
+  /** Decode sessions reserved. */
+  decode_sessions: number;
+  /** Avoided after a device error until `degraded_until_ms`. */
+  degraded: boolean;
+  /** The device error that degraded it. */
+  degraded_reason?: string | null;
+  /** End of the degraded period, Unix milliseconds. */
+  degraded_until_ms?: number | null;
+  /** `false` when `settings.transcoding.gpus[]` switched it off. */
+  enabled: boolean;
+  /** Encode sessions reserved. */
+  encode_sessions: number;
+  /** Device errors seen since gammity started. */
+  faults: number;
+  /** `nvidia:<index>` or the render node path. */
+  id: string;
+  /** Most video memory gammity reserves on it, MiB (`null`: not known, not limited). */
+  max_memory_mb?: number | null;
+  /** Most sessions gammity starts on it. */
+  max_sessions: number;
+  /** Whether `max_sessions` comes from the config (otherwise the default). */
+  max_sessions_configured: boolean;
+  /** Video memory reserved by running workers (an estimate per session), MiB. */
+  memory_reserved_mb: number;
+  /** Model name, where known. */
+  name?: string | null;
+  /** Sessions reserved by running workers (decode plus encode). */
+  sessions: number;
+  /** The transcoders with sessions on it. */
+  transcoders: string[];
+  /** The latest measured use (`null`: no tool reads this device, sessions only). */
+  usage?: GpuUsage | null;
+  /** Vendor. */
+  vendor: GpuVendor;
+}
+
+/** Measured use of a GPU. */
+export interface GpuUsage {
+  /** When it was read, Unix milliseconds. */
+  at_ms: number;
+  /** Utilisation of the video decoder, percent. */
+  decoder_utilization?: number | null;
+  /** Utilisation of the video encoder, percent. */
+  encoder_utilization?: number | null;
+  /** Video memory of the device, MiB. */
+  memory_total_mb?: number | null;
+  /** Video memory in use (by everything on the device), MiB. */
+  memory_used_mb?: number | null;
+  /** Where it was read: `nvidia-smi` or `sysfs`. */
+  source: string;
+  /** Utilisation of the device, percent. */
+  utilization?: number | null;
 }
 
 /** GPU vendor. */
@@ -4390,6 +4420,35 @@ export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
 export interface TotInfo {
   /** Descriptors (local time offsets). */
   descriptors: DescriptorInfo[];
+}
+
+/** `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6). */
+export interface TranscodingCapabilities {
+  /** AV1 in MPEG-TS. */
+  av1_ts: Av1TsMux;
+  /** Decoders, as `ffmpeg -decoders` lists them. */
+  decoders: CodecEntry[];
+  /** Decode and filter tests per device (task 13.5). */
+  device_tests?: DeviceTest[];
+  /** GPUs. */
+  devices: GpuDevice[];
+  /** Encoders, as `ffmpeg -encoders` lists them. */
+  encoders: CodecEntry[];
+  /** ffmpeg. */
+  ffmpeg: FfmpegInfo;
+  /** Filter names, as `ffmpeg -filters` lists them. */
+  filters: string[];
+  /** Every GPU with its limits, the sessions gammity reserved on it, the measured use and
+   * whether it is degraded (empty without GPUs or without a transcoder manager). */
+  gpus: GpuStatus[];
+  /** Hardware acceleration methods, as `ffmpeg -hwaccels` lists them. */
+  hwaccels: string[];
+  /** When the probe ran, in milliseconds since the Unix epoch. */
+  probed_at_ms: number;
+  /** One test per device and encoder. */
+  tests: EncodeTest[];
+  /** How long it took. */
+  took_ms: number;
 }
 
 /** OFDM transmission mode. */

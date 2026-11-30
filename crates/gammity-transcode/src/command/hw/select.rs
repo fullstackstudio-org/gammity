@@ -43,7 +43,75 @@ pub enum SelectError {
     },
 }
 
-/// Picks the pipeline.
+/// What the probe allows for a transcoder before GPU capacity is considered (task 13.6 places
+/// it with the [`crate::gpu::GpuManager`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// No device is needed or wanted: `hw: "none"`, nothing to encode, open GOPs, or no GPU can
+    /// run the ladder under `hw: "auto"`. The notes say why, when there is something to say.
+    Software(Vec<String>),
+    /// Devices that can run the ladder, in preference order (family order of `hw: "auto"`,
+    /// then probe order).
+    Devices {
+        /// The usable pipelines, one per device.
+        candidates: Vec<Candidate>,
+        /// Why devices were skipped, all of them.
+        skipped: Vec<String>,
+        /// `hw` names a family (`nvenc`, `qsv`, `vaapi`, `amf`): no other family may run it.
+        explicit: bool,
+        /// Devices of the same families that `device` does not name but could run the ladder:
+        /// only the second GPU of a split ladder (`on_full: "split"`) may come from here.
+        others: Vec<Candidate>,
+    },
+    /// An explicit family has no usable device.
+    Error(SelectError),
+}
+
+/// A device the probe says can run the ladder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// The pipeline on that device (with the renditions it cannot encode on the CPU).
+    pub pipeline: HwPipeline,
+    /// The devices skipped before this one and why (status notes when this one is chosen).
+    pub skipped_before: Vec<String>,
+}
+
+impl Candidate {
+    /// The status notes of running this candidate as it is.
+    #[must_use]
+    pub fn notes(&self, explicit: bool) -> Vec<String> {
+        let pipeline = &self.pipeline;
+        let mut notes = Vec::new();
+        if !explicit && !self.skipped_before.is_empty() {
+            notes.push(format!(
+                "hw auto skipped {}",
+                self.skipped_before.join("; ")
+            ));
+        }
+        if let Some(r) = &pipeline.decode_reason {
+            notes.push(format!("the source is decoded in software: {r}"));
+        }
+        for c in &pipeline.cpu_renditions {
+            notes.push(format!(
+                "rendition {:?} is encoded on the CPU: {}",
+                c.id, c.reason
+            ));
+        }
+        notes
+    }
+}
+
+/// The note of a ladder that runs on the CPU because no GPU can run it.
+#[must_use]
+pub fn no_gpu_note(skipped: &[String]) -> String {
+    format!(
+        "no GPU can run this transcoder, it runs on the CPU ({})",
+        skipped.join("; ")
+    )
+}
+
+/// Picks the pipeline: the first device that can run the ladder, without looking at its load
+/// (the GPU manager of task 13.6 does that with [`candidates`]).
 ///
 /// # Errors
 /// [`SelectError`] when an explicit family (`hw` other than `auto` and `none`) has no usable
@@ -53,14 +121,35 @@ pub fn select(
     caps: &Capabilities,
     source: &SourceFacts,
 ) -> Result<Selection, SelectError> {
-    let software = |notes: Vec<String>| {
-        Ok(Selection {
+    match candidates(t, caps, source) {
+        Choice::Software(notes) => Ok(Selection {
             pipeline: Pipeline::Software,
             notes,
-        })
-    };
+        }),
+        Choice::Error(e) => Err(e),
+        Choice::Devices {
+            candidates,
+            skipped,
+            explicit,
+            ..
+        } => match candidates.into_iter().next() {
+            Some(c) => Ok(Selection {
+                notes: c.notes(explicit),
+                pipeline: Pipeline::Hardware(c.pipeline),
+            }),
+            None => Ok(Selection {
+                pipeline: Pipeline::Software,
+                notes: vec![no_gpu_note(&skipped)],
+            }),
+        },
+    }
+}
+
+/// Every device the probe says can run the ladder, in preference order.
+#[must_use]
+pub fn candidates(t: &ResolvedTranscoder, caps: &Capabilities, source: &SourceFacts) -> Choice {
     let families: &[HwFamily] = match t.hw {
-        HwKind::None => return software(Vec::new()),
+        HwKind::None => return Choice::Software(Vec::new()),
         HwKind::Auto => &HwFamily::AUTO_ORDER,
         kind => match HwFamily::from_kind(kind) {
             Some(f) => match f {
@@ -69,7 +158,7 @@ pub fn select(
                 HwFamily::Vaapi => &[HwFamily::Vaapi],
                 HwFamily::Amf => &[HwFamily::Amf],
             },
-            None => return software(Vec::new()),
+            None => return Choice::Software(Vec::new()),
         },
     };
     let explicit = t.hw != HwKind::Auto;
@@ -83,16 +172,32 @@ pub fn select(
         .collect();
     if encoded.is_empty() {
         // Nothing to encode: no device needed.
-        return software(Vec::new());
+        return Choice::Software(Vec::new());
     }
     if t.open_gop {
-        return software(vec![
+        return Choice::Software(vec![
             "open GOPs need a software encoder: the transcoder runs on the CPU".into(),
         ]);
     }
 
     let mut reasons = Vec::new();
+    let mut found = Vec::new();
+    let mut others = Vec::new();
     for &family in families {
+        if t.device != DeviceSelector::Auto {
+            for device in caps
+                .devices
+                .iter()
+                .filter(|d| fits(family, d) && !matches_selector(&t.device, d))
+            {
+                if let Ok(pipeline) = try_device(t, caps, source, family, device, &encoded) {
+                    others.push(Candidate {
+                        pipeline,
+                        skipped_before: Vec::new(),
+                    });
+                }
+            }
+        }
         let devices: Vec<&GpuDevice> = caps
             .devices
             .iter()
@@ -104,41 +209,31 @@ pub fn select(
         }
         for device in devices {
             match try_device(t, caps, source, family, device, &encoded) {
-                Ok(pipeline) => {
-                    let mut notes = Vec::new();
-                    if !explicit && !reasons.is_empty() {
-                        notes.push(format!("hw auto skipped {}", reasons.join("; ")));
-                    }
-                    if let Some(r) = &pipeline.decode_reason {
-                        notes.push(format!("the source is decoded in software: {r}"));
-                    }
-                    for c in &pipeline.cpu_renditions {
-                        notes.push(format!(
-                            "rendition {:?} is encoded on the CPU: {}",
-                            c.id, c.reason
-                        ));
-                    }
-                    return Ok(Selection {
-                        pipeline: Pipeline::Hardware(pipeline),
-                        notes,
-                    });
-                }
+                Ok(pipeline) => found.push(Candidate {
+                    pipeline,
+                    skipped_before: reasons.clone(),
+                }),
                 Err(reason) => {
-                    reasons.push(format!("{} on {}: {reason}", family.as_str(), device.id))
+                    reasons.push(format!("{} on {}: {reason}", family.as_str(), device.id));
                 }
             }
         }
     }
-    if explicit {
-        return Err(SelectError::NoDevice {
+    if explicit && found.is_empty() {
+        return Choice::Error(SelectError::NoDevice {
             hw: families.first().map_or("auto", |f| f.as_str()),
             reason: reasons.join("; "),
         });
     }
-    software(vec![format!(
-        "no GPU can run this transcoder, it runs on the CPU ({})",
-        reasons.join("; ")
-    )])
+    if found.is_empty() {
+        return Choice::Software(vec![no_gpu_note(&reasons)]);
+    }
+    Choice::Devices {
+        candidates: found,
+        skipped: reasons,
+        explicit,
+        others,
+    }
 }
 
 /// Whether the family can drive the device at all.
@@ -311,5 +406,6 @@ fn try_device(
         decode,
         decode_reason,
         cpu_renditions: cpu,
+        split: None,
     })
 }
