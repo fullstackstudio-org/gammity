@@ -5,6 +5,10 @@
 //! answer with wrong control words, to stay silent, or to stop (closing every connection); a
 //! stopped server can be started again on the same address. It records the ECM requests and
 //! the EMMs it receives.
+//!
+//! Test ECMs can carry a channel number (the top byte of their nonce, see
+//! [`super::test_ecm_channel`]); [`FakeNewcamdServer::set_empty_channels`] makes the server
+//! answer the ECMs of chosen channels empty, like a card that is not subscribed to them.
 
 use std::io;
 use std::net::SocketAddr;
@@ -16,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
-use super::decode_test_ecm;
+use super::{decode_test_ecm, test_ecm_channel};
 use crate::newcamd::crypt::KEY_LEN;
 use crate::newcamd::frame::{self, FrameReader, Message, cmd};
 use crate::newcamd::session::{CardData, server};
@@ -71,6 +75,9 @@ struct State {
     logins_failed: AtomicU64,
     emms: Mutex<Vec<Vec<u8>>>,
     ecm_sids: Mutex<Vec<u16>>,
+    empty_channels: Mutex<Vec<u8>>,
+    ecm_channels: Mutex<Vec<u8>>,
+    ecm_times: Mutex<Vec<tokio::time::Instant>>,
 }
 
 /// See the [module docs](self).
@@ -111,6 +118,9 @@ impl FakeNewcamdServer {
             logins_failed: AtomicU64::new(0),
             emms: Mutex::new(Vec::new()),
             ecm_sids: Mutex::new(Vec::new()),
+            empty_channels: Mutex::new(Vec::new()),
+            ecm_channels: Mutex::new(Vec::new()),
+            ecm_times: Mutex::new(Vec::new()),
         });
         let cancel = CancellationToken::new();
         let (st, c) = (Arc::clone(&state), cancel.clone());
@@ -166,6 +176,21 @@ impl FakeNewcamdServer {
     /// ECM requests received.
     pub fn ecm_requests(&self) -> u64 {
         self.state.ecm_requests.load(Ordering::Relaxed)
+    }
+
+    /// Answers the ECMs of these channels empty (whatever the mode).
+    pub fn set_empty_channels(&self, channels: &[u8]) {
+        *lock(&self.state.empty_channels) = channels.to_vec();
+    }
+
+    /// Channel numbers of the test ECMs received, in order (0 for other ECMs).
+    pub fn ecm_channels(&self) -> Vec<u8> {
+        lock(&self.state.ecm_channels).clone()
+    }
+
+    /// When each ECM request arrived, in order.
+    pub fn ecm_times(&self) -> Vec<tokio::time::Instant> {
+        lock(&self.state.ecm_times).clone()
     }
 
     /// Service ids of the ECM requests received, in order.
@@ -262,6 +287,7 @@ async fn serve(mut stream: TcpStream, st: &State) -> Result<(), io::Error> {
             cmd::ECM_EVEN | cmd::ECM_ODD => {
                 st.ecm_requests.fetch_add(1, Ordering::Relaxed);
                 lock(&st.ecm_sids).push(m.route.sid);
+                lock(&st.ecm_times).push(tokio::time::Instant::now());
                 let mode = FakeMode::from_u8(st.mode.load(Ordering::Relaxed));
                 let delay = Duration::from_millis(st.delay_ms.load(Ordering::Relaxed));
                 if mode == FakeMode::Silent {
@@ -272,6 +298,13 @@ async fn serve(mut stream: TcpStream, st: &State) -> Result<(), io::Error> {
                 }
                 let mut section = vec![m.command, m.flags, 0];
                 section.extend_from_slice(&m.data);
+                let channel = test_ecm_channel(&section).unwrap_or(0);
+                lock(&st.ecm_channels).push(channel);
+                let mode = if lock(&st.empty_channels).contains(&channel) {
+                    FakeMode::Empty
+                } else {
+                    mode
+                };
                 let data = match (mode, decode_test_ecm(&section)) {
                     (FakeMode::Normal, Some(cw)) => cw.to_vec(),
                     (FakeMode::WrongCw, Some(cw)) => cw.iter().map(|b| !b).collect(),

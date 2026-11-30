@@ -1004,10 +1004,14 @@ export interface DescrambleEcmInfo {
   cache_hits: number;
   /** Changes of the softcam in charge. */
   cam_switches: number;
+  /** ECMs not sent because the same ECM was answered, in flight or waiting already. */
+  deduped: number;
   /** Empty answers. */
   empty: number;
   /** Requests lost to a connection that went down. */
   failed: number;
+  /** Why the input has no control words now (absent while they arrive). */
+  failure?: EcmFailureInfo | null;
   /** ECMs that joined a request already in flight. */
   joined: number;
   /** Response time of the last answer, in ms. */
@@ -1020,6 +1024,9 @@ export interface DescrambleEcmInfo {
   requests: number;
   /** ECMs not sent because of `skip_ecm`. */
   skipped: number;
+  /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
+   * channel delivered. */
+  suppressed: number;
   /** Requests that timed out. */
   timeouts: number;
 }
@@ -1251,6 +1258,10 @@ export interface DvrUrlsRequest {
    * before the end of the recording (or its start, when it is shorter). */
   from?: string | null;
 }
+
+/** Why a `cam` input has no control words. newcamd answers carry no reason text, so this is
+ * the kind of answer. */
+export type EcmFailureInfo = "not_found" | "timeout" | "connection_lost" | "rejected" | "no_softcam";
 
 /** Channel parameters the ECMG gave in `channel_status`. */
 export interface EcmgChannelInfo {
@@ -4005,6 +4016,10 @@ export interface SetPasswordRequest {
 export interface SoftcamEcmStats {
   /** Mean response time, in ms. */
   avg_ms?: number | null;
+  /** Requests that had to wait for the cap `max_ecm_per_s` of the connection. */
+  capped: number;
+  /** ECMs not sent because the same ECM was answered, in flight or waiting already. */
+  deduped: number;
   /** Empty answers. */
   empty: number;
   /** Response time of the last answer, in ms. */
@@ -4015,6 +4030,9 @@ export interface SoftcamEcmStats {
   p95_ms?: number | null;
   /** ECM requests sent. */
   requests: number;
+  /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
+   * channel delivered. */
+  suppressed: number;
   /** Requests without an answer in time. */
   timeouts: number;
 }

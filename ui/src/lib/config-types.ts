@@ -2931,6 +2931,10 @@ export interface Softcam {
   host: string;
   /** Softcam id, unique in the config; `descramble.cams` refers to it. */
   id: string;
+  /** Most ECM requests per second over one connection, across every input that uses it. A
+   * safety cap that protects the card: requests beyond it wait (the newest ECM of a key
+   * slot replaces an older one that still waits). Default: 10. */
+  max_ecm_per_s?: number;
   /** Free-form display name. */
   name?: string | null;
   /** Password. */

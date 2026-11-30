@@ -8,6 +8,10 @@
 //! After a failure the task waits (`reconnect_delay`, doubling up to 60 s, reset by a good
 //! login) and connects again. Every job gets exactly one [`EcmReply`].
 //!
+//! A safety cap protects the card: at most `max_ecm_per_s` requests go out in any second
+//! (across reconnects). A job beyond the cap waits in the queue (where a newer job with the
+//! same tag still replaces it) and is counted as capped.
+//!
 //! Control words, ECM and EMM content and the password never appear in logs.
 
 use std::collections::VecDeque;
@@ -51,6 +55,8 @@ pub struct ClientConfig {
     pub reconnect_delay: Duration,
     /// Keepalive interval of an idle connection.
     pub keepalive: Duration,
+    /// Most ECM requests sent in any second (0: no cap).
+    pub max_ecm_per_s: u32,
 }
 
 /// Connection state.
@@ -107,6 +113,7 @@ pub struct CamStats {
     ecm_ok: AtomicU64,
     ecm_empty: AtomicU64,
     ecm_timeouts: AtomicU64,
+    ecm_capped: AtomicU64,
     emm_sent: AtomicU64,
     times: Mutex<Times>,
 }
@@ -132,6 +139,8 @@ pub struct CamStatsSnapshot {
     pub ecm_empty: u64,
     /// Requests without an answer in time.
     pub ecm_timeouts: u64,
+    /// Requests that had to wait for the cap (`max_ecm_per_s`).
+    pub ecm_capped: u64,
     /// EMMs sent.
     pub emm_sent: u64,
     /// Response time of the last answer, in ms.
@@ -181,6 +190,7 @@ impl CamStats {
             ecm_ok: get(&self.ecm_ok),
             ecm_empty: get(&self.ecm_empty),
             ecm_timeouts: get(&self.ecm_timeouts),
+            ecm_capped: get(&self.ecm_capped),
             emm_sent: get(&self.emm_sent),
             last_ms: t.last_ms,
             avg_ms: (t.count > 0).then(|| u32::try_from(t.sum_ms / t.count).unwrap_or(u32::MAX)),
@@ -293,6 +303,7 @@ impl CamClient {
             stats: Arc::clone(&stats),
             cancel: cancel.clone(),
             queue: VecDeque::new(),
+            sent: VecDeque::new(),
         };
         tokio::spawn(task.run());
         Self {
@@ -385,10 +396,31 @@ struct Task {
     status: watch::Sender<CamStatus>,
     stats: Arc<CamStats>,
     cancel: CancellationToken,
-    queue: VecDeque<EcmJob>,
+    /// Jobs waiting, each with whether it was counted as capped.
+    queue: VecDeque<(EcmJob, bool)>,
+    /// When the requests of the last second went out (for the cap).
+    sent: VecDeque<Instant>,
 }
 
 impl Task {
+    /// When the cap lets the next request out: `None` now, else the time it frees up.
+    fn cap_wait(&mut self, now: Instant) -> Option<Instant> {
+        let max = usize::try_from(self.cfg.max_ecm_per_s).unwrap_or(usize::MAX);
+        if max == 0 {
+            return None;
+        }
+        while self
+            .sent
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(1))
+        {
+            self.sent.pop_front();
+        }
+        (self.sent.len() >= max)
+            .then(|| self.sent.front().map(|t| *t + Duration::from_secs(1)))
+            .flatten()
+    }
+
     fn reply(&self, id: u64, outcome: EcmOutcome, elapsed: Duration) {
         let _ = self.replies.send(EcmReply {
             client: self.key,
@@ -410,21 +442,21 @@ impl Task {
     }
 
     fn enqueue(&mut self, job: EcmJob) {
-        if let Some(old) = self.queue.iter_mut().find(|j| j.tag == job.tag) {
-            let old = std::mem::replace(old, job);
+        if let Some(old) = self.queue.iter_mut().find(|(j, _)| j.tag == job.tag) {
+            let (old, _) = std::mem::replace(old, (job, false));
             self.reply(old.id, EcmOutcome::Superseded, Duration::ZERO);
             return;
         }
         if self.queue.len() >= QUEUE_LEN
-            && let Some(old) = self.queue.pop_front()
+            && let Some((old, _)) = self.queue.pop_front()
         {
             self.reply(old.id, EcmOutcome::Superseded, Duration::ZERO);
         }
-        self.queue.push_back(job);
+        self.queue.push_back((job, false));
     }
 
     fn fail_queue(&mut self) {
-        for job in std::mem::take(&mut self.queue) {
+        for (job, _) in std::mem::take(&mut self.queue) {
             self.reply(job.id, EcmOutcome::Down, Duration::ZERO);
         }
     }
@@ -526,13 +558,26 @@ impl Task {
         let keepalive = self.cfg.keepalive.max(Duration::from_millis(100));
         let mut buf = [0u8; 1024];
         let result = loop {
-            // Send the next job when nothing is in flight.
+            // Send the next job when nothing is in flight and the cap allows it.
+            let mut cap_wake = None;
+            if pending.is_none() && !self.queue.is_empty() {
+                cap_wake = self.cap_wait(Instant::now());
+                if cap_wake.is_some()
+                    && let Some((_, counted)) = self.queue.front_mut()
+                    && !*counted
+                {
+                    *counted = true;
+                    inc(&self.stats.ecm_capped);
+                }
+            }
             if pending.is_none()
-                && let Some(job) = self.queue.pop_front()
+                && cap_wake.is_none()
+                && let Some((job, _)) = self.queue.pop_front()
             {
                 match session.send_ecm(job.route, &job.section) {
                     Ok(msg_id) => {
                         inc(&self.stats.ecm_requests);
+                        self.sent.push_back(Instant::now());
                         pending = Some(Pending {
                             msg_id,
                             job: job.id,
@@ -549,7 +594,7 @@ impl Task {
                 }
                 last_tx = Instant::now();
             }
-            if pending.is_none() && !self.queue.is_empty() {
+            if pending.is_none() && !self.queue.is_empty() && cap_wake.is_none() {
                 continue;
             }
             let ecm_deadline = pending.as_ref().map(|p| p.sent + self.cfg.ecm_timeout);
@@ -586,6 +631,7 @@ impl Task {
                         self.reply(p.job, EcmOutcome::Timeout, p.sent.elapsed());
                     }
                 }
+                () = sleep_until(cap_wake.unwrap_or_else(Instant::now)), if cap_wake.is_some() => {}
                 () = sleep_until(ka_due) => {
                     if last_rx.elapsed() >= keepalive * 3 {
                         break Err(ConnError::Silent);

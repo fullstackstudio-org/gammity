@@ -3160,6 +3160,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "deduped": {
+          "description": "ECMs not sent because the same ECM was answered, in flight or waiting already.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "empty": {
           "description": "Empty answers.",
           "format": "uint64",
@@ -3171,6 +3177,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EcmFailureInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the input has no control words now (absent while they arrive)."
         },
         "joined": {
           "description": "ECMs that joined a request already in flight.",
@@ -3211,6 +3228,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "suppressed": {
+          "description": "ECMs not sent (yet) because their channel waited (backoff or demotion) or another\nchannel delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "timeouts": {
           "description": "Requests that timed out.",
           "format": "uint64",
@@ -3220,6 +3243,8 @@
       },
       "required": [
         "requests",
+        "deduped",
+        "suppressed",
         "ok",
         "empty",
         "timeouts",
@@ -3956,6 +3981,36 @@
         }
       },
       "type": "object"
+    },
+    "EcmFailureInfo": {
+      "description": "Why a `cam` input has no control words. newcamd answers carry no reason text, so this is\nthe kind of answer.",
+      "oneOf": [
+        {
+          "const": "not_found",
+          "description": "The softcam answered without control words (OSCam: not found, an unsubscribed channel,\na rejected group, no matching reader).",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "No answer within `ecm_timeout_ms`.",
+          "type": "string"
+        },
+        {
+          "const": "connection_lost",
+          "description": "The connection went down before the answer.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The ECM could not be sent.",
+          "type": "string"
+        },
+        {
+          "const": "no_softcam",
+          "description": "No connected softcam accepts the CAID.",
+          "type": "string"
+        }
+      ]
     },
     "EcmgChannelInfo": {
       "description": "Channel parameters the ECMG gave in `channel_status`.",
@@ -13200,6 +13255,18 @@
             "null"
           ]
         },
+        "capped": {
+          "description": "Requests that had to wait for the cap `max_ecm_per_s` of the connection.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deduped": {
+          "description": "ECMs not sent because the same ECM was answered, in flight or waiting already.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "empty": {
           "description": "Empty answers.",
           "format": "uint64",
@@ -13236,6 +13303,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "suppressed": {
+          "description": "ECMs not sent (yet) because their channel waited (backoff or demotion) or another\nchannel delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "timeouts": {
           "description": "Requests without an answer in time.",
           "format": "uint64",
@@ -13247,7 +13320,10 @@
         "requests",
         "ok",
         "empty",
-        "timeouts"
+        "timeouts",
+        "deduped",
+        "suppressed",
+        "capped"
       ],
       "type": "object"
     },

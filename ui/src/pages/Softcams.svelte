@@ -98,6 +98,13 @@
                 <dd class="num" class:warn={c.ecm.timeouts + c.ecm.empty > 0}>{int(c.ecm.timeouts)} <span class="t-small">timeouts, {int(c.ecm.empty)} empty</span></dd>
               </div>
               <div>
+                <dt>ECMs not sent</dt>
+                <dd class="num" class:warn={c.ecm.capped > 0}>
+                  {int(c.ecm.deduped + c.ecm.suppressed)}
+                  <span class="t-small">{int(c.ecm.deduped)} repeats, {int(c.ecm.suppressed)} waiting; {int(c.ecm.capped)} held by the cap</span>
+                </dd>
+              </div>
+              <div>
                 <dt>EMM sent</dt>
                 <dd class="num">{int(c.emm_sent)}</dd>
               </div>

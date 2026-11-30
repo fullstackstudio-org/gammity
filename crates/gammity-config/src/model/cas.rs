@@ -151,6 +151,16 @@ pub struct Softcam {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(range(min = 0, max = 100), transform = d::default_schema::<u32>)]
     pub skip_ecm: u32,
+    /// Most ECM requests per second over one connection, across every input that uses it. A
+    /// safety cap that protects the card: requests beyond it wait (the newest ECM of a key
+    /// slot replaces an older one that still waits). Default: 10.
+    #[serde(
+        default = "d::softcam_max_ecm_per_s::get",
+        skip_serializing_if = "d::softcam_max_ecm_per_s::is"
+    )]
+    #[schemars(transform = d::softcam_max_ecm_per_s::schema)]
+    #[schemars(range(min = 1, max = 1000))]
+    pub max_ecm_per_s: u32,
 }
 
 /// How the checksum bytes of a BISS session word are treated.

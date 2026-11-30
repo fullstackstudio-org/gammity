@@ -61,6 +61,7 @@ fn client_cfg(addr: std::net::SocketAddr, password: &str) -> ClientConfig {
         ecm_timeout: Duration::from_millis(300),
         reconnect_delay: Duration::from_millis(100),
         keepalive: Duration::from_secs(30),
+        max_ecm_per_s: 0,
     }
 }
 
