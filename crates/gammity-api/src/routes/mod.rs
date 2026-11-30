@@ -18,4 +18,5 @@ pub(crate) mod rtmp;
 pub(crate) mod servers;
 pub(crate) mod stats;
 pub(crate) mod streams;
+pub(crate) mod transcoders;
 pub(crate) mod users;

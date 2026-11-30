@@ -27,6 +27,10 @@
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
 //! publishers reconnect, streams keep running.
 //!
+//! `transcoders`, `transcode_profiles` and `settings.transcoding` are applied live as far as the
+//! config goes (the process supervision is the transcoder manager's); a changed `transcode` input
+//! restarts its stream like any input.
+//!
 //! `cas` entries work the same way with [`SectionAction::ReconnectCas`] (`cas[cas1]`); a
 //! changed `scramble` of a stream restarts that stream.
 //!
@@ -175,6 +179,9 @@ pub enum Section {
     Cas,
     /// `rtmp`.
     Rtmp,
+    /// `transcoders` and `transcode_profiles`; the changed lists are named in
+    /// [`SectionDiff::fields`].
+    Transcoders,
 }
 
 impl Section {
@@ -195,6 +202,7 @@ impl Section {
             Self::Softcam => "softcam",
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
+            Self::Transcoders => "transcoders",
         }
     }
 }
@@ -534,6 +542,21 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.rtmp != new.rtmp,
         SectionAction::RestartRtmpServer,
     );
+    // The transcoder manager arrives with task 13.4; until then a change is only recorded.
+    let mut transcoding = Vec::new();
+    if old.transcoders != new.transcoders {
+        transcoding.push("transcoders".to_owned());
+    }
+    if old.transcode_profiles != new.transcode_profiles {
+        transcoding.push("transcode_profiles".to_owned());
+    }
+    if !transcoding.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Transcoders,
+            action: SectionAction::Live,
+            fields: transcoding,
+        });
+    }
     let cams = softcam_fields(old, new);
     if !cams.is_empty() {
         out.push(SectionDiff {
@@ -677,6 +700,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "config_history",
         &mut live,
     );
+    field(old.transcoding != new.transcoding, "transcoding", &mut live);
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

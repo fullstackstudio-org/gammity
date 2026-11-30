@@ -28,6 +28,7 @@ mod modulator;
 mod monitoring;
 mod rtmp;
 mod simulcrypt;
+mod transcode;
 mod ui;
 
 /// Longest list of ids a "does not exist" problem still spells out.
@@ -167,6 +168,8 @@ struct Validator {
     adapter_ids: Vec<(String, bool)>,
     /// Whether `settings.geoip.database` is set (country rules need it).
     geoip_configured: bool,
+    /// `(id, rendition ids, enabled)` of `transcoders`, for the `transcode` inputs.
+    transcoders: Vec<(String, Vec<String>, bool)>,
 }
 
 impl Validator {
@@ -335,6 +338,7 @@ impl Validator {
         self.adapters(c);
         self.adapter_descrambles(c);
         self.softcams(c);
+        self.transcoder_index(c);
         self.streams(c);
         self.packages(c);
         self.multiplexes(c);
@@ -343,6 +347,7 @@ impl Validator {
         self.cas_systems(c);
         self.scrambles(c);
         self.rtmp(c);
+        self.transcoding(c);
     }
 
     fn settings(&mut self, c: &Config) {
@@ -1415,6 +1420,7 @@ impl Validator {
             Input::File(i) => self.file_input(base, i),
             Input::Dvb(i) => self.dvb_input(base, i),
             Input::Image(i) => self.image_input(base, i),
+            Input::Transcode(i) => self.transcode_input(base, i),
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),
                 format!("input type \"stream\" is {NOT_SUPPORTED}"),

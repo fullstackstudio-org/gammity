@@ -9,6 +9,7 @@ use super::{
     net::Cidr,
     quality::QualityDefaults,
     stream::Failover,
+    transcode::TranscodingSettings,
 };
 
 /// Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.
@@ -108,6 +109,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<GeoIpSettings>)]
     pub geoip: GeoIpSettings,
+    /// Transcoding on this node: the process limit, the nice value and the GPU limits.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<TranscodingSettings>)]
+    pub transcoding: TranscodingSettings,
 }
 
 /// `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
@@ -249,6 +254,7 @@ impl Default for Settings {
             config_history: ConfigHistorySettings::default(),
             subtitles: SubtitleSettings::default(),
             geoip: GeoIpSettings::default(),
+            transcoding: TranscodingSettings::default(),
         }
     }
 }

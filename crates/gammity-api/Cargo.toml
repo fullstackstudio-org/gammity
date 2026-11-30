@@ -29,6 +29,7 @@ gammity-import.workspace = true
 gammity-input.workspace = true
 gammity-output.workspace = true
 gammity-segment.workspace = true
+gammity-transcode.workspace = true
 gammity-ts.workspace = true
 getrandom.workspace = true
 lettre.workspace = true

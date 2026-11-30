@@ -309,6 +309,245 @@
         }
       ]
     },
+    "AudioCodec": {
+      "description": "Audio codec of an output track.",
+      "oneOf": [
+        {
+          "const": "copy",
+          "description": "Pass the track through untouched.",
+          "type": "string"
+        },
+        {
+          "const": "aac",
+          "description": "AAC-LC.",
+          "type": "string"
+        },
+        {
+          "const": "mp2",
+          "description": "MPEG-1 Layer II.",
+          "type": "string"
+        },
+        {
+          "const": "opus",
+          "description": "Opus.",
+          "type": "string"
+        },
+        {
+          "const": "ac3",
+          "description": "Dolby Digital (AC-3).",
+          "type": "string"
+        },
+        {
+          "const": "eac3",
+          "description": "Dolby Digital Plus (E-AC-3).",
+          "type": "string"
+        },
+        {
+          "const": "alaw",
+          "description": "G.711 A-law (8 kHz mono).",
+          "type": "string"
+        },
+        {
+          "const": "mulaw",
+          "description": "G.711 mu-law (8 kHz mono).",
+          "type": "string"
+        }
+      ]
+    },
+    "AudioLoudness": {
+      "additionalProperties": false,
+      "description": "EBU R128 loudness normalisation (single pass).",
+      "properties": {
+        "range_lu": {
+          "description": "Target loudness range in LU. Default: 7.",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "target_lufs": {
+          "description": "Target integrated loudness in LUFS. Default: -23.",
+          "format": "double",
+          "maximum": -5.0,
+          "minimum": -70.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "true_peak_db": {
+          "description": "True-peak ceiling in dBTP. Default: -1.",
+          "format": "double",
+          "maximum": 0.0,
+          "minimum": -9.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AudioProfile": {
+      "additionalProperties": false,
+      "description": "How one audio track is encoded.",
+      "properties": {
+        "bitrate_kbps": {
+          "description": "Bitrate in kbit/s. Default: 128 per stereo track (a codec default otherwise).",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 6,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "channels": {
+          "description": "Number of channels (1 to 8); exclusive with `layout`.",
+          "format": "uint32",
+          "maximum": 8,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "codec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioCodec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Output codec. Default: `aac`."
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelLayout"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Channel layout; exclusive with `channels`."
+        },
+        "loudness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioLoudness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Loudness normalisation."
+        },
+        "sample_rate": {
+          "description": "Sample rate in Hz: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000 or 96000.\nDefault: 48000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "split_channels": {
+          "description": "Turn every channel of the track into its own mono track.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "volume": {
+          "description": "Gain as a factor (1 = unchanged); exclusive with `volume_db`.",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "volume_db": {
+          "description": "Gain in dB; exclusive with `volume`.",
+          "format": "double",
+          "maximum": 30.0,
+          "minimum": -60.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AudioTrack": {
+      "additionalProperties": false,
+      "description": "One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to encode it. Default: the `audio` of the transcoder."
+        },
+        "index": {
+          "description": "Select the source track by its position among the audio tracks, from 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "language": {
+          "description": "Select the source tracks with this language (ISO 639-2, three letters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "out_language": {
+          "description": "Language written on the output track. Default: the language of the source track.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "out_pid": {
+          "description": "PID of the output track. Default: derived deterministically, so a restart never\nrenumbers a rendition.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "Select the source track with this PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "AuditSettings": {
       "additionalProperties": false,
       "description": "`settings.audit`: the audit log of configuration changes, logins and operator actions.\nRead with `GET /api/v1/audit` (administrators only); secrets never enter the log.",
@@ -1003,6 +1242,166 @@
       },
       "type": "object"
     },
+    "Burn": {
+      "additionalProperties": false,
+      "description": "Text, clock or subtitles burned into the picture. gammity renders the overlay itself and\ngives it to ffmpeg as a second input (AD-62).",
+      "properties": {
+        "box": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BurnBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A box behind the text."
+        },
+        "color": {
+          "description": "Text colour as `#rrggbb`. Default: `#ffffff`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font": {
+          "description": "Font file below `<data_dir>/fonts/`. Default: the font that comes with gammity.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "Clock format with `%H %M %S %Y %m %d %y %e %j %a %A %b %B %p %I %Z %z %%` (`type: \"time\"`).\nDefault: `%H:%M:%S`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name that `PUT /api/v1/transcoders/{id}/burn/{name}` changes at runtime; unique within\nthe list. Lowercase letters, digits, `_` and `-`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Offset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Distance from the edge. Default: 0, 0."
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the text sits. Default: `bottom`."
+        },
+        "size": {
+          "description": "Text height in pixels of a 1080-line picture (scaled for other sizes). Default: 36.",
+          "format": "uint32",
+          "maximum": 400,
+          "minimum": 8,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The text (`type: \"text\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timezone": {
+          "description": "Time zone of the clock: `utc`, `local` or an IANA name such as `Europe/Amsterdam`\n(`type: \"time\"`). Default: `local`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "track": {
+          "description": "Which subtitles to show (`type: \"subtitles\"`): `auto` (the first track) or a language code\nof three lowercase letters. Default: `auto`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/BurnKind",
+          "description": "What to show."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "BurnBox": {
+      "additionalProperties": false,
+      "description": "A box drawn behind a burned-in text.",
+      "properties": {
+        "color": {
+          "description": "Colour as `#rrggbb`. Default: `#000000`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opacity": {
+          "description": "Opacity from 0 to 1. Default: 0.5.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "padding": {
+          "description": "Space between the text and the edge of the box, in pixels. Default: 4.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BurnKind": {
+      "description": "What a burn-in shows.",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "A fixed text, changeable through the API.",
+          "type": "string"
+        },
+        {
+          "const": "time",
+          "description": "The wall clock.",
+          "type": "string"
+        },
+        {
+          "const": "subtitles",
+          "description": "Subtitles of the source (teletext, DVB bitmap, CEA-608).",
+          "type": "string"
+        }
+      ]
+    },
     "CaMode": {
       "description": "What to do with the CA signalling (CA descriptors, ECM, EMM, CAT) of a stream.",
       "oneOf": [
@@ -1160,6 +1559,31 @@
         }
       ]
     },
+    "ChannelLayout": {
+      "description": "Channel layout of an output track (downmix and upmix are explicit).",
+      "oneOf": [
+        {
+          "const": "mono",
+          "description": "One channel.",
+          "type": "string"
+        },
+        {
+          "const": "stereo",
+          "description": "Two channels.",
+          "type": "string"
+        },
+        {
+          "const": "5.1",
+          "description": "Five channels and a low-frequency channel.",
+          "type": "string"
+        },
+        {
+          "const": "7.1",
+          "description": "Seven channels and a low-frequency channel.",
+          "type": "string"
+        }
+      ]
+    },
     "CiTsNode": {
       "description": "The TS device node of a CI card (driver dependent, unconfirmed without hardware).",
       "oneOf": [
@@ -1248,6 +1672,16 @@
         }
       ]
     },
+    "CopyMarker": {
+      "description": "The marker value `\"copy\"`.",
+      "oneOf": [
+        {
+          "const": "copy",
+          "description": "Pass the track through untouched.",
+          "type": "string"
+        }
+      ]
+    },
     "CountryRules": {
       "additionalProperties": false,
       "description": "Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A\nclient whose country is in `deny` is refused (wins); when `allow` is not empty the client's\ncountry must be in it. A client with an unknown country follows `unknown` alone.",
@@ -1274,6 +1708,43 @@
       },
       "type": "object"
     },
+    "Crop": {
+      "additionalProperties": false,
+      "description": "Crop applied after decoding, in pixels of the source picture.",
+      "properties": {
+        "height": {
+          "description": "Height of the kept area.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "description": "Width of the kept area.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "Left edge of the kept area.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "description": "Top edge of the kept area.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "DashAdMarkers": {
       "description": "How a DASH output carries SCTE-35 ad cues.",
       "oneOf": [
@@ -1285,6 +1756,66 @@
         {
           "const": "event_stream",
           "description": "An `EventStream` per period with scheme `urn:scte:scte35:2014:xml+bin` (the section,\nbase64, in a `Signal`/`Binary` element).",
+          "type": "string"
+        }
+      ]
+    },
+    "DecodeMode": {
+      "description": "Where the source is decoded.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "On the device when it has a decoder for the source codec, else in software.",
+          "type": "string"
+        },
+        {
+          "const": "hw",
+          "description": "Always on the device; the transcoder is `failed` when it cannot.",
+          "type": "string"
+        },
+        {
+          "const": "sw",
+          "description": "Always in software.",
+          "type": "string"
+        }
+      ]
+    },
+    "Deinterlace": {
+      "description": "Deinterlacing of interlaced sources.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Never.",
+          "type": "string"
+        },
+        {
+          "const": "on",
+          "description": "Every frame.",
+          "type": "string"
+        },
+        {
+          "const": "adaptive",
+          "description": "Only frames the filter flags as interlaced.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Follow the interlacing flag of the source (default).",
+          "type": "string"
+        }
+      ]
+    },
+    "DeinterlaceRate": {
+      "description": "Output rate of the deinterlacer.",
+      "oneOf": [
+        {
+          "const": "frame",
+          "description": "One frame per input frame (default).",
+          "type": "string"
+        },
+        {
+          "const": "field",
+          "description": "One frame per field: doubles the frame rate.",
           "type": "string"
         }
       ]
@@ -3085,6 +3616,20 @@
         }
       ]
     },
+    "Fps": {
+      "anyOf": [
+        {
+          "maximum": 240,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "pattern": "^[0-9]{1,6}/[0-9]{1,6}$",
+          "type": "string"
+        }
+      ],
+      "description": "A frame rate: a whole number such as 25, or an exact rational string such as \"30000/1001\"."
+    },
     "FreezeCheck": {
       "additionalProperties": false,
       "description": "Frozen picture detection.",
@@ -3115,6 +3660,43 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "GpuLimit": {
+      "additionalProperties": false,
+      "description": "A GPU limit and switch (`settings.transcoding.gpus[]`).",
+      "properties": {
+        "device": {
+          "description": "The device: an index (`0`) or a render node (`/dev/dri/renderD128`).",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled devices are never used. Default: true.",
+          "type": "boolean"
+        },
+        "max_memory_mb": {
+          "description": "Most video memory gammity uses on it, in MiB. Default: what the probe finds.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_sessions": {
+          "description": "Most encode/decode sessions gammity starts on it. Default: what the probe finds.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "device"
+      ],
       "type": "object"
     },
     "GuardInterval": {
@@ -3388,6 +3970,41 @@
         }
       },
       "type": "object"
+    },
+    "HwKind": {
+      "description": "Hardware family of the video pipeline.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Try NVENC, QSV, VAAPI in that order, then software.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Software only (libx264, libx265, ...).",
+          "type": "string"
+        },
+        {
+          "const": "nvenc",
+          "description": "NVIDIA NVENC with CUDA.",
+          "type": "string"
+        },
+        {
+          "const": "qsv",
+          "description": "Intel Quick Sync.",
+          "type": "string"
+        },
+        {
+          "const": "vaapi",
+          "description": "VAAPI (Intel and AMD through Mesa).",
+          "type": "string"
+        },
+        {
+          "const": "amf",
+          "description": "AMD AMF.",
+          "type": "string"
+        }
+      ]
     },
     "ImageAudioCodec": {
       "description": "Audio codec of the silent track of an image input.",
@@ -4431,6 +5048,88 @@
             "stream"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One rendition of a transcoder (`transcoders[]`): the transcoded stream.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "rendition": {
+              "description": "Id of the rendition of that transcoder.",
+              "type": "string"
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "transcoder": {
+              "description": "Id of the transcoder (`transcoders[]`).",
+              "type": "string"
+            },
+            "type": {
+              "const": "transcode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "transcoder",
+            "rendition"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Interlace": {
+      "description": "Interlaced output.",
+      "oneOf": [
+        {
+          "const": "tff",
+          "description": "Top field first.",
+          "type": "string"
+        },
+        {
+          "const": "bff",
+          "description": "Bottom field first.",
+          "type": "string"
+        },
+        {
+          "const": "mbaff",
+          "description": "Macroblock-adaptive (H.264 only).",
+          "type": "string"
         }
       ]
     },
@@ -4776,6 +5475,78 @@
         }
       },
       "type": "object"
+    },
+    "Logo": {
+      "additionalProperties": false,
+      "description": "A logo: a PNG with alpha from `<data_dir>/overlays/`.",
+      "properties": {
+        "file": {
+          "description": "File name or relative path below `<data_dir>/overlays/`.",
+          "type": "string"
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Offset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Distance from the edge. Default: 0, 0."
+        },
+        "opacity": {
+          "description": "Opacity from 0 (invisible) to 1 (the PNG as it is). Default: 1.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the logo sits. Default: `top_right`."
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogoWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Before or after scaling. Default: `after_resize`."
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "LogoWhen": {
+      "description": "When a logo is applied relative to scaling.",
+      "oneOf": [
+        {
+          "const": "before_resize",
+          "description": "Once on the decoded picture, before it is scaled for the renditions.",
+          "type": "string"
+        },
+        {
+          "const": "after_resize",
+          "description": "On each rendition after scaling (the file can differ per rendition; default).",
+          "type": "string"
+        }
+      ]
     },
     "LoudnessCheck": {
       "additionalProperties": false,
@@ -5360,6 +6131,25 @@
         }
       ]
     },
+    "Offset": {
+      "additionalProperties": false,
+      "description": "Distance from the edge the position names, in pixels of the output picture.",
+      "properties": {
+        "x": {
+          "default": 0,
+          "description": "Horizontal distance.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "default": 0,
+          "description": "Vertical distance.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "OnAllFailed": {
       "description": "What to do when every input has failed.",
       "oneOf": [
@@ -5388,6 +6178,26 @@
         }
       },
       "type": "object"
+    },
+    "OnFull": {
+      "description": "What happens to renditions that do not fit on the GPUs.",
+      "oneOf": [
+        {
+          "const": "cpu",
+          "description": "Encode them in software in the same process (default).",
+          "type": "string"
+        },
+        {
+          "const": "split",
+          "description": "Put them on a second GPU.",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "Do not start the transcoder.",
+          "type": "string"
+        }
+      ]
     },
     "OnMissingKey": {
       "description": "What to do with the data of an encrypted packet when no control word is available.",
@@ -6230,6 +7040,21 @@
         }
       ]
     },
+    "PassThrough": {
+      "description": "Copy or drop a kind of ancillary track.",
+      "oneOf": [
+        {
+          "const": "copy",
+          "description": "Copy the tracks into the renditions (default).",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "Leave them out.",
+          "type": "string"
+        }
+      ]
+    },
     "PidFilterMode": {
       "description": "How hardware PID filters are used.",
       "oneOf": [
@@ -6332,6 +7157,31 @@
         {
           "const": "off",
           "description": "No pilots.",
+          "type": "string"
+        }
+      ]
+    },
+    "PixFmt": {
+      "description": "Pixel format of the encoder input: 8 or 10 bits.",
+      "oneOf": [
+        {
+          "const": "yuv420p",
+          "description": "8-bit planar 4:2:0 (default).",
+          "type": "string"
+        },
+        {
+          "const": "nv12",
+          "description": "8-bit semi-planar 4:2:0.",
+          "type": "string"
+        },
+        {
+          "const": "yuv420p10le",
+          "description": "10-bit planar 4:2:0.",
+          "type": "string"
+        },
+        {
+          "const": "p010le",
+          "description": "10-bit semi-planar 4:2:0.",
           "type": "string"
         }
       ]
@@ -6550,6 +7400,56 @@
         {
           "const": "right",
           "description": "Circular right.",
+          "type": "string"
+        }
+      ]
+    },
+    "Position": {
+      "description": "Where a logo or a text is placed on the picture.",
+      "oneOf": [
+        {
+          "const": "top_left",
+          "description": "Top left corner.",
+          "type": "string"
+        },
+        {
+          "const": "top",
+          "description": "Top, centred.",
+          "type": "string"
+        },
+        {
+          "const": "top_right",
+          "description": "Top right corner.",
+          "type": "string"
+        },
+        {
+          "const": "left",
+          "description": "Left, centred vertically.",
+          "type": "string"
+        },
+        {
+          "const": "center",
+          "description": "The middle.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "Right, centred vertically.",
+          "type": "string"
+        },
+        {
+          "const": "bottom_left",
+          "description": "Bottom left corner.",
+          "type": "string"
+        },
+        {
+          "const": "bottom",
+          "description": "Bottom, centred.",
+          "type": "string"
+        },
+        {
+          "const": "bottom_right",
+          "description": "Bottom right corner.",
           "type": "string"
         }
       ]
@@ -6818,6 +7718,76 @@
         }
       },
       "type": "object"
+    },
+    "RateControl": {
+      "description": "Rate control.",
+      "oneOf": [
+        {
+          "const": "cbr",
+          "description": "Constant bitrate: needs `bitrate_kbps`.",
+          "type": "string"
+        },
+        {
+          "const": "vbr",
+          "description": "Variable bitrate around `bitrate_kbps`, at most `max_bitrate_kbps`.",
+          "type": "string"
+        },
+        {
+          "const": "crf",
+          "description": "Constant quality: needs `crf`; `max_bitrate_kbps` caps the peaks.",
+          "type": "string"
+        }
+      ]
+    },
+    "Rendition": {
+      "additionalProperties": false,
+      "description": "One output of a transcoder: a rendition of the ladder.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Audio of this rendition; replaces the `audio` of the transcoder."
+        },
+        "id": {
+          "description": "Rendition id, unique within the transcoder; `transcode` inputs name it. Lowercase letters,\ndigits, `_` and `-`.",
+          "type": "string"
+        },
+        "video": {
+          "$ref": "#/$defs/Video",
+          "description": "The video: `\"copy\"` or an encoder setup."
+        }
+      },
+      "required": [
+        "id",
+        "video"
+      ],
+      "type": "object"
+    },
+    "Resize": {
+      "description": "How the picture is fitted to `width` x `height`.",
+      "oneOf": [
+        {
+          "const": "scale",
+          "description": "Stretch to the exact size.",
+          "type": "string"
+        },
+        {
+          "const": "fit",
+          "description": "Keep the aspect ratio and fill the rest with `background` (letterbox).",
+          "type": "string"
+        },
+        {
+          "const": "crop",
+          "description": "Keep the aspect ratio and cut what does not fit.",
+          "type": "string"
+        }
+      ]
     },
     "Role": {
       "description": "Role of a user or API token.",
@@ -7351,6 +8321,11 @@
             "integer",
             "null"
           ]
+        },
+        "transcoding": {
+          "$ref": "#/$defs/TranscodingSettings",
+          "default": {},
+          "description": "Transcoding on this node: the process limit, the nice value and the GPU limits."
         },
         "udp_flush_ms": {
           "default": 4,
@@ -8506,6 +9481,440 @@
         }
       ]
     },
+    "TranscodeProfile": {
+      "additionalProperties": false,
+      "description": "A reusable set of transcoder settings that `transcoders[].profile` points at.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz."
+        },
+        "audio_tracks": {
+          "description": "Explicit mapping of audio tracks. Default: every source track with `audio`.",
+          "items": {
+            "$ref": "#/$defs/AudioTrack"
+          },
+          "type": "array"
+        },
+        "burn": {
+          "description": "Burn-ins for every rendition that does not set its own.",
+          "items": {
+            "$ref": "#/$defs/Burn"
+          },
+          "type": "array"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Crop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Crop after decoding."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Data tracks such as SCTE-35. Default: `copy`."
+        },
+        "decode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecodeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the source is decoded. Default: `auto`."
+        },
+        "deinterlace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deinterlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Deinterlacing. Default: `auto`."
+        },
+        "deinterlace_rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeinterlaceRate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Output rate of the deinterlacer. Default: `frame`."
+        },
+        "description": {
+          "description": "Free text for people.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device": {
+          "description": "GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frame rate for every rendition that does not set its own."
+        },
+        "gop_frames": {
+          "description": "Keyframe interval in frames; exclusive with `gop_s`.",
+          "format": "uint32",
+          "maximum": 1200,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gop_s": {
+          "description": "Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.\nDefault: 2.",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HwKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hardware pipeline. Default: `auto`."
+        },
+        "id": {
+          "description": "Profile id; lowercase letters, digits, `_` and `-`.",
+          "type": "string"
+        },
+        "logo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Logo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Logo for every rendition that does not set its own."
+        },
+        "on_full": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnFull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to do with renditions that do not fit on the GPUs. Default: `cpu`."
+        },
+        "open_gop": {
+          "description": "Open GOPs (software encoders only, not in a ladder that feeds `variants`).\nDefault: closed.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "renditions": {
+          "description": "The ladder. When set it replaces the renditions of the profile.",
+          "items": {
+            "$ref": "#/$defs/Rendition"
+          },
+          "type": "array"
+        },
+        "subtitles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Teletext and DVB subtitle tracks. Default: `copy`."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Transcoder": {
+      "additionalProperties": false,
+      "description": "A transcoder: one ffmpeg process that decodes a stream once and encodes all its\nrenditions (AD-34). Each rendition becomes a normal stream through a `transcode`\ninput.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz."
+        },
+        "audio_tracks": {
+          "description": "Explicit mapping of audio tracks. Default: every source track with `audio`.",
+          "items": {
+            "$ref": "#/$defs/AudioTrack"
+          },
+          "type": "array"
+        },
+        "burn": {
+          "description": "Burn-ins for every rendition that does not set its own.",
+          "items": {
+            "$ref": "#/$defs/Burn"
+          },
+          "type": "array"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Crop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Crop after decoding."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Data tracks such as SCTE-35. Default: `copy`."
+        },
+        "decode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecodeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the source is decoded. Default: `auto`."
+        },
+        "deinterlace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deinterlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Deinterlacing. Default: `auto`."
+        },
+        "deinterlace_rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeinterlaceRate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Output rate of the deinterlacer. Default: `frame`."
+        },
+        "device": {
+          "description": "GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled transcoders never run.",
+          "type": "boolean"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frame rate for every rendition that does not set its own."
+        },
+        "gop_frames": {
+          "description": "Keyframe interval in frames; exclusive with `gop_s`.",
+          "format": "uint32",
+          "maximum": 1200,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gop_s": {
+          "description": "Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.\nDefault: 2.",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HwKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hardware pipeline. Default: `auto`."
+        },
+        "id": {
+          "description": "Transcoder id; lowercase letters, digits, `_` and `-`.",
+          "type": "string"
+        },
+        "logo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Logo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Logo for every rendition that does not set its own."
+        },
+        "on_full": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnFull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to do with renditions that do not fit on the GPUs. Default: `cpu`."
+        },
+        "open_gop": {
+          "description": "Open GOPs (software encoders only, not in a ladder that feeds `variants`).\nDefault: closed.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "Id of a `transcode_profiles[]` entry that supplies every field this transcoder\ndoes not set itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "renditions": {
+          "description": "The ladder. When set it replaces the renditions of the profile.",
+          "items": {
+            "$ref": "#/$defs/Rendition"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "Id of the stream whose output is transcoded.",
+          "type": "string"
+        },
+        "subtitles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Teletext and DVB subtitle tracks. Default: `copy`."
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "type": "object"
+    },
+    "TranscodingSettings": {
+      "additionalProperties": false,
+      "description": "`settings.transcoding`.",
+      "properties": {
+        "gpus": {
+          "description": "Limits and switches per GPU. A GPU without an entry gets the limits the probe finds.",
+          "items": {
+            "$ref": "#/$defs/GpuLimit"
+          },
+          "type": "array"
+        },
+        "max_processes": {
+          "default": 8,
+          "description": "Most ffmpeg processes at the same time on this node.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "nice": {
+          "default": 5,
+          "description": "Nice value of the ffmpeg processes (0 to 19; higher gives way to other work).",
+          "format": "uint32",
+          "maximum": 19,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "TransmissionMode": {
       "description": "OFDM transmission mode.",
       "oneOf": [
@@ -8948,6 +10357,19 @@
       ],
       "type": "object"
     },
+    "Video": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CopyMarker",
+          "description": "`\"copy\"`: the source video is passed through (audio-only transcoding)."
+        },
+        {
+          "$ref": "#/$defs/VideoEncode",
+          "description": "Decode and encode."
+        }
+      ],
+      "description": "Video of one rendition: `\"copy\"` or an encoder setup."
+    },
     "VideoCheck": {
       "description": "How the picture is checked.",
       "oneOf": [
@@ -8967,6 +10389,247 @@
           "type": "string"
         }
       ]
+    },
+    "VideoCodec": {
+      "description": "Video codec of a rendition.",
+      "oneOf": [
+        {
+          "const": "h264",
+          "description": "H.264 / AVC.",
+          "type": "string"
+        },
+        {
+          "const": "hevc",
+          "description": "H.265 / HEVC.",
+          "type": "string"
+        },
+        {
+          "const": "mpeg2",
+          "description": "MPEG-2 video (software only).",
+          "type": "string"
+        },
+        {
+          "const": "av1",
+          "description": "AV1 (needs a chain that can carry it, AD-64).",
+          "type": "string"
+        }
+      ]
+    },
+    "VideoEncode": {
+      "additionalProperties": false,
+      "description": "The encoder setup of a rendition.",
+      "properties": {
+        "b_frames": {
+          "description": "Consecutive B-frames.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "background": {
+          "description": "Fill colour of `resize: \"fit\"` as `#rrggbb`. Default: `#000000`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bitrate_kbps": {
+          "description": "Target bitrate in kbit/s.",
+          "format": "uint32",
+          "maximum": 200000,
+          "minimum": 16,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "buffer_ms": {
+          "description": "Size of the rate-control buffer in milliseconds of `max_bitrate_kbps` (or\n`bitrate_kbps`). Default: 2000.",
+          "format": "uint32",
+          "maximum": 30000,
+          "minimum": 50,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "burn": {
+          "description": "Burn-ins for this rendition; when set they replace those of the transcoder.",
+          "items": {
+            "$ref": "#/$defs/Burn"
+          },
+          "type": "array"
+        },
+        "codec": {
+          "$ref": "#/$defs/VideoCodec",
+          "description": "Output codec."
+        },
+        "crf": {
+          "description": "Constant rate factor (`rc: \"crf\"`): 0 to 51 for H.264 and HEVC, 0 to 63 for AV1.",
+          "format": "uint32",
+          "maximum": 63,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dar": {
+          "description": "Display aspect ratio `N:D` of the output; exclusive with `sar`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "encoder_options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Private options of the encoder, passed as separate arguments scoped to this output\nstream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add\ninputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.",
+          "type": "object"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Output frame rate. Default: the source rate."
+        },
+        "height": {
+          "description": "Height in pixels (even).",
+          "format": "uint32",
+          "maximum": 4320,
+          "minimum": 16,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "interlace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Interlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Interlaced output, where the encoder can."
+        },
+        "level": {
+          "description": "Encoder level such as `4.1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "logo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Logo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Logo for this rendition; replaces the logo of the transcoder."
+        },
+        "max_bitrate_kbps": {
+          "description": "Peak bitrate in kbit/s (`vbr`, and `crf` as a cap).",
+          "format": "uint32",
+          "maximum": 400000,
+          "minimum": 16,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pix_fmt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PixFmt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pixel format; a 10-bit format makes 10-bit output. Default: `yuv420p`."
+        },
+        "preset": {
+          "description": "Speed/quality preset: `ultrafast` to `placebo`, `p1` to `p7` (NVENC), or `0` to `13`\n(SVT-AV1). Mapped per encoder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "Encoder profile: `baseline`, `main`, `high`, `high10` (H.264), `main`, `main10` (HEVC),\n`simple`, `main` (MPEG-2), `main` (AV1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Rate control. Default: `vbr` when `bitrate_kbps` is set, `crf` when only `crf` is."
+        },
+        "refs": {
+          "description": "Reference frames.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Resize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the picture is fitted when both `width` and `height` are set. Default: `fit`."
+        },
+        "sar": {
+          "description": "Sample aspect ratio `N:D` of the output. Default: `1:1` (square pixels).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Width in pixels (even). Omit one of `width` and `height` to keep the aspect ratio;\nomit both to keep the source size.",
+          "format": "uint32",
+          "maximum": 8192,
+          "minimum": 16,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "codec"
+      ],
+      "type": "object"
     },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",
@@ -9176,6 +10839,20 @@
       "description": "The streams.",
       "items": {
         "$ref": "#/$defs/Stream"
+      },
+      "type": "array"
+    },
+    "transcode_profiles": {
+      "description": "Reusable transcoder settings that `transcoders[].profile` points at.",
+      "items": {
+        "$ref": "#/$defs/TranscodeProfile"
+      },
+      "type": "array"
+    },
+    "transcoders": {
+      "description": "Transcoders: one ffmpeg process each that turns a stream into a ladder of renditions\n(inputs of type `transcode` make a rendition a stream).",
+      "items": {
+        "$ref": "#/$defs/Transcoder"
       },
       "type": "array"
     },

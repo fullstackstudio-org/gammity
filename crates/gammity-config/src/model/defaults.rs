@@ -72,6 +72,10 @@ default_value!(log_max_size_mb: u32 = 50);
 default_value!(log_keep: u32 = 5);
 default_value!(syslog_app_name: String = "gammity".to_owned());
 
+// transcoding
+default_value!(transcode_max_processes: u32 = 8);
+default_value!(transcode_nice: u32 = 5);
+
 // scte35
 default_value!(scte35_pid: u16 = 500);
 

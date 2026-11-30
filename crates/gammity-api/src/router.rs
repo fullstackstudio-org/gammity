@@ -234,6 +234,14 @@ pub fn router_with_api(
                     post(routes::monitoring::test),
                 )
                 .route("/geoip", get(routes::geoip::get))
+                .route(
+                    "/transcoding/capabilities",
+                    get(routes::transcoders::capabilities),
+                )
+                .route(
+                    "/transcoding/capabilities/refresh",
+                    post(routes::transcoders::refresh),
+                )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

@@ -1,0 +1,1160 @@
+//! Validation of `transcoders[]`, `transcode_profiles[]`, `settings.transcoding` and the
+//! `transcode` input (AD-33, AD-34, AD-59, AD-63).
+
+use std::collections::{HashMap, HashSet};
+
+use super::{ID_RULE, Validator, is_lang, valid_id};
+use crate::model::{
+    AudioCodec, AudioProfile, AudioTrack, Burn, BurnKind, Config, Crop, Fps, HwKind, Input, Logo,
+    MAX_PID, PixFmt, RateControl, Rendition, Resize, TranscodeInput, TranscodeProfile, Transcoder,
+    Video, VideoCodec, VideoEncode,
+};
+
+/// Option keys of `encoder_options` that are refused: they write or read files, take a free-form
+/// list of encoder settings (which can name files), or change what the command line connects.
+const ENCODER_OPTION_DENY: &[&str] = &[
+    // Files written or read by an encoder.
+    "pass",
+    "passlogfile",
+    "stats",
+    "stats_file",
+    "stats_enc",
+    "qpfile",
+    "dump",
+    "dump_extra",
+    "csv",
+    "log_file",
+    "log-file",
+    "analysis-save",
+    "analysis-load",
+    "multi-pass-opt-analysis",
+    "multi-pass-opt-distortion",
+    "temporal-layers-file",
+    // Free-form parameter lists: they hold arbitrary settings, files included.
+    "x264opts",
+    "x264-params",
+    "x265-params",
+    "svtav1-params",
+    "aom-params",
+    "rav1e-params",
+    // Everything that would change inputs, outputs, filters or the mapping.
+    "i",
+    "f",
+    "y",
+    "n",
+    "map",
+    "vf",
+    "af",
+    "filter",
+    "filter_complex",
+    "filter_script",
+    "lavfi",
+    "attach",
+    "dump_attachment",
+    "report",
+    "progress",
+    "protocol_whitelist",
+    "ss",
+    "t",
+    "to",
+    "sseof",
+    "c",
+    "codec",
+    "vcodec",
+    "acodec",
+    "scodec",
+    "dcodec",
+    "metadata",
+];
+
+/// Longest value of an `encoder_options` entry.
+const ENCODER_OPTION_VALUE_MAX: usize = 64;
+
+const H264_PROFILES: &[&str] = &["baseline", "main", "high", "high10"];
+const HEVC_PROFILES: &[&str] = &["main", "main10"];
+const MPEG2_PROFILES: &[&str] = &["simple", "main"];
+const AV1_PROFILES: &[&str] = &["main"];
+
+const H264_LEVELS: &[&str] = &[
+    "1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2", "4", "4.1", "4.2", "5",
+    "5.1", "5.2", "6", "6.1", "6.2",
+];
+const HEVC_LEVELS: &[&str] = &[
+    "1", "2", "2.1", "3", "3.1", "4", "4.1", "5", "5.1", "5.2", "6", "6.1", "6.2",
+];
+const MPEG2_LEVELS: &[&str] = &["low", "main", "high1440", "high"];
+const AV1_LEVELS: &[&str] = &[
+    "2.0", "2.1", "3.0", "3.1", "4.0", "4.1", "5.0", "5.1", "5.2", "5.3", "6.0", "6.1", "6.2",
+    "6.3",
+];
+
+const PRESET_NAMES: &[&str] = &[
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "placebo",
+    "p1",
+    "p2",
+    "p3",
+    "p4",
+    "p5",
+    "p6",
+    "p7",
+];
+
+const SAMPLE_RATES: &[u32] = &[
+    8000, 11_025, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 96_000,
+];
+
+/// Every field both `transcoders[]` and `transcode_profiles[]` carry, borrowed.
+struct Params<'a> {
+    device: Option<&'a str>,
+    crop: Option<&'a Crop>,
+    gop_s: Option<f64>,
+    gop_frames: Option<u32>,
+    fps: Option<Fps>,
+    logo: Option<&'a Logo>,
+    burn: &'a [Burn],
+    audio: Option<&'a AudioProfile>,
+    audio_tracks: &'a [AudioTrack],
+    renditions: &'a [Rendition],
+}
+
+impl<'a> From<&'a Transcoder> for Params<'a> {
+    fn from(t: &'a Transcoder) -> Self {
+        Self {
+            device: t.device.as_deref(),
+            crop: t.crop.as_ref(),
+            gop_s: t.gop_s,
+            gop_frames: t.gop_frames,
+            fps: t.fps,
+            logo: t.logo.as_ref(),
+            burn: &t.burn,
+            audio: t.audio.as_ref(),
+            audio_tracks: &t.audio_tracks,
+            renditions: &t.renditions,
+        }
+    }
+}
+
+impl<'a> From<&'a TranscodeProfile> for Params<'a> {
+    fn from(t: &'a TranscodeProfile) -> Self {
+        Self {
+            device: t.device.as_deref(),
+            crop: t.crop.as_ref(),
+            gop_s: t.gop_s,
+            gop_frames: t.gop_frames,
+            fps: t.fps,
+            logo: t.logo.as_ref(),
+            burn: &t.burn,
+            audio: t.audio.as_ref(),
+            audio_tracks: &t.audio_tracks,
+            renditions: &t.renditions,
+        }
+    }
+}
+
+/// Whether `device` is `auto`, a GPU index or a DRM render node.
+fn valid_device(device: &str) -> bool {
+    device == "auto"
+        || (!device.is_empty() && device.len() <= 3 && device.bytes().all(|b| b.is_ascii_digit()))
+        || device
+            .strip_prefix("/dev/dri/renderD")
+            .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `#rrggbb`.
+fn valid_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `N:D` with both parts 1 to 65535.
+fn valid_ratio(ratio: &str) -> bool {
+    ratio.split_once(':').is_some_and(|(n, d)| {
+        [n, d].iter().all(|p| {
+            !p.is_empty()
+                && p.len() <= 5
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u32>().is_ok_and(|v| (1..=65_535).contains(&v))
+        })
+    })
+}
+
+/// What is wrong with a file below `<data_dir>/overlays/` or `<data_dir>/fonts/`: only a plain
+/// relative path inside that directory is accepted.
+fn data_file_problem(file: &str, extensions: &[&str]) -> Option<String> {
+    if file.is_empty() || file.len() > 255 {
+        return Some("must be 1 to 255 characters".into());
+    }
+    if file.starts_with('/') || file.contains('\\') || file.starts_with('~') {
+        return Some(
+            "must be a relative path inside the data directory (data_dir), not an absolute one"
+                .into(),
+        );
+    }
+    if file.chars().any(char::is_control) {
+        return Some("must not contain control characters".into());
+    }
+    if file
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Some("must not contain empty, `.` or `..` path parts".into());
+    }
+    let lower = file.to_ascii_lowercase();
+    if !extensions.iter().any(|e| lower.ends_with(e)) {
+        return Some(format!("must end in {}", extensions.join(", ")));
+    }
+    None
+}
+
+/// What is wrong with a strftime-style clock format.
+fn time_format_problem(format: &str) -> Option<String> {
+    if format.is_empty() || format.len() > 64 {
+        return Some("must be 1 to 64 characters".into());
+    }
+    if format.chars().any(char::is_control) {
+        return Some("must not contain control characters".into());
+    }
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.next() {
+                Some(
+                    'H' | 'M' | 'S' | 'Y' | 'm' | 'd' | 'y' | 'e' | 'j' | 'a' | 'A' | 'b' | 'B'
+                    | 'p' | 'I' | 'Z' | 'z' | '%',
+                ) => {}
+                Some(other) => return Some(format!("unsupported directive %{other}")),
+                None => return Some("ends in a lone %".into()),
+            }
+        }
+    }
+    None
+}
+
+/// What is wrong with a time zone name: `utc`, `local` or an IANA name.
+fn timezone_problem(zone: &str) -> Option<String> {
+    if matches!(zone, "utc" | "local") {
+        return None;
+    }
+    let ok = !zone.is_empty()
+        && zone.len() <= 64
+        && zone
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'+' | b'-'))
+        && !zone.starts_with('/')
+        && !zone.contains("..");
+    (!ok).then(|| "must be `utc`, `local` or an IANA name such as Europe/Amsterdam".to_owned())
+}
+
+/// The effective renditions of a transcoder: its own, else those of its profile.
+fn effective_renditions<'a>(c: &'a Config, t: &'a Transcoder) -> &'a [Rendition] {
+    if !t.renditions.is_empty() {
+        return &t.renditions;
+    }
+    t.profile
+        .as_deref()
+        .and_then(|p| c.transcode_profile(p))
+        .map_or(&[], |p| &p.renditions)
+}
+
+impl Validator {
+    /// Records which transcoders and renditions exist, for the `transcode` inputs of the
+    /// streams (which are validated before `transcoding` runs).
+    pub(super) fn transcoder_index(&mut self, c: &Config) {
+        self.transcoders = c
+            .transcoders
+            .iter()
+            .map(|t| {
+                (
+                    t.id.clone(),
+                    effective_renditions(c, t)
+                        .iter()
+                        .map(|r| r.id.clone())
+                        .collect(),
+                    t.enabled,
+                )
+            })
+            .collect();
+    }
+
+    pub(super) fn transcode_input(&mut self, base: &str, i: &TranscodeInput) {
+        let Some((_, renditions, enabled)) =
+            self.transcoders.iter().find(|(id, ..)| *id == i.transcoder)
+        else {
+            let ids: Vec<&str> = self.transcoders.iter().map(|t| t.0.as_str()).collect();
+            let message =
+                super::unknown_reference(&i.transcoder, "a transcoder", "Transcoders", &ids);
+            self.error(&format!("{base}.transcoder"), message);
+            return;
+        };
+        let enabled = *enabled;
+        if !renditions.contains(&i.rendition) {
+            let ids: Vec<&str> = renditions.iter().map(String::as_str).collect();
+            let message = super::unknown_reference(
+                &i.rendition,
+                &format!("a rendition of transcoder {:?}", i.transcoder),
+                "that transcoder",
+                &ids,
+            );
+            self.error(&format!("{base}.rendition"), message);
+        }
+        if !enabled {
+            self.warn(
+                &format!("{base}.transcoder"),
+                format!(
+                    "transcoder {:?} is disabled: this input never gets data",
+                    i.transcoder
+                ),
+            );
+        }
+    }
+
+    pub(super) fn transcoding(&mut self, c: &Config) {
+        self.transcoding_settings(c);
+        let mut profiles: HashMap<&str, usize> = HashMap::new();
+        for (i, p) in c.transcode_profiles.iter().enumerate() {
+            let base = format!("transcode_profiles[{i}]");
+            if !valid_id(&p.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = profiles.insert(&p.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "profile id {:?} also appears in transcode_profiles[{first}]",
+                        p.id
+                    ),
+                );
+            }
+            if p.description.as_deref().is_some_and(|d| d.len() > 500) {
+                self.error(
+                    &format!("{base}.description"),
+                    "must be at most 500 characters",
+                );
+            }
+            self.params(&base, &Params::from(p));
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, t) in c.transcoders.iter().enumerate() {
+            let base = format!("transcoders[{i}]");
+            if !valid_id(&t.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&t.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "transcoder id {:?} also appears in transcoders[{first}]",
+                        t.id
+                    ),
+                );
+            }
+            if c.stream(&t.source).is_none() {
+                let message = self.unknown_stream(&t.source);
+                self.error(&format!("{base}.source"), message);
+            }
+            if let Some(profile) = &t.profile
+                && c.transcode_profile(profile).is_none()
+            {
+                let ids: Vec<&str> = c.transcode_profiles.iter().map(|p| p.id.as_str()).collect();
+                let message = super::unknown_reference(
+                    profile,
+                    "a transcode profile",
+                    "Transcode profiles",
+                    &ids,
+                );
+                self.error(&format!("{base}.profile"), message);
+            }
+            self.params(&base, &Params::from(t));
+            let effective = effective_renditions(c, t);
+            if t.enabled && effective.is_empty() {
+                self.error(
+                    &format!("{base}.renditions"),
+                    "at least one rendition is required (set it here or in the profile)",
+                );
+            }
+            self.effective_checks(c, &base, t);
+        }
+        self.transcoder_cycles(c);
+    }
+
+    /// Rules over the merged settings of a transcoder and its profile.
+    fn effective_checks(&mut self, c: &Config, base: &str, t: &Transcoder) {
+        let profile = t.profile.as_deref().and_then(|p| c.transcode_profile(p));
+        let hw = t.hw.or(profile.and_then(|p| p.hw));
+        let device = t
+            .device
+            .as_deref()
+            .or(profile.and_then(|p| p.device.as_deref()));
+        let open_gop = t.open_gop.or(profile.and_then(|p| p.open_gop));
+        if hw == Some(HwKind::None) && device.is_some_and(|d| d != "auto") && t.device.is_some() {
+            self.warn(
+                &format!("{base}.device"),
+                "has no effect with hw \"none\" (software encoding)",
+            );
+        }
+        if open_gop == Some(true)
+            && matches!(
+                hw,
+                Some(HwKind::Nvenc | HwKind::Qsv | HwKind::Vaapi | HwKind::Amf)
+            )
+        {
+            self.error(
+                &format!("{base}.open_gop"),
+                "open GOPs need a software encoder: set hw to \"none\" or \"auto\"",
+            );
+        }
+        // `open_gop` is also refused for a transcoder that feeds `variants` of an HLS or DASH
+        // output (AD-36); the rule joins this check when outputs get `variants` (task 13.9).
+    }
+
+    /// A transcoder whose source depends, through `transcode` inputs, on one of its own
+    /// renditions would feed on itself.
+    fn transcoder_cycles(&mut self, c: &Config) {
+        // transcoder -> transcoders that the inputs of its source stream read from
+        let edges: HashMap<&str, Vec<&str>> = c
+            .transcoders
+            .iter()
+            .map(|t| {
+                let next = c
+                    .stream(&t.source)
+                    .map(|s| {
+                        s.inputs
+                            .iter()
+                            .filter_map(|i| match i {
+                                Input::Transcode(ti) if ti.enabled => Some(ti.transcoder.as_str()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (t.id.as_str(), next)
+            })
+            .collect();
+        let mut reported: HashSet<&str> = HashSet::new();
+        for (i, t) in c.transcoders.iter().enumerate() {
+            if reported.contains(t.id.as_str()) {
+                continue;
+            }
+            // Walk from `t`; a way back to `t` is a cycle through `t`.
+            let mut stack = vec![(t.id.as_str(), vec![t.id.as_str()])];
+            let mut visited: HashSet<&str> = HashSet::new();
+            while let Some((node, path)) = stack.pop() {
+                for &next in edges.get(node).map(Vec::as_slice).unwrap_or_default() {
+                    if next == t.id {
+                        for member in &path {
+                            reported.insert(member);
+                        }
+                        self.error(
+                            &format!("transcoders[{i}].source"),
+                            format!(
+                                "transcoder {:?} would feed on its own output: {} -> {}",
+                                t.id,
+                                path.join(" -> "),
+                                t.id
+                            ),
+                        );
+                        stack.clear();
+                        break;
+                    }
+                    if visited.insert(next) && edges.contains_key(next) {
+                        let mut longer = path.clone();
+                        longer.push(next);
+                        stack.push((next, longer));
+                    }
+                }
+            }
+        }
+    }
+
+    fn transcoding_settings(&mut self, c: &Config) {
+        let t = &c.settings.transcoding;
+        self.range(
+            "settings.transcoding.max_processes",
+            t.max_processes.into(),
+            1,
+            256,
+        );
+        self.range("settings.transcoding.nice", t.nice.into(), 0, 19);
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, g) in t.gpus.iter().enumerate() {
+            let base = format!("settings.transcoding.gpus[{i}]");
+            if !valid_device(&g.device) || g.device == "auto" {
+                self.error(
+                    &format!("{base}.device"),
+                    "must be a GPU index such as 0 or a render node such as /dev/dri/renderD128",
+                );
+            } else if let Some(first) = seen.insert(&g.device, i) {
+                self.error(
+                    &format!("{base}.device"),
+                    format!(
+                        "device {:?} also appears in settings.transcoding.gpus[{first}]",
+                        g.device
+                    ),
+                );
+            }
+            if let Some(n) = g.max_sessions {
+                self.min(&format!("{base}.max_sessions"), n, 1);
+            }
+            if let Some(n) = g.max_memory_mb {
+                self.min(&format!("{base}.max_memory_mb"), n, 1);
+            }
+        }
+    }
+
+    /// The fields shared by transcoders and profiles.
+    fn params(&mut self, base: &str, p: &Params<'_>) {
+        if let Some(device) = p.device
+            && !valid_device(device)
+        {
+            self.error(
+                &format!("{base}.device"),
+                "must be `auto`, a GPU index such as 0 or a render node such as /dev/dri/renderD128",
+            );
+        }
+        if let Some(crop) = p.crop {
+            self.crop(&format!("{base}.crop"), crop);
+        }
+        if p.gop_s.is_some() && p.gop_frames.is_some() {
+            self.error(
+                &format!("{base}.gop_frames"),
+                "gop_s and gop_frames are exclusive: set only one",
+            );
+        }
+        self.real(&format!("{base}.gop_s"), p.gop_s, 0.1, 20.0);
+        if let Some(n) = p.gop_frames {
+            self.range(&format!("{base}.gop_frames"), n.into(), 1, 1200);
+        }
+        if let Some(fps) = p.fps {
+            self.fps(&format!("{base}.fps"), fps);
+        }
+        if let Some(logo) = p.logo {
+            self.logo(&format!("{base}.logo"), logo);
+        }
+        self.burns(&format!("{base}.burn"), p.burn);
+        if let Some(audio) = p.audio {
+            self.audio_profile(&format!("{base}.audio"), audio);
+        }
+        self.audio_tracks(&format!("{base}.audio_tracks"), p.audio_tracks);
+        self.renditions(base, p.renditions);
+    }
+
+    fn crop(&mut self, path: &str, crop: &Crop) {
+        for (name, v) in [("x", crop.x), ("y", crop.y)] {
+            if v % 2 != 0 || v > 16_384 {
+                self.error(
+                    &format!("{path}.{name}"),
+                    "must be an even number up to 16384",
+                );
+            }
+        }
+        for (name, v) in [("width", crop.width), ("height", crop.height)] {
+            if !(16..=16_384).contains(&v) || v % 2 != 0 {
+                self.error(
+                    &format!("{path}.{name}"),
+                    "must be an even number between 16 and 16384",
+                );
+            }
+        }
+    }
+
+    fn fps(&mut self, path: &str, fps: Fps) {
+        if fps.num == 0 || fps.den == 0 || !(1.0..=240.0).contains(&fps.as_f64()) {
+            self.error(
+                path,
+                format!(
+                    "must be a frame rate from 1 to 240 with a non-zero denominator (got {fps})"
+                ),
+            );
+        }
+    }
+
+    fn logo(&mut self, path: &str, logo: &Logo) {
+        if let Some(problem) = data_file_problem(&logo.file, &[".png"]) {
+            self.error(&format!("{path}.file"), problem);
+        }
+        if let Some(opacity) = logo.opacity {
+            self.real(&format!("{path}.opacity"), Some(opacity), 0.0, 1.0);
+        }
+        if let Some(o) = logo.offset
+            && (o.x.abs() > 8192 || o.y.abs() > 8192)
+        {
+            self.error(&format!("{path}.offset"), "must be within 8192 pixels");
+        }
+    }
+
+    fn burns(&mut self, path: &str, burns: &[Burn]) {
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        for (i, b) in burns.iter().enumerate() {
+            let base = format!("{path}[{i}]");
+            if let Some(name) = b.name.as_deref() {
+                let ok = !name.is_empty()
+                    && name.len() <= 32
+                    && name.bytes().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')
+                    });
+                if !ok {
+                    self.error(
+                        &format!("{base}.name"),
+                        "must be 1 to 32 characters: a-z, 0-9, _ and -",
+                    );
+                } else if let Some(first) = names.insert(name, i) {
+                    self.error(
+                        &format!("{base}.name"),
+                        format!("name {name:?} also appears in {path}[{first}]"),
+                    );
+                }
+            }
+            let only = |field: &str, present: bool, allowed: BurnKind| {
+                (field.to_owned(), present, allowed)
+            };
+            for (field, present, allowed) in [
+                only("text", b.text.is_some(), BurnKind::Text),
+                only("format", b.format.is_some(), BurnKind::Time),
+                only("timezone", b.timezone.is_some(), BurnKind::Time),
+                only("track", b.track.is_some(), BurnKind::Subtitles),
+            ] {
+                if present && b.kind != allowed {
+                    self.error(
+                        &format!("{base}.{field}"),
+                        format!("only applies to burn-ins of type {allowed:?}").to_lowercase(),
+                    );
+                }
+            }
+            match b.kind {
+                BurnKind::Text => match b.text.as_deref() {
+                    None => self.error(&format!("{base}.text"), "is required for type \"text\""),
+                    Some(t)
+                        if t.is_empty()
+                            || t.chars().count() > 200
+                            || t.chars().any(char::is_control) =>
+                    {
+                        self.error(
+                            &format!("{base}.text"),
+                            "must be 1 to 200 characters of single-line text",
+                        );
+                    }
+                    Some(_) => {}
+                },
+                BurnKind::Time => {
+                    if let Some(problem) = b.format.as_deref().and_then(time_format_problem) {
+                        self.error(&format!("{base}.format"), problem);
+                    }
+                    if let Some(problem) = b.timezone.as_deref().and_then(timezone_problem) {
+                        self.error(&format!("{base}.timezone"), problem);
+                    }
+                }
+                BurnKind::Subtitles => {
+                    if let Some(track) = b.track.as_deref()
+                        && track != "auto"
+                        && !is_lang(track)
+                    {
+                        self.error(
+                            &format!("{base}.track"),
+                            "must be `auto` or a language code of 3 lowercase letters (ISO 639-2)",
+                        );
+                    }
+                }
+            }
+            if let Some(font) = b.font.as_deref()
+                && let Some(problem) = data_file_problem(font, &[".ttf", ".otf", ".ttc"])
+            {
+                self.error(&format!("{base}.font"), problem);
+            }
+            if let Some(color) = b.color.as_deref()
+                && !valid_color(color)
+            {
+                self.error(&format!("{base}.color"), "must be a colour like #ffffff");
+            }
+            if let Some(o) = b.offset
+                && (o.x.abs() > 8192 || o.y.abs() > 8192)
+            {
+                self.error(&format!("{base}.offset"), "must be within 8192 pixels");
+            }
+            if let Some(bx) = &b.box_ {
+                if let Some(color) = bx.color.as_deref()
+                    && !valid_color(color)
+                {
+                    self.error(
+                        &format!("{base}.box.color"),
+                        "must be a colour like #000000",
+                    );
+                }
+                self.real(&format!("{base}.box.opacity"), bx.opacity, 0.0, 1.0);
+            }
+        }
+    }
+
+    fn audio_profile(&mut self, path: &str, a: &AudioProfile) {
+        let codec = a.codec.unwrap_or(AudioCodec::Aac);
+        if codec == AudioCodec::Copy {
+            for (field, present) in [
+                ("bitrate_kbps", a.bitrate_kbps.is_some()),
+                ("sample_rate", a.sample_rate.is_some()),
+                ("channels", a.channels.is_some()),
+                ("layout", a.layout.is_some()),
+                ("volume_db", a.volume_db.is_some()),
+                ("volume", a.volume.is_some()),
+                ("loudness", a.loudness.is_some()),
+                ("split_channels", a.split_channels.is_some()),
+            ] {
+                if present {
+                    self.error(
+                        &format!("{path}.{field}"),
+                        "cannot be set with codec \"copy\": the track is passed through untouched",
+                    );
+                }
+            }
+            return;
+        }
+        if let Some(rate) = a.bitrate_kbps {
+            let (min, max) = match codec {
+                AudioCodec::Aac => (16, 512),
+                AudioCodec::Mp2 => (32, 384),
+                AudioCodec::Opus => (6, 510),
+                AudioCodec::Ac3 => (32, 640),
+                AudioCodec::Eac3 => (32, 1024),
+                AudioCodec::Alaw | AudioCodec::Mulaw | AudioCodec::Copy => (64, 64),
+            };
+            if matches!(codec, AudioCodec::Alaw | AudioCodec::Mulaw) {
+                self.error(
+                    &format!("{path}.bitrate_kbps"),
+                    "G.711 has a fixed bitrate of 64 kbit/s: leave it out",
+                );
+            } else {
+                self.range(&format!("{path}.bitrate_kbps"), rate.into(), min, max);
+            }
+        }
+        if let Some(rate) = a.sample_rate {
+            if !SAMPLE_RATES.contains(&rate) {
+                self.error(
+                    &format!("{path}.sample_rate"),
+                    "must be one of 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000",
+                );
+            } else if matches!(codec, AudioCodec::Alaw | AudioCodec::Mulaw) && rate != 8000 {
+                self.error(&format!("{path}.sample_rate"), "G.711 is 8000 Hz");
+            }
+        }
+        if a.channels.is_some() && a.layout.is_some() {
+            self.error(
+                &format!("{path}.layout"),
+                "channels and layout are exclusive: set only one",
+            );
+        }
+        if let Some(n) = a.channels {
+            self.range(&format!("{path}.channels"), n.into(), 1, 8);
+        }
+        let channels = a
+            .channels
+            .or(a.layout.map(crate::model::ChannelLayout::channels));
+        if let Some(n) = channels {
+            if matches!(codec, AudioCodec::Alaw | AudioCodec::Mulaw) && n != 1 {
+                self.error(&format!("{path}.channels"), "G.711 is mono");
+            }
+            if matches!(codec, AudioCodec::Mp2) && n > 2 {
+                self.error(
+                    &format!("{path}.channels"),
+                    "MP2 carries at most 2 channels",
+                );
+            }
+            if matches!(codec, AudioCodec::Opus) && n > 8 {
+                self.error(
+                    &format!("{path}.channels"),
+                    "Opus carries at most 8 channels",
+                );
+            }
+        }
+        if a.volume_db.is_some() && a.volume.is_some() {
+            self.error(
+                &format!("{path}.volume"),
+                "volume_db and volume are exclusive: set only one",
+            );
+        }
+        self.real(&format!("{path}.volume_db"), a.volume_db, -60.0, 30.0);
+        self.real(&format!("{path}.volume"), a.volume, 0.0, 20.0);
+        if let Some(l) = &a.loudness {
+            self.real(
+                &format!("{path}.loudness.target_lufs"),
+                l.target_lufs,
+                -70.0,
+                -5.0,
+            );
+            self.real(
+                &format!("{path}.loudness.true_peak_db"),
+                l.true_peak_db,
+                -9.0,
+                0.0,
+            );
+            self.real(&format!("{path}.loudness.range_lu"), l.range_lu, 1.0, 20.0);
+        }
+    }
+
+    fn audio_tracks(&mut self, path: &str, tracks: &[AudioTrack]) {
+        let mut catch_all = None;
+        let mut out_pids: HashMap<u16, usize> = HashMap::new();
+        for (i, t) in tracks.iter().enumerate() {
+            let base = format!("{path}[{i}]");
+            let selectors = usize::from(t.index.is_some())
+                + usize::from(t.language.is_some())
+                + usize::from(t.pid.is_some());
+            if selectors > 1 {
+                self.error(
+                    &base,
+                    "select the source track with one of index, language or pid, not several",
+                );
+            }
+            if selectors == 0
+                && let Some(first) = catch_all.replace(i)
+            {
+                self.error(
+                    &base,
+                    format!(
+                        "{path}[{first}] already applies to every track: only one entry may select none"
+                    ),
+                );
+            }
+            if let Some(lang) = t.language.as_deref() {
+                self.lang(&format!("{base}.language"), lang);
+            }
+            if let Some(lang) = t.out_language.as_deref() {
+                self.lang(&format!("{base}.out_language"), lang);
+            }
+            for (field, pid) in [("pid", t.pid), ("out_pid", t.out_pid)] {
+                if let Some(pid) = pid {
+                    self.range(&format!("{base}.{field}"), pid.into(), 32, MAX_PID.into());
+                }
+            }
+            if let Some(pid) = t.out_pid
+                && let Some(first) = out_pids.insert(pid, i)
+            {
+                self.error(
+                    &format!("{base}.out_pid"),
+                    format!("PID {pid} is also the out_pid of {path}[{first}]"),
+                );
+            }
+            if let Some(a) = &t.audio {
+                self.audio_profile(&format!("{base}.audio"), a);
+            }
+        }
+    }
+
+    fn renditions(&mut self, base: &str, renditions: &[Rendition]) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, r) in renditions.iter().enumerate() {
+            let path = format!("{base}.renditions[{i}]");
+            if !valid_id(&r.id) {
+                self.error(&format!("{path}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&r.id, i) {
+                self.error(
+                    &format!("{path}.id"),
+                    format!(
+                        "rendition id {:?} also appears in {base}.renditions[{first}]",
+                        r.id
+                    ),
+                );
+            }
+            if let Video::Encode(v) = &r.video {
+                self.video(&format!("{path}.video"), v);
+            }
+            if let Some(a) = &r.audio {
+                self.audio_profile(&format!("{path}.audio"), a);
+            }
+        }
+    }
+
+    fn video(&mut self, path: &str, v: &VideoEncode) {
+        for (field, value, max) in [("width", v.width, 8192), ("height", v.height, 4320)] {
+            if let Some(n) = value
+                && (!(16..=max).contains(&n) || n % 2 != 0)
+            {
+                self.error(
+                    &format!("{path}.{field}"),
+                    format!("must be an even number between 16 and {max} (got {n})"),
+                );
+            }
+        }
+        let both = v.width.is_some() && v.height.is_some();
+        if v.resize.is_some() && !both {
+            self.error(
+                &format!("{path}.resize"),
+                "needs both width and height: with one of them the picture keeps its aspect ratio",
+            );
+        }
+        if let Some(bg) = v.background.as_deref() {
+            if !valid_color(bg) {
+                self.error(
+                    &format!("{path}.background"),
+                    "must be a colour like #000000",
+                );
+            }
+            if v.resize.is_some_and(|r| r != Resize::Fit) || !both {
+                self.error(
+                    &format!("{path}.background"),
+                    "only applies to resize \"fit\" with both width and height",
+                );
+            }
+        }
+        for (field, ratio) in [("sar", &v.sar), ("dar", &v.dar)] {
+            if let Some(r) = ratio
+                && !valid_ratio(r)
+            {
+                self.error(
+                    &format!("{path}.{field}"),
+                    "must be a ratio N:D with both parts from 1 to 65535, for example 16:9",
+                );
+            }
+        }
+        if v.sar.is_some() && v.dar.is_some() {
+            self.error(
+                &format!("{path}.dar"),
+                "sar and dar are exclusive: set only one",
+            );
+        }
+        self.rate_control(path, v);
+        if let Some(fps) = v.fps {
+            self.fps(&format!("{path}.fps"), fps);
+        }
+        self.codec_fields(path, v);
+        if let Some(logo) = &v.logo {
+            self.logo(&format!("{path}.logo"), logo);
+        }
+        self.burns(&format!("{path}.burn"), &v.burn);
+        self.encoder_options(&format!("{path}.encoder_options"), v);
+    }
+
+    fn rate_control(&mut self, path: &str, v: &VideoEncode) {
+        let rc = v.rc.unwrap_or(if v.bitrate_kbps.is_some() {
+            RateControl::Vbr
+        } else {
+            RateControl::Crf
+        });
+        if let Some(n) = v.bitrate_kbps {
+            self.range(&format!("{path}.bitrate_kbps"), n.into(), 16, 200_000);
+        }
+        if let Some(n) = v.max_bitrate_kbps {
+            self.range(&format!("{path}.max_bitrate_kbps"), n.into(), 16, 400_000);
+        }
+        if let Some(n) = v.buffer_ms {
+            self.range(&format!("{path}.buffer_ms"), n.into(), 50, 30_000);
+            if v.bitrate_kbps.is_none() && v.max_bitrate_kbps.is_none() {
+                self.error(
+                    &format!("{path}.buffer_ms"),
+                    "needs bitrate_kbps or max_bitrate_kbps: the buffer is sized in time at that rate",
+                );
+            }
+        }
+        match rc {
+            RateControl::Cbr => {
+                if v.bitrate_kbps.is_none() {
+                    self.error(
+                        &format!("{path}.bitrate_kbps"),
+                        "is required for rc \"cbr\"",
+                    );
+                }
+                if v.max_bitrate_kbps.is_some() {
+                    self.error(
+                        &format!("{path}.max_bitrate_kbps"),
+                        "cbr has no peak above the bitrate: leave it out",
+                    );
+                }
+                if v.crf.is_some() {
+                    self.error(&format!("{path}.crf"), "does not apply to rc \"cbr\"");
+                }
+            }
+            RateControl::Vbr => {
+                if v.bitrate_kbps.is_none() {
+                    self.error(
+                        &format!("{path}.bitrate_kbps"),
+                        "is required for rc \"vbr\"",
+                    );
+                }
+                if let (Some(rate), Some(max)) = (v.bitrate_kbps, v.max_bitrate_kbps)
+                    && max < rate
+                {
+                    self.error(
+                        &format!("{path}.max_bitrate_kbps"),
+                        format!("must be at least bitrate_kbps ({rate})"),
+                    );
+                }
+                if v.crf.is_some() {
+                    self.error(&format!("{path}.crf"), "does not apply to rc \"vbr\"");
+                }
+            }
+            RateControl::Crf => {
+                if v.bitrate_kbps.is_some() {
+                    self.error(
+                        &format!("{path}.bitrate_kbps"),
+                        "does not apply to rc \"crf\": cap the peaks with max_bitrate_kbps",
+                    );
+                }
+                if v.crf.is_none() && v.rc == Some(RateControl::Crf) {
+                    self.error(&format!("{path}.crf"), "is required for rc \"crf\"");
+                } else if v.crf.is_none() && v.rc.is_none() && v.bitrate_kbps.is_none() {
+                    self.error(
+                        &format!("{path}.bitrate_kbps"),
+                        "set bitrate_kbps (or rc \"crf\" with crf): the rendition has no rate control",
+                    );
+                }
+                if v.codec == VideoCodec::Mpeg2 {
+                    self.error(
+                        &format!("{path}.rc"),
+                        "MPEG-2 has no constant-quality mode: use rc \"vbr\" or \"cbr\" with bitrate_kbps",
+                    );
+                }
+            }
+        }
+        if let Some(crf) = v.crf {
+            let max = match v.codec {
+                VideoCodec::H264 | VideoCodec::Hevc => 51,
+                VideoCodec::Av1 => 63,
+                VideoCodec::Mpeg2 => 0,
+            };
+            if v.codec != VideoCodec::Mpeg2 {
+                self.range(&format!("{path}.crf"), crf.into(), 0, max);
+            }
+        }
+    }
+
+    /// Profile, level, preset, B-frames, references, interlacing and pixel format per codec.
+    fn codec_fields(&mut self, path: &str, v: &VideoEncode) {
+        let (profiles, levels, name): (&[&str], &[&str], &str) = match v.codec {
+            VideoCodec::H264 => (H264_PROFILES, H264_LEVELS, "H.264"),
+            VideoCodec::Hevc => (HEVC_PROFILES, HEVC_LEVELS, "HEVC"),
+            VideoCodec::Mpeg2 => (MPEG2_PROFILES, MPEG2_LEVELS, "MPEG-2"),
+            VideoCodec::Av1 => (AV1_PROFILES, AV1_LEVELS, "AV1"),
+        };
+        if let Some(p) = v.profile.as_deref()
+            && !profiles.contains(&p)
+        {
+            self.error(
+                &format!("{path}.profile"),
+                format!(
+                    "is not a {name} profile: use one of {}",
+                    profiles.join(", ")
+                ),
+            );
+        }
+        if let Some(l) = v.level.as_deref()
+            && !levels.contains(&l)
+        {
+            self.error(
+                &format!("{path}.level"),
+                format!("is not a {name} level: use one of {}", levels.join(", ")),
+            );
+        }
+        if let Some(preset) = v.preset.as_deref() {
+            let numeric = v.codec == VideoCodec::Av1
+                && preset.parse::<u32>().is_ok_and(|n| n <= 13)
+                && !preset.starts_with('+');
+            if !PRESET_NAMES.contains(&preset) && !numeric {
+                self.error(
+                    &format!("{path}.preset"),
+                    "must be ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, \
+                     veryslow, placebo, p1 to p7, or 0 to 13 for AV1",
+                );
+            }
+        }
+        if v.b_frames.is_some() && v.codec == VideoCodec::Av1 {
+            self.error(
+                &format!("{path}.b_frames"),
+                "AV1 encoders decide their own frame structure: leave b_frames out",
+            );
+        }
+        if let Some(n) = v.b_frames {
+            self.range(&format!("{path}.b_frames"), n.into(), 0, 16);
+        }
+        if let Some(n) = v.refs {
+            self.range(&format!("{path}.refs"), n.into(), 1, 16);
+            if matches!(v.codec, VideoCodec::Mpeg2 | VideoCodec::Av1) {
+                self.error(
+                    &format!("{path}.refs"),
+                    format!("{name} has no configurable reference count: leave refs out"),
+                );
+            }
+        }
+        if let Some(i) = v.interlace {
+            match v.codec {
+                VideoCodec::Av1 => self.error(
+                    &format!("{path}.interlace"),
+                    "AV1 has no interlaced coding: leave interlace out",
+                ),
+                VideoCodec::Hevc | VideoCodec::Mpeg2 if i == crate::model::Interlace::Mbaff => {
+                    self.error(&format!("{path}.interlace"), "mbaff is H.264 only");
+                }
+                _ => {}
+            }
+        }
+        if let Some(fmt) = v.pix_fmt
+            && fmt.is_10bit()
+        {
+            let profile = v.profile.as_deref();
+            match v.codec {
+                VideoCodec::Mpeg2 => {
+                    self.error(&format!("{path}.pix_fmt"), "MPEG-2 video is 8-bit only")
+                }
+                VideoCodec::H264 if profile.is_some_and(|p| p != "high10") => self.error(
+                    &format!("{path}.pix_fmt"),
+                    "10-bit H.264 needs profile \"high10\"",
+                ),
+                VideoCodec::Hevc if profile.is_some_and(|p| p != "main10") => self.error(
+                    &format!("{path}.pix_fmt"),
+                    "10-bit HEVC needs profile \"main10\"",
+                ),
+                _ => {}
+            }
+        } else if let Some(fmt @ (PixFmt::Yuv420p | PixFmt::Nv12)) = v.pix_fmt {
+            let profile = v.profile.as_deref();
+            if (v.codec == VideoCodec::H264 && profile == Some("high10"))
+                || (v.codec == VideoCodec::Hevc && profile == Some("main10"))
+            {
+                self.error(
+                    &format!("{path}.pix_fmt"),
+                    format!("{fmt:?} is 8-bit but the profile is a 10-bit profile").to_lowercase(),
+                );
+            }
+        }
+    }
+
+    fn encoder_options(&mut self, path: &str, v: &VideoEncode) {
+        for (key, value) in &v.encoder_options {
+            let key_ok = !key.is_empty()
+                && key.len() <= 32
+                && key.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                });
+            if !key_ok {
+                self.error(
+                    &format!("{path}.{key}"),
+                    "option names match ^[a-z0-9_-]{1,32}$",
+                );
+                continue;
+            }
+            if ENCODER_OPTION_DENY.contains(&key.as_str()) {
+                self.error(
+                    &format!("{path}.{key}"),
+                    "this option writes or reads files, takes a free-form parameter list or \
+                     changes the command line's inputs, outputs or filters: it is not allowed",
+                );
+            }
+            let value_ok = !value.is_empty()
+                && value.len() <= ENCODER_OPTION_VALUE_MAX
+                && value.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'_' | b'.' | b':' | b'+' | b',' | b'-')
+                });
+            if !value_ok {
+                self.error(
+                    &format!("{path}.{key}"),
+                    format!(
+                        "the value must be 1 to {ENCODER_OPTION_VALUE_MAX} characters from A-Z a-z 0-9 _ . : + , -"
+                    ),
+                );
+            }
+        }
+    }
+}

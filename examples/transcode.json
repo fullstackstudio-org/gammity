@@ -1,0 +1,77 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" },
+      { "bind": "0.0.0.0:8080", "roles": ["play"] }
+    ]
+  },
+  "settings": {
+    "transcoding": { "max_processes": 4, "nice": 5 }
+  },
+  "transcode_profiles": [
+    {
+      "id": "ladder",
+      "description": "A three-step H.264 ladder with AAC audio",
+      "hw": "auto",
+      "deinterlace": "auto",
+      "gop_s": 2,
+      "audio": { "codec": "aac", "bitrate_kbps": 128, "sample_rate": 48000, "layout": "stereo" },
+      "renditions": [
+        {
+          "id": "hd",
+          "video": { "codec": "h264", "width": 1920, "height": 1080, "bitrate_kbps": 5000, "profile": "high" }
+        },
+        {
+          "id": "md",
+          "video": { "codec": "h264", "width": 1280, "height": 720, "bitrate_kbps": 2800 }
+        },
+        {
+          "id": "sd",
+          "video": { "codec": "h264", "width": 640, "bitrate_kbps": 900, "profile": "main" },
+          "audio": { "codec": "aac", "bitrate_kbps": 64 }
+        }
+      ]
+    }
+  ],
+  "transcoders": [
+    {
+      "id": "news",
+      "source": "news",
+      "profile": "ladder",
+      "logo": { "file": "brand/logo.png", "position": "top_right", "offset": { "x": 24, "y": 24 }, "opacity": 0.85 },
+      "burn": [
+        { "type": "time", "name": "clock", "format": "%H:%M:%S", "timezone": "Europe/Amsterdam", "position": "bottom_right" }
+      ]
+    }
+  ],
+  "streams": [
+    {
+      "id": "news",
+      "name": "News (source)",
+      "inputs": [
+        { "type": "udp", "id": "in", "address": "239.255.10.1", "port": 5000 }
+      ],
+      "outputs": [{ "type": "http_ts", "id": "http" }]
+    },
+    {
+      "id": "news_hd",
+      "name": "News 1080p",
+      "inputs": [{ "type": "transcode", "id": "t", "transcoder": "news", "rendition": "hd" }],
+      "outputs": [{ "type": "hls", "id": "hls" }]
+    },
+    {
+      "id": "news_md",
+      "name": "News 720p",
+      "inputs": [{ "type": "transcode", "id": "t", "transcoder": "news", "rendition": "md" }],
+      "outputs": [{ "type": "hls", "id": "hls" }]
+    },
+    {
+      "id": "news_sd",
+      "name": "News 360p",
+      "inputs": [{ "type": "transcode", "id": "t", "transcoder": "news", "rendition": "sd" }],
+      "outputs": [{ "type": "hls", "id": "hls" }]
+    }
+  ]
+}
