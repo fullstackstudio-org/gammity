@@ -286,6 +286,7 @@ mod tests {
                 s.outputs.push(Output::Link(LinkOutput {
                     id: "l".into(),
                     enabled: output_enabled,
+                    filter: Default::default(),
                     share: output_share.clone(),
                     peers: Vec::new(),
                     transports: Vec::new(),

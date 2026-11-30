@@ -27,9 +27,16 @@ pub struct PeerSession {
     pub dropped: AtomicU64,
     cancel: CancellationToken,
     reason: OnceLock<&'static str>,
+    filter: u64,
 }
 
 impl PeerSession {
+    /// Fingerprint of the component filter the pull runs with (0: none).
+    #[must_use]
+    pub fn filter(&self) -> u64 {
+        self.filter
+    }
+
     /// Session id (not a viewer session id).
     #[must_use]
     pub fn id(&self) -> u64 {
@@ -115,6 +122,8 @@ pub struct NewPeerSession<'a> {
     pub transport: &'static str,
     /// The peer's address.
     pub address: Option<IpAddr>,
+    /// Fingerprint of the component filter the pull runs with (0: none).
+    pub filter: u64,
 }
 
 /// A registered session; dropping it removes the session and books its bytes.
@@ -168,6 +177,7 @@ impl PeerSessions {
             dropped: AtomicU64::new(0),
             cancel: CancellationToken::new(),
             reason: OnceLock::new(),
+            filter: new.filter,
         });
         state.live.insert(id, Arc::clone(&session));
         Some(SessionTicket {
@@ -247,6 +257,7 @@ mod tests {
             stream,
             transport: "http",
             address: None,
+            filter: 0,
         }
     }
 

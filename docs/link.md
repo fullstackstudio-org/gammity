@@ -106,6 +106,61 @@ is served in this version.
 What a peer may read of a stream is its own `share` ∩ the output's `share` (when set) ∩ what the stream has
 (`epg` needs an `epg` section, `preview` an enabled preview output, `dvr` and `dvr_mirror` an enabled `dvr`). It never exceeds the peer's own `share`.
 
+## Component filters
+
+What travels over the link can be narrowed by component type, with the same vocabulary as an output's `filter`
+([outputs.md](outputs.md#component-filters)): `eit_pf`, `eit_schedule`, `scte35`, `teletext`, `audio:<lang>`,
+`subtitle`, `ca`, `tdt`, `tot`, `nit`, ...
+
+| Where | Applies to |
+|---|---|
+| `filter` of the `link` output | what this server offers of that stream, to every peer |
+| `link.peers[].filter` | every stream that peer pulls |
+| `filter` of a `gammity` input | what the subscriber accepts of the pulled stream (removed before its analyzer and processing) |
+| `link.mirrors[].filter` | the same, for every stream the mirror rule derives |
+
+```json
+{ "link": { "peers": [ { "id": "edge-1", "key": "${env:GAMMITY_LINK_KEY_EDGE_1}",
+                         "filter": { "drop": ["scte35"] } } ] },
+  "streams": [ { "id": "ch1", "outputs": [ { "type": "link", "id": "link",
+                                             "filter": { "drop": ["eit_schedule"] } } ] } ] }
+```
+
+On the publisher the effective filter of a pull is the `link` output's filter and the peer's filter together: a
+component reaches the peer only when both let it through (a drop always wins, a `keep` of one and a `drop` of the
+other both apply). The PMT, SDT and PAT the peer gets are rewritten consistently (see
+[outputs.md](outputs.md#what-the-filter-keeps-consistent)). A change of either filter ends the running pulls it
+affects (`filter_changed`); the subscriber pulls again at once and gets the new result.
+
+The descriptor tells the subscriber what it gets: with the `ts` share it carries
+
+```json
+"filter": { "rules": [ { "drop": ["eit_schedule"] }, { "drop": ["scte35"] } ],
+            "removed_tables": ["eit_schedule"] }
+```
+
+`removed_tables` lists the table kinds that never arrive, so a subscriber that needs EIT knows it has to generate it.
+`scope` is always `ts`: the filter applies to the live transport stream (`/ts`). **The archive is not filtered**: a
+peer with the `dvr` or `dvr_mirror` share reads the recorded segments as they were recorded, with every component.
+The validation warns about a filter on a peer (or a `link` output) whose share includes `dvr` or `dvr_mirror` while a
+stream records; take those shares away when the filtered components must not reach the peer at all.
+`service.tracks` leaves out the tracks a filter removes. `epg.eit_in_ts` is false when the filter removes either EIT
+kind and `epg.tot_in_ts` when it removes both time tables (a filter only ever clears these flags). A subscriber that
+mirrors the guide ([the guide](#the-guide-the-epg-of-a-linked-stream), task 15L.6) then generates the whole EIT
+itself from the guide, so EIT that the publisher filters away comes back at the edge, generated there. The same
+happens when the subscriber's own filter (on its `gammity` input or mirror rule) refuses either EIT kind: what
+arrives is incomplete, so the edge generates the whole EIT from the mirrored guide. Without a mirrored guide (no
+`epg` share, or `mirror.epg: false`) filtered EIT is simply gone at the edge.
+
+A change of a filter is a change of the descriptor for the peers it concerns: their generation moves, the watch tells
+them, and their running pulls end (`filter_changed`). A filter change gives the descriptor a new `ETag`.
+
+**The TS filter is not the metadata share.** `share` (`ts`, `meta`, `epg`, `preview`, `dvr`, ...) decides which
+*facilities* a peer may read next to the stream: the `epg` share is the XMLTV guide that the subscriber can mirror,
+`meta` the name and tags. The component filter acts inside the transport stream: `eit_pf`/`eit_schedule` remove the
+EIT tables from the TS, which says nothing about the XMLTV guide. A peer can get the XMLTV guide without EIT in the
+TS, or EIT in the TS without the `epg` share.
+
 ## Requests and answers
 
 The link uses the signed transport of the cluster ([cluster.md](cluster.md#node-to-node-traffic)) in its own

@@ -9,6 +9,7 @@ const STREAM_TAB_OF: Record<string, StreamTab> = {
   backup: 'inputs',
   processing: 'processing',
   outputs: 'outputs',
+  cluster: 'outputs',
   epg: 'epg',
   scramble: 'cas',
   dvr: 'dvr',

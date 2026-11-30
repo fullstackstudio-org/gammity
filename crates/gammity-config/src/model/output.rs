@@ -64,6 +64,30 @@ impl Output {
         }
     }
 
+    /// The component filter of the output (empty when it has none).
+    #[must_use]
+    pub fn filter(&self) -> &super::ComponentFilter {
+        match self {
+            Self::Udp(o) => &o.filter,
+            Self::HttpTs(o) => &o.filter,
+            Self::Hls(o) => &o.filter,
+            Self::Dash(o) => &o.filter,
+            Self::Icecast(o) => &o.filter,
+            Self::Srt(o) => &o.filter,
+            Self::Preview(o) => &o.filter,
+            Self::Rtmp(o) => &o.filter,
+            Self::Modulator(o) => &o.filter,
+            Self::HttpPush(o) => &o.filter,
+            Self::Link(o) => &o.filter,
+        }
+    }
+
+    /// Whether the output carries a transport stream (a component filter applies to it).
+    #[must_use]
+    pub fn carries_ts(&self) -> bool {
+        !matches!(self, Self::Preview(_))
+    }
+
     /// The value of the `type` key.
     #[must_use]
     pub fn kind(&self) -> &'static str {
@@ -132,6 +156,11 @@ pub struct UdpOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// Destination address (unicast or multicast).
     pub address: IpAddr,
     /// Destination port.
@@ -263,6 +292,11 @@ pub struct HttpTsOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// URL path. Default: `/play/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -298,6 +332,11 @@ pub struct IcecastOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// URL path. Default: `/radio/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -608,6 +647,11 @@ pub struct HlsOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// URL path. Default: `/hls/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -774,6 +818,11 @@ pub struct DashOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// URL path. Default: `/dash/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -868,6 +917,11 @@ pub struct RtmpOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// `push` (the default): publish to the server at `url`. `listener`: wait for players on
     /// the RTMP server of gammity (`rtmp.listeners`).
     #[serde(default, skip_serializing_if = "is_default")]
@@ -931,6 +985,11 @@ pub struct SrtOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// `caller` connects to `host`, `listener` waits on `port`.
     pub mode: SrtMode,
     /// Remote host (caller) or local address to bind (listener).
@@ -1030,6 +1089,11 @@ pub struct PreviewOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// When images are produced.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PreviewMode>)]
@@ -1126,6 +1190,11 @@ pub struct ModulatorOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// The modulator driver.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ModulatorBackendKind>)]

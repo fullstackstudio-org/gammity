@@ -318,6 +318,24 @@ length.
 The election routes accept nothing but cluster signatures, like every route under `/cluster/v1/`; the candidate of
 an ask or a release is the signing node, never a field of the body.
 
+## Component filters
+
+Intra-cluster replication (the cluster data plane of task 15.x, which runs over the link transport) will copy a
+stream to other nodes through a component filter, so a replica can be lighter than the origin. The setting exists
+now; it takes effect when replication is built:
+
+```json
+{ "id": "ch1", "cluster": { "filter": { "drop": ["eit_schedule", "teletext"] } } }
+```
+
+- `streams[].cluster.filter` uses the vocabulary of an output's filter ([outputs.md](outputs.md#component-filters)).
+- Without it, replication uses the `filter` of the stream's enabled `link` output; without that, nothing is removed.
+  The code reads it with `Stream::replication_filter()`.
+- **A replica cannot serve what the filter removes.** A node that serves a stream from a filtered replica has no
+  SCTE-35, teletext or EIT schedule to give its viewers, whatever its own outputs ask for. Filter replication only
+  for components no node needs.
+- On a server without a `cluster` section the setting is accepted with a warning.
+
 ## API, metrics and the command line
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the

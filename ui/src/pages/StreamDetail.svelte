@@ -47,6 +47,7 @@
   import QualityBadge from '../lib/components/QualityBadge.svelte';
   import QualityPanel from '../lib/components/QualityPanel.svelte';
   import DvrPanel from '../lib/components/DvrPanel.svelte';
+  import ForwardPanel from '../lib/components/ForwardPanel.svelte';
   import RtmpPanel from '../lib/components/RtmpPanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SettingsPanel from '../lib/components/SettingsPanel.svelte';
@@ -350,7 +351,7 @@
   );
 
   /** Settings the Overview draws in their own places; the rest of the schema follows below them. */
-  const CLAIMED = ['id', 'name', 'description', 'tags', 'category', 'enabled', 'on_demand', 'inputs', 'backup', 'processing', 'outputs', 'epg', 'scramble', 'play', 'image', 'dvr'];
+  const CLAIMED = ['id', 'name', 'description', 'tags', 'category', 'enabled', 'on_demand', 'inputs', 'backup', 'processing', 'outputs', 'epg', 'scramble', 'play', 'image', 'dvr', 'cluster'];
   const moreKeys = $derived(Object.keys(s.props).filter((k) => !CLAIMED.includes(k)));
   /** Some of those settings have a value, or a problem: the group opens by itself. */
   const moreSet = $derived(moreKeys.some((k) => s.draft?.[k] !== undefined && s.draft?.[k] !== null && s.draft?.[k] !== ''));
@@ -759,6 +760,7 @@
         <SettingsPanel title="Outputs">
           <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless entry={creating ? undefined : outputEntry} />
         </SettingsPanel>
+        <ForwardPanel {s} pids={detail?.output_analyzer.pids ?? []} config={live.configRaw} />
         {#if detail}
           <p class="t-small num">
             {int(detail.counters.input_packets)} packets in, {int(detail.counters.output_packets)} out,

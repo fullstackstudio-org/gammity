@@ -18,9 +18,10 @@ experimental = ["setup-scripts"]
 [profile.default]
 default-filter = """
 all()
-- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix)$/))
+- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix|component_filter)$/))
 - binary_id(gammity::cluster_election)
 - binary_id(gammity::link_leak)
+- binary_id(gammity::link_filter)
 - binary_id(gammity::abr_ladder_e2e)
 - binary_id(gammity::scramble_e2e)
 - binary_id(gammity-cas::loop_e2e)

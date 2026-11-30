@@ -146,6 +146,11 @@ pub struct HttpPushOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+    /// `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+    /// docs/outputs.md.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// The URL to send the stream to (`http://` or `https://`). Redirects are followed only
     /// within the same host.
     pub url: String,

@@ -274,6 +274,8 @@ pub struct TsBodyReader {
     aligner_sync: AlignerSync,
     /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
     t2mi: Option<gammity_core::T2miStage>,
+    /// Removes components before publishing (the `filter` of a `gammity` input).
+    filter: Option<gammity_core::FilterState>,
 }
 
 impl std::fmt::Debug for TsBodyReader {
@@ -297,7 +299,20 @@ impl TsBodyReader {
             aligner: TsAligner::new(),
             aligner_sync: AlignerSync::default(),
             t2mi,
+            filter: None,
         }
+    }
+
+    /// The reader with a component filter: what it publishes has been through `filter`.
+    #[must_use]
+    pub fn with_filter(
+        mut self,
+        filter: Option<std::sync::Arc<gammity_core::ComponentFilter>>,
+    ) -> Self {
+        self.filter = filter
+            .filter(|f| !f.is_empty())
+            .map(gammity_core::FilterState::new);
+        self
     }
 
     /// Forgets the packet lock and the T2-MI state: the next bytes start a new download.
@@ -306,6 +321,10 @@ impl TsBodyReader {
         if let Some(stage) = &mut self.t2mi {
             stage.reset();
         }
+        if let Some(f) = &mut self.filter {
+            // A new download is a new stream: learn its PAT/PMT again.
+            *f = gammity_core::FilterState::new(std::sync::Arc::clone(f.filter()));
+        }
     }
 
     /// Aligns `bytes` and publishes the packets they complete on the bus of `ctx`; the
@@ -313,10 +332,15 @@ impl TsBodyReader {
     pub fn feed(&mut self, bytes: &Bytes, ctx: &SourceCtx, stats: &AlignStats) {
         let now = std::time::Instant::now();
         let t2mi = &mut self.t2mi;
+        let filter = &mut self.filter;
+        let mut publish = |chunk: TsChunk| match filter {
+            Some(f) => f.apply(chunk, |c| ctx.publish(c)),
+            None => ctx.publish(chunk),
+        };
         self.aligner.push(bytes, |run| {
             if let Some(stage) = t2mi {
                 stage.push_chunks(run.packets(), |inner| {
-                    ctx.publish(TsChunk::new_unchecked(inner, now));
+                    publish(TsChunk::new_unchecked(inner, now));
                 });
                 return;
             }
@@ -324,7 +348,7 @@ impl TsBodyReader {
                 Aligned::Input { offset, packets } => bytes.slice(offset..offset + packets.len()),
                 Aligned::Carried(carried) => Bytes::copy_from_slice(carried),
             };
-            ctx.publish(TsChunk::new_unchecked(data, now));
+            publish(TsChunk::new_unchecked(data, now));
         });
         self.aligner_sync.sync(&self.aligner, stats);
     }

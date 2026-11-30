@@ -48,6 +48,39 @@ pub struct LinkDescriptor {
     /// The archive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dvr: Option<LinkDvrBlock>,
+    /// The component filter the publisher applies to this peer's transport stream (with the
+    /// `ts` share; absent: nothing is removed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<LinkFilterBlock>,
+}
+
+/// What the publisher removes from the transport stream it sends this peer (task 15L.13): the
+/// filter of the stream's `link` output and the peer's own, by type. It applies to the live
+/// transport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct LinkFilterBlock {
+    /// What the filter applies to: always `ts` (the live transport stream of `/ts`). The
+    /// archive and the other facilities are not filtered.
+    pub scope: String,
+    /// The rules, every one applied (a component arrives only when each lets it through):
+    /// `{ "drop": [...] }` or `{ "keep": [...] }` with the component names of the config.
+    pub rules: Vec<LinkFilterRule>,
+    /// The table kinds that never arrive (`eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`,
+    /// `tot`, `ca`): a subscriber that needs one (EIT, say) generates it itself.
+    pub removed_tables: Vec<String>,
+}
+
+/// One rule of a [`LinkFilterBlock`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct LinkFilterRule {
+    /// Components that are removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drop: Vec<String>,
+    /// The only components that arrive.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
 }
 
 /// Identity and metadata of a stream.

@@ -30,6 +30,7 @@ pub mod analyzer;
 pub mod batch;
 pub mod bus;
 pub mod chunk;
+pub mod component_filter;
 pub mod mux;
 pub mod output;
 pub(crate) mod outputs;
@@ -65,6 +66,9 @@ pub use bus::{
     BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,
 };
 pub use chunk::{ChunkError, TsChunk};
+pub use component_filter::{
+    ComponentFilter, FilterRule, FilterState, Table as FilterTable, filtered_output,
+};
 pub use output::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec, OutputStatus,
 };

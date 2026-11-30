@@ -539,6 +539,7 @@ pub fn build_stream(
         match gammity_output::factory_for_stream(stream, output, ctx.play)
             .map_err(|e| e.to_string())
             .and_then(|f| with_scramble(output, f))
+            .map(|f| gammity_output::filter::with_filter(output, f))
         {
             Ok(factory) => outputs.push(OutputSpec {
                 id: OutputId::new(output.id()),
@@ -703,6 +704,7 @@ fn pid_ref(sel: &PidSelector) -> Option<PidRef> {
         PidSelector::SubtitleLang(l) => PidRef::SubtitleLang(lang(l)?),
         PidSelector::Teletext => PidRef::Teletext,
         PidSelector::Scte35 => PidRef::Scte35,
+        PidSelector::Data => PidRef::Data,
         PidSelector::Codec(name) => PidRef::Codec(codec_by_name(name)?),
     })
 }

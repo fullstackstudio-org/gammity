@@ -312,3 +312,26 @@ fn derived_guide_sources_cannot_be_configured() {
         assert!(gammity_config::load_str(&json).is_err(), "{source}");
     }
 }
+
+#[test]
+fn an_input_filter_that_refuses_the_eit_makes_this_server_generate_it() {
+    // The upstream carries EIT, but this server's own `gammity` input refuses the p/f part:
+    // what arrives is incomplete, so the EIT is generated here from the mirrored guide.
+    let file = config(
+        "[]",
+        &format!(
+            r#"[{{ "id": "ch1", {} }}]"#,
+            input("hq", r#", "filter": { "drop": ["eit_pf"] }"#)
+        ),
+    );
+    let snap = guide_snapshot("hq", &[("ch1", guide_descriptor("ch1", true, None))]);
+    let epg = run(&file, &snap)
+        .config
+        .stream("ch1")
+        .unwrap()
+        .epg
+        .clone()
+        .unwrap();
+    assert_eq!((epg.present_following, epg.schedule), (None, None));
+    assert!(epg.generates_eit());
+}

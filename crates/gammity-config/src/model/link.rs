@@ -150,6 +150,11 @@ pub struct LinkPeer {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of every stream this peer reads travel to it, by type. Applied on
+    /// top of the filter of the stream's `link` output (a component passes only when both let
+    /// it through).
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
 }
 
 impl LinkPeer {
@@ -403,6 +408,10 @@ pub struct LinkMirror {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components the derived streams accept from the upstream (the `filter` of their
+    /// `gammity` input).
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
 }
 
 impl LinkSelector {
@@ -443,6 +452,10 @@ pub struct LinkOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Which components of the stream this server offers over the link, by type. A peer's own
+    /// `filter` is applied on top (a component passes only when both let it through).
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// Narrows what peers may read of this stream (intersected with each peer's `share`).
     /// Default: no narrowing.
     #[serde(default, skip_serializing_if = "Option::is_none")]

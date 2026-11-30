@@ -6485,6 +6485,17 @@
           ],
           "description": "The programme guide of the stream."
         },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkFilterBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The component filter the publisher applies to this peer's transport stream (with the\n`ts` share; absent: nothing is removed)."
+        },
         "generation": {
           "default": 0,
           "description": "Moves on every change of anything in the document except `state.bitrate_kbps` and\n`state.since`.",
@@ -6684,6 +6695,53 @@
           "default": false,
           "description": "The pulled transport stream carries TOT/TDT.",
           "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LinkFilterBlock": {
+      "description": "What the publisher removes from the transport stream it sends this peer (task 15L.13): the\nfilter of the stream's `link` output and the peer's own, by type. It applies to the live\ntransport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.",
+      "properties": {
+        "removed_tables": {
+          "default": [],
+          "description": "The table kinds that never arrive (`eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`,\n`tot`, `ca`): a subscriber that needs one (EIT, say) generates it itself.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "default": [],
+          "description": "The rules, every one applied (a component arrives only when each lets it through):\n`{ \"drop\": [...] }` or `{ \"keep\": [...] }` with the component names of the config.",
+          "items": {
+            "$ref": "#/$defs/LinkFilterRule"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "default": "",
+          "description": "What the filter applies to: always `ts` (the live transport stream of `/ts`). The\narchive and the other facilities are not filtered.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LinkFilterRule": {
+      "description": "One rule of a [`LinkFilterBlock`].",
+      "properties": {
+        "drop": {
+          "description": "Components that are removed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "description": "The only components that arrive.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"

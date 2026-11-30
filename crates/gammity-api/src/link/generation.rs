@@ -79,6 +79,9 @@ struct State {
     entries: BTreeMap<String, Entry>,
     /// Per peer: the streams it may see and what it may read of each.
     grants: HashMap<String, HashMap<String, ShareSet>>,
+    /// Per peer and stream: the fingerprint of the component filter of its pull (task
+    /// 15L.13; 0 without one). A change is a change of that peer's descriptor.
+    filters: HashMap<String, HashMap<String, u64>>,
     /// Per peer: moves when its catalogue changed in any way.
     catalogue: HashMap<String, u64>,
     config: Option<Arc<Config>>,
@@ -140,6 +143,7 @@ impl Generations {
                 ring: VecDeque::new(),
                 entries: BTreeMap::new(),
                 grants: HashMap::new(),
+                filters: HashMap::new(),
                 catalogue: HashMap::new(),
                 config: None,
                 populated: false,
@@ -209,17 +213,25 @@ impl Generations {
             return false;
         }
         let mut fresh: HashMap<String, HashMap<String, ShareSet>> = HashMap::new();
+        let mut fresh_filters: HashMap<String, HashMap<String, u64>> = HashMap::new();
         for peer in config.link.peers.iter().filter(|p| p.enabled) {
             let mut streams = HashMap::new();
+            let mut filters = HashMap::new();
             for stream in &config.streams {
                 if grants::visible(peer, stream) {
                     streams.insert(
                         stream.id.clone(),
                         grants::share(peer, stream, grants::facilities(stream)),
                     );
+                    let fp = super::serve_ts::effective_filter(peer, stream)
+                        .map_or(0, |f| f.fingerprint());
+                    if fp != 0 {
+                        filters.insert(stream.id.clone(), fp);
+                    }
                 }
             }
             fresh.insert(peer.id.clone(), streams);
+            fresh_filters.insert(peer.id.clone(), filters);
         }
         let mut changed = false;
         if s.populated {
@@ -228,10 +240,16 @@ impl Generations {
             // fetches only on a new generation notices).
             for (peer, streams) in &fresh {
                 let before = s.grants.get(peer);
+                let filter_of = |m: Option<&HashMap<String, u64>>, id: &str| {
+                    m.and_then(|f| f.get(id)).copied().unwrap_or(0)
+                };
+                let old_filters = s.filters.get(peer);
+                let new_filters = fresh_filters.get(peer);
                 let mut moves: Vec<String> = Vec::new();
                 for (id, share) in streams {
+                    let same_filter = filter_of(old_filters, id) == filter_of(new_filters, id);
                     match before.and_then(|b| b.get(id)) {
-                        Some(old) if old == share => {}
+                        Some(old) if old == share && same_filter => {}
                         Some(_) => {
                             s.reshaped.insert(id.clone());
                             moves.push(id.clone());
@@ -261,6 +279,7 @@ impl Generations {
         }
         s.catalogue.retain(|p, _| fresh.contains_key(p));
         s.grants = fresh;
+        s.filters = fresh_filters;
         s.config = Some(Arc::clone(config));
         changed
     }
@@ -746,6 +765,39 @@ mod tests {
         g.apply(&c, observe(&c, off1), t);
         assert_eq!(g.catalogue_generation("b"), cb + 1);
         assert_eq!(g.catalogue_generation("a"), ca + 1);
+    }
+
+    #[test]
+    fn a_changed_peer_filter_is_a_change_for_that_peer_only() {
+        let g = Generations::new(100);
+        let t = Instant::now();
+        let c = config(6, &format!("{PEER_A},{PEER_B}"));
+        g.apply(&c, observe(&c, up(1)), t);
+        let cursor = g.cursor();
+        let generation = g.generation_of("s0000");
+        let filtered: Arc<Config> = Arc::new({
+            let mut m = (*c).clone();
+            let b = m.link.peers.iter_mut().find(|p| p.id == "b").unwrap();
+            b.filter = serde_json::from_value(serde_json::json!({ "drop": ["eit"] })).unwrap();
+            m
+        });
+        g.apply(&filtered, observe(&filtered, up(1)), t);
+        let b = g.changes("b", cursor, 500);
+        assert!(
+            b.streams.iter().any(|(i, g)| i == "s0000" && g.is_some()),
+            "b is told its streams changed: {b:?}"
+        );
+        assert!(
+            g.generation_of("s0000") > generation,
+            "a new generation (and ETag)"
+        );
+        let a = g.changes("a", cursor, 500);
+        assert!(a.streams.is_empty(), "a is not told anything: {a:?}");
+        // Removing it again is a change too.
+        let cursor = g.cursor();
+        g.apply(&c, observe(&c, up(1)), t);
+        let b = g.changes("b", cursor, 500);
+        assert!(b.streams.iter().any(|(i, _)| i == "s0000"), "{b:?}");
     }
 
     #[test]

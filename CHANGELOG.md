@@ -9,6 +9,26 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
+  working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
+  that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on
+  `link.peers[]` (every stream the peer pulls; a pull gets the `link` output's filter and the peer's together, a drop
+  always wins), on the `gammity` input and on mirror rules (the subscriber refuses components), and
+  `streams[].cluster.filter` as the hook of intra-cluster replication (task 15.x; falls back to the `link` output's
+  filter). One vocabulary: `video`, `audio`, `audio:<lang>`, `audio#<n>`, `subtitle[:<lang>]`, `teletext`, `scte35`,
+  `data` (also new as a PID selector), `codec:<name>`, `eit`, `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`,
+  `ca`. The PSI stays consistent: removed streams leave the PMT (with the `CUEI` registration when the last SCTE-35
+  stream goes, CA descriptors with `ca`), the SDT clears its EIT flags, a removed NIT leaves the PAT, EIT and time
+  tables are filtered per section, a PCR on a removed stream stays as adaptation-only packets, rewritten tables get a
+  new version and CRC. The link descriptor tells the subscriber what it gets (`filter.rules`,
+  `filter.removed_tables`, filtered `service.tracks`, `epg.eit_in_ts`/`tot_in_ts`), and a filter change ends the
+  affected pulls (`filter_changed`) and moves the generation for that peer, so a subscriber's mirrored guide starts
+  or stops generating EIT accordingly (also when its own input filter refuses EIT). The filter applies to the live TS
+  only; a filter next to a shared archive (`dvr`, `dvr_mirror`) is warned about. A pre-shaped multiplex UDP output
+  never adopts a predecessor whose filter differs. Validation: `keep` with `drop` and a filter on a `preview` are errors, an unknown
+  component does not load, removing the video is a warning. Dashboard: a "Forward downstream" panel on the Outputs tab
+  per component kind, output, the cluster and link peer, with the effective result per peer. See `docs/outputs.md`
+  (Component filters), `docs/link.md` and `docs/cluster.md`.
 - Mirrored guide over the gammity link (task 15L.6, AD-72 point 7): the EPG of a linked stream is available on the
   subscriber without configuring anything. The publisher serves `GET /link/v1/epg.xml.gz`, the XMLTV of the
   streams a peer may see with the `epg` share (channel id = stream id, built with the export builder, cached per

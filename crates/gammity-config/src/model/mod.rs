@@ -8,6 +8,7 @@ mod cluster;
 mod defaults;
 mod dvr;
 mod epg;
+mod filter;
 mod input;
 mod link;
 mod monitoring;
@@ -54,6 +55,7 @@ pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,
 };
+pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
 pub use input::{
     DvbInput, FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex,
     HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput,

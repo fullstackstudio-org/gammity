@@ -88,6 +88,34 @@ pub struct Stream {
     /// Access policy for this stream; replaces `auth.play`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
+    /// Cluster settings of this stream: the components intra-cluster replication copies to
+    /// other nodes (task 15.x). Absent: the filter of the stream's `link` output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<super::StreamCluster>,
+}
+
+impl Stream {
+    /// The enabled `link` output of the stream, if any.
+    #[must_use]
+    pub fn link_output(&self) -> Option<&super::LinkOutput> {
+        self.outputs.iter().find_map(|o| match o {
+            Output::Link(l) if l.enabled => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The component filter intra-cluster replication applies to this stream (the config hook
+    /// of task 15.x): `cluster.filter` when set, else the filter of the enabled `link` output,
+    /// else none. A replica cannot serve a component this filter removes.
+    #[must_use]
+    pub fn replication_filter(&self) -> Option<&super::ComponentFilter> {
+        self.cluster
+            .as_ref()
+            .map(|c| &c.filter)
+            .filter(|f| !f.is_empty())
+            .or_else(|| self.link_output().map(|l| &l.filter))
+            .filter(|f| !f.is_empty())
+    }
 }
 
 /// On-demand operation of a stream.

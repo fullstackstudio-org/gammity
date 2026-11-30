@@ -20,13 +20,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gammity_config::model::{
-    Config, EpgCharset, LinkShare, LinkTransport, Output, PsiMode, Stream, StreamEpg, TdtMode,
+    Component, ComponentFilter, Config, EpgCharset, LinkShare, LinkTransport, Output, PidSelector,
+    PsiMode, Stream, StreamEpg, TableKind, TdtMode,
 };
 
 use super::grants::{self, ShareSet};
 use crate::dto::{
-    LinkDescriptor, LinkDvrBlock, LinkEpgBlock, LinkHints, LinkPreviewBlock, LinkService,
-    LinkStateBlock, LinkStreamMeta, LinkTrack, LinkTransportOffer,
+    LinkDescriptor, LinkDvrBlock, LinkEpgBlock, LinkFilterBlock, LinkFilterRule, LinkHints,
+    LinkPreviewBlock, LinkService, LinkStateBlock, LinkStreamMeta, LinkTrack, LinkTransportOffer,
 };
 use crate::link::PREFIX;
 
@@ -503,6 +504,95 @@ pub fn build(
         epg,
         preview,
         dvr,
+        filter: None,
+    }
+}
+
+/// Applies the component filters of a peer's pull (the stream's `link` output filter and the
+/// peer's own, `filters`) to its descriptor: the `filter` block says what is removed, the
+/// tracks that a filter removes leave `service.tracks`, `epg.eit_in_ts` is false when the
+/// filter removes either EIT kind (the subscriber then generates the whole EIT, see 15L.6's
+/// `derive`) and `epg.tot_in_ts` when it removes both time tables. Only with the `ts` share.
+pub fn apply_filter(d: &mut LinkDescriptor, filters: &[&ComponentFilter]) {
+    let filters: Vec<&ComponentFilter> =
+        filters.iter().copied().filter(|f| !f.is_empty()).collect();
+    if filters.is_empty() || d.service.is_none() {
+        return;
+    }
+    let passes = |t: TableKind| filters.iter().all(|f| f.passes_table(t));
+    let removed: Vec<String> = TableKind::ALL
+        .into_iter()
+        .filter(|t| !passes(*t))
+        .map(|t| t.as_str().to_owned())
+        .collect();
+    if let Some(service) = &mut d.service {
+        let audio_index = |tracks: &[LinkTrack], i: usize| {
+            tracks
+                .get(..i)
+                .map_or(0, |b| b.iter().filter(|t| t.kind == "audio").count())
+        };
+        let all = service.tracks.clone();
+        let mut kept = Vec::new();
+        for (i, t) in all.iter().enumerate() {
+            let n = audio_index(&all, i);
+            if filters.iter().all(|f| track_passes(f, t, n)) {
+                kept.push(t.clone());
+            }
+        }
+        service.tracks = kept;
+    }
+    if let Some(epg) = &mut d.epg {
+        // The flag composes with what the stream carries (task 15L.6): it can only be cleared.
+        // Any removed EIT kind clears it, because a subscriber that generates EIT replaces the
+        // EIT of the input as a whole: it then sends present/following and schedule itself.
+        if !passes(TableKind::EitPf) || !passes(TableKind::EitSchedule) {
+            epg.eit_in_ts = false;
+        }
+        if !passes(TableKind::Tdt) && !passes(TableKind::Tot) {
+            epg.tot_in_ts = false;
+        }
+    }
+    let names = |list: &[Component]| list.iter().map(ToString::to_string).collect();
+    d.filter = Some(LinkFilterBlock {
+        scope: "ts".to_owned(),
+        rules: filters
+            .iter()
+            .map(|f| LinkFilterRule {
+                drop: names(&f.drop),
+                keep: names(&f.keep),
+            })
+            .collect(),
+        removed_tables: removed,
+    });
+}
+
+/// Whether a descriptor track passes `f` (`audio_n`: how many audio tracks come before it).
+fn track_passes(f: &ComponentFilter, t: &LinkTrack, audio_n: usize) -> bool {
+    let named = |list: &[Component]| list.iter().any(|c| track_matches(c, t, audio_n));
+    !named(&f.drop) && (f.keep.is_empty() || named(&f.keep))
+}
+
+fn track_matches(c: &Component, t: &LinkTrack, audio_n: usize) -> bool {
+    let Component::Es(sel) = c else {
+        return false;
+    };
+    let lang = t.language.as_deref();
+    match sel {
+        PidSelector::Video => t.kind == "video",
+        PidSelector::Audio => t.kind == "audio",
+        PidSelector::AudioLang(l) => t.kind == "audio" && lang == Some(l.as_str()),
+        PidSelector::AudioIndex(n) => {
+            t.kind == "audio" && usize::try_from(*n).is_ok_and(|n| n == audio_n)
+        }
+        PidSelector::Subtitle => t.kind == "subtitle",
+        PidSelector::SubtitleLang(l) => t.kind == "subtitle" && lang == Some(l.as_str()),
+        PidSelector::Teletext => t.kind == "teletext",
+        PidSelector::Codec(name) => codec_id(name) == t.codec,
+        // The descriptor lists video, audio, subtitle and teletext tracks only (see
+        // `facts::service_of`): SCTE-35 and other data streams are never tracks, so these
+        // selectors have nothing to narrow.
+        PidSelector::Scte35 | PidSelector::Data => false,
+        PidSelector::Pid(_) | PidSelector::Pmt | PidSelector::Pcr => false,
     }
 }
 
@@ -596,6 +686,60 @@ mod tests {
 
     fn share(shares: &[LinkShare]) -> ShareSet {
         ShareSet::of(shares)
+    }
+
+    #[test]
+    fn a_filter_is_told_and_narrows_tracks_and_guide_flags() {
+        let output: ComponentFilter =
+            serde_json::from_value(serde_json::json!({ "drop": ["scte35", "eit"] })).unwrap();
+        let peer: ComponentFilter =
+            serde_json::from_value(serde_json::json!({ "drop": ["audio:nld", "tdt", "tot"] }))
+                .unwrap();
+        let mut d = build(&facts(), 418, 77, ShareSet::all(), "inst");
+        assert!(d.filter.is_none());
+        assert!(d.epg.as_ref().unwrap().tot_in_ts);
+        apply_filter(&mut d, &[&output, &peer]);
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(
+            json["filter"]["rules"],
+            serde_json::json!([{ "drop": ["scte35", "eit"] }, { "drop": ["audio:nld", "tdt", "tot"] }])
+        );
+        assert_eq!(json["filter"]["scope"], "ts");
+        assert_eq!(
+            json["filter"]["removed_tables"],
+            serde_json::json!(["eit_pf", "eit_schedule", "tdt", "tot"])
+        );
+        let tracks = &d.service.as_ref().unwrap().tracks;
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].kind, "video");
+        let epg = d.epg.as_ref().unwrap();
+        assert!(!epg.eit_in_ts && !epg.tot_in_ts);
+        // The guide flag is only ever cleared: by either EIT kind, not by other tables.
+        let mut carried = build(&facts(), 418, 77, ShareSet::all(), "inst");
+        carried.epg.as_mut().unwrap().eit_in_ts = true;
+        let mut tdt_only = carried.clone();
+        let tdt: ComponentFilter =
+            serde_json::from_value(serde_json::json!({ "drop": ["tdt"] })).unwrap();
+        apply_filter(&mut tdt_only, &[&tdt]);
+        assert!(tdt_only.epg.as_ref().unwrap().eit_in_ts);
+        assert!(
+            tdt_only.epg.as_ref().unwrap().tot_in_ts,
+            "the TOT still arrives"
+        );
+        let pf: ComponentFilter =
+            serde_json::from_value(serde_json::json!({ "drop": ["eit_pf"] })).unwrap();
+        apply_filter(&mut carried, &[&pf]);
+        assert!(!carried.epg.as_ref().unwrap().eit_in_ts);
+        // Without the ts share there is nothing to filter and nothing is told.
+        let mut meta_only = build(&facts(), 418, 77, share(&[LinkShare::Meta]), "inst");
+        apply_filter(&mut meta_only, &[&output]);
+        assert!(meta_only.filter.is_none());
+        // A keep that names no audio removes the audio track.
+        let keep: ComponentFilter =
+            serde_json::from_value(serde_json::json!({ "keep": ["video"] })).unwrap();
+        let mut k = build(&facts(), 418, 77, ShareSet::all(), "inst");
+        apply_filter(&mut k, &[&keep]);
+        assert_eq!(k.service.as_ref().unwrap().tracks.len(), 1);
     }
 
     #[test]

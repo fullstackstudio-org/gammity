@@ -61,6 +61,9 @@ pub enum PidRef {
     Codec(Codec),
     /// Every SCTE-35 cue stream (stream type `0x86`).
     Scte35,
+    /// Every other private data stream: not video, audio, a DVB subtitle, teletext or
+    /// SCTE-35.
+    Data,
 }
 
 impl From<u16> for PidRef {
@@ -208,6 +211,10 @@ impl<'a> Facts<'a> {
             PidRef::Codec(c) => self.codecs.get(i) == Some(&c),
             PidRef::Scte35 => {
                 self.codecs.get(i) == Some(&Codec::Other(gammity_ts::scte35::STREAM_TYPE))
+            }
+            PidRef::Data => {
+                kind == Some(StreamKind::Data)
+                    && self.codecs.get(i) != Some(&Codec::Other(gammity_ts::scte35::STREAM_TYPE))
             }
             PidRef::Pid(_) | PidRef::Pmt | PidRef::Pcr | PidRef::AudioIndex(_) => false,
         }
@@ -514,6 +521,7 @@ mod tests {
             (PidRef::Pmt, vec![0x1000]),
             (PidRef::Pcr, vec![0x200]),
             (PidRef::Teletext, vec![]),
+            (PidRef::Data, vec![]),
         ] {
             f.matches(r, &mut buf);
             assert_eq!(buf, want, "{r:?}");

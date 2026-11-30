@@ -579,3 +579,61 @@ async fn a_replaced_pre_shaped_output_loses_no_packet() {
         "packets out of order or duplicated"
     );
 }
+
+/// A pre-shaped output whose component filter changes must not adopt its predecessor's bus
+/// receiver: that one carries the old filter. Here the old output passes PID 0x14 (no filter)
+/// and the new one removes the TDT/TOT PID: nothing of PID 0x14 that is fed after the
+/// replacement may arrive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pre_shaped_output_with_a_new_filter_does_not_adopt_the_old_one() {
+    const PID: u16 = 0x14;
+    let (sock, port) = receiver().await;
+    let source = MockSourceFactory::new("mock://udp-handover-filter");
+    let (_r, mut sup) = setup();
+    let base = stream_spec("s1", &source, vec![pre_shaped_spec(port, 8_000_000, 1)]);
+    sup.apply(ApplyPlan::Add(base.clone())).await;
+    assert!(wait_until(WAIT, || source.is_running()).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for i in 0..20u64 {
+        source.feed(gammity_core::mock::chunk(PID, i * 7, 7));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let filter: gammity_config::model::ComponentFilter =
+        serde_json::from_value(serde_json::json!({ "drop": ["tdt", "tot"] })).unwrap();
+    let mut filtered = pre_shaped_spec(port, 8_000_000, 2);
+    filtered.factory = gammity_core::filtered_output(
+        filtered.factory,
+        gammity_output::filter::component_filter(&filter),
+    );
+    let mut next = base.clone();
+    next.outputs = vec![filtered];
+    sup.apply(ApplyPlan::ReconcileOutputs(next)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for i in 100..120u64 {
+        source.feed(gammity_core::mock::chunk(PID, i * 7, 7));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    let mut seqs = Vec::new();
+    let mut buf = vec![0u8; 65536];
+    while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(1), sock.recv(&mut buf)).await {
+        for p in buf[..n].as_chunks::<TS_PACKET_SIZE>().0 {
+            if let Some(s) = gammity_core::mock::seq(p) {
+                seqs.push(s);
+            }
+        }
+    }
+    sup.shutdown().await;
+    assert!(
+        seqs.iter().any(|s| *s < 20 * 7),
+        "the unfiltered output delivered PID 0x14"
+    );
+    let leaked: Vec<u64> = seqs.into_iter().filter(|s| *s >= 100 * 7).collect();
+    assert!(
+        leaked.is_empty(),
+        "the new filter is ignored: {} packets of PID 0x14 after the change",
+        leaked.len()
+    );
+}
