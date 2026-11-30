@@ -324,12 +324,13 @@ impl Upstream {
         }
     }
 
-    /// Takes the catalogue out of an upstream that is replaced.
-    fn take_catalogue(&self) -> CarriedCatalogue {
-        let mut s = lock(&self.shared);
+    /// A copy of the catalogue of an upstream that is replaced. Copied, not moved: a
+    /// snapshot taken just before the replacement may still read the old upstream.
+    fn copy_catalogue(&self) -> CarriedCatalogue {
+        let s = lock(&self.shared);
         CarriedCatalogue {
-            catalogue: s.catalogue.take(),
-            gone: std::mem::take(&mut s.gone),
+            catalogue: s.catalogue.clone(),
+            gone: s.gone.clone(),
         }
     }
 
@@ -722,7 +723,7 @@ impl LinkState {
             let keep = specs.get(id).is_some_and(|s| *s == up.spec);
             if !keep {
                 up.cancel.cancel();
-                carried.insert(id.clone(), up.take_catalogue());
+                carried.insert(id.clone(), up.copy_catalogue());
             }
             keep
         });
@@ -1992,6 +1993,8 @@ mod tests {
         rotated.link.upstreams[0].key =
             gammity_config::Secret::new("fedcba9876543210fedcba9876543210-rotated");
         hq.script.lock().unwrap().hello = None; // the new task cannot connect yet
+        // A snapshot that holds the old upstream (taken just before the replacement).
+        let old = state.upstream("hq").unwrap();
         state.apply(&Arc::new(rotated));
         settle().await;
         assert_eq!(connector.connects.lock().unwrap()["hq"], 2, "a new task");
@@ -2000,6 +2003,11 @@ mod tests {
             snap.upstreams["hq"].catalogue.as_ref().map(Vec::len),
             Some(2),
             "the catalogue is carried over"
+        );
+        assert_eq!(
+            old.catalogue_view().0.map(|c| c.len()),
+            Some(2),
+            "the replaced upstream still has its catalogue for a snapshot that read it"
         );
         assert!(!deriver.refresh_now().0, "the derived streams stay");
         let effective = store.effective();

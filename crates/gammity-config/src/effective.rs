@@ -273,7 +273,7 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
             }
         }
     }
-    for m in config.multiplexes.iter().filter(|m| m.enabled) {
+    for m in &config.multiplexes {
         for o in m.outputs.iter().filter(|o| o.enabled()) {
             if let Some(p) = o.http_path(&m.id) {
                 paths
@@ -572,6 +572,43 @@ mod tests {
         assert!(w.contains("\"b\"") && w.contains("/hls/b"), "{w}");
         assert!(w.contains("\"other\"") && w.contains("/play/a"), "{w}");
         assert!(w.contains("\"more\"") && w.contains("/hls/c"), "{w}");
+    }
+
+    #[test]
+    fn a_disabled_multiplex_keeps_its_paths() {
+        // Enabling the multiplex later must not find its URL taken by a derived stream.
+        let file: Arc<Config> = Arc::new(
+            serde_json::from_str(
+                r#"{ "version": 1, "multiplexes": [
+                    { "id": "m", "enabled": false, "tsid": 1, "onid": 1, "bitrate_kbps": 10000, "services": [],
+                      "outputs": [{ "type": "http_ts", "id": "http", "path": "/hls/d" }] }
+                ] }"#,
+            )
+            .unwrap(),
+        );
+        let d = DerivedStream {
+            stream: stream(
+                r#"{ "id": "d", "inputs": [{ "type": "gammity", "id": "link", "from": ["hq"] }],
+                    "outputs": [{ "type": "hls", "id": "hls" }] }"#,
+            ),
+            origin: origin(),
+        };
+        let e = merge(
+            &file,
+            &Overlay {
+                streams: vec![d],
+                ..Overlay::default()
+            },
+        );
+        assert!(e.config.stream("d").is_none());
+        assert!(
+            e.markers
+                .warnings
+                .iter()
+                .any(|w| w.contains("multiplex \"m\"")),
+            "{:?}",
+            e.markers.warnings
+        );
     }
 
     #[test]
