@@ -30,6 +30,8 @@ struct Processing {
     pass_eit: bool,
     no_tdt: bool,
     tdt_generate: bool,
+    /// `processing.psi.tot` (country, fixed offset).
+    tot: Option<Value>,
     cc_limit: Option<u64>,
     languages: Vec<String>,
     service_name: Option<String>,
@@ -414,16 +416,47 @@ impl Conv {
         proc.tdt_generate = true;
         if entry.get("country").is_some() || entry.get("offset").is_some() {
             let shown = |key: &str| entry.get(key).map(show).unwrap_or_default();
-            self.report
-                .unsupported(
-                    path,
-                    format!(
-                        "TOT country `{}` and offset `{}` are not converted: gammity generates a TDT only, no TOT, for a stream",
-                        shown("country"),
-                        shown("offset"),
-                    ),
-                )
-                .hint("a TOT with a local time offset is written by a `multiplexes[]` entry (`time.tot`), see docs/multiplex.md");
+            // Astra's offset is a fixed number of minutes, so it becomes a fixed offset; no
+            // time zone is guessed.
+            let tot = (!proc.no_tdt)
+                .then(|| {
+                    let country = shown("country").trim().to_owned();
+                    let minutes = entry.get("offset").and_then(as_i64)?;
+                    let valid =
+                        country.len() == 3 && country.bytes().all(|b| b.is_ascii_uppercase());
+                    (valid && minutes.abs() <= 14 * 60).then(|| {
+                        let sign = if minutes < 0 { '-' } else { '+' };
+                        let m = minutes.abs();
+                        json!({
+                            "country": country,
+                            "offset": format!("{sign}{:02}:{:02}", m / 60, m % 60),
+                        })
+                    })
+                })
+                .flatten();
+            if tot.is_some() {
+                proc.tot = tot;
+                if !self.tot_hint_given {
+                    self.tot_hint_given = true;
+                    self.report
+                        .info(
+                            path,
+                            "TOT offsets are converted to a fixed `processing.psi.tot.offset`, which does not follow daylight saving (reported once)",
+                        )
+                        .hint("for daylight saving use `\"offset\": \"auto\"` with `\"timezone\"` (for example `Europe/Amsterdam`) in `processing.psi.tot`");
+                }
+            } else if !proc.no_tdt {
+                self.report
+                    .unsupported(
+                        path,
+                        format!(
+                            "TOT country `{}` and offset `{}` are not converted: a three-letter country code and an offset in minutes are needed",
+                            shown("country"),
+                            shown("offset"),
+                        ),
+                    )
+                    .hint("set `processing.psi.tot` by hand, see docs/epg.md#tdttot");
+            }
         }
         match entry.get("nit_other") {
             Some(Value::Array(a)) if a.is_empty() => {}
@@ -558,6 +591,9 @@ impl Conv {
             psi.insert("tdt".into(), json!("drop"));
         } else if proc.tdt_generate {
             psi.insert("tdt".into(), json!("generate"));
+            if let Some(tot) = &proc.tot {
+                psi.insert("tot".into(), tot.clone());
+            }
         }
         if !psi.is_empty() {
             out.insert("psi".into(), Value::Object(psi));

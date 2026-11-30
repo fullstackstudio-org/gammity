@@ -136,7 +136,8 @@ All notable changes to gammity are documented in this file. The format is based 
 - `gammity import astra` converts Astra `mpts` entries with exactly one `sdt` service into a normal stream:
   PNR, TSID, ONID, service name, provider and type, a generated TDT, the channel input and the outputs. Loopback
   UDP inputs (an EIT helper's feed) are reported instead of becoming backup inputs, and the TOT `country` and
-  `offset` are reported as not converted. MPTS entries with several services stay unsupported. See
+  `offset` (minutes) become `processing.psi.tot` with a fixed `"+HH:MM"` offset (one `info` line suggests
+  `"offset": "auto"` with a `timezone` for daylight saving). MPTS entries with several services stay unsupported. See
   docs/import.md and docs/astra-migration.md.
 =======
 - TOT generation per stream: `processing.psi.tot` (`country`, `region_id`, `offset`, `timezone`) sends a TOT with a

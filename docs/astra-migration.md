@@ -126,8 +126,9 @@ channel of it ([epg.md](epg.md)):
 ```
 
 The stream then sends an EIT generated from that channel, replacing the one from the input. Stop the helper once
-the stream is switched over. Two things are not converted: the TOT (`country`, `offset`; a stream sends a TDT
-only, use a `multiplexes[]` entry when receivers need the local time offset) and `ua=` on the SRT input.
+the stream is switched over. The TOT (`country`, `offset`) is converted to a fixed `processing.psi.tot` offset;
+switch it to `"offset": "auto"` with a `timezone` if receivers must follow daylight saving. `ua=` on the SRT input
+is not converted.
 
 ## API commands
 

@@ -442,7 +442,11 @@ fn single_service_mpts_becomes_a_stream() {
     assert_eq!(s["outputs"][0]["address"], "239.255.0.30");
     assert!(has(&r, ReportSeverity::Info, "EIT feed not converted"));
     assert!(has(&r, ReportSeverity::Unsupported, "`ua=headend`"));
-    assert!(has(&r, ReportSeverity::Unsupported, "TOT country"));
+    assert_eq!(
+        p["psi"]["tot"],
+        json!({ "country": "NLD", "offset": "+01:00" })
+    );
+    assert!(has(&r, ReportSeverity::Info, "TOT offsets"));
 }
 
 #[test]
@@ -482,4 +486,45 @@ fn unreadable_input_is_an_error() {
     assert_eq!(err.line, Some(1));
     assert!(gammity_import::import(Platform::Astra, b"print('hello')").is_err());
     assert!(gammity_import::import(Platform::Astra, &[0xff, 0xfe, 0x00]).is_err());
+}
+
+#[test]
+fn mpts_tot_offset_becomes_a_fixed_tot() {
+    let mpts = |id: &str, extra: Value| {
+        let mut e = json!({
+            "type": "mpts", "id": id, "sdt": [ { "name": "A", "pnr": 1 } ],
+            "input": [ "udp://239.255.1.2:1234" ],
+        });
+        e.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        e
+    };
+    let r = import(&json!({ "make_stream": [
+        mpts("a", json!({ "country": "NLD", "offset": "60" })),
+        mpts("b", json!({ "country": "BRA", "offset": -180 })),
+        mpts("c", json!({ "country": "NLD", "offset": "60", "no_tdt": true })),
+        mpts("d", json!({ "country": "nl", "offset": "60" })),
+    ] }));
+    let c = config(&r);
+    let psi = |i: usize| &c["streams"][i]["processing"]["psi"];
+    assert_eq!(
+        psi(0)["tot"],
+        json!({ "country": "NLD", "offset": "+01:00" })
+    );
+    assert_eq!(
+        psi(1)["tot"],
+        json!({ "country": "BRA", "offset": "-03:00" })
+    );
+    assert_eq!(psi(2)["tdt"], "drop");
+    assert!(psi(2).get("tot").is_none());
+    assert!(psi(3).get("tot").is_none());
+    // The daylight saving hint appears once; only the invalid country is reported.
+    let infos = r
+        .report
+        .iter()
+        .filter(|i| i.severity == ReportSeverity::Info && i.message.contains("TOT offsets"))
+        .count();
+    assert_eq!(infos, 1);
+    assert!(has(&r, ReportSeverity::Unsupported, "country `nl`"));
 }
