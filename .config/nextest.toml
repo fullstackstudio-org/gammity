@@ -18,9 +18,10 @@ experimental = ["setup-scripts"]
 [profile.default]
 default-filter = """
 all()
-- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover)$/))
+- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix)$/))
 - binary_id(gammity::cluster_election)
 - binary_id(gammity::link_leak)
+- binary_id(gammity::abr_ladder_e2e)
 - binary_id(gammity::scramble_e2e)
 - binary_id(gammity-cas::loop_e2e)
 - (binary_id(gammity-input::srt) & test(/^interop_/))
@@ -65,7 +66,7 @@ setup = "build-gammity"
 #   loaded machine an election can move to a newer term between two requests of one test, or a partition
 #   is detected too late for the test's wait.
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | (binary_id(gammity-input::srt) & test(/^interop_/))"
 retries = 2
 
 # ---------------------------------------------------------------------------------------------------------
