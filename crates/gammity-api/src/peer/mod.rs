@@ -40,7 +40,7 @@ use tokio::sync::Semaphore;
 
 use auth::{
     HeaderFacts, KeyRing, NODE_HEADER, NONCE_HEADER, Refusal, RequestFacts, ResponseBody,
-    SIGNATURE_HEADER, TIMESTAMP_HEADER, Verified, Verifier, body_hash, now_ms,
+    SIGNATURE_HEADER, SigningKeys, TIMESTAMP_HEADER, Verified, Verifier, body_hash, now_ms,
 };
 
 use crate::tls::PeerCertificate;
@@ -115,6 +115,29 @@ impl RoutePolicy {
 /// The verified sender of a peer request, for the routes.
 #[derive(Debug, Clone)]
 pub struct PeerSender(pub String);
+
+/// Decides per request whether a known sender may be heard at all (for example from the
+/// request's address). A sender it refuses is treated exactly like an unknown one: the same
+/// work and the same `401`, so the reason cannot be told from outside.
+pub type Admit<'a> = &'a (dyn Fn(&str) -> bool + Send + Sync);
+
+/// Learns about every refusal of [`PeerEndpoint::guard_with`]: the claimed (untrusted)
+/// sender and why.
+pub type OnRefusal<'a> = &'a (dyn Fn(&str, Refusal) + Send + Sync);
+
+/// A key ring narrowed by an [`Admit`] decision for one request.
+struct Admitting<'a> {
+    ring: &'a dyn KeyRing,
+    admit: Admit<'a>,
+}
+
+impl KeyRing for Admitting<'_> {
+    fn keys(&self, sender: &str) -> Option<Arc<SigningKeys>> {
+        // The ring is asked first so an admitted sender and an unknown one cost the same.
+        let keys = self.ring.keys(sender);
+        if (self.admit)(sender) { keys } else { None }
+    }
+}
 
 /// An error answer of the peer routes.
 #[must_use]
@@ -231,7 +254,14 @@ impl PeerEndpoint {
         }
     }
 
-    fn refused(&self, peer_addr: &str, claimed: &str, refusal: Refusal) -> Response {
+    fn refused(
+        &self,
+        peer_addr: &str,
+        claimed: &str,
+        refusal: Refusal,
+        on_refusal: OnRefusal<'_>,
+    ) -> Response {
+        on_refusal(claimed, refusal);
         self.log_refusal(peer_addr, claimed, refusal);
         refuse(StatusCode::UNAUTHORIZED, refusal.code(), refusal.message())
     }
@@ -239,6 +269,18 @@ impl PeerEndpoint {
     /// The middleware: checks `request`, runs `next`, signs the answer. The router is nested
     /// under the prefix (axum strips it); the signature covers the path as sent.
     pub async fn guard(&self, request: Request, next: Next) -> Response {
+        self.guard_with(request, next, &|_| true, &|_, _| {}).await
+    }
+
+    /// [`PeerEndpoint::guard`] with a per-request [`Admit`] decision (a refused sender is
+    /// answered like an unknown one) and a hook that learns every refusal.
+    pub async fn guard_with(
+        &self,
+        request: Request,
+        next: Next,
+        admit: Admit<'_>,
+        on_refusal: OnRefusal<'_>,
+    ) -> Response {
         // Held until the answer (or a stream's head) is ready.
         let Ok(_slot) = Arc::clone(&self.inflight).try_acquire_owned() else {
             return refuse(
@@ -271,16 +313,19 @@ impl PeerEndpoint {
                 signature: header(&parts.headers, SIGNATURE_HEADER),
             },
             now,
-            self.ring.as_ref(),
+            &Admitting {
+                ring: self.ring.as_ref(),
+                admit,
+            },
         ) {
             Ok(p) => p,
-            Err(r) => return self.refused(&peer_addr, &claimed, r),
+            Err(r) => return self.refused(&peer_addr, &claimed, r, on_refusal),
         };
         // With mutual TLS the client certificate must name the claimed sender.
         if let Some(cert) = parts.extensions.get::<PeerCertificate>()
             && !cert.names(pre.sender())
         {
-            return self.refused(&peer_addr, &claimed, Refusal::Unauthorized);
+            return self.refused(&peer_addr, &claimed, Refusal::Unauthorized, on_refusal);
         }
 
         // 2. The body, bounded by the route before reading.
@@ -313,11 +358,12 @@ impl PeerEndpoint {
             },
         ) {
             Ok(v) => v,
-            Err(r) => return self.refused(&peer_addr, &claimed, r),
+            Err(r) => return self.refused(&peer_addr, &claimed, r, on_refusal),
         };
         match self.verifier.remember(&verified, now) {
             Ok(()) => {}
             Err(Refusal::Busy) => {
+                on_refusal(&claimed, Refusal::Busy);
                 // The request is authentic: say so in a way the peer can check.
                 let answer = refuse(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -326,7 +372,7 @@ impl PeerEndpoint {
                 );
                 return self.sign_buffered(&verified, answer).await;
             }
-            Err(r) => return self.refused(&peer_addr, &claimed, r),
+            Err(r) => return self.refused(&peer_addr, &claimed, r, on_refusal),
         }
 
         // 4. The route, then the signed answer.

@@ -384,6 +384,9 @@ pub enum ListenerRole {
     /// Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with
     /// the cluster secret. Never part of the default roles; needs a `cluster` section.
     Cluster,
+    /// The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a
+    /// `link.peers` entry. Never part of the default roles; serves nothing without peers.
+    Link,
 }
 
 /// One HTTP listener.

@@ -101,7 +101,8 @@ fn schema_is_strict_and_complete() {
             "preview",
             "rtmp",
             "modulator",
-            "http_push"
+            "http_push",
+            "link"
         ]
     );
 

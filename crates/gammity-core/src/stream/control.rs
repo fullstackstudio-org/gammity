@@ -68,6 +68,9 @@ pub enum StreamEventKind {
     TranscoderUp,
     /// A transcoder reading this stream runs slower than real time.
     TranscoderSlow,
+    /// A peer of the gammity link was refused (the stream is empty; `input` names the
+    /// configured peer or `unknown`, `reason` why and from which address).
+    LinkPeerRefused,
 }
 
 impl StreamEventKind {
@@ -95,6 +98,7 @@ impl StreamEventKind {
             Self::TranscoderDown => "transcoder_down",
             Self::TranscoderUp => "transcoder_up",
             Self::TranscoderSlow => "transcoder_slow",
+            Self::LinkPeerRefused => "link_peer_refused",
         }
     }
 

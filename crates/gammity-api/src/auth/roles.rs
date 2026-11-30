@@ -83,6 +83,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Delete, "/sessions/*", Level::Operate),
     // Disconnecting an RTMP publisher is a session action; it may reconnect.
     (On::Delete, "/rtmp/publishers/*", Level::Operate),
+    // Ending a pull of a link peer is a session action; the peer may pull again. Reading the
+    // peers and their pulls (`GET /link`) is for every dashboard role, like `GET /sessions`.
+    (On::Delete, "/link/sessions/*", Level::Operate),
     // Bulk actions: the route needs an operator; the actions that edit the config beyond
     // turning streams and multiplexes on or off check for an admin themselves
     // (`routes::bulk`). The dry runs follow the write they simulate.
@@ -207,6 +210,11 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/rtmp"), Level::Read);
+        assert_eq!(required(&Method::GET, "/link"), Level::Read);
+        assert_eq!(
+            required(&Method::DELETE, "/link/sessions/3"),
+            Level::Operate
+        );
         assert_eq!(required(&Method::GET, "/monitoring"), Level::Admin);
         assert_eq!(
             required(&Method::POST, "/monitoring/exporters/chat/test"),

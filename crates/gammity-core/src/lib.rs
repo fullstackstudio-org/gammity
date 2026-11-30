@@ -88,7 +88,7 @@ pub use stream::control::{
     SwitchMetrics, SwitchRecord,
 };
 pub use stream::health::HealthSignal;
-pub use stream::on_demand::{OnDemand, Wake};
+pub use stream::on_demand::{DemandHold, OnDemand, Wake};
 pub use stream::stages::{
     CaMode, CaPlan, CaSelect, EitFeed, EitPolicy, LiveEit, PidMapping, ProcessingSpec,
     ProcessorFactory, ProgramPlan, PsiMode, PsiVersionStore, StageFactory, StageSlot, Timestamps,

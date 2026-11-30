@@ -1870,6 +1870,76 @@ export interface JobReport {
 /** Trust in the key of the packets last seen scrambled. */
 export type KeyStateInfo = "missing" | "unverified" | "provisional" | "verified" | "bad";
 
+/** Answer of `GET /link`. */
+export interface LinkOverview {
+  /** The link id peers sign their requests to (`link.id`, else `cluster.id`, else the
+   * instance id); `None` while nothing is published and no id is configured. */
+  id?: string | null;
+  /** The instance id of this server (`cluster.id` or `<data_dir>/link/instance.json`);
+   * `None` until the publisher first needed it. */
+  instance?: string | null;
+  /** The configured peers (without their keys). */
+  peers: LinkPeerView[];
+  /** Version of the link protocol. */
+  protocol: number;
+  /** Whether this server offers streams over the link (`link.peers` has entries). */
+  publishing: boolean;
+  /** Refused requests since the start, per reason. */
+  refusals: LinkRefusalCount[];
+  /** The running pulls of every peer. */
+  sessions: LinkSessionView[];
+}
+
+/** One peer as `GET /link` shows it. */
+export interface LinkPeerView {
+  /** Addresses it may connect from (empty: any). */
+  allow: string[];
+  /** Bytes sent to it since the start. */
+  bytes_out: number;
+  /** Whether the peer may connect. */
+  enabled: boolean;
+  /** Peer id. */
+  id: string;
+  /** Most concurrent TS pulls. */
+  max_streams: number;
+  /** Its running pulls. */
+  sessions: number;
+  /** What it may read of a granted stream. */
+  share: string[];
+  /** Which streams it may see: `linked`, `all` or `selector`. */
+  streams: string;
+  /** Whether its keys could be resolved (an `${env:NAME}` that is unset or too short makes
+   * the peer unusable; the reason is in the log). */
+  usable: boolean;
+}
+
+/** Refused requests of one reason. */
+export interface LinkRefusalCount {
+  /** Refusals since the start. */
+  count: number;
+  /** `unknown_peer`, `bad_signature`, `address`, `stale`, `replay`, `malformed`, `busy`,
+   * `rate_limited` or `max_streams`. */
+  reason: string;
+}
+
+/** One running pull of a peer. */
+export interface LinkSessionView {
+  /** The peer's address (after `http.trusted_proxies`). */
+  address?: string | null;
+  /** Bytes sent. */
+  bytes: number;
+  /** Session id (for `DELETE /link/sessions/{id}`; not a viewer session id). */
+  id: number;
+  /** Peer id. */
+  peer: string;
+  /** When the pull started, Unix milliseconds. */
+  since_ms: number;
+  /** Stream id. */
+  stream: string;
+  /** `http` (HTTP-TS) or `srt`. */
+  transport: string;
+}
+
 /** A batch of log lines (`log`). */
 export interface LogBatch {
   /** True for the history sent right after subscribing; the client replaces its buffer. */

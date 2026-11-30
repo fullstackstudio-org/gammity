@@ -10,6 +10,7 @@ use super::{
     cas::OutputScramble,
     defaults::{self as d, is_default, is_false},
     input::SrtMode,
+    link::LinkOutput,
     push::{HttpPush, HttpPushOutput},
 };
 use crate::secret::Secret;
@@ -39,6 +40,9 @@ pub enum Output {
     Modulator(ModulatorOutput),
     /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
     HttpPush(HttpPushOutput),
+    /// Offers the stream to the peers of the gammity link (`link.peers`, AD-72). Starts no
+    /// task: the stream is read only while a peer pulls it.
+    Link(LinkOutput),
 }
 
 impl Output {
@@ -56,6 +60,7 @@ impl Output {
             Self::Rtmp(o) => &o.id,
             Self::Modulator(o) => &o.id,
             Self::HttpPush(o) => &o.id,
+            Self::Link(o) => &o.id,
         }
     }
 
@@ -73,6 +78,7 @@ impl Output {
             Self::Rtmp(_) => "rtmp",
             Self::Modulator(_) => "modulator",
             Self::HttpPush(_) => "http_push",
+            Self::Link(_) => "link",
         }
     }
 
@@ -90,6 +96,7 @@ impl Output {
             Self::Rtmp(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
             Self::HttpPush(o) => o.enabled,
+            Self::Link(o) => o.enabled,
         }
     }
 
@@ -107,7 +114,8 @@ impl Output {
             | Self::Srt(_)
             | Self::Rtmp(_)
             | Self::Modulator(_)
-            | Self::HttpPush(_) => return None,
+            | Self::HttpPush(_)
+            | Self::Link(_) => return None,
         };
         let template = path.as_deref().unwrap_or(default);
         Some(template.replace("{id}", stream_id))

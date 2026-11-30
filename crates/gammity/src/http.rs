@@ -113,6 +113,7 @@ impl Listeners {
             // The certificate is read before binding, so a bad pair is reported as the reason
             // this listener did not start.
             let cluster_role = l.roles.contains(&ListenerRole::Cluster);
+            let link_role = l.roles.contains(&ListenerRole::Link);
             let mtls = self.cluster_tls.as_ref().filter(|_| cluster_role);
             let tls = match (mtls, &l.tls) {
                 (Some(m), _) => {
@@ -142,7 +143,8 @@ impl Listeners {
                     let r = roles(&l);
                     tracing::info!(
                         bind = %l.bind, api = r.api, ui = r.ui, play = r.play,
-                        cluster = cluster_role, tls = tls.is_some(), mtls = mtls.is_some(),
+                        cluster = cluster_role, link = link_role, tls = tls.is_some(),
+                        mtls = mtls.is_some(),
                         "listening"
                     );
                     if (r.api || r.ui) && !l.bind.ip().to_canonical().is_loopback() {
@@ -154,13 +156,21 @@ impl Listeners {
                         // Node-to-node routes: only cluster signatures, never sessions or tokens.
                         router = router.merge(gammity_api::cluster::peer_router(api.clone()));
                     }
+                    if link_role && let Some(api) = &self.api {
+                        // The gammity link: only signatures of `link.peers`, nothing else; it
+                        // answers 404 while no peer is configured.
+                        router = router.merge(gammity_api::link::peer_router(api.clone()));
+                    }
                     let cancel = CancellationToken::new();
                     let token = cancel.clone();
                     let bind = l.bind;
-                    // A listener that serves only peers gets a connection cap; one that also
-                    // serves viewers or the API keeps the caps of those roles.
-                    let cap = (cluster_role && l.roles.len() == 1)
-                        .then_some(gammity_api::peer::MAX_CONNECTIONS);
+                    // A listener that serves only peers (cluster, link) gets a connection cap;
+                    // one that also serves viewers or the API keeps the caps of those roles.
+                    let peers_only = l
+                        .roles
+                        .iter()
+                        .all(|r| matches!(r, ListenerRole::Cluster | ListenerRole::Link));
+                    let cap = peers_only.then_some(gammity_api::peer::MAX_CONNECTIONS);
                     let join = tokio::spawn(async move {
                         let result = match tls {
                             Some(tls) => {

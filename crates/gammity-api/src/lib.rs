@@ -21,6 +21,7 @@ pub mod dvr;
 mod epg_http;
 pub mod geoip;
 pub mod history;
+pub mod link;
 pub mod logs;
 pub mod metrics;
 pub mod monitoring;
@@ -120,6 +121,7 @@ struct ApiInner {
     monitoring: monitoring::Board,
     transcode_probe: gammity_transcode::ProbeCache,
     cluster: Arc<std::sync::OnceLock<cluster::ClusterService>>,
+    link: link::LinkPublisher,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -145,6 +147,7 @@ impl ApiState {
         let geoip = geoip::GeoIp::new(config.clone());
         let audit = audit::AuditLog::new(config.clone());
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
+        let link = link::LinkPublisher::new(config.clone(), runtime.clone());
         let state = Self {
             inner: Arc::new(ApiInner {
                 runtime,
@@ -169,6 +172,7 @@ impl ApiState {
                 monitoring: monitoring::Board::default(),
                 transcode_probe: gammity_transcode::ProbeCache::new(),
                 cluster: Arc::new(std::sync::OnceLock::new()),
+                link,
             }),
         };
         (state, rx)
@@ -202,6 +206,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -234,6 +239,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -268,6 +274,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -300,6 +307,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -333,6 +341,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -347,6 +356,13 @@ impl ApiState {
     #[must_use]
     pub fn cluster(&self) -> Option<&cluster::ClusterService> {
         self.inner.cluster.get()
+    }
+
+    /// The link publisher (`/link/v1/`, AD-72); it offers nothing while `link.peers` is
+    /// empty.
+    #[must_use]
+    pub fn link(&self) -> &link::LinkPublisher {
+        &self.inner.link
     }
 
     /// The same state with `GET /dvr`, `GET` and `DELETE /streams/{id}/dvr`, the DVR block of the
@@ -380,6 +396,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -458,6 +475,7 @@ impl ApiState {
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
             }),
         }
     }
@@ -515,6 +533,7 @@ impl ApiState {
             cas.spawn(self.inner.cancel.clone());
         }
         self.inner.scte35.spawn(self.inner.cancel.clone());
+        self.inner.link.spawn(self.inner.cancel.clone());
         self.inner.audit.start(&self.inner.cancel);
         self.inner.hub.spawn(self.inner.cancel.clone())
     }

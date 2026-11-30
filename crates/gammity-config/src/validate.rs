@@ -26,6 +26,7 @@ mod adapters;
 mod cas;
 mod cluster;
 mod dvr;
+mod link;
 mod modulator;
 mod monitoring;
 mod push;
@@ -352,6 +353,7 @@ impl Validator {
         self.rtmp(c);
         self.transcoding(c);
         self.cluster(c);
+        self.link(c);
         self.dvr(c);
     }
 
@@ -1811,6 +1813,7 @@ impl Validator {
             Output::Modulator(o) => self.modulator_output(base, o),
             Output::Rtmp(o) => self.rtmp_output(base, o),
             Output::HttpPush(o) => self.http_push_output(base, o),
+            Output::Link(o) => self.link_output(base, o),
             Output::HttpTs(o) => {
                 if let Some(play) = &o.play {
                     self.play_policy(&format!("{base}.play"), play);

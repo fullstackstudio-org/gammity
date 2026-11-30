@@ -513,7 +513,13 @@ pub fn build_stream(
 
     let mut outputs = Vec::new();
     let mut output_problems = Vec::new();
-    for output in stream.outputs.iter().filter(|o| o.enabled()) {
+    // A `link` output runs no task: the link publisher of the API reads the stream bus while
+    // a peer pulls.
+    for output in stream
+        .outputs
+        .iter()
+        .filter(|o| o.enabled() && !matches!(o, Output::Link(_)))
+    {
         match gammity_output::factory_for_stream(stream, output, ctx.play)
             .map_err(|e| e.to_string())
             .and_then(|f| with_scramble(output, f))

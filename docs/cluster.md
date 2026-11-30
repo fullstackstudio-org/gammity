@@ -134,7 +134,8 @@ replayed.
 **Domain separation.** The same transport serves the gammity link (`/link/v1/`, AD-72) with the label
 `gammity/link/v1` in place of `gammity/cluster/v1`: in the key derivation and as the first line of every canonical
 string. A link signature is therefore never valid on `/cluster/v1/` and a cluster signature never on `/link/v1/`,
-even when both are made from the same secret bytes, and each protocol has its own nonce cache.
+even when both are made from the same secret bytes, and each protocol has its own nonce cache. On the link the sender
+is a peer id of `link.peers` and the receiving id (the audience) is the publisher's link id; see [link.md](link.md).
 
 **Limits.** A cluster listener checks the signing headers, the time window and the sender before it reads a byte of
 the body; cluster routes are reads and accept no body at all (a non-GET peer route accepts at most 64 KiB, read before

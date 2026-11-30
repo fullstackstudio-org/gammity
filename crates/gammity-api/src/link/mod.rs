@@ -1,0 +1,585 @@
+//! The publisher side of the gammity link (AD-72, task 15L.2): a server that offers streams
+//! to named peers over `/link/v1/`, default closed.
+//!
+//! - [`grants`]: who may read what, as pure functions of the config.
+//! - [`guard`]: the middleware in front of `/link/v1/`: no peers, no protocol (404 without
+//!   any signature work); then the signed transport of [`crate::peer`] in the domain
+//!   [`LINK`] with the keys of `link.peers`, the `allow` list of the peer (refused exactly
+//!   like an unknown peer or a bad signature) and a rate limit per peer on the small routes.
+//! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
+//!   rule of the HTTP-TS output, counted as demand for on-demand streams.
+//! - [`sessions`]: the peer sessions, apart from the viewer sessions.
+//!
+//! **The audience of a link signature** is the publisher's *link id*: `link.id`, else
+//! `cluster.id`, else the instance id in `<data_dir>/link/instance.json`. A subscriber knows
+//! it from its own config (the upstream's `publisher`, by default the upstream's id) before
+//! its first request, so `hello` is signed and checked like every other request: there is no
+//! unsigned or audience-free bootstrap call. Changing the link id replaces the verifier (a
+//! request signed for the old id cannot verify for the new one, so its nonces need not be
+//! carried over).
+//!
+//! Keys are resolved when the config changes and never leave this module: not in answers,
+//! logs, errors or the audit log.
+
+pub mod grants;
+pub mod guard;
+pub mod serve_ts;
+pub mod sessions;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use arc_swap::ArcSwap;
+use axum::extract::State;
+use axum::http::{Method, StatusCode};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Extension, Json, Router};
+use gammity_config::model::{Config, LinkStreams, MIN_LINK_KEY_LEN};
+use gammity_config::secret::Secret;
+use gammity_config::{ConfigEvent, ConfigStore};
+use gammity_core::RuntimeRegistry;
+use serde_json::json;
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
+
+use crate::ApiState;
+use crate::dto::{LinkOverview, LinkPeerView, LinkRefusalCount, LinkSessionView};
+use crate::peer::auth::{KeyRing, LINK, Secrets, SigningKeys, Verifier, now_ms};
+use crate::peer::{PeerEndpoint, PeerSender, RoutePolicy, refuse};
+use sessions::PeerSessions;
+
+/// The prefix of the link routes.
+pub const PREFIX: &str = "/link/v1";
+
+/// Version of the link protocol (`hello.protocol`).
+pub const PROTOCOL: u32 = 1;
+
+/// Features this publisher speaks (`hello.features`); a subscriber ignores unknown names.
+pub const FEATURES: &[&str] = &["ts_http"];
+
+/// Reason of a session closed by an operator.
+pub const REASON_CLOSED_BY_OPERATOR: &str = "closed_by_operator";
+/// Reason of a session whose peer lost its grant (removed, disabled, or the stream left it).
+pub const REASON_GRANT_REVOKED: &str = "grant_revoked";
+
+/// The refusal reasons counted in `gammity_link_refusals_total{reason}`.
+pub const REFUSAL_REASONS: [&str; 9] = [
+    "unknown_peer",
+    "bad_signature",
+    "address",
+    "stale",
+    "replay",
+    "malformed",
+    "busy",
+    "rate_limited",
+    "max_streams",
+];
+
+/// The keys of the enabled, usable peers of the running config.
+#[derive(Debug, Default)]
+struct RingState {
+    keys: HashMap<String, Arc<SigningKeys>>,
+    /// Configured peers whose keys could not be resolved.
+    unusable: HashSet<String>,
+}
+
+/// The [`KeyRing`] of `/link/v1/`: replaced as a whole when the config changes, so the
+/// verifier (and its nonce cache) stays.
+#[derive(Debug, Default)]
+struct LinkRing {
+    state: ArcSwap<RingState>,
+}
+
+impl KeyRing for LinkRing {
+    fn keys(&self, sender: &str) -> Option<Arc<SigningKeys>> {
+        self.state.load().keys.get(sender).cloned()
+    }
+}
+
+/// The endpoint for one link id.
+#[derive(Debug)]
+struct Published {
+    id: String,
+    endpoint: Arc<PeerEndpoint>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    store: ConfigStore,
+    runtime: RuntimeRegistry,
+    ring: Arc<LinkRing>,
+    /// The config the ring was built from (compared by pointer).
+    seen: Mutex<Option<Arc<Config>>>,
+    published: Mutex<Option<Published>>,
+    instance: Mutex<Option<String>>,
+    sessions: PeerSessions,
+    refusals: [AtomicU64; REFUSAL_REASONS.len()],
+    limiter: guard::RateLimiter,
+    events: guard::EventLimiter,
+}
+
+/// The link publisher of this server. Cheap to clone; clones share state.
+#[derive(Debug, Clone)]
+pub struct LinkPublisher {
+    inner: Arc<Inner>,
+}
+
+/// Resolves a link key and refuses one shorter than [`MIN_LINK_KEY_LEN`] bytes. The error
+/// names the path, never the value.
+fn resolve_key(
+    path: &str,
+    key: &Secret,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    let value = zeroize::Zeroizing::new(
+        key.resolve_with(lookup)
+            .map_err(|e| format!("{path}: {e}"))?
+            .into_owned(),
+    );
+    if value.len() < MIN_LINK_KEY_LEN {
+        return Err(format!(
+            "{path} is {} bytes long after resolving, at least {MIN_LINK_KEY_LEN} are needed",
+            value.len()
+        ));
+    }
+    Ok(value)
+}
+
+/// The keys of the enabled peers of `config` (`lookup` resolves `${env:NAME}`).
+fn ring_state(config: &Config, lookup: &dyn Fn(&str) -> Option<String>) -> RingState {
+    let mut state = RingState::default();
+    for (i, peer) in config.link.peers.iter().enumerate() {
+        if !peer.enabled {
+            continue;
+        }
+        let key = resolve_key(&format!("link.peers[{i}].key"), &peer.key, lookup);
+        let previous = peer
+            .previous_key
+            .as_ref()
+            .map(|k| resolve_key(&format!("link.peers[{i}].previous_key"), k, lookup))
+            .transpose();
+        match (key, previous) {
+            (Ok(key), Ok(previous)) => {
+                let keys = SigningKeys::derive(
+                    LINK,
+                    Secrets {
+                        current: key.as_bytes(),
+                        previous: previous.as_ref().map(|p| p.as_bytes()),
+                        next: None,
+                    },
+                );
+                state.keys.insert(peer.id.clone(), Arc::new(keys));
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::error!(peer = %peer.id, "link peer cannot be used: {e}");
+                state.unusable.insert(peer.id.clone());
+            }
+        }
+    }
+    state
+}
+
+/// The route policies of `/link/v1/`: the TS answers as a stream, everything else buffered.
+fn route_policy(method: &Method, path: &str) -> RoutePolicy {
+    if method == Method::GET && path.starts_with("/streams/") && path.ends_with("/ts") {
+        RoutePolicy::STREAM
+    } else {
+        RoutePolicy::by_method(method)
+    }
+}
+
+/// A new random instance id (32 hex characters).
+fn random_id() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    crate::peer::auth::hex(&bytes)
+}
+
+/// Reads the instance id of `file`, or creates it.
+fn load_instance(file: &Path) -> std::io::Result<String> {
+    if let Ok(text) = std::fs::read_to_string(file)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(id) = v["instance"].as_str()
+        && !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Ok(id.to_owned());
+    }
+    let id = random_id();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, format!("{}\n", json!({ "instance": id })))?;
+    std::fs::rename(&tmp, file)?;
+    Ok(id)
+}
+
+impl LinkPublisher {
+    /// The publisher of the config in `store`, reading the streams of `runtime`.
+    #[must_use]
+    pub fn new(store: ConfigStore, runtime: RuntimeRegistry) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                runtime,
+                ring: Arc::new(LinkRing::default()),
+                seen: Mutex::new(None),
+                published: Mutex::new(None),
+                instance: Mutex::new(None),
+                sessions: PeerSessions::default(),
+                refusals: Default::default(),
+                limiter: guard::RateLimiter::default(),
+                events: guard::EventLimiter::default(),
+            }),
+        }
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The peer sessions.
+    #[must_use]
+    pub fn sessions(&self) -> &PeerSessions {
+        &self.inner.sessions
+    }
+
+    /// The instance id: `cluster.id`, else the id in `<data_dir>/link/instance.json` (created
+    /// on first use; an in-memory id when the file cannot be written).
+    #[must_use]
+    pub fn instance(&self, config: &Config) -> String {
+        if let Some(cluster) = &config.cluster {
+            return cluster.id.clone();
+        }
+        let mut cached = Self::lock(&self.inner.instance);
+        if let Some(id) = cached.as_ref() {
+            return id.clone();
+        }
+        let file = gammity_config::data_dir(config, self.inner.store.path())
+            .join("link")
+            .join("instance.json");
+        let id = load_instance(&file).unwrap_or_else(|e| {
+            tracing::warn!(
+                file = %file.display(),
+                "cannot keep the link instance id ({e}); using a temporary one until the next start"
+            );
+            random_id()
+        });
+        *cached = Some(id.clone());
+        id
+    }
+
+    /// The link id peers sign to: `link.id`, else the instance id.
+    #[must_use]
+    pub fn link_id(&self, config: &Config) -> String {
+        config
+            .link
+            .id
+            .clone()
+            .unwrap_or_else(|| self.instance(config))
+    }
+
+    /// Brings the key ring and the endpoint in line with the store's config (cheap when it
+    /// did not change). Returns the endpoint, or `None` when nothing is published.
+    fn endpoint(&self) -> Option<(Arc<Config>, Arc<PeerEndpoint>)> {
+        let config = self.inner.store.config();
+        if !config.link.publishes() {
+            return None;
+        }
+        self.refresh(&config);
+        let published = Self::lock(&self.inner.published);
+        published
+            .as_ref()
+            .map(|p| (Arc::clone(&config), Arc::clone(&p.endpoint)))
+    }
+
+    /// Rebuilds the ring and (when the link id changed) the endpoint from `config`, once per
+    /// config.
+    fn refresh(&self, config: &Arc<Config>) {
+        let mut seen = Self::lock(&self.inner.seen);
+        if seen.as_ref().is_some_and(|s| Arc::ptr_eq(s, config)) {
+            return;
+        }
+        self.inner
+            .ring
+            .state
+            .store(Arc::new(ring_state(config, &|name| {
+                std::env::var(name).ok()
+            })));
+        if config.link.publishes() {
+            let id = self.link_id(config);
+            let mut published = Self::lock(&self.inner.published);
+            if published.as_ref().is_none_or(|p| p.id != id) {
+                *published = Some(Published {
+                    endpoint: Arc::new(PeerEndpoint::new(
+                        PREFIX,
+                        Verifier::new(LINK, &id),
+                        Arc::clone(&self.inner.ring) as Arc<dyn KeyRing>,
+                        route_policy,
+                    )),
+                    id,
+                });
+            }
+        }
+        let peers: HashSet<&str> = config.link.peers.iter().map(|p| p.id.as_str()).collect();
+        self.inner.sessions.retain_totals(&peers);
+        self.inner.limiter.retain(&peers);
+        *seen = Some(Arc::clone(config));
+    }
+
+    /// Applies `config`: refreshes the keys and closes the sessions whose peer was removed or
+    /// disabled or whose stream left the peer's grant (or its TS share).
+    pub fn apply(&self, config: &Arc<Config>) {
+        self.refresh(config);
+        let closed = self.inner.sessions.close_where(
+            |s| {
+                let Some(peer) = config.link.peer(s.peer()) else {
+                    return true;
+                };
+                let Some(stream) = config.stream(s.stream()) else {
+                    return true;
+                };
+                !grants::share(peer, stream, grants::facilities(stream))
+                    .contains(gammity_config::model::LinkShare::Ts)
+            },
+            REASON_GRANT_REVOKED,
+        );
+        if closed > 0 {
+            tracing::info!(
+                sessions = closed,
+                "closed link sessions whose grant was revoked"
+            );
+        }
+    }
+
+    /// Follows the config until `cancel`: every change is applied at once (a removed or
+    /// disabled peer loses its pulls within a second).
+    pub fn spawn(&self, cancel: CancellationToken) {
+        let this = self.clone();
+        let mut events = self.inner.store.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    () = cancel.cancelled() => return,
+                    e = events.recv() => e,
+                };
+                match event {
+                    Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
+                        this.apply(&this.inner.store.config());
+                    }
+                    Ok(ConfigEvent::Invalid { .. }) => {}
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
+    }
+
+    fn count_refusal(&self, reason: &str) {
+        if let Some(i) = REFUSAL_REASONS.iter().position(|r| *r == reason) {
+            self.inner.refusals[i].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Refusals since the start, per reason (every reason, zeros included).
+    #[must_use]
+    pub fn refusals(&self) -> Vec<(&'static str, u64)> {
+        REFUSAL_REASONS
+            .iter()
+            .zip(&self.inner.refusals)
+            .map(|(r, n)| (*r, n.load(Ordering::Relaxed)))
+            .collect()
+    }
+
+    /// `GET /api/v1/link`.
+    #[must_use]
+    pub fn overview(&self) -> LinkOverview {
+        let config = self.inner.store.config();
+        let publishing = config.link.publishes();
+        if publishing {
+            self.refresh(&config);
+        }
+        let ring = self.inner.ring.state.load();
+        let sessions = self.inner.sessions.list();
+        let bytes = self.inner.sessions.bytes_by_peer();
+        let peers = config
+            .link
+            .peers
+            .iter()
+            .map(|p| LinkPeerView {
+                id: p.id.clone(),
+                enabled: p.enabled,
+                usable: !ring.unusable.contains(&p.id),
+                streams: match &p.streams {
+                    LinkStreams::Keyword(gammity_config::model::LinkStreamsKeyword::Linked) => {
+                        "linked".to_owned()
+                    }
+                    LinkStreams::Keyword(gammity_config::model::LinkStreamsKeyword::All) => {
+                        "all".to_owned()
+                    }
+                    LinkStreams::Selector(_) => "selector".to_owned(),
+                },
+                share: p.share.iter().map(|s| s.as_str().to_owned()).collect(),
+                allow: p.allow.iter().map(ToString::to_string).collect(),
+                max_streams: p.max_streams,
+                sessions: u32::try_from(sessions.iter().filter(|s| s.peer() == p.id).count())
+                    .unwrap_or(u32::MAX),
+                bytes_out: bytes.get(&p.id).copied().unwrap_or(0),
+            })
+            .collect();
+        LinkOverview {
+            publishing,
+            id: (publishing || config.link.id.is_some()).then(|| self.link_id(&config)),
+            instance: config
+                .cluster
+                .as_ref()
+                .map(|c| c.id.clone())
+                .or_else(|| Self::lock(&self.inner.instance).clone()),
+            protocol: PROTOCOL,
+            peers,
+            sessions: sessions
+                .iter()
+                .map(|s| LinkSessionView {
+                    id: s.id(),
+                    peer: s.peer().to_owned(),
+                    stream: s.stream().to_owned(),
+                    transport: s.transport().to_owned(),
+                    address: s.address().map(|a| a.to_string()),
+                    bytes: s.bytes.load(Ordering::Relaxed),
+                    since_ms: s.since_ms(),
+                })
+                .collect(),
+            refusals: self
+                .refusals()
+                .into_iter()
+                .map(|(reason, count)| LinkRefusalCount {
+                    reason: reason.to_owned(),
+                    count,
+                })
+                .collect(),
+        }
+    }
+
+    /// Closes peer session `id` (`DELETE /api/v1/link/sessions/{id}`).
+    pub fn close_session(&self, id: u64) -> bool {
+        self.inner.sessions.close(id, REASON_CLOSED_BY_OPERATOR)
+    }
+}
+
+// ---- the routes under /link/v1 ---------------------------------------------------------
+
+/// The router of the `link` role: everything under [`PREFIX`], behind [`guard::guard`].
+/// Without `link.peers` every path answers 404 before any signature work.
+pub fn peer_router(api: ApiState) -> Router {
+    let routes: Router<ApiState> = Router::new()
+        .route("/hello", get(hello))
+        .route("/streams/{id}/ts", get(serve_ts::serve))
+        .fallback(|| async { not_found() })
+        .layer(middleware::from_fn_with_state(api.clone(), guard::limit))
+        .layer(middleware::from_fn_with_state(api.clone(), guard::guard));
+    Router::new().nest(PREFIX, routes.with_state(api))
+}
+
+/// The one answer for an unknown path and for a stream outside the grant.
+pub(crate) fn not_found() -> Response {
+    refuse(StatusCode::NOT_FOUND, "not_found", "not found")
+}
+
+/// `GET /link/v1/hello`: protocol, version, the ids, the time and the peer's own share.
+async fn hello(State(api): State<ApiState>, Extension(sender): Extension<PeerSender>) -> Response {
+    let config = api.config().config();
+    let Some(peer) = config.link.peer(&sender.0) else {
+        return not_found();
+    };
+    let link = api.link();
+    Json(json!({
+        "protocol": PROTOCOL,
+        "version": env!("CARGO_PKG_VERSION"),
+        "id": link.link_id(&config),
+        "instance": link.instance(&config),
+        "time_ms": now_ms(),
+        "features": FEATURES,
+        "share": peer.share.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+impl LinkPublisher {
+    /// The runtime (streams, on-demand state).
+    pub(crate) fn runtime(&self) -> &RuntimeRegistry {
+        &self.inner.runtime
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_resolved_checked_and_never_named() {
+        let config: Config = serde_json::from_str(
+            r#"{ "version": 1, "link": { "peers": [
+                { "id": "a", "key": "${env:LINK_A}" },
+                { "id": "b", "key": "${env:LINK_B}" },
+                { "id": "c", "key": "${env:LINK_A}", "previous_key": "${env:LINK_UNSET}" },
+                { "id": "d", "key": "${env:LINK_A}", "enabled": false }
+            ] } }"#,
+        )
+        .unwrap();
+        let lookup = |name: &str| match name {
+            "LINK_A" => Some("a-very-long-link-key-0123456789abcdef".to_owned()),
+            "LINK_B" => Some("too-short".to_owned()),
+            _ => None,
+        };
+        let state = ring_state(&config, &lookup);
+        assert!(state.keys.contains_key("a"));
+        assert!(state.unusable.contains("b"));
+        assert!(
+            state.unusable.contains("c"),
+            "a missing previous key makes it unusable"
+        );
+        assert!(!state.keys.contains_key("d") && !state.unusable.contains("d"));
+        let e =
+            resolve_key("link.peers[1].key", &Secret::new("${env:LINK_B}"), lookup).unwrap_err();
+        assert!(e.contains("at least 32") && !e.contains("too-short"), "{e}");
+    }
+
+    #[test]
+    fn the_instance_id_is_kept_on_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("gammity-link-instance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("link").join("instance.json");
+        let first = load_instance(&file).unwrap();
+        assert_eq!(first.len(), 32);
+        assert_eq!(load_instance(&file).unwrap(), first);
+        std::fs::write(&file, "{ \"instance\": \"../../etc\" }").unwrap();
+        assert_ne!(
+            load_instance(&file).unwrap(),
+            "../../etc",
+            "a bad id is replaced"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_ts_route_is_streamed() {
+        assert_eq!(
+            route_policy(&Method::GET, "/streams/ch1/ts"),
+            RoutePolicy::STREAM
+        );
+        assert_eq!(route_policy(&Method::GET, "/hello"), RoutePolicy::GET);
+        assert_eq!(
+            route_policy(&Method::POST, "/streams/ch1/ts"),
+            RoutePolicy::CONTROL
+        );
+    }
+}

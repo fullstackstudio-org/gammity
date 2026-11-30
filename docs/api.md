@@ -175,6 +175,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
 | `GET /cluster` | the cluster as this node sees it (see [docs/cluster.md](cluster.md)): `enabled` (false without a `cluster` section), `node`, `protocol`, `states` (nodes per state), `groups`, `nodes`; aggregated on the server, no browser-to-peer calls |
 | `GET /cluster/nodes`, `GET /cluster/nodes/{id}` | every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`, `clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per resource); 404 `not_found` for an unknown id |
+| `GET /link` | the gammity link of this server (every dashboard role; see [link.md](link.md)): `publishing` (false without `link.peers`), `id` (the link id peers sign to), `instance`, `protocol`, `peers` (`id`, `enabled`, `usable`, `streams` as `linked`/`all`/`selector`, `share`, `allow`, `max_streams`, `sessions`, `bytes_out`; never a key), `sessions` (the running pulls: `id`, `peer`, `stream`, `transport`, `address`, `bytes`, `since_ms`; not viewer sessions) and `refusals` (`reason`, `count`) |
+| `DELETE /link/sessions/{id}` | operator: ends a pull of a link peer (the peer may pull again; writes nothing); 404 `session_not_found` |
 | `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the admin role; operators and observers use `GET /servers/overview` or paste a token of their own |
 | `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
@@ -191,6 +193,7 @@ Outside `/api/v1`:
 | Path | Purpose |
 |---|---|
 | `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token; localhost while no users exist). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
+| `/link/v1/...` | the gammity link, on listeners with the `link` role only: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty. See [link.md](link.md) |
 | `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
 
 Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured

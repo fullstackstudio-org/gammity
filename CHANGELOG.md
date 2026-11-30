@@ -23,6 +23,22 @@ All notable changes to gammity are documented in this file. The format is based 
   (downgrades stay a root action on the host: `gammity update --version` / `--rollback`; the helper refuses
   them too); one request per 10 minutes. A new version that is not healthy within 60 s, or restarts in that
   time, is rolled back.
+- Gammity link, publisher side (AD-72): another gammity can pull streams of this server over a signed, read-only
+  server-to-server protocol under `/link/v1/`, served on listeners with the new role `link` (never a default role).
+  Default closed: without `link.peers` nothing under `/link/v1/` exists. Each peer (`link.peers[]`: `id`, `key` of at
+  least 32 characters, `previous_key` for a rotation, `streams` as `"linked"`, `"all"` or a selector of ids,
+  categories, tags and packages, `share`, `allow`, `max_streams`, `enabled`) signs every request with its own key and
+  the publisher's link id (`link.id`, else `cluster.id`, else a random instance id kept in
+  `<data_dir>/link/instance.json`). A new output `{ "type": "link" }` offers a stream to the peers whose `streams` is
+  `"linked"` and can narrow its `share` and `peers`; it starts no task and changing it restarts nothing. Package
+  names and the raw archive (`dvr_mirror`) are only shared when a peer names them. `GET /link/v1/hello` answers the
+  protocol, the ids, the time and the peer's share; `GET /link/v1/streams/{id}/ts` streams the TS with the slow-consumer
+  rule of HTTP-TS outputs, starts an on-demand stream and keeps it up while the pull runs. An unknown peer, a bad
+  signature, a disabled peer and an address outside `allow` all get the same `401`; streams outside the grant are
+  `404`. Pulls are peer sessions, not viewer sessions: `GET /api/v1/link` lists the peers (without keys), their pulls
+  and refusal counters, `DELETE /api/v1/link/sessions/{id}` ends a pull, and a removed or disabled peer loses its pulls
+  within a second. New metrics `gammity_link_peer_sessions`, `gammity_link_bytes_total`, `gammity_link_refusals_total`
+  and an opt-in alert event `link_peer_refused`. The subscriber side follows in a later version. See docs/link.md.
 - `GET /api/v1/packages` lists the packages that `packages[]` declares and the names `streams[].packages` use, with the
   streams of each (observer role). See docs/api.md.
 - SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`

@@ -1,0 +1,313 @@
+//! The gammity link (`link`, AD-72): a signed, read-only server-to-server protocol under
+//! `/link/v1/` that offers streams to named peers.
+//!
+//! This module holds the publisher side: who may read what (`peers`). Without `peers` nothing
+//! under `/link/v1/` exists. A stream is offered by a `link` output (see
+//! [`super::LinkOutput`]) or by a peer whose `streams` is `"all"` or a selector.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::defaults::{self as d, is_default};
+use super::net::Cidr;
+use crate::secret::Secret;
+
+/// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
+macro_rules! default_value {
+    ($name:ident: $ty:ty = $val:expr) => {
+        mod $name {
+            #[allow(unused_imports)]
+            use super::*;
+
+            pub(super) fn get() -> $ty {
+                $val
+            }
+
+            pub(super) fn is(v: &$ty) -> bool {
+                *v == $val
+            }
+
+            pub(super) fn schema(schema: &mut schemars::Schema) {
+                schema.insert("default".to_owned(), serde_json::json!($val));
+            }
+        }
+    };
+}
+
+default_value!(max_streams: u32 = 1000);
+default_value!(srt_latency_ms: u32 = 200);
+default_value!(peer_share: Vec<LinkShare> = LinkShare::DEFAULT_PEER.to_vec());
+default_value!(transports: Vec<LinkTransport> = vec![LinkTransport::Http, LinkTransport::Srt]);
+
+/// Shortest link key, in bytes, after `${env:NAME}` is resolved.
+pub const MIN_LINK_KEY_LEN: usize = 32;
+
+/// Most peers of one publisher.
+pub const MAX_LINK_PEERS: usize = 256;
+
+/// The gammity link of this server.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    /// The link id of this server: what a subscriber signs its requests to (the audience of
+    /// the signature) and names as the upstream's `publisher` (a-z, 0-9, `_`, `-`).
+    /// Default: `cluster.id` when there is a cluster, else the random instance id kept in
+    /// `<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so
+    /// the subscribers' config does not depend on a generated value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The peers that may read streams of this server (default closed: without peers,
+    /// `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<LinkPeer>,
+    /// UDP port of the SRT listener of the link (one listener for every peer). Not used yet:
+    /// the SRT transport of the link comes with a later version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srt_port: Option<u16>,
+}
+
+impl Link {
+    /// The peer `id`.
+    #[must_use]
+    pub fn peer(&self, id: &str) -> Option<&LinkPeer> {
+        self.peers.iter().find(|p| p.id == id)
+    }
+
+    /// Whether any peer is configured (the publisher exists at all).
+    #[must_use]
+    pub fn publishes(&self) -> bool {
+        !self.peers.is_empty()
+    }
+}
+
+/// One peer: another gammity (or anything speaking the link protocol) that may read streams
+/// of this server with its own key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPeer {
+    /// Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in
+    /// `X-Gammity-Node`.
+    pub id: String,
+    /// The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One
+    /// key per peer, never shared between peers.
+    pub key: Secret,
+    /// The key before a rotation: still accepted (answers are signed with the key that
+    /// verified the request), so the peer can be switched later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_key: Option<Secret>,
+    /// Which streams the peer may see: `"linked"` (the streams with an enabled `link`
+    /// output, default), `"all"`, or a selector. A stream outside the grant does not exist
+    /// for the peer.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<LinkStreams>)]
+    pub streams: LinkStreams,
+    /// What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,
+    /// `dvr`; `dvr_mirror` (raw archive copy) and `packages` (package names in the
+    /// metadata) must be named explicitly.
+    #[serde(default = "peer_share::get", skip_serializing_if = "peer_share::is")]
+    #[schemars(transform = peer_share::schema)]
+    pub share: Vec<LinkShare>,
+    /// Addresses the peer may connect from (CIDR, after `http.trusted_proxies`); empty: any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Cidr>,
+    /// Concurrent TS pulls of this peer. Default: 1000.
+    #[serde(default = "max_streams::get", skip_serializing_if = "max_streams::is")]
+    #[schemars(transform = max_streams::schema)]
+    #[schemars(range(min = 1))]
+    pub max_streams: u32,
+    /// A disabled peer is refused like an unknown one, and its running pulls end.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+}
+
+impl LinkPeer {
+    /// Whether the peer's own share names `share`.
+    #[must_use]
+    pub fn shares(&self, share: LinkShare) -> bool {
+        self.share.contains(&share)
+    }
+}
+
+/// What a peer may read of a stream (AD-72 point 3).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkShare {
+    /// The transport stream.
+    Ts,
+    /// Name, description, category, tags, guide id and logo URL.
+    Meta,
+    /// The programme guide.
+    Epg,
+    /// The preview picture.
+    Preview,
+    /// Catch-up through this server's playback code.
+    Dvr,
+    /// The raw archive (bulk copy); never part of the default.
+    DvrMirror,
+    /// Package names in the metadata; never part of the default.
+    Packages,
+}
+
+impl LinkShare {
+    /// Every share, in a fixed order.
+    pub const ALL: [Self; 7] = [
+        Self::Ts,
+        Self::Meta,
+        Self::Epg,
+        Self::Preview,
+        Self::Dvr,
+        Self::DvrMirror,
+        Self::Packages,
+    ];
+
+    /// The share of a peer that does not name one.
+    pub const DEFAULT_PEER: [Self; 5] = [Self::Ts, Self::Meta, Self::Epg, Self::Preview, Self::Dvr];
+
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ts => "ts",
+            Self::Meta => "meta",
+            Self::Epg => "epg",
+            Self::Preview => "preview",
+            Self::Dvr => "dvr",
+            Self::DvrMirror => "dvr_mirror",
+            Self::Packages => "packages",
+        }
+    }
+}
+
+/// Which streams a peer may see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LinkStreams {
+    /// `"linked"` or `"all"`.
+    Keyword(LinkStreamsKeyword),
+    /// The streams that match any list of the selector.
+    Selector(LinkSelector),
+}
+
+impl Default for LinkStreams {
+    fn default() -> Self {
+        Self::Keyword(LinkStreamsKeyword::Linked)
+    }
+}
+
+/// A keyword for [`LinkStreams`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkStreamsKeyword {
+    /// The streams with an enabled `link` output.
+    Linked,
+    /// Every stream of this server.
+    All,
+}
+
+/// Streams by id, category, tag or package: a stream matches when any list names it. An
+/// empty selector matches nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkSelector {
+    /// Stream ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+    /// Stream categories (`streams[].category`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    /// Stream tags (`streams[].tags`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Package names (`streams[].packages`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+}
+
+/// A transport the `link` output offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkTransport {
+    /// HTTP-TS under `/link/v1/streams/{id}/ts`.
+    Http,
+    /// SRT on `link.srt_port` (a later version).
+    Srt,
+}
+
+/// The `link` output: offers the stream to the link peers (AD-72 point 3). It starts no task:
+/// the stream is read only while a peer pulls it, and changing the output restarts nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkOutput {
+    /// Output id, unique within the stream.
+    pub id: String,
+    /// A disabled `link` output offers nothing to peers whose `streams` is `"linked"`.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Narrows what peers may read of this stream (intersected with each peer's `share`).
+    /// Default: no narrowing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<Vec<LinkShare>>,
+    /// Only these peers (ids of `link.peers`) may see the stream; empty: every peer whose
+    /// grant covers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<String>,
+    /// Transports offered. Default: `http` and `srt` (SRT comes with a later version).
+    #[serde(default = "transports::get", skip_serializing_if = "transports::is")]
+    #[schemars(transform = transports::schema)]
+    pub transports: Vec<LinkTransport>,
+    /// SRT latency offered to subscribers, in milliseconds. Default: 200.
+    #[serde(
+        default = "srt_latency_ms::get",
+        skip_serializing_if = "srt_latency_ms::is"
+    )]
+    #[schemars(transform = srt_latency_ms::schema)]
+    #[schemars(range(min = 20, max = 10_000))]
+    pub srt_latency_ms: u32,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_minimal_peer_gets_the_defaults() {
+        let p: LinkPeer = serde_json::from_str(r#"{ "id": "edge", "key": "k" }"#).unwrap();
+        assert_eq!(p.streams, LinkStreams::Keyword(LinkStreamsKeyword::Linked));
+        assert_eq!(p.share, LinkShare::DEFAULT_PEER.to_vec());
+        assert!(!p.shares(LinkShare::DvrMirror));
+        assert!(!p.shares(LinkShare::Packages));
+        assert_eq!(p.max_streams, 1000);
+        assert!(p.enabled);
+        // Defaults are not written back.
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"id":"edge","key":"k"}"#
+        );
+    }
+
+    #[test]
+    fn streams_takes_a_keyword_or_a_selector() {
+        let all: LinkStreams = serde_json::from_str(r#""all""#).unwrap();
+        assert_eq!(all, LinkStreams::Keyword(LinkStreamsKeyword::All));
+        let sel: LinkStreams =
+            serde_json::from_str(r#"{ "ids": ["a"], "categories": ["news"] }"#).unwrap();
+        assert!(matches!(sel, LinkStreams::Selector(_)));
+        assert!(serde_json::from_str::<LinkStreams>(r#""some""#).is_err());
+        assert!(serde_json::from_str::<LinkStreams>(r#"{ "idz": [] }"#).is_err());
+    }
+
+    #[test]
+    fn a_link_output_has_quiet_defaults() {
+        let o: LinkOutput = serde_json::from_str(r#"{ "id": "link" }"#).unwrap();
+        assert!(o.enabled);
+        assert_eq!(o.share, None);
+        assert_eq!(o.transports, vec![LinkTransport::Http, LinkTransport::Srt]);
+        assert_eq!(o.srt_latency_ms, 200);
+        assert_eq!(serde_json::to_string(&o).unwrap(), r#"{"id":"link"}"#);
+    }
+}
