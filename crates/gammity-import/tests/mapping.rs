@@ -276,7 +276,8 @@ fn softcams_and_descrambling() {
     let c = config(&r);
     let cams = &c["softcam"];
     assert_eq!(cams.as_array().unwrap().len(), 2);
-    assert_eq!(cams[0]["des_key"], "0102030405060708091011121314");
+    // No key in the Astra config: none in gammity, so the standard newcamd key applies.
+    assert!(cams[0].get("des_key").is_none());
     assert_eq!(cams[0]["caid"], "0B00");
     assert_eq!(cams[0]["timeout_s"], 6);
     assert!(cams[0].get("emm").is_none());
@@ -297,7 +298,7 @@ fn softcams_and_descrambling() {
         ReportSeverity::Warning,
         "softcam `bad` was not imported"
     ));
-    assert!(has(&r, ReportSeverity::Info, "Astra's default newcamd key"));
+    assert!(has(&r, ReportSeverity::Info, "standard newcamd key"));
 }
 
 #[test]

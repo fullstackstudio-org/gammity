@@ -82,6 +82,18 @@ pub struct DescrambleEcmInfo {
     pub last_ms: Option<u64>,
 }
 
+/// Where the descrambling of an input is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DescrambleSourceInfo {
+    /// The input's own `descramble`.
+    Input,
+    /// The default of the input's adapter.
+    Adapter,
+    /// The global default.
+    Global,
+}
+
 /// The descrambling of one input (`descramble` in an input of the stream status).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DescrambleInfo {
@@ -128,6 +140,12 @@ pub struct DescrambleInfo {
     /// The softcams of a `cam` input, in order of preference.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub cams: Vec<String>,
+    /// Where the descrambling in force is set: `input` (its own `descramble`), `adapter` (the
+    /// default of its adapter) or `global` (the top-level `descramble`).
+    pub source: DescrambleSourceInfo,
+    /// The adapter whose default this input uses (`source` is `adapter`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub inherited_from: Option<String>,
     /// Softcam numbers of a `cam` input.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ecm: Option<DescrambleEcmInfo>,

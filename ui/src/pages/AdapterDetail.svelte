@@ -23,6 +23,7 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { followLabel } from '../lib/descramble';
   import { setPrefill } from '../lib/prefill';
   import { adapterHref, adapterScanHref, adapterTabs, newAdapterHref, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
@@ -470,11 +471,17 @@
       {#snippet general()}
         <SettingsPanel title="General">
           <div class="fgrid">
-            <Field node={s.props.id} bind:value={s.draft.id} path="id" required locked={!creating} />
+            <Field node={s.props.id} bind:value={s.draft.id} path="id" required />
             <Field node={s.props.name} bind:value={s.draft.name} path="name" />
             <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" />
             <Field node={s.props.type} bind:value={s.draft.type} path="type" label="Kind of adapter" />
           </div>
+          {#if s.renamed}
+            <p class="note">
+              Saving renames this adapter to <strong class="mono">{s.mine.id}</strong>. The adapter retunes under the new id; the
+              inputs and EPG sources that name it are updated in the same change.
+            </p>
+          {/if}
           {#if isCi}
             <p class="intro">An external CI card: the multiplex is written through the card and read back descrambled. It needs no tuner.</p>
             <div class="fgrid">
@@ -735,7 +742,7 @@
       {/if}
       {#snippet ciBody()}
         <SettingsPanel title="Descrambling" intro="Default descrambling for the inputs of this adapter that have none of their own.">
-          <Field node={s.props.descramble} bind:value={s.draft.descramble} path="descramble" label="Default descrambling" />
+          <Field node={s.props.descramble} bind:value={s.draft.descramble} path="descramble" label="Default descrambling" follow={followLabel(live.configRaw)} />
         </SettingsPanel>
         <SettingsPanel title="CI slot" intro="A CAM in the CI slot of this card, with its own settings.">
           <Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CAM in the CI slot" />
@@ -895,6 +902,11 @@
   }
   .note {
     margin: 0;
+    padding: 9px 12px;
+    border: 1px solid color-mix(in srgb, var(--caution) 50%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--caution) 8%, var(--surface));
+    font-size: 13.5px;
   }
   .lede {
     margin: 0;

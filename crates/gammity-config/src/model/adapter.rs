@@ -135,7 +135,8 @@ pub struct Adapter {
     #[schemars(range(min = 1, max = 3600), transform = no_data_restart_s::schema)]
     pub no_data_restart_s: u32,
     /// Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of
-    /// their own. Type `cam` is not allowed here. Descrambling is only lawful for content you
+    /// their own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program
+    /// the stream takes). `{ "type": "none" }` switches the global default off for them. Descrambling is only lawful for content you
     /// hold the rights to or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,

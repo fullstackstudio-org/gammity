@@ -186,6 +186,18 @@ pub fn from_config(
                 Duration::from_millis(u64::from(shift_ms.min(10_000))),
             )
         }
+        Descramble::Off(_) => {
+            // The wiring never builds a stage for `none` (the effective descrambling is "off").
+            warning = Some("descrambling is switched off (type none)".to_owned());
+            (
+                DescrambleMode::Biss,
+                gammity_config::model::OnMissingKey::Pass,
+                Arc::new(FixedKey::none()),
+                false,
+                CaSelect::default(),
+                Duration::ZERO,
+            )
+        }
         Descramble::Ci(_) => {
             warning = Some(
                 "ci descrambling runs in the CI module of the adapter, not in a stage".to_owned(),

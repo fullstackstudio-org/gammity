@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use gammity_dvb::ScanError;
 
-use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json};
+use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json, edit_json_renamed, renames_of};
 use crate::dto::{
     AdapterWrite, ScanRequestBody, ScanServiceInfo, ScanStarted, ScanStateName, ScanStreamsRequest,
     ScanStreamsResult,
@@ -297,6 +297,58 @@ async fn replace_with(api: &ApiState, mode: Mode, id: String, adapter: Value) ->
         adapters[i] = with_id(adapter, &target)?;
         Ok(())
     })
+    .await
+}
+
+fn renamer() -> mutate::Renamer {
+    mutate::Renamer {
+        list: "adapters",
+        noun: "adapter",
+        kind: gammity_config::IdKind::Adapter,
+        not_found: "adapter_not_found",
+        exists: "adapter_exists",
+        shares_ids_with: &[],
+    }
+}
+
+/// `POST /adapters/{id}/rename`: gives the adapter a new id. Body `{ "id": "<new>" }`,
+/// optionally with `"adapter": { ... }` to replace its settings in the same save. The `dvb`
+/// inputs and EIT sources that name it follow in the same change; the adapter retunes under
+/// the new id (409 `adapter_exists` when the id is taken).
+pub(crate) async fn rename(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (body, mode) = match prepare(&headers, &body, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    rename_with(&api, mode, id, body).await
+}
+
+async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Response {
+    let renamer = renamer();
+    let (new, replacement) = match renamer.parse(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let reply = new.clone();
+    mutate::execute(
+        api,
+        mode,
+        move |config| {
+            let renames = renames_of(gammity_config::IdKind::Adapter, &old, &new);
+            edit_json_renamed(config, &renames, move |next, _| {
+                renamer.apply(next, &old, &new, replacement)
+            })
+        },
+        move |revision| AdapterWrite {
+            id: reply,
+            revision: revision.short().to_owned(),
+        },
+    )
     .await
 }
 
@@ -765,6 +817,13 @@ pub(crate) async fn plan(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if query.is_rename() {
+        let (value, mode) = match prepare(&headers, &body, true) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        return rename_with(&api, mode, id, value).await;
+    }
     let action = match query.action(false) {
         Ok(a) => a,
         Err(r) => return r,

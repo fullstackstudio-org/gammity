@@ -10,7 +10,8 @@ export interface Adapter {
    * a `ci` adapter. Without it the CA device is never opened. CI Plus is not supported. */
   ci?: AdapterCi | null;
   /** Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of
-   * their own. Type `cam` is not allowed here. Descrambling is only lawful for content you
+   * their own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program
+   * the stream takes). `{ "type": "none" }` switches the global default off for them. Descrambling is only lawful for content you
    * hold the rights to or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
   /** Stable sysfs path of the card (from the devices listing). When set, it decides the
@@ -617,6 +618,8 @@ export type Descramble = {
   type: "cam";
 } | {
   type: "ci";
+} | {
+  type: "none";
 };
 
 /** DiSEqC switches in front of the LNB. */
@@ -2919,8 +2922,10 @@ export interface SilenceCheck {
 export interface Softcam {
   /** Only use this CAID. Default: any. */
   caid?: Caid | null;
-  /** The 14-byte DES key of the connection: 28 hex digits. There is no default key. */
-  des_key: Secret;
+  /** The 14-byte DES key of the connection: 28 hex digits, spaces allowed. Leave it empty for
+   * the standard newcamd key `01 02 03 04 05 06 07 08 09 10 11 12 13 14` that Astra and most
+   * newcamd clients and servers use when none is set. */
+  des_key?: Secret | null;
   /** How long to wait for an answer to an ECM request, in milliseconds. Default: 3000. */
   ecm_timeout_ms?: number;
   /** Also forward EMMs to the server. */
@@ -2950,8 +2955,8 @@ export interface Softcam {
   split_cam?: boolean;
   /** Connection and login timeout in seconds. Default: 8. */
   timeout_s?: number;
-  /** Server protocol; only `newcamd` exists. */
-  type: SoftcamType;
+  /** Server protocol; only `newcamd` exists. Default: `newcamd`. */
+  type?: SoftcamType;
   /** User name. */
   user: string;
 }

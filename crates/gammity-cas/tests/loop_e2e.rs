@@ -245,7 +245,7 @@ fn softcam(port: u16) -> Softcam {
         port,
         user: "tester".into(),
         password: Secret::new("test-pass"),
-        des_key: Secret::new(DES_HEX),
+        des_key: Some(Secret::new(DES_HEX)),
         caid: None,
         timeout_s: 2,
         ecm_timeout_ms: 800,

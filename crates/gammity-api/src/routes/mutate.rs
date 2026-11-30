@@ -30,7 +30,9 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Config;
-use gammity_config::{ConfigProblem, MutationError, MutationMeta, Revision, VersionSource, redact};
+use gammity_config::{
+    ConfigProblem, IdKind, IdRename, MutationError, MutationMeta, Revision, VersionSource, redact,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -516,16 +518,196 @@ pub(crate) fn edit_json<E>(config: &mut Config, edit: E) -> Result<(), MutationE
 where
     E: FnOnce(&mut Value, &Value) -> Result<(), MutationError>,
 {
+    edit_json_renamed(config, &[], edit)
+}
+
+/// [`edit_json`] for a change in which entries got new ids: `renames` says which, so the
+/// placeholders of a renamed entry are restored from the entry it was (see
+/// [`redact::restore_renamed`]); without it they would have no stored counterpart.
+pub(crate) fn edit_json_renamed<E>(
+    config: &mut Config,
+    renames: &[IdRename],
+    edit: E,
+) -> Result<(), MutationError>
+where
+    E: FnOnce(&mut Value, &Value) -> Result<(), MutationError>,
+{
     let original = to_json(config);
     let mut next = original.clone();
     edit(&mut next, &original)?;
-    let issues = redact::restore(&mut next, &original, "");
+    let issues = redact::restore_renamed(&mut next, &original, renames);
     if !issues.is_empty() {
         return Err(MutationError::Invalid(problems_from_issues(&issues)));
     }
     *config =
         gammity_config::parse_value(&next).map_err(|e| MutationError::Invalid(problems_of(&e)))?;
     Ok(())
+}
+
+/// The renames of one entry: none when its id did not change.
+pub(crate) fn renames_of(kind: IdKind, old: &str, new: &str) -> Vec<IdRename> {
+    if old == new {
+        return Vec::new();
+    }
+    vec![IdRename {
+        kind,
+        old: old.to_owned(),
+        new: new.to_owned(),
+    }]
+}
+
+/// Takes the optional `"renames"` out of a request body: `[{ "kind", "old", "new", "stream"? }]`,
+/// the ids that were changed in the config the body carries (see [`redact::restore_renamed`]).
+/// A malformed list is a ready `400`.
+pub(crate) fn take_renames(body: &mut Value) -> Result<Vec<IdRename>, Response> {
+    let Some(list) = body.as_object_mut().and_then(|m| m.remove("renames")) else {
+        return Ok(Vec::new());
+    };
+    parse_renames(&list)
+        .map_err(|message| fail(StatusCode::BAD_REQUEST, "bad_request", &message, &[]))
+}
+
+/// The renames of a JSON list; an error message for a bad entry.
+pub(crate) fn parse_renames(list: &Value) -> Result<Vec<IdRename>, String> {
+    let Some(list) = list.as_array() else {
+        return Err("\"renames\" must be a list of { \"kind\", \"old\", \"new\" }".to_owned());
+    };
+    list.iter()
+        .map(|r| {
+            let text = |key: &str| r.get(key).and_then(Value::as_str);
+            let (Some(kind), Some(old), Some(new)) = (text("kind"), text("old"), text("new"))
+            else {
+                return Err("every rename needs \"kind\", \"old\" and \"new\"".to_owned());
+            };
+            Ok(IdRename {
+                kind: IdKind::parse(kind, text("stream"))?,
+                old: old.to_owned(),
+                new: new.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// How an entry of a config list (adapters, multiplexes) is renamed: the entry gets its new id
+/// and every reference follows ([`gammity_config::rename_id_json`]), in one change.
+pub(crate) struct Renamer {
+    /// The config list that holds the entries (`adapters`).
+    pub(crate) list: &'static str,
+    /// What an entry is called in messages and in the body (`adapter`).
+    pub(crate) noun: &'static str,
+    /// The kind of id.
+    pub(crate) kind: gammity_config::IdKind,
+    /// Error code for an unknown entry.
+    pub(crate) not_found: &'static str,
+    /// Error code for an id that is taken.
+    pub(crate) exists: &'static str,
+    /// Other config lists whose ids the new id must not clash with.
+    pub(crate) shares_ids_with: &'static [&'static str],
+}
+
+impl Renamer {
+    /// The new id and the optional replacement entry of a rename body
+    /// `{ "id": "<new>", "<noun>": { ... } }`.
+    pub(crate) fn parse(&self, body: &Value) -> Result<(String, Option<Value>), Response> {
+        let Some(new) = body.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "a rename needs the new \"id\"",
+                &[],
+            ));
+        };
+        let replacement = match body.get(self.noun) {
+            None | Some(Value::Null) => None,
+            Some(v) if v.is_object() => Some(v.clone()),
+            Some(_) => {
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    &format!("\"{}\" must be a {} object", self.noun, self.noun),
+                    &[],
+                ));
+            }
+        };
+        Ok((new, replacement))
+    }
+
+    /// Renames `old` to `new` in the config JSON `next`; `replacement` replaces the entry's
+    /// settings in the same change (its `id` may be left out, or be the old or the new id).
+    pub(crate) fn apply(
+        &self,
+        next: &mut Value,
+        old: &str,
+        new: &str,
+        replacement: Option<Value>,
+    ) -> Result<(), MutationError> {
+        let ids_of = |value: &Value, list: &str| -> Vec<String> {
+            value
+                .get(list)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        };
+        let noun = self.noun;
+        let position = |value: &Value| {
+            ids_of(value, self.list)
+                .iter()
+                .position(|id| id == old)
+                .ok_or_else(|| {
+                    MutationError::rejected(
+                        404,
+                        self.not_found,
+                        format!("{noun} '{old}' does not exist"),
+                    )
+                })
+        };
+        let i = position(next)?;
+        if old != new {
+            let taken = std::iter::once(self.list)
+                .chain(self.shares_ids_with.iter().copied())
+                .any(|list| ids_of(next, list).iter().any(|id| id == new));
+            if taken {
+                return Err(MutationError::rejected(
+                    409,
+                    self.exists,
+                    format!(
+                        "a {noun} (or an entry sharing its ids) with id '{new}' already exists"
+                    ),
+                ));
+            }
+        }
+        if let Some(mut entry) = replacement {
+            if let Value::Object(map) = &mut entry
+                && let Some(id) = map.get("id").and_then(Value::as_str)
+                && id != old
+                && id != new
+            {
+                return Err(MutationError::rejected(
+                    400,
+                    "id_mismatch",
+                    format!(
+                        "the {noun} in the body names '{id}', neither the old ('{old}') nor the \
+                         new id ('{new}')"
+                    ),
+                ));
+            }
+            if let Some(list) = next.get_mut(self.list).and_then(Value::as_array_mut) {
+                list[i] = entry;
+            }
+        }
+        if let Some(Value::Object(map)) = next
+            .get_mut(self.list)
+            .and_then(Value::as_array_mut)
+            .map(|l| &mut l[i])
+        {
+            map.insert("id".to_owned(), Value::String(old.to_owned()));
+        }
+        // The entry still has the old id here, so its own id changes with the references.
+        gammity_config::rename_id_json(next, &self.kind, old, new);
+        Ok(())
+    }
 }
 
 /// Applies an RFC 7396 JSON merge patch.

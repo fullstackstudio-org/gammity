@@ -156,6 +156,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'Softcams descramble inputs. CA systems scramble streams and multiplex services with Simulcrypt.',
         kind: 'form',
         groups: [
+          { path: '', title: 'Default descrambling', intro: 'Used by every input that sets none of its own (and, for a DVB input, whose adapter sets none). Pick the type here; an input or adapter can follow it, pick another, or choose None.', only: ['descramble'] },
           { path: '', title: 'Softcams', only: ['softcam'] },
           { path: '', title: 'CA systems', only: ['cas'] },
         ],

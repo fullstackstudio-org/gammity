@@ -106,7 +106,6 @@
     },
     "softcam": [
       {
-        "des_key": "0102030405060708091011121314",
         "host": "198.51.100.20",
         "id": "c0rv",
         "name": "Card server via relay",
@@ -116,7 +115,6 @@
         "user": "user1"
       },
       {
-        "des_key": "0102030405060708091011121314",
         "host": "198.51.100.21",
         "id": "c00y",
         "name": "Card server",
@@ -127,7 +125,6 @@
       },
       {
         "caid": "0604",
-        "des_key": "0102030405060708091011121314",
         "emm": true,
         "host": "198.51.100.22",
         "id": "c00yy",
@@ -432,7 +429,7 @@
       "severity": "info"
     },
     {
-      "message": "no DES key is set; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does",
+      "message": "no DES key is set; gammity uses the standard newcamd key 01 02 ... 14 by default, as Astra does",
       "path_in_source": "softcam[0]",
       "severity": "info"
     },
@@ -448,7 +445,7 @@
       "severity": "info"
     },
     {
-      "message": "no DES key is set; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does",
+      "message": "no DES key is set; gammity uses the standard newcamd key 01 02 ... 14 by default, as Astra does",
       "path_in_source": "softcam[1]",
       "severity": "info"
     },
@@ -464,7 +461,7 @@
       "severity": "info"
     },
     {
-      "message": "no DES key is set; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does",
+      "message": "no DES key is set; gammity uses the standard newcamd key 01 02 ... 14 by default, as Astra does",
       "path_in_source": "softcam[2]",
       "severity": "info"
     },

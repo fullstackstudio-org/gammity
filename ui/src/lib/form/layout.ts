@@ -105,6 +105,7 @@ export const TYPE_LABEL: Record<string, string> = {
   modulator: 'DVB modulator (experimental)',
   biss: 'BISS mode 1',
   biss_e: 'BISS mode E (not verified against hardware)',
+  none: 'None (no descrambling, whatever is set above)',
   cam: 'Softcam (newcamd)',
   ci: 'CI module (DVB-CI)',
   static: 'Static list of users and tokens',
@@ -198,4 +199,18 @@ export function retag(
     if (key in props && previous[key] !== undefined && previous[key] !== null) out[key] = previous[key];
   }
   return out;
+}
+
+/**
+ * The types of a tagged-union setting that validation refuses at that place, so the form does not
+ * offer them (see `descramble` in crates/gammity-config/src/validate/cas.rs). `owner` is the path
+ * of the object that holds the setting `key`, `value` that object.
+ *
+ * - `ci` descrambling needs a `dvb` input: on an input of another type it is refused. (On an
+ *   adapter every type is accepted as the default of its `dvb` inputs: biss, biss_e, ci, cam.)
+ */
+export function refusedTypes(owner: string, key: string, value: unknown): string[] {
+  const type = (value as { type?: unknown } | null | undefined)?.type;
+  if (key === 'descramble' && /(^|\.)inputs\[\d+\]$/.test(owner) && type !== 'dvb') return ['ci'];
+  return [];
 }

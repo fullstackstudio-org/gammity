@@ -18,7 +18,7 @@ use axum::response::Response;
 use gammity_config::{ConfigProblem, redact};
 use serde_json::Value;
 
-use super::mutate::{self, edit_json};
+use super::mutate::{self, edit_json_renamed};
 use crate::ApiState;
 use crate::dto::{ConfigIssue, ValidationResult, WriteResult};
 use crate::router::{fail, ok};
@@ -57,6 +57,10 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         Ok(r) => r,
         Err(r) => return r,
     };
+    let renames = match mutate::take_renames(&mut body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     let incoming = config_of(body);
     if let Err(r) = require_object(&incoming) {
         return r;
@@ -65,7 +69,7 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         &api,
         revision,
         move |config| {
-            edit_json(config, move |next, _| {
+            edit_json_renamed(config, &renames, move |next, _| {
                 *next = incoming;
                 Ok(())
             })
@@ -86,17 +90,73 @@ pub(crate) async fn plan(State(api): State<ApiState>, headers: HeaderMap, body: 
         Err(r) => return r,
     };
     let revision = mutate::revision_of(&headers, Some(&mut body)).ok();
+    let renames = match mutate::take_renames(&mut body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     let incoming = config_of(body);
     if let Err(r) = require_object(&incoming) {
         return r;
     }
     mutate::plan(&api, revision, move |config| {
-        edit_json(config, move |next, _| {
+        edit_json_renamed(config, &renames, move |next, _| {
             *next = incoming;
             Ok(())
         })
     })
     .await
+}
+
+/// `POST /config/rename-id`: the config of the body (shape as for `PUT /config`, secret
+/// placeholders stay as they are) with ids renamed and every reference to them changed
+/// ([`gammity_config::rename_ids_json`]; the one place that knows which settings refer to
+/// which id). Body:
+///
+/// ```json
+/// { "renames": [{ "kind": "softcam", "old": "a", "new": "b" }], "own": true, "config": { ... } }
+/// ```
+///
+/// `kind` is one of `stream`, `input` (also needs `"stream"`: the id of the stream it belongs
+/// to), `adapter`, `multiplex`, `softcam`, `cas`, `auth_backend`, `epg_source`, `transcoder`,
+/// `transcode_profile`, `link_peer`, `link_upstream`. `own` (default `true`) renames the
+/// entries too; a form whose entries already carry their new ids sends `false`, so only the
+/// references change. Without `config` the running config is used. Nothing is validated or
+/// written: the answer `{ "config", "references" }` is meant as the body of the next plan or
+/// write, which validates it and shows what changes. `references` lists the places that
+/// changed.
+pub(crate) async fn rename_id(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let bad = |message: &str| fail(StatusCode::BAD_REQUEST, "bad_request", message, &[]);
+    let Some(list) = body.get("renames").filter(|l| l.is_array()) else {
+        return bad(
+            "expected { \"renames\": [{ \"kind\", \"old\", \"new\" }] } and optionally { \"config\", \"own\" }",
+        );
+    };
+    let renames = match mutate::parse_renames(list) {
+        Ok(r) => r,
+        Err(message) => return bad(&message),
+    };
+    let own = body.get("own").and_then(Value::as_bool).unwrap_or(true);
+    let mut config = match body.get("config") {
+        // The running config is answered as every other read of it: secrets redacted.
+        None | Some(Value::Null) => {
+            let mut running = mutate::to_json(&api.config().config());
+            redact::redact(&mut running);
+            running
+        }
+        Some(v) => config_of(v.clone()),
+    };
+    if let Err(r) = require_object(&config) {
+        return r;
+    }
+    let references = gammity_config::rename_ids_json(&mut config, &renames, own);
+    ok(
+        &api,
+        &serde_json::json!({ "config": config, "references": references }),
+    )
 }
 
 impl From<ConfigProblem> for ConfigIssue {
@@ -114,8 +174,12 @@ impl From<ConfigProblem> for ConfigIssue {
 /// placeholders are resolved against the running config) without writing anything. A body
 /// that is valid JSON always gets `200` with `valid` and the problems.
 pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Response {
-    let body = match mutate::json_body(&body) {
+    let mut body = match mutate::json_body(&body) {
         Ok(v) => v,
+        Err(r) => return r,
+    };
+    let renames = match mutate::take_renames(&mut body) {
+        Ok(r) => r,
         Err(r) => return r,
     };
     let mut incoming = config_of(body);
@@ -126,7 +190,7 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
         return r;
     }
     let current = mutate::to_json(&api.config().config());
-    let issues = redact::restore(&mut incoming, &current, "");
+    let issues = redact::restore_renamed(&mut incoming, &current, &renames);
     let result = if issues.is_empty() {
         match gammity_config::load_value(&incoming) {
             Ok(loaded) => ValidationResult {

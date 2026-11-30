@@ -404,11 +404,17 @@
       {#snippet general()}
         <SettingsPanel title="General">
           <div class="fgrid">
-            <Field node={s.props.id} bind:value={s.draft.id} path="id" required locked={!creating} />
+            <Field node={s.props.id} bind:value={s.draft.id} path="id" required />
             <Field node={s.props.name} bind:value={s.draft.name} path="name" />
             <Field node={s.props.description} bind:value={s.draft.description} path="description" />
             <Field node={s.props.tags} bind:value={s.draft.tags} path="tags" />
           </div>
+          {#if s.renamed}
+            <p class="note">
+              Saving renames this multiplex to <strong class="mono">{s.mine.id}</strong>. It restarts under the new id and its play
+              URLs change; external CI adapters that take its output are updated in the same change.
+            </p>
+          {/if}
           {#if creating}
             <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the multiplex runs)" />
           {/if}
@@ -709,6 +715,14 @@
 </div>
 
 <style>
+  .note {
+    margin: 0;
+    padding: 9px 12px;
+    border: 1px solid color-mix(in srgb, var(--caution) 50%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--caution) 8%, var(--surface));
+    font-size: 13.5px;
+  }
   .scrambled {
     display: inline-flex;
     align-items: center;

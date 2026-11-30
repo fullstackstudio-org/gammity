@@ -4,6 +4,7 @@
   import type { DescrambleInfo, DescrambleStateInfo, KeyStateInfo } from '../api-types';
   import { duration, hex, int } from '../format';
   import { live } from '../live.svelte';
+  import { adapterHref } from '../router.svelte';
   import Icon from './Icon.svelte';
 
   let { input, d, active }: { input: string; d: DescrambleInfo; active: boolean } = $props();
@@ -69,6 +70,11 @@
         <span class="note">Not verified against hardware</span>
       {/if}
     </div>
+    {#if d.source === 'adapter' && d.inherited_from}
+      <p class="t-small">Inherited from adapter <a class="mono" href={adapterHref(d.inherited_from)}>{d.inherited_from}</a>: this input has no descrambling of its own.</p>
+    {:else if d.source === 'global'}
+      <p class="t-small">Inherited from the <a href="#/settings/cas">global default descrambling</a>: this input has no descrambling of its own.</p>
+    {/if}
     {#if advice}<p class="advice">{advice}</p>{/if}
 
     <dl class="facts">

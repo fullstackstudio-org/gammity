@@ -15,8 +15,10 @@
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
-  import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem, retag } from './layout';
+  import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem, refusedTypes, retag } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
+  import { IdFollower, numberedId, slugId } from '../ids';
+  import { followLabel } from '../descramble';
 
   let {
     node,
@@ -31,6 +33,8 @@
     offer,
     entry,
     headless = false,
+    exclude = [],
+    follow,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -55,6 +59,10 @@
     entry?: Snippet<[Record<string, unknown>, number]>;
     /** Lists of entries: no title and hint (the page already has a heading); problems still show. */
     headless?: boolean;
+    /** Types of a tagged union that validation refuses at this place: not offered. */
+    exclude?: string[];
+    /** A `descramble` that may be left unset: what unset means ("Follow adapter a1 (softcam c1)"). */
+    follow?: string;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -117,6 +125,18 @@
   });
 
   const itemShape = $derived(shape.item ? ctx.model.shape(shape.item) : null);
+
+  /**
+   * The types of a tagged-union child that validation refuses in this object (the form never
+   * offers them). The list is `refusedTypes` in form/layout.ts.
+   */
+  function excludedAt(key: string): string[] {
+    return refusedTypes(path, key, value);
+  }
+  /** What an unset `descramble` of an input follows. */
+  function followAt(key: string): string | undefined {
+    return key === 'descramble' && /(^|\.)inputs\[\d+\]$/.test(path) ? followLabel(live.configRaw, value) : undefined;
+  }
 
   // ---- plain (read-only) display ---------------------------------------------------------
   const YES_NO = (v: unknown) => (v ? 'Yes' : 'No');
@@ -271,9 +291,44 @@
     const list = [...((value as Record<string, unknown>[] | undefined) ?? [])];
     const taken = list.map((x) => String(x?.id ?? ''));
     if (itemShape?.kind === 'union') list.push(newItem(ctx.model, shape.item as Node, adding, taken));
-    else list.push({});
+    else list.push(newObject(taken));
     value = list;
   }
+
+  // A new entry of a list of objects with an `id` starts with a numbered id (`newcamd-1`); while
+  // it has a `name`, the id follows the slug of the name until the id is edited by hand. The
+  // followers are found by the id they last wrote: an id changed by hand is no longer found.
+  const followers = new Map<string, IdFollower>();
+  function newObject(taken: string[]): Record<string, unknown> {
+    const props = itemShape?.node.properties ?? {};
+    if (!props.id) return {};
+    const typeDefault = props.type ? ctx.model.shape(props.type).node.default : undefined;
+    const base = typeof typeDefault === 'string' ? typeDefault : slugId(SINGULAR[keyName] ?? labelOf(keyName));
+    const id = numberedId(base, taken);
+    followers.set(id, new IdFollower(id));
+    return { id };
+  }
+  $effect.pre(() => {
+    if (!Array.isArray(value)) return;
+    const items = value as Record<string, unknown>[];
+    // Read the ids and names first, so the effect depends on them even while nothing follows.
+    items.forEach((x) => [x?.id, x?.name]);
+    if (followers.size === 0) return;
+    for (const item of items) {
+      const f = followers.get(String(item?.id));
+      if (!f) continue;
+      const taken = items.filter((x) => x !== item).map((x) => String(x?.id ?? ''));
+      const next = f.next(item.id, item.name, taken);
+      if (next !== null) {
+        followers.delete(String(item.id));
+        item.id = next;
+        followers.set(next, f);
+      }
+    }
+    // A follower whose id was edited by hand stops for good.
+    const ids = new Set(items.map((x) => String(x?.id)));
+    for (const id of [...followers.keys()]) if (!ids.has(id)) followers.delete(id);
+  });
   function retype(i: number, tag: string) {
     const list = value as Record<string, unknown>[];
     const taken = list.filter((_, n) => n !== i).map((x) => String(x?.id ?? ''));
@@ -325,6 +380,8 @@
           bind:value={value[key]}
           path={join(key)}
           required={body.req.includes(key)}
+          exclude={excludedAt(key)}
+          follow={followAt(key)}
         />
       {/each}
     </div>
@@ -333,7 +390,7 @@
         <summary>More options</summary>
         <div class="fgrid">
           {#each body.more as key (key)}
-            <Field node={body.props[key]} bind:value={value[key]} path={join(key)} required={body.req.includes(key)} />
+            <Field node={body.props[key]} bind:value={value[key]} path={join(key)} required={body.req.includes(key)} exclude={excludedAt(key)} follow={followAt(key)} />
           {/each}
         </div>
       </details>
@@ -455,7 +512,8 @@
   <div class="f">
     {@render caption()}
     <select id={uid} class="field" disabled={off} aria-invalid={invalid} aria-describedby={describedby} onchange={enumChange}>
-      {#if !required && def === undefined}<option value="" selected={value === undefined || value === null}>Not set</option>{/if}
+      <!-- No value and no default: an empty option is selected, never the first real option as if it were chosen. -->
+      {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : 'Not set'}</option>{/if}
       {#each shape.options ?? [] as opt (opt.value)}
         <option value={opt.value} title={opt.description} selected={(value ?? def) === opt.value}>
           {opt.value}{def === opt.value ? ' (default)' : ''}
@@ -786,12 +844,12 @@
       <SearchableSelect
         id="{uid}-t"
         label={text}
-        options={(shape.variants ?? []).map((v) => ({ value: v.tag, detail: TYPE_LABEL[v.tag] }))}
+        options={(shape.variants ?? []).filter((v) => !exclude.includes(v.tag)).map((v) => ({ value: v.tag, detail: TYPE_LABEL[v.tag] }))}
         value={value?.[shape.tagKey ?? 'type']}
         onchange={(tag) => (value = tag === undefined || tag === '' ? undefined : retag(ctx.model, shape.node, shape.tagKey ?? 'type', tag, value))}
         clearable={shape.nullable}
-        noneLabel="None"
-        placeholder="Choose a type"
+        noneLabel={follow ?? 'None'}
+        placeholder={follow ?? 'Choose a type'}
         disabled={off}
         {describedby}
         mono

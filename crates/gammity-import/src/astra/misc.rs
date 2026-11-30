@@ -11,9 +11,6 @@ use crate::{
     value::{as_bool, as_i64, as_text, as_u64, show},
 };
 
-/// The DES key Astra uses for a newcamd connection without a valid `key`.
-pub(crate) const ASTRA_DEFAULT_NEWCAMD_KEY: &str = "0102030405060708091011121314";
-
 /// An argon2id hash in valid PHC form whose digest is 32 zero bytes: no password produces it,
 /// so a user with this hash cannot log in until a real password is set.
 pub(crate) const UNUSABLE_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$aW1wb3J0ZWRmcm9tYXN0cmE$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -269,23 +266,28 @@ impl Conv {
         out.insert("user".into(), json!(user));
         out.insert("password".into(), json!(pass));
         let key = entry.get("key").and_then(as_text);
-        let valid_key = key
+        // Astra (like most newcamd clients) uses the standard key when none is set, and so does
+        // gammity: an absent `des_key` stays absent. A key with spaces is compacted.
+        let compact = key
             .as_deref()
-            .filter(|k| k.len() == 28 && k.bytes().all(|b| b.is_ascii_hexdigit()));
-        match valid_key {
+            .map(|k| k.split_whitespace().collect::<String>());
+        match compact
+            .as_deref()
+            .filter(|k| k.len() == 28 && k.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             Some(k) => {
                 out.insert("des_key".into(), json!(k));
             }
+            None if key.is_some() => {
+                self.report.warn(
+                    path,
+                    "the DES key is not 28 hex digits; it is left out, so the standard newcamd key 01 02 ... 14 is used, as Astra does",
+                );
+            }
             None => {
-                out.insert("des_key".into(), json!(ASTRA_DEFAULT_NEWCAMD_KEY));
-                let why = if key.is_some() {
-                    "the DES key is not 28 hex digits"
-                } else {
-                    "no DES key is set"
-                };
                 self.report.info(
                     path,
-                    format!("{why}; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does"),
+                    "no DES key is set; gammity uses the standard newcamd key 01 02 ... 14 by default, as Astra does",
                 );
             }
         }

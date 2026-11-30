@@ -69,6 +69,11 @@ impl JsonSchema for Caid {
     }
 }
 
+/// The newcamd DES key used when a softcam has no `des_key`: the standard key
+/// `01 02 03 04 05 06 07 08 09 10 11 12 13 14` (the bytes are written as hex digits, so the
+/// key reads `0102030405060708091011121314`).
+pub const DEFAULT_NEWCAMD_DES_KEY: &str = "0102030405060708091011121314";
+
 /// The kind of softcam server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -94,8 +99,8 @@ pub struct Softcam {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Server protocol; only `newcamd` exists.
-    #[serde(rename = "type")]
+    /// Server protocol; only `newcamd` exists. Default: `newcamd`.
+    #[serde(rename = "type", default)]
     pub kind: SoftcamType,
     /// Server host name or IP address.
     pub host: String,
@@ -106,8 +111,11 @@ pub struct Softcam {
     pub user: String,
     /// Password.
     pub password: Secret,
-    /// The 14-byte DES key of the connection: 28 hex digits. There is no default key.
-    pub des_key: Secret,
+    /// The 14-byte DES key of the connection: 28 hex digits, spaces allowed. Leave it empty for
+    /// the standard newcamd key `01 02 03 04 05 06 07 08 09 10 11 12 13 14` that Astra and most
+    /// newcamd clients and servers use when none is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub des_key: Option<Secret>,
     /// Only use this CAID. Default: any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caid: Option<Caid>,
@@ -256,6 +264,78 @@ pub enum Descramble {
     Cam(CamDescramble),
     /// The CI module of a DVB adapter.
     Ci(CiDescramble),
+    /// No descrambling: ends the inheritance (input, then adapter, then the global default), so
+    /// an input or adapter can opt out of a default set further up.
+    #[serde(rename = "none")]
+    Off(NoDescramble),
+}
+
+/// `{ "type": "none" }`: explicitly no descrambling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoDescramble {}
+
+/// Where the descrambling in force for an input comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescrambleSource {
+    /// The input's own `descramble`.
+    Input,
+    /// The default of the adapter with this id (`adapters[].descramble`, or the CI module of a
+    /// `ci` adapter).
+    Adapter(String),
+    /// The global default (`descramble` at the top of the config).
+    Global,
+}
+
+impl DescrambleSource {
+    /// `input`, `adapter` or `global`.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Adapter(_) => "adapter",
+            Self::Global => "global",
+        }
+    }
+}
+
+/// The descrambling in force for an input and where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveDescramble<'a> {
+    /// The descrambling (never [`Descramble::Off`]).
+    pub descramble: &'a Descramble,
+    /// Where it is set.
+    pub source: DescrambleSource,
+}
+
+/// The descrambling in force for `input`, the one place that decides it. The chain is the
+/// input's own `descramble`, then (for a `dvb` input) the default of its adapter, then the
+/// global default; the first that is set wins, and `{ "type": "none" }` ends the chain with no
+/// descrambling. The global default skips what makes no sense for the input: `ci` needs a
+/// `dvb` input.
+#[must_use]
+pub fn effective_descramble<'a>(
+    input: &'a super::Input,
+    adapters: &'a [super::Adapter],
+    global: Option<&'a Descramble>,
+) -> Option<EffectiveDescramble<'a>> {
+    let (descramble, source) = if let Some(own) = input.descramble() {
+        (own, DescrambleSource::Input)
+    } else if let super::Input::Dvb(dvb) = input
+        && let Some(adapter) = adapters.iter().find(|a| a.id == dvb.adapter)
+        && let Some(default) = adapter.default_descramble()
+    {
+        (default, DescrambleSource::Adapter(adapter.id.clone()))
+    } else if let Some(g) = global
+        && input.takes_global_descramble()
+        && (!matches!(g, Descramble::Ci(_)) || matches!(input, super::Input::Dvb(_)))
+    {
+        (g, DescrambleSource::Global)
+    } else {
+        return None;
+    };
+    (!matches!(descramble, Descramble::Off(_)))
+        .then_some(EffectiveDescramble { descramble, source })
 }
 
 impl Descramble {
@@ -267,6 +347,7 @@ impl Descramble {
             Self::BissE(_) => "biss_e",
             Self::Cam(_) => "cam",
             Self::Ci(_) => "ci",
+            Self::Off(_) => "none",
         }
     }
 }

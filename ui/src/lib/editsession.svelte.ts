@@ -10,6 +10,7 @@
 import { api, ApiFailure, errorText } from './api';
 import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
+import { IdFollower, numberedId } from './ids';
 import { shortRevision } from './format';
 import { live } from './live.svelte';
 import { describePath } from './pathlabel';
@@ -47,6 +48,10 @@ export interface EditKind {
   earlyIssues?: (mine: Obj, id: string | null) => Issue[];
   /** The id can be changed on an existing entity (a rename that updates what refers to it). */
   rename?: boolean;
+  /** The ids a new id must differ from (every entity that shares the id namespace). */
+  takenIds?: () => string[];
+  /** What the id of a new entity starts with before it is numbered: `stream`, `multiplex`, `dvbt2`. */
+  idBase?: (draft: Obj) => string;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -112,6 +117,8 @@ export class EditSession {
   serverIssues = $state.raw<Issue[]>([]);
   general = $state<string | null>(null);
   conflict = $state<{ revision: string | null } | null>(null);
+  /** Keeps the id of a new entity in step with its name until the id is typed by hand. */
+  private follower: IdFollower | null = null;
   /** A reason the draft cannot be saved right now (the raw JSON on screen does not parse). */
   blocked = $state<string | null>(null);
   /** The page shows this tab: set by the page so a problem opens the tab that holds it. */
@@ -164,11 +171,10 @@ export class EditSession {
   }
 
   private computeClientIssues(): Issue[] {
-    const taken =
-      this.renamed && (live.streams.some((x) => x.id === this.mine.id) || live.muxes.some((m) => m.id === this.mine.id));
+    const taken = this.renamed && (this.kind.takenIds?.() ?? []).includes(this.mine.id as string);
     return [
       ...(this.model && this.node ? validate(this.model, this.node, this.mine) : []),
-      ...(this.kind.rename && taken ? [{ path: 'id', message: 'A stream or multiplex with this id already exists. Pick another id.' }] : []),
+      ...(this.kind.rename && taken ? [{ path: 'id', message: this.kind.noun === 'adapter' ? 'An adapter with this id already exists. Pick another id.' : 'A stream or multiplex with this id already exists. Pick another id.' }] : []),
       ...(this.kind.extraIssues?.(this.mine, this.id) ?? []),
     ];
   }
@@ -194,6 +200,15 @@ export class EditSession {
     this.ctx.issues = this.liveIssues;
     this.ctx.readonly = !this.editable || this.saving;
     this.ctx.plain = !this.editable;
+    this.followName();
+  }
+
+  /** A new entity: its id follows the slug of its name until the person edits the id. */
+  private followName() {
+    if (this.mode !== 'new' || !this.follower || !this.loaded) return;
+    const taken = (this.kind.takenIds?.() ?? []).filter((id) => id !== this.draft.id);
+    const id = this.follower.next(this.draft.id, this.draft.name, taken);
+    if (id !== null) this.draft.id = id;
   }
 
   /** The path of the plan request for the review dialog. */
@@ -208,7 +223,7 @@ export class EditSession {
   );
   /** The body of the write: the stream, or the rename with it, plus the sources it brings. */
   private body(): Obj {
-    const base = this.renamed ? { id: this.mine.id, stream: this.mine } : this.mine;
+    const base = this.renamed ? { id: this.mine.id, [this.kind.noun]: this.mine } : this.mine;
     return this.newSources.length > 0 ? { ...base, new_epg_sources: this.newSources } : base;
   }
   planBody = (): unknown => this.body();
@@ -260,6 +275,15 @@ export class EditSession {
       this.derived = !!(reply.data as Obj | null)?.origin;
       this.raw = clone(reply.data);
       this.draft = clone(reply.data);
+      this.follower = null;
+      if (this.mode === 'new' && !this.from && (this.draft.id === undefined || this.draft.id === '')) {
+        // A new entity starts with an id of its own, which follows its name until it is edited.
+        const first = numberedId(this.kind.idBase?.(this.draft) ?? this.kind.noun, this.kind.takenIds?.() ?? []);
+        this.draft.id = first;
+        reply.data.id = first;
+        this.raw.id = first;
+        this.follower = new IdFollower(first);
+      }
       this.revision = reply.revision;
       this.baseObj = (prune(m, node, clone(reply.data)) as Obj | undefined) ?? {};
       this.seqAtLoad = live.configChange.seq;
@@ -278,6 +302,7 @@ export class EditSession {
   discard() {
     if (this.ctx) this.ctx.pendingSources = [];
     this.draft = clone(this.raw);
+    if (this.follower && typeof this.raw.id === 'string') this.follower = new IdFollower(this.raw.id);
     this.attempted = false;
     this.serverIssues = [];
     this.general = null;

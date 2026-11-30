@@ -128,6 +128,7 @@ pub fn router_with_api(
                 .route("/config/reload", post(reload_config))
                 .route("/config/validate", post(routes::config::validate))
                 .route("/config/plan", post(routes::config::plan))
+                .route("/config/rename-id", post(routes::config::rename_id))
                 .route("/config/history", get(routes::history::list))
                 .route("/config/history/{rev}", get(routes::history::get))
                 .route("/config/history/{rev}/diff", get(routes::history::diff))
@@ -153,6 +154,11 @@ pub fn router_with_api(
                 .route("/dvr", get(routes::dvr::get))
                 .route("/streams/{id}/plan", post(routes::streams::plan))
                 .route("/streams/{id}/rename", post(routes::streams::rename))
+                .route("/adapters/{id}/rename", post(routes::adapters::rename))
+                .route(
+                    "/multiplexes/{id}/rename",
+                    post(routes::multiplexes::rename),
+                )
                 .route("/bulk/{entity}", post(routes::bulk::run))
                 .route("/bulk/{entity}/plan", post(routes::bulk::plan))
                 .route("/streams/{id}/enable", post(routes::streams::enable))

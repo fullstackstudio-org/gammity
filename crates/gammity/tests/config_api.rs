@@ -1538,6 +1538,332 @@ async fn renaming_a_stream_moves_every_reference() {
     );
 }
 
+/// Adapters and multiplexes rename like streams: the references follow in the same change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_an_adapter_and_a_multiplex_moves_their_references() {
+    let h = Harness::start("rename-entities", false).await;
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters",
+            Some(adapter_body("a1", 11000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m", 15000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // A stream with a `dvb` input on the adapter.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams",
+            Some(json!({
+                "id": "sat", "enabled": false,
+                "inputs": [{ "type": "dvb", "id": "dvb", "adapter": "a1", "pnr": 1 }],
+                "outputs": []
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // The plan of an adapter rename writes nothing.
+    let rev = h.revision();
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/a1/plan?action=rename",
+            Some(json!({ "id": "dvbs2-1" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], true, "{}", r.body);
+    assert_eq!(h.revision(), rev);
+
+    // Collisions, unknown ids, a missing id.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/a1/rename",
+            Some(json!({ "id": "a1" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/nope/rename",
+            Some(json!({ "id": "x" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "adapter_not_found");
+    let r = h
+        .admin(Method::POST, "/api/v1/adapters/a1/rename", Some(json!({})))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // The adapter rename: the input follows.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/a1/rename",
+            Some(json!({ "id": "dvbs2-1" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "dvbs2-1");
+    let file = h.file_json();
+    assert_eq!(file["adapters"][0]["id"], "dvbs2-1");
+    let sat = file["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "sat")
+        .unwrap()
+        .clone();
+    assert_eq!(sat["inputs"][0]["adapter"], "dvbs2-1");
+
+    // A multiplex rename shares the id namespace with the streams.
+    for taken in ["a", "b", "m"] {
+        if taken == "m" {
+            continue;
+        }
+        let r = h
+            .admin(
+                Method::POST,
+                "/api/v1/multiplexes/m/rename",
+                Some(json!({ "id": taken })),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{taken}: {}", r.body);
+        assert_eq!(r.body["error"]["code"], "multiplex_exists");
+    }
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes/m/rename",
+            Some(json!({ "id": "main" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(h.file_json()["multiplexes"][0]["id"], "main");
+}
+
+/// `POST /config/rename-id` rewrites a config body and writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_id_rewrites_references_in_a_candidate_config() {
+    let h = Harness::start("rename-id", false).await;
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m", 15000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let rev = h.revision();
+
+    // Against the running config.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/config/rename-id",
+            Some(json!({ "renames": [{ "kind": "stream", "old": "a", "new": "news" }] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let config = &r.body["data"]["config"];
+    assert_eq!(config["streams"][0]["id"], "news");
+    assert_eq!(config["multiplexes"][0]["services"][0]["stream"], "news");
+    let refs = r.body["data"]["references"].to_string();
+    assert!(
+        refs.contains("streams[a].id") && refs.contains("multiplexes[m]"),
+        "{refs}"
+    );
+
+    // Against a body of the caller, the entries already renamed (`own: false`).
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/config/rename-id",
+            Some(json!({
+                "renames": [{ "kind": "stream", "old": "a", "new": "news" }],
+                "own": false,
+                "config": { "version": 1,
+                    "streams": [{ "id": "news", "inputs": [], "outputs": [] }],
+                    "multiplexes": [{ "id": "m", "services": [{ "stream": "a", "service_id": 1 }] }] }
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["data"]["config"]["multiplexes"][0]["services"][0]["stream"],
+        "news"
+    );
+
+    for bad in [
+        json!({}),
+        json!({ "renames": [{ "kind": "nope", "old": "a", "new": "b" }] }),
+        json!({ "renames": [{ "kind": "input", "old": "a", "new": "b" }] }),
+        json!({ "renames": [{ "kind": "stream", "old": "a" }] }),
+    ] {
+        let r = h
+            .admin(Method::POST, "/api/v1/config/rename-id", Some(bad.clone()))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.body);
+    }
+    // Observers may not call it (like every other change helper).
+    assert_eq!(h.revision(), rev, "nothing was written");
+}
+
+/// The dashboard flow of renaming a softcam whose secrets it never saw: the rewrite of the
+/// references, then `PUT /config` naming the rename. Without the rename the placeholders are
+/// refused; with a rename that does not fit they are refused too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renamed_softcam_keeps_its_secrets_through_put_config() {
+    let h = Harness::start("rename-softcam", false).await;
+    let mut file = h.file_json();
+    file["softcam"] = json!([
+        { "id": "cam1", "type": "newcamd", "host": "cam.invalid", "port": 15050,
+          "user": "u", "password": "cam-pw-secret", "des_key": "0102030405060708091011121314" },
+        { "id": "cam2", "type": "newcamd", "host": "cam2.invalid", "port": 15050,
+          "user": "u", "password": "other-pw-secret" }
+    ]);
+    file["streams"][0]["inputs"][0]["descramble"] = json!({ "type": "cam", "cams": ["cam1"] });
+    file["descramble"] = json!({ "type": "cam", "cams": ["cam2", "cam1"] });
+    let r = h.admin(Method::PUT, "/api/v1/config", Some(file)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // What the dashboard holds: the redacted config, the first softcam renamed in the form.
+    let shown = h
+        .as_token(&h.tokens.admin, Method::GET, "/api/v1/config", None, None)
+        .await
+        .body["data"]["config"]
+        .clone();
+    let mut form = shown.clone();
+    form["softcam"][0]["id"] = json!("renamed");
+    let rename = json!({ "kind": "softcam", "old": "cam1", "new": "renamed" });
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/config/rename-id",
+            Some(json!({ "renames": [rename], "own": false, "config": form })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let rewritten = r.body["data"]["config"].clone();
+    assert_eq!(
+        rewritten["streams"][0]["inputs"][0]["descramble"]["cams"],
+        json!(["renamed"])
+    );
+    assert_eq!(rewritten["descramble"]["cams"], json!(["cam2", "renamed"]));
+    assert!(
+        !r.body.to_string().contains("cam-pw-secret"),
+        "no plaintext in the answer"
+    );
+
+    // No rename named: the placeholders of the renamed softcam have no stored counterpart.
+    let rev = h.revision();
+    let r = h
+        .admin(Method::PUT, "/api/v1/config", Some(rewritten.clone()))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(h.revision(), rev);
+    // A rename that does not describe the change is refused as well.
+    let mut wrong = rewritten.clone();
+    wrong["renames"] = json!([{ "kind": "softcam", "old": "cam2", "new": "renamed" }]);
+    let r = h.admin(Method::PUT, "/api/v1/config", Some(wrong)).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+
+    // With the rename: accepted, the secrets stay and the references moved.
+    let mut body = rewritten;
+    body["renames"] = json!([rename]);
+    let r = h.admin(Method::PUT, "/api/v1/config", Some(body)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(file["softcam"][0]["id"], "renamed");
+    assert_eq!(file["softcam"][0]["password"], "cam-pw-secret");
+    assert_eq!(file["softcam"][1]["password"], "other-pw-secret");
+    assert_eq!(
+        file["streams"][0]["inputs"][0]["descramble"]["cams"],
+        json!(["renamed"])
+    );
+    assert_eq!(file["descramble"]["cams"], json!(["cam2", "renamed"]));
+}
+
+/// None of the rename routes answers with a plaintext secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_routes_never_answer_with_plaintext_secrets() {
+    let h = Harness::start("rename-secrets", false).await;
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters",
+            Some(adapter_body("a1", 11000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m", 15000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let secrets = [PASSPHRASE];
+    let replies = [
+        h.admin(
+            Method::POST,
+            "/api/v1/config/rename-id",
+            Some(json!({ "renames": [{ "kind": "stream", "old": "b", "new": "bb" }] })),
+        )
+        .await,
+        h.admin(
+            Method::POST,
+            "/api/v1/streams/b/plan?action=rename",
+            Some(json!({ "id": "bb" })),
+        )
+        .await,
+        h.admin(
+            Method::POST,
+            "/api/v1/streams/b/rename",
+            Some(json!({ "id": "bb" })),
+        )
+        .await,
+        h.admin(
+            Method::POST,
+            "/api/v1/adapters/a1/rename",
+            Some(json!({ "id": "dvbs2-1" })),
+        )
+        .await,
+        h.admin(
+            Method::POST,
+            "/api/v1/multiplexes/m/rename",
+            Some(json!({ "id": "main" })),
+        )
+        .await,
+    ];
+    for r in &replies {
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        let text = r.body.to_string();
+        for secret in secrets {
+            assert!(!text.contains(secret), "plaintext secret in {text}");
+        }
+    }
+    // The stream rename kept b's secrets in the file (the placeholders were restored).
+    let file = h.file_json();
+    let renamed = &file["streams"][1];
+    assert_eq!(renamed["id"], "bb");
+    assert_eq!(renamed["outputs"][1]["passphrase"], PASSPHRASE);
+}
+
 /// One bulk request as `token`, based on the running revision.
 async fn bulk(h: &Harness, token: &str, entity: &str, plan: bool, body: Value) -> Reply {
     let rev = h.revision();

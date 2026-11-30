@@ -22,11 +22,15 @@
 //! **The placeholder is a sentinel.** When a client sends a config (or part of one) back,
 //! [`restore`] replaces every placeholder by the value stored at the same place in the running
 //! config, so a form that never saw a secret does not erase it. "The same place" follows the
-//! path, with list entries matched by their `id` (or `name` when they have no `id`); entries
-//! without either (the tokens of a static access backend) are
+//! path, with list entries matched by their `id` (or `name` when they have no `id`; only the
+//! key that is present counts, an `id` that matches nothing never falls through to the
+//! `name`); entries without either (the tokens of a static access backend) are
 //! matched by position, which is only accepted when the list kept or grew its length (new
 //! entries are appended after the stored ones; removing an entry makes the remaining
-//! placeholders ambiguous, so they are errors and the client re-enters them). The secrets of
+//! placeholders ambiguous, so they are errors and the client re-enters them). An entry whose
+//! `id` changed is never matched by position: the client names the renames explicitly
+//! (`renames` of `PUT /config`, [`restore_renamed`]), and without that a renamed entry, a
+//! new one at the place of a deleted one, or entries that swapped places get no secrets. The secrets of
 //! a URL are only put back while the URL keeps its scheme, host, port and path (so a changed
 //! address never receives the old credentials); query values are matched by parameter name.
 //! A placeholder without a stored counterpart is an error with its path: the client has to
@@ -349,6 +353,97 @@ pub fn restore(incoming: &mut Value, current: &Value, base: &str) -> Vec<Issue> 
     issues
 }
 
+/// [`restore`] for a config in which entries were renamed: `renames` says which entry of the
+/// running config (`old`) now has which id (`new`), so a renamed entry gets the secrets of the
+/// entry it was, and nobody else's. The incoming ids are put back to the old ones, the
+/// placeholders are restored against the running config, and the renames are applied again
+/// (the ids and every reference to them, see [`crate::rename`]).
+///
+/// A rename that cannot be checked is refused with an error at `renames` and nothing is
+/// restored: an `old` that is not in the running config, a `new` that is not in the incoming
+/// one or is taken in the running config (and not renamed away in the same set), or an id that
+/// two renames name. Without renames this is [`restore`].
+#[must_use]
+pub fn restore_renamed(
+    incoming: &mut Value,
+    current: &Value,
+    renames: &[crate::rename::IdRename],
+) -> Vec<Issue> {
+    use crate::rename::{entry_count, has_entry, kind_in_new_config, rename_ids_json};
+    if renames.is_empty() {
+        return restore(incoming, current, "");
+    }
+    let refuse = |why: String| {
+        Issue::error(
+            "renames",
+            format!("{why}; the placeholder \"{REDACTED}\" cannot be matched: enter the value"),
+        )
+    };
+    let mut issues = Vec::new();
+    for (n, r) in renames.iter().enumerate() {
+        let what = format!("{} {:?} to {:?}", r.kind.name(), r.old, r.new);
+        let in_new = kind_in_new_config(&r.kind, renames);
+        let twice = renames[..n]
+            .iter()
+            .any(|o| o.kind == r.kind && (o.old == r.old || o.new == r.new));
+        // Another rename of the set moves a different entry to the id this one leaves.
+        let old_reused = renames
+            .iter()
+            .any(|o| o.kind.name() == r.kind.name() && o.new == r.old && o.old != r.old);
+        let renamed_away = renames
+            .iter()
+            .any(|o| o.kind.name() == r.kind.name() && o.old == r.new && o.old != r.old);
+        let new_count = entry_count(incoming, &in_new, &r.new);
+        if r.old == r.new || twice {
+            issues.push(refuse(format!(
+                "the rename of {what} is repeated or does nothing"
+            )));
+        } else if !has_entry(current, &r.kind, &r.old) {
+            issues.push(refuse(format!(
+                "the rename of {what}: there is no {:?} in the running config",
+                r.old
+            )));
+        } else if new_count == 0 {
+            issues.push(refuse(format!(
+                "the rename of {what}: there is no {:?} in the new config",
+                r.new
+            )));
+        } else if new_count > 1 {
+            issues.push(refuse(format!(
+                "the rename of {what}: {:?} appears more than once in the new config",
+                r.new
+            )));
+        } else if !old_reused && entry_count(incoming, &in_new, &r.old) > 0 {
+            // A second entry with the old id would be matched with the stored entry as well:
+            // two entries would get the same secrets.
+            issues.push(refuse(format!(
+                "the rename of {what}: {:?} is still used in the new config",
+                r.old
+            )));
+        } else if has_entry(current, &r.kind, &r.new) && !renamed_away {
+            issues.push(refuse(format!(
+                "the rename of {what}: {:?} exists already",
+                r.new
+            )));
+        }
+    }
+    if !issues.is_empty() {
+        return issues;
+    }
+    let inverse: Vec<crate::rename::IdRename> = renames
+        .iter()
+        .map(|r| crate::rename::IdRename {
+            kind: kind_in_new_config(&r.kind, renames),
+            old: r.new.clone(),
+            new: r.old.clone(),
+        })
+        .collect();
+    rename_ids_json(incoming, &inverse, true);
+    let issues = restore(incoming, current, "");
+    rename_ids_json(incoming, renames, true);
+    issues
+}
+
 fn join(base: &str, key: &str) -> String {
     if base.is_empty() {
         key.to_owned()
@@ -418,8 +513,12 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
     }
 }
 
-/// The stored list entry that corresponds to `item`: same `id`, else same `name`, else (only
-/// for entries with neither key and a list that kept or grew its length) the same position.
+/// The stored list entry that corresponds to `item`: the one with the same `id`, or, for an
+/// entry that has no `id`, the same `name`. Only the key that is present counts: an `id` that
+/// matches nothing never falls through to the `name` (a new entry must not take the secrets of
+/// a stored one by copying its name). Entries with neither key are matched by position, only
+/// when the list kept or grew its length. A renamed entry is matched through an explicit
+/// rename (see [`restore_renamed`]), never by position.
 fn counterpart<'a>(
     item: &Value,
     stored: &'a [Value],

@@ -477,6 +477,7 @@ impl Engine {
                     stream,
                     &config.settings.failover,
                     &config.adapters,
+                    config.descramble.as_ref(),
                 ));
             }
         }
@@ -565,6 +566,7 @@ impl Engine {
             settings,
             failover: &config.settings.failover,
             adapters: &config.adapters,
+            descramble: config.descramble.as_ref(),
             softcams: &config.softcam,
             dvb: Some(&self.dvb),
             cam: self.cam.as_ref(),

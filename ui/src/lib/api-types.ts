@@ -1048,6 +1048,8 @@ export interface DescrambleInfo {
   ecm_sections: number;
   /** Whether the mode was verified against real equipment (BISS mode E is not). */
   hardware_verified: boolean;
+  /** The adapter whose default this input uses (`source` is `adapter`). */
+  inherited_from?: string | null;
   /** Trust in the key in use. */
   key: KeyStateInfo;
   /** The last key change, Unix milliseconds. */
@@ -1064,12 +1066,18 @@ export interface DescrambleInfo {
   scrambled_before: boolean;
   /** Scrambled packets that reached the descrambler. */
   scrambled_packets: number;
+  /** Where the descrambling in force is set: `input` (its own `descramble`), `adapter` (the
+   * default of its adapter) or `global` (the top-level `descramble`). */
+  source: DescrambleSourceInfo;
   /** State. */
   state: DescrambleStateInfo;
 }
 
 /** How an input descrambles. */
 export type DescrambleModeInfo = "biss" | "biss_e" | "cam" | "ci";
+
+/** Where the descrambling of an input is set. */
+export type DescrambleSourceInfo = "input" | "adapter" | "global";
 
 /** State of the descrambling of an input. */
 export type DescrambleStateInfo = "off" | "waiting_key" | "descrambling" | "bad_key" | "not_supported" | "ci_limit";
