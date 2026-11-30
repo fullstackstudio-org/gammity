@@ -16,8 +16,8 @@
 //! - **Feeding.** A pump task reads the source stream's bus and hands chunks to a bounded
 //!   queue without ever waiting (lagged reads and a full queue are dropped and counted); a
 //!   writer task writes the queue to ffmpeg's stdin. A write that does not finish within 2 s
-//!   means ffmpeg stopped reading: it is killed. The writer passes every chunk through a
-//!   [`TimelineRewriter`] first: ffmpeg keeps the source timestamps (`-copyts`) and stalls when
+//!   means ffmpeg stopped reading: it is killed. The pump passes every chunk through a
+//!   [`TimelineRewriter`] first (before the overlay planes are added): ffmpeg keeps the source timestamps (`-copyts`) and stalls when
 //!   they jump, so jumps (a looping file, an encoder restart) are folded into one continuous
 //!   timeline and counted (`timeline_jumps`).
 //! - **Reading.** Every rendition's socket is read through a `TsAligner` and published on the
@@ -1727,9 +1727,27 @@ async fn pump(
     token: CancellationToken,
     mut feed: Option<crate::overlay::Feed>,
 ) {
+    // ffmpeg keeps the source timestamps (`-copyts`) and stalls when they jump: jumps are
+    // folded into a continuous timeline first (only the chunks that change are copied). This
+    // runs before the overlay feed, so the planes are stamped on the continuous timeline too.
+    let mut timeline = TimelineRewriter::new();
     // With overlays the chunks pass the feed, which adds the plane streams (task 13.7).
     let mut scratch = Vec::new();
     let mut through = |chunk: TsChunk| -> TsChunk {
+        let before = timeline.jumps();
+        let chunk = match timeline.rewrite(chunk.data()) {
+            Some(data) => TsChunk::new_unchecked(Bytes::from(data), chunk.recv()),
+            None => chunk,
+        };
+        let folded = timeline.jumps() - before;
+        if folded > 0 {
+            shared.stats.timeline_jumps.add(folded);
+            tracing::info!(
+                transcoder = %shared.id,
+                offset_90khz = timeline.offset_90khz(),
+                "source timeline jumped; folded into a continuous timeline for ffmpeg"
+            );
+        }
         let Some(feed) = feed.as_mut() else {
             return chunk;
         };
@@ -1770,7 +1788,6 @@ async fn write_stdin(
     signals: mpsc::Sender<Signal>,
     token: CancellationToken,
 ) {
-    let mut timeline = TimelineRewriter::new();
     loop {
         let chunk = tokio::select! {
             () = token.cancelled() => return,
@@ -1779,24 +1796,9 @@ async fn write_stdin(
                 None => return,
             },
         };
-        // ffmpeg keeps the source timestamps (`-copyts`) and stalls when they jump: fold
-        // jumps into a continuous timeline first (copies only the chunks it changes).
-        let before = timeline.jumps();
-        let data = timeline
-            .rewrite(chunk.data())
-            .map_or_else(|| chunk.data().clone(), Bytes::from);
-        let folded = timeline.jumps() - before;
-        if folded > 0 {
-            shared.stats.timeline_jumps.add(folded);
-            tracing::info!(
-                transcoder = %shared.id,
-                offset_90khz = timeline.offset_90khz(),
-                "source timeline jumped; folded into a continuous timeline for ffmpeg"
-            );
-        }
         let write = tokio::select! {
             () = token.cancelled() => return,
-            w = tokio::time::timeout(stall, stdin.write_all(&data)) => w,
+            w = tokio::time::timeout(stall, stdin.write_all(chunk.data())) => w,
         };
         match write {
             Ok(Ok(())) => {

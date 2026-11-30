@@ -33,7 +33,7 @@ fn config() -> String {
           "streams": [
             {{ "id": "src", "inputs": [{{ "type": "file", "id": "f", "path": "{fixture}", "loop": true }}],
                "outputs": [{{ "type": "http_ts", "id": "http" }}] }},
-            {{ "id": "out", "backup": {{ "return_after_s": 1 }},
+            {{ "id": "out", "backup": {{ "return_after_s": 1, "down_after_s": 1, "warm_standby": true }},
                "inputs": [
                  {{ "type": "transcode", "id": "tc", "transcoder": "t", "rendition": "low", "timeout_s": 1 }},
                  {{ "type": "file", "id": "backup", "path": "{fixture}", "loop": true }}
@@ -114,7 +114,9 @@ async fn a_rendition_is_a_clean_stream_and_a_dead_worker_fails_over() {
         );
     }
 
-    // kill -9 of ffmpeg.
+    // kill -9 of ffmpeg. The new worker delivers about 3 s later (1 s backoff, then ffmpeg
+    // probes its input), so `out` fails over after 1 s without data plus `down_after_s: 1` to
+    // the warm backup; the default `down_after_s` (5 s) would outlast the outage.
     let pid = status["pid"].as_u64().unwrap();
     let killed = std::process::Command::new("kill")
         .args(["-9", &pid.to_string()])

@@ -253,8 +253,9 @@ input while there is no data).
 **Continuous timeline.** ffmpeg runs with `-copyts`, so forced keyframes and the segment grid stay on the source
 timeline (AD-36). ffmpeg with `-copyts` cannot cope with a timeline that jumps: when the PCR/PTS/DTS of the source go
 back (a looping `file` input starting over, an upstream encoder restart, a failover inside the source stream) it
-reports "Non-monotonic DTS", drops frames and stalls until the output watchdog restarts the worker. The writer
-therefore passes every chunk through a timeline rewriter (`gammity_ts::timeline`) before ffmpeg's stdin:
+reports "Non-monotonic DTS", drops frames and stalls until the output watchdog restarts the worker. The feeder
+therefore passes every chunk through a timeline rewriter (`gammity_ts::timeline`) before ffmpeg's stdin, and
+before the overlay planes are added (task 13.7), so the planes are stamped on the continuous timeline as well:
 
 - It follows the PCR of every PCR PID and the PTS/DTS of every elementary PID. Every timestamp is shifted by one
   offset for the whole stream (33-bit, wrap aware), so audio, video and PCR keep their distances.
