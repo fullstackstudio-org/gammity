@@ -32,6 +32,7 @@ gammity-output.workspace = true
 gammity-segment.workspace = true
 gammity-transcode.workspace = true
 gammity-ts.workspace = true
+gammity-update.workspace = true
 getrandom.workspace = true
 lettre.workspace = true
 maxminddb.workspace = true

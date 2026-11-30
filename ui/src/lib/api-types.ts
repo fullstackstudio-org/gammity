@@ -399,6 +399,18 @@ export interface ApiError {
   message: string;
 }
 
+/** `GET /system/update` `api`: updates started from the API and the dashboard (AD-73). */
+export interface ApiUpdateInfo {
+  /** `settings.update.api`. */
+  enabled: boolean;
+  /** Why the status file could not be read, when it could not. */
+  error?: string | null;
+  /** Whether the update helper of the host was found (its systemd units or its status file). */
+  helper: boolean;
+  /** The last update started from the API, as the helper reports it; absent before the first. */
+  run?: UpdateStatusFile | null;
+}
+
 /** Who or what caused an audited event. */
 export type AuditActor = "user" | "token" | "loopback" | "file" | "system";
 
@@ -4152,6 +4164,26 @@ export interface SystemStats {
   uptime_s: number;
 }
 
+/** `POST /system/update` answer (202): the request the helper will pick up. */
+export interface SystemUpdateAccepted {
+  /** The running version. */
+  from: string;
+  /** Id of the request (also in the status). */
+  id: string;
+  /** Always `requested`; follow `GET /system/update` `api.run`. */
+  state: UpdateState;
+  /** The release that will be installed. */
+  to: string;
+}
+
+/** `POST /system/update` body. */
+export interface SystemUpdateRequest {
+  /** Allow a release older than the running one (admins only, like the whole route). */
+  allow_downgrade?: boolean;
+  /** `"latest"` or a release tag `vX.Y.Z`. */
+  version: string;
+}
+
 /** The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
  * `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
  * Untested on real feeds. */
@@ -4306,9 +4338,15 @@ export interface UpdateNotice {
   url: string;
 }
 
+/** Where an update started from the API stands. */
+export type UpdateState = "idle" | "requested" | "downloading" | "verifying" | "installing" | "restarting" | "done" | "rolled_back" | "failed";
+
 /** `GET /system/update`: the result of the background update check. Nothing is ever installed
  * automatically; updating is `gammity update` on the host. */
 export interface UpdateStatus {
+  /** Updates started from the API (`POST /system/update`): whether they are possible and how
+   * the last one went. */
+  api?: ApiUpdateInfo;
   /** Time of the last successful check, Unix milliseconds. */
   checked_at_ms?: number | null;
   /** The command that installs the update on the host. */
@@ -4325,6 +4363,34 @@ export interface UpdateStatus {
   update_available: boolean;
   /** Web page of `latest`. */
   url?: string | null;
+}
+
+/** The status file. */
+export interface UpdateStatusFile {
+  /** Who asked. */
+  actor?: string | null;
+  /** Why it failed or was rolled back. */
+  error?: string | null;
+  /** When it reached a final state, Unix milliseconds. */
+  finished_at_ms?: number | null;
+  /** [`STATUS_FORMAT`]. */
+  format: number;
+  /** The version that ran when the update started. */
+  from?: string | null;
+  /** Id of the request. */
+  id?: string | null;
+  /** What the helper did, oldest first (at most [`MAX_LOG_LINES`]). */
+  log?: string[];
+  /** When it was asked, Unix milliseconds. */
+  requested_at_ms?: number | null;
+  /** When the helper started, Unix milliseconds. */
+  started_at_ms?: number | null;
+  /** Where the update stands. */
+  state: UpdateState;
+  /** The version asked for (`latest` until it is resolved, then the tag). */
+  to?: string | null;
+  /** Last change, Unix milliseconds. */
+  updated_at_ms: number;
 }
 
 /** Body of `PUT /subscribers/{id}`: the fields present are changed, the others stay. */

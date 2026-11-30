@@ -15,7 +15,10 @@
 //! uses [`github::GitHub::latest`] for the dashboard notice.
 
 pub mod github;
+pub mod health;
 pub mod install;
+pub mod request;
+pub mod status;
 pub mod sums;
 pub mod systemd;
 pub mod tarball;
@@ -46,7 +49,22 @@ pub const ENV_API_URL: &str = "GAMMITY_UPDATE_API_URL";
 pub const ENV_TOKEN: &str = "GITHUB_TOKEN";
 
 /// The minisign public key that signs `SHA256SUMS` of every release.
+#[cfg(not(feature = "test-release-key"))]
 pub const RELEASE_PUBLIC_KEY: &str = include_str!("../../../packaging/minisign.pub");
+
+/// TEST ONLY: with the `test-release-key` feature the binary trusts the public half of
+/// [`testkit::TestKey::new`] instead of the release key, so end-to-end tests can install
+/// locally signed fake releases. Release builds never enable it (the release workflow checks
+/// that the published binaries do not contain this key).
+#[cfg(feature = "test-release-key")]
+pub const RELEASE_PUBLIC_KEY: &str = TEST_PUBLIC_KEY;
+
+/// The public half of the fixed-seed test key ([`testkit::TestKey::new`]); its comment line is
+/// what the release workflow searches for.
+pub const TEST_PUBLIC_KEY: &str = "untrusted comment: TEST ONLY minisign public key\nRWRURVNUS0VZB+pKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs\n";
+
+/// Whether this build trusts the test key instead of the release key.
+pub const TRUSTS_TEST_KEY: bool = cfg!(feature = "test-release-key");
 
 /// Name of the checksum file of a release.
 pub const SUMS_NAME: &str = "SHA256SUMS";
@@ -194,8 +212,34 @@ pub async fn download_verified(
     arch: &str,
     public_key: &str,
 ) -> Result<VerifiedBinary> {
+    download_verified_with(github, release, arch, public_key, |_| {}).await
+}
+
+/// The steps [`download_verified_with`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Downloading the signature, the checksums and the tarball.
+    Downloading,
+    /// Checking the signature and the checksum.
+    Verifying,
+}
+
+/// [`download_verified`] that calls `progress` when it starts downloading and when it starts
+/// verifying.
+///
+/// # Errors
+///
+/// Any [`UpdateError`]; a failed check is [`UpdateError::Verification`].
+pub async fn download_verified_with(
+    github: &GitHub,
+    release: &Release,
+    arch: &str,
+    public_key: &str,
+    mut progress: impl FnMut(Stage),
+) -> Result<VerifiedBinary> {
     let version = parse_version(&release.tag_name)?;
     let assets = select_assets(release, &version, arch)?;
+    progress(Stage::Downloading);
     let sig = github
         .download(&assets.signature.browser_download_url, MAX_SIG_BYTES)
         .await?;
@@ -204,6 +248,7 @@ pub async fn download_verified(
         .await?;
     let sig = String::from_utf8(sig)
         .map_err(|_| UpdateError::Verification(format!("{SIG_NAME} is not text")))?;
+    progress(Stage::Verifying);
     verify::verify_signature(&sums, &sig, public_key, &release.tag_name)?;
     let sums = sums::parse(&sums)?;
     let expected = sums.get(&assets.tarball.name).ok_or_else(|| {
@@ -291,6 +336,14 @@ mod tests {
     #[test]
     fn embedded_release_key_parses() {
         assert!(minisign_verify::PublicKey::decode(RELEASE_PUBLIC_KEY.trim()).is_ok());
+        #[cfg(not(feature = "test-release-key"))]
         assert!(RELEASE_PUBLIC_KEY.contains("1E578F6EED39E21A"));
+        assert_eq!(TRUSTS_TEST_KEY, RELEASE_PUBLIC_KEY == TEST_PUBLIC_KEY);
+    }
+
+    #[test]
+    fn test_public_key_matches_the_test_kit() {
+        assert_eq!(TEST_PUBLIC_KEY, testkit::TestKey::new().public_key());
+        assert!(minisign_verify::PublicKey::decode(TEST_PUBLIC_KEY.trim()).is_ok());
     }
 }

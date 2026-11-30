@@ -114,6 +114,8 @@ struct Inner {
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
     /// The result of the background update check (`settings.update_check`).
     update: Mutex<Option<UpdateStatus>>,
+    /// Where updates started from the API are written (AD-73).
+    update_api: OnceLock<Arc<crate::routes::update::UpdateApiConfig>>,
 }
 
 /// Collects and publishes statistics. Cheap to clone; clones share state.
@@ -145,6 +147,7 @@ impl StatsHub {
                 transcoders: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
                 update: Mutex::new(None),
+                update_api: OnceLock::new(),
             }),
         }
     }
@@ -210,6 +213,18 @@ impl StatsHub {
             .update
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status);
+    }
+
+    /// Sets where updates started from the API go (tests; the server uses the default). Only
+    /// the first call has an effect, and only before the first update request.
+    pub fn set_update_api(&self, config: crate::routes::update::UpdateApiConfig) {
+        let _ = self.inner.update_api.set(Arc::new(config));
+    }
+
+    /// Where updates started from the API go.
+    #[must_use]
+    pub fn update_api(&self) -> Arc<crate::routes::update::UpdateApiConfig> {
+        Arc::clone(self.inner.update_api.get_or_init(Default::default))
     }
 
     /// `GET /system/update`. Before the first check it says whether checking is on.

@@ -36,8 +36,9 @@ pub fn spawn(tracker: &TaskTracker, hub: StatsHub, store: ConfigStore, cancel: C
         let mut announced: Option<String> = None;
         loop {
             if store.config().settings.update_check && Instant::now() >= next {
+                let pre = store.config().settings.update.pre;
                 let status = match client() {
-                    Ok(github) => check_once(&github, env!("CARGO_PKG_VERSION")).await,
+                    Ok(github) => check_once(&github, env!("CARGO_PKG_VERSION"), pre).await,
                     Err(e) => failed(env!("CARGO_PKG_VERSION"), &e.to_string()),
                 };
                 if let Some(error) = &status.error {
@@ -107,9 +108,10 @@ fn failed(current: &str, error: &str) -> UpdateStatus {
     status
 }
 
-/// One check: the latest stable release compared with `current`.
-pub async fn check_once(github: &GitHub, current: &str) -> UpdateStatus {
-    let release = match github.latest(false).await {
+/// One check: the latest release (stable only unless `pre`, `settings.update.pre`) compared
+/// with `current`.
+pub async fn check_once(github: &GitHub, current: &str, pre: bool) -> UpdateStatus {
+    let release = match github.latest(pre).await {
         Ok(r) => r,
         Err(e) => return failed(current, &e.to_string()),
     };
@@ -200,13 +202,13 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         let github = GitHub::new(&base, "o/n", None).expect("client");
-        let status = check_once(&github, "0.1.0").await;
+        let status = check_once(&github, "0.1.0", false).await;
         assert!(status.update_available, "{status:?}");
         assert_eq!(status.latest.as_deref(), Some("v9.0.0"));
 
         // A repository without releases is a failed check, not an update.
         let missing = GitHub::new(&base, "o/other", None).expect("client");
-        let status = check_once(&missing, "0.1.0").await;
+        let status = check_once(&missing, "0.1.0", false).await;
         assert!(status.error.is_some());
         assert!(!status.update_available);
     }

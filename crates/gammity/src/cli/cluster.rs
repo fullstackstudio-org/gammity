@@ -27,7 +27,7 @@ pub struct StatusOptions {
 
 /// The API base URL of a config: its first listener with the api role, with an unspecified
 /// address replaced by loopback.
-fn url_of_config(path: &std::path::Path) -> Result<String, String> {
+pub(crate) fn url_of_config(path: &std::path::Path) -> Result<String, String> {
     let config = gammity_config::load_file(path)
         .map_err(|e| {
             format!(

@@ -74,7 +74,8 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 
 Releases are built by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed: one static (musl) binary
 for `x86_64` and one for `aarch64`, with the dashboard embedded. Each release has
-`gammity-<version>-<arch>-linux-musl.tar.gz` (binary, `gammity.service`, licences, README), the bare binary
+`gammity-<version>-<arch>-linux-musl.tar.gz` (binary, `gammity.service`, the update helper units
+`gammity-update.service` and `gammity-update.path`, licences, README), the bare binary
 `gammity-<arch>-linux-musl`, `SHA256SUMS` and its minisign signature `SHA256SUMS.minisig`. The binary has no
 runtime dependencies besides a Linux kernel; `ffmpeg` is only needed for previews. The release signing public key
 is [`packaging/minisign.pub`](../packaging/minisign.pub) (key id `1E578F6EED39E21A`).
@@ -234,6 +235,63 @@ never affected. Turn it off on hosts without internet access, or if you prefer n
 ```
 
 The setting applies on a config reload.
+
+### Updating from the dashboard
+
+Admins can also start an update from the dashboard ("Update now" in the update notice) or with
+`POST /api/v1/system/update`. The gammity service itself never replaces its binary and gains no privilege for
+this: it only writes a request file, and a separate root helper does the work.
+
+```json
+{ "settings": { "update": { "api": true } } }
+```
+
+It needs two things:
+
+1. `settings.update.api: true` (off by default; applies live). `settings.update.pre: true` also offers releases
+   that GitHub marks as pre-releases, for the notice and for this route.
+2. The update helper on the host: `gammity service install` writes and enables
+   `/etc/systemd/system/gammity-update.path` and `gammity-update.service` (unless `--no-api-update`, which also
+   removes them; `--force` replaces different ones as for the main unit, keeping a `.bak`). The installer
+   (`install.sh`) runs `service install`, so new installs have them. `gammity service uninstall` removes them.
+   Without systemd (containers) there is no helper and the route answers `409 update_helper_missing` with the
+   manual command.
+
+What happens:
+
+1. `POST /api/v1/system/update` with `{ "version": "latest" }` (or `"vX.Y.Z"`, plus `"allow_downgrade": true`
+   for an older release) is for admins only (`403` for operators and observers), is audited as `system.update`
+   and is refused when the feature is off (`409 update_api_disabled`), the helper is missing
+   (`409 update_helper_missing`), an update is under way (`409 update_in_progress`), the last request was less
+   than 10 minutes ago (`429 rate_limited`), the version is malformed (`400 invalid_version`), the release does
+   not exist (`404 release_not_found`), is a pre-release without `settings.update.pre`
+   (`409 prerelease_refused`), is the running version (`409 up_to_date`) or is older without `allow_downgrade`
+   (`409 downgrade_refused`). `latest` is resolved to its tag at this point, so the request names exactly what
+   the admin saw. The answer is `202` with `id`, `from`, `to` and `state: "requested"`.
+2. The service writes `/var/lib/gammity/update/request.json` (mode 0640, owned by the service user; version,
+   id, actor, time) and `status.json` with `state: "requested"`.
+3. `gammity-update.path` notices the file and starts `gammity-update.service` (root, oneshot), which runs
+   `gammity update --from-request /var/lib/gammity/update/request.json --request-user gammity -c <config>`.
+   The helper takes one update at a time (a lock), refuses a request file that is a symlink, has another owner
+   than root or the service user, is writable by group or others, has more than one link, is larger than 4 KiB,
+   has unknown fields or is older than 15 minutes, and removes it once read. It trusts only the version string
+   (`latest` or exactly `vX.Y.Z`); `allow_downgrade` and `allow_prerelease` can only widen the choice to other
+   official signed releases. Nothing from the request reaches a shell.
+4. It looks the release up on the official repository, then follows the same verified path as
+   `gammity update`: the minisign signature of `SHA256SUMS` with the key embedded in the *installed* binary, the
+   SHA-256 of the tarball, `<new binary> version`, the atomic replacement keeping `gammity.old`.
+5. It restarts `gammity` and waits up to 60 seconds for `GET /api/v1/health` on the config's api listener (it
+   must stay healthy for 5 more seconds with the same process). If the new version does not come up healthy it
+   restores `gammity.old`, restarts again and reports `rolled_back`.
+
+Each step is written to `/var/lib/gammity/update/status.json`, which `GET /api/v1/system/update` shows as
+`api.run`: `state` (`requested`, `downloading`, `verifying`, `installing`, `restarting`, then `done`,
+`rolled_back` or `failed`), `from`, `to`, `error`, timestamps and the helper's log lines. The helper's output is
+also in `journalctl -u gammity-update`. The dashboard shows the progress in the update notice; the button is only
+offered to admins when `settings.update.api` is on and the helper was found.
+
+To take the possibility away again, set `settings.update.api: false` or run
+`sudo gammity service install --no-api-update`.
 
 ## HTTPS on a listener
 

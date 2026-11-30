@@ -98,6 +98,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/stats/summary", Level::Read),
     // The audit log names users and client addresses and shows what was changed: admins only.
     (On::Get, "/audit", Level::Admin),
+    // Starting an update of the server (AD-73): admins only, like the config.
+    (On::Post, "/system/update", Level::Admin),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
     // DVB adapters: reading is for every dashboard role; a restart interrupts reception (the
     // streams on the adapter see no data meanwhile), so it is an admin action, like the
@@ -244,6 +246,8 @@ mod tests {
         // Session statistics: aggregates for everybody, raw records for operators.
         assert_eq!(required(&Method::GET, "/stats/summary"), Level::Read);
         assert_eq!(required(&Method::GET, "/audit"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/system/update"), Level::Admin);
+        assert_eq!(required(&Method::GET, "/system/update"), Level::Read);
         for (method, path) in [
             (Method::GET, "/config/history"),
             (Method::GET, "/config/history/0123456789abcdef"),

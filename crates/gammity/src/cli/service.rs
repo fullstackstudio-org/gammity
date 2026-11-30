@@ -24,6 +24,14 @@ use super::{hash_password, init, print_issues};
 /// The unit that is installed (`packaging/gammity.service`).
 const UNIT_TEMPLATE: &str = include_str!("../../../../packaging/gammity.service");
 
+/// The update helper (AD-73): the root oneshot service and the path unit that starts it.
+const HELPER_SERVICE_TEMPLATE: &str = include_str!("../../../../packaging/gammity-update.service");
+const HELPER_PATH_TEMPLATE: &str = include_str!("../../../../packaging/gammity-update.path");
+const HELPER_SERVICE_PATH: &str = "/etc/systemd/system/gammity-update.service";
+const HELPER_PATH_PATH: &str = "/etc/systemd/system/gammity-update.path";
+const HELPER_PATH_UNIT: &str = "gammity-update.path";
+const HELPER_SERVICE_UNIT: &str = "gammity-update.service";
+
 pub const DEFAULT_BIN: &str = "/usr/local/bin/gammity";
 pub const DEFAULT_CONFIG: &str = "/etc/gammity/gammity.json";
 pub const DEFAULT_USER: &str = "gammity";
@@ -51,6 +59,8 @@ pub struct InstallOptions {
     pub no_sysctl: bool,
     pub force: bool,
     pub yes: bool,
+    /// Do not install the update helper units (and remove them when present).
+    pub no_api_update: bool,
 }
 
 /// Options of `gammity service uninstall`.
@@ -93,6 +103,26 @@ fn render_unit(template: &str, params: &UnitParams) -> String {
             out.push_str(&format!("Group={}", params.user));
         } else if line.starts_with("ReadWritePaths=") {
             out.push_str(&format!("ReadWritePaths={config_dir}"));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The helper service unit for `params`: its `ExecStart` names the binary, the service user
+/// (who may own the request file) and the config file (for the health check).
+fn render_helper_service(template: &str, params: &UnitParams) -> String {
+    let mut out = String::with_capacity(template.len());
+    for line in template.lines() {
+        if line.starts_with("ExecStart=") {
+            out.push_str(&format!(
+                "ExecStart={} update --from-request {STATE_DIR}/update/request.json --request-user {} -c {}",
+                params.bin.display(),
+                params.user,
+                params.config.display()
+            ));
         } else {
             out.push_str(line);
         }
@@ -554,7 +584,7 @@ pub fn install(opts: &InstallOptions) -> Result<()> {
         .context("cannot find the running executable")?
         .canonicalize()
         .context("cannot resolve the running executable")?;
-    let total = 7;
+    let total = 8;
 
     println!("Installing gammity as a systemd service:");
     println!("  binary:  {}", opts.bin.display());
@@ -720,16 +750,22 @@ pub fn install(opts: &InstallOptions) -> Result<()> {
         }
     }
 
-    // 7. systemd.
+    // 7. The update helper (updates from the API and the dashboard).
+    install_helper(opts, &params, 7, total)?;
+
+    // 8. systemd.
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", UNIT_NAME])?;
+    if !opts.no_api_update && Path::new(HELPER_PATH_PATH).exists() {
+        systemctl(&["enable", "--now", HELPER_PATH_UNIT])?;
+    }
     if opts.no_start {
-        step(7, total, "systemd: enabled, not started (--no-start)");
+        step(8, total, "systemd: enabled, not started (--no-start)");
         return Ok(());
     }
     if !config_ok {
         step(
-            7,
+            8,
             total,
             "systemd: enabled, not started because the config is invalid",
         );
@@ -740,9 +776,9 @@ pub fn install(opts: &InstallOptions) -> Result<()> {
     }
     systemctl(&["restart", UNIT_NAME])?;
     if wait_active() {
-        step(7, total, "systemd: enabled and running");
+        step(8, total, "systemd: enabled and running");
     } else {
-        step(7, total, "systemd: enabled, but the service is not running");
+        step(8, total, "systemd: enabled, but the service is not running");
         bail!("{UNIT_NAME} did not stay active; see `journalctl -u {UNIT_NAME} -n 50`");
     }
 
@@ -757,6 +793,107 @@ pub fn install(opts: &InstallOptions) -> Result<()> {
     }
     println!("Logs:      journalctl -u {UNIT_NAME} -f");
     Ok(())
+}
+
+/// Writes (or keeps, or with `--no-api-update` removes) the two update helper units, with the
+/// same rules as the main unit: an identical unit is left alone, a different one is kept
+/// unless `--force` (then saved as `.bak` and replaced).
+fn install_helper(
+    opts: &InstallOptions,
+    params: &UnitParams,
+    n: usize,
+    total: usize,
+) -> Result<()> {
+    if opts.no_api_update {
+        let removed = remove_helper_units();
+        step(
+            n,
+            total,
+            if removed {
+                "update helper: removed (--no-api-update)"
+            } else {
+                "update helper: skipped (--no-api-update)"
+            },
+        );
+        return Ok(());
+    }
+    let units = [
+        (
+            HELPER_SERVICE_PATH,
+            render_helper_service(HELPER_SERVICE_TEMPLATE, params),
+        ),
+        (HELPER_PATH_PATH, HELPER_PATH_TEMPLATE.to_owned()),
+    ];
+    let mut written = Vec::new();
+    let mut kept = Vec::new();
+    for (path, rendered) in &units {
+        let unit_path = Path::new(path);
+        let existing = fs::read_to_string(unit_path).ok();
+        match decide_unit(existing.as_deref(), rendered, opts.force) {
+            UnitAction::AlreadyCurrent => {}
+            UnitAction::KeepDifferent => kept.push(*path),
+            action @ (UnitAction::Write | UnitAction::ReplaceWithBackup) => {
+                if action == UnitAction::ReplaceWithBackup {
+                    let backup = format!("{path}.bak");
+                    fs::copy(unit_path, &backup)
+                        .with_context(|| format!("cannot write {backup}"))?;
+                }
+                fs::write(unit_path, rendered).with_context(|| format!("cannot write {path}"))?;
+                fs::set_permissions(unit_path, fs::Permissions::from_mode(0o644))?;
+                written.push(*path);
+            }
+        }
+    }
+    let message = match (written.is_empty(), kept.is_empty()) {
+        (true, true) => "update helper: units already up to date".to_owned(),
+        (false, true) => format!("update helper: wrote {}", written.join(", ")),
+        (true, false) => format!(
+            "update helper: kept the different {} (use --force to replace)",
+            kept.join(", ")
+        ),
+        (false, false) => format!(
+            "update helper: wrote {}; kept the different {} (use --force to replace)",
+            written.join(", "),
+            kept.join(", ")
+        ),
+    };
+    step(n, total, &message);
+    Ok(())
+}
+
+/// Stops, disables and removes the update helper units; whether there was anything to remove.
+fn remove_helper_units() -> bool {
+    let present = Path::new(HELPER_PATH_PATH).exists() || Path::new(HELPER_SERVICE_PATH).exists();
+    if !present {
+        return false;
+    }
+    if has_systemd() {
+        for unit in [HELPER_PATH_UNIT, HELPER_SERVICE_UNIT] {
+            let _ = systemctl(&["stop", unit]);
+        }
+        let _ = systemctl(&["disable", HELPER_PATH_UNIT]);
+    }
+    // Its request and status go too, so the API no longer offers updates from the dashboard.
+    let update_dir = Path::new(STATE_DIR).join("update");
+    let leftovers = [
+        update_dir.join("request.json"),
+        update_dir.join("status.json"),
+    ];
+    for path in leftovers
+        .iter()
+        .map(|p| p.as_path())
+        .chain([Path::new(HELPER_PATH_PATH), Path::new(HELPER_SERVICE_PATH)])
+    {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => warn(&format!("cannot remove {}: {e}", path.display())),
+        }
+    }
+    if has_systemd() {
+        let _ = systemctl(&["daemon-reload"]);
+    }
+    true
 }
 
 /// `gammity service uninstall`.
@@ -793,6 +930,13 @@ pub fn uninstall(opts: UninstallOptions) -> Result<()> {
         if !opts.yes && !confirm("Remove all of it?")? {
             bail!("cancelled");
         }
+    }
+
+    // The update helper first: it must not start an update of a service that goes away.
+    if remove_helper_units() {
+        println!(
+            "update helper: stopped, disabled and removed {HELPER_PATH_PATH} and {HELPER_SERVICE_PATH}"
+        );
     }
 
     // The unit.
@@ -956,6 +1100,37 @@ mod tests {
         assert_eq!(info.bin, params.bin);
         assert_eq!(info.config, params.config);
         assert_eq!(info.user, "tv");
+    }
+
+    #[test]
+    fn helper_units_render() {
+        // The packaged helper names the default paths, so the defaults render it unchanged.
+        assert_eq!(
+            render_helper_service(HELPER_SERVICE_TEMPLATE, &defaults()),
+            HELPER_SERVICE_TEMPLATE
+        );
+        let params = UnitParams {
+            bin: PathBuf::from("/opt/gammity/bin/gammity"),
+            config: PathBuf::from("/srv/gammity/main.json"),
+            user: "tv".to_owned(),
+        };
+        let unit = render_helper_service(HELPER_SERVICE_TEMPLATE, &params);
+        assert!(unit.contains(
+            "\nExecStart=/opt/gammity/bin/gammity update --from-request /var/lib/gammity/update/request.json --request-user tv -c /srv/gammity/main.json\n"
+        ));
+        assert!(unit.contains("\nType=oneshot\n"));
+        // The helper is started by the path unit only, never enabled itself.
+        assert!(!unit.contains("[Install]"));
+        assert!(
+            HELPER_PATH_TEMPLATE.contains("\nPathExists=/var/lib/gammity/update/request.json\n")
+        );
+        assert!(HELPER_PATH_TEMPLATE.contains("\nUnit=gammity-update.service\n"));
+        // The path watched is where the API writes (the StateDirectory of the main unit).
+        assert!(UNIT_TEMPLATE.contains("\nStateDirectory=gammity\n"));
+        assert_eq!(
+            Path::new(STATE_DIR).join("update"),
+            Path::new(gammity_update::request::DEFAULT_UPDATE_DIR)
+        );
     }
 
     #[test]

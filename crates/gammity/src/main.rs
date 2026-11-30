@@ -184,6 +184,10 @@ struct ServiceInstallArgs {
     /// Do not ask for confirmation.
     #[arg(short, long)]
     yes: bool,
+    /// Do not install the update helper (gammity-update.path and gammity-update.service) that
+    /// lets admins start an update from the API and the dashboard; removes it when present.
+    #[arg(long)]
+    no_api_update: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -241,6 +245,27 @@ struct UpdateArgs {
     /// Never restart the systemd unit.
     #[arg(long)]
     no_restart: bool,
+    /// Install the release named in an update request written by the API (root only; run by
+    /// gammity-update.service). Only the version in the file is used; the file must belong to
+    /// root or --request-user and must not be writable by others.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["check", "rollback", "version", "pre", "repo", "api_url", "restart", "no_restart"]
+    )]
+    from_request: Option<PathBuf>,
+    /// The service user that may own the request file.
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "gammity",
+        requires = "from_request"
+    )]
+    request_user: String,
+    /// Config file of the service; its api listener is asked for `/api/v1/health` after the
+    /// restart (default: http://127.0.0.1:8000).
+    #[arg(short, long, value_name = "PATH", requires = "from_request")]
+    config: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -365,6 +390,16 @@ fn main() -> ExitCode {
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),
+        Command::Update(UpdateArgs {
+            from_request: Some(request),
+            request_user,
+            config,
+            ..
+        }) => cli::update_helper::run(&cli::update_helper::Options {
+            request,
+            user: request_user,
+            config,
+        }),
         Command::Update(args) => cli::update::run(&cli::update::Options {
             check: args.check,
             rollback: args.rollback,
@@ -387,6 +422,7 @@ fn main() -> ExitCode {
                     no_sysctl: args.no_sysctl,
                     force: args.force,
                     yes: args.yes,
+                    no_api_update: args.no_api_update,
                 }))
             }
             ServiceCommand::Uninstall { purge, yes } => {

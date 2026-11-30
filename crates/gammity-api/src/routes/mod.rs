@@ -24,4 +24,5 @@ pub(crate) mod stats;
 pub(crate) mod streams;
 pub(crate) mod subscribers;
 pub(crate) mod transcoders;
+pub mod update;
 pub(crate) mod users;

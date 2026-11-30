@@ -1,0 +1,14 @@
+# Starts gammity-update.service when the gammity API writes an update request (AD-73,
+# docs/operations.md "Updating from the dashboard"). Installed and enabled by
+# `gammity service install` unless --no-api-update is given.
+
+[Unit]
+Description=gammity update requests from the API
+Documentation=https://github.com/fullstackstudio-org/gammity
+
+[Path]
+PathExists=/var/lib/gammity/update/request.json
+Unit=gammity-update.service
+
+[Install]
+WantedBy=paths.target

@@ -1,0 +1,26 @@
+# The root helper that installs a release requested from the gammity API (AD-73,
+# docs/operations.md "Updating from the dashboard"). Started only by gammity-update.path; never
+# enabled on its own. It trusts nothing in the request except the version: the release comes
+# from the official GitHub repository, is verified with the release key embedded in the
+# installed binary, installed atomically (the previous binary stays as gammity.old) and rolled
+# back when the restarted service does not become healthy within 60 seconds.
+
+[Unit]
+Description=gammity update helper (installs a release requested from the API)
+Documentation=https://github.com/fullstackstudio-org/gammity
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gammity update --from-request /var/lib/gammity/update/request.json --request-user gammity -c /etc/gammity/gammity.json
+TimeoutStartSec=15min
+# It replaces /usr/local/bin/gammity and restarts gammity.service, so it runs as root; nothing
+# else is needed.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0022

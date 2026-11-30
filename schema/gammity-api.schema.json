@@ -1309,6 +1309,42 @@
       ],
       "type": "object"
     },
+    "ApiUpdateInfo": {
+      "description": "`GET /system/update` `api`: updates started from the API and the dashboard (AD-73).",
+      "properties": {
+        "enabled": {
+          "description": "`settings.update.api`.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the status file could not be read, when it could not.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "helper": {
+          "description": "Whether the update helper of the host was found (its systemd units or its status file).",
+          "type": "boolean"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateStatusFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last update started from the API, as the helper reports it; absent before the first."
+        }
+      },
+      "required": [
+        "enabled",
+        "helper"
+      ],
+      "type": "object"
+    },
     "AuditActor": {
       "description": "Who or what caused an audited event.",
       "oneOf": [
@@ -13856,6 +13892,53 @@
       ],
       "type": "object"
     },
+    "SystemUpdateAccepted": {
+      "description": "`POST /system/update` answer (202): the request the helper will pick up.",
+      "properties": {
+        "from": {
+          "description": "The running version.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Id of the request (also in the status).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UpdateState",
+          "description": "Always `requested`; follow `GET /system/update` `api.run`."
+        },
+        "to": {
+          "description": "The release that will be installed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SystemUpdateRequest": {
+      "additionalProperties": false,
+      "description": "`POST /system/update` body.",
+      "properties": {
+        "allow_downgrade": {
+          "default": false,
+          "description": "Allow a release older than the running one (admins only, like the whole route).",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "`\"latest\"` or a release tag `vX.Y.Z`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
     "T2miInfo": {
       "description": "The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a\n`t2mi` setting): the counters since the source started and the PLPs seen in the feed.\nUntested on real feeds.",
       "properties": {
@@ -14396,9 +14479,67 @@
       ],
       "type": "object"
     },
+    "UpdateState": {
+      "description": "Where an update started from the API stands.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "Nothing was requested yet.",
+          "type": "string"
+        },
+        {
+          "const": "requested",
+          "description": "The API wrote a request; the helper has not picked it up yet.",
+          "type": "string"
+        },
+        {
+          "const": "downloading",
+          "description": "The helper is downloading the release.",
+          "type": "string"
+        },
+        {
+          "const": "verifying",
+          "description": "The helper is checking the signature and the checksum.",
+          "type": "string"
+        },
+        {
+          "const": "installing",
+          "description": "The helper is replacing the binary.",
+          "type": "string"
+        },
+        {
+          "const": "restarting",
+          "description": "The helper restarted the service and waits for it to become healthy.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The new version runs and is healthy.",
+          "type": "string"
+        },
+        {
+          "const": "rolled_back",
+          "description": "The new version did not become healthy; the previous binary was put back.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The update failed before the binary was replaced (or the rollback failed too).",
+          "type": "string"
+        }
+      ]
+    },
     "UpdateStatus": {
       "description": "`GET /system/update`: the result of the background update check. Nothing is ever installed\nautomatically; updating is `gammity update` on the host.",
       "properties": {
+        "api": {
+          "$ref": "#/$defs/ApiUpdateInfo",
+          "default": {
+            "enabled": false,
+            "helper": false
+          },
+          "description": "Updates started from the API (`POST /system/update`): whether they are possible and how\nthe last one went."
+        },
         "checked_at_ms": {
           "description": "Time of the last successful check, Unix milliseconds.",
           "format": "uint64",
@@ -14451,6 +14592,102 @@
         "current",
         "update_available",
         "command"
+      ],
+      "type": "object"
+    },
+    "UpdateStatusFile": {
+      "description": "The status file.",
+      "properties": {
+        "actor": {
+          "description": "Who asked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it failed or was rolled back.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at_ms": {
+          "description": "When it reached a final state, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "[`STATUS_FORMAT`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "description": "The version that ran when the update started.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Id of the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "log": {
+          "description": "What the helper did, oldest first (at most [`MAX_LOG_LINES`]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "requested_at_ms": {
+          "description": "When it was asked, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "started_at_ms": {
+          "description": "When the helper started, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/UpdateState",
+          "description": "Where the update stands."
+        },
+        "to": {
+          "description": "The version asked for (`latest` until it is resolved, then the tag).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at_ms": {
+          "description": "Last change, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "format",
+        "state",
+        "updated_at_ms"
       ],
       "type": "object"
     },
@@ -14961,6 +15198,12 @@
     "system": {
       "$ref": "#/$defs/SystemInfo"
     },
+    "system_update_accepted": {
+      "$ref": "#/$defs/SystemUpdateAccepted"
+    },
+    "system_update_request": {
+      "$ref": "#/$defs/SystemUpdateRequest"
+    },
     "transcoding_capabilities": {
       "$ref": "#/$defs/Capabilities"
     },
@@ -14998,6 +15241,8 @@
     "session",
     "system",
     "update_status",
+    "system_update_request",
+    "system_update_accepted",
     "log_line",
     "config_view",
     "config_status",

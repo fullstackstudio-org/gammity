@@ -1269,6 +1269,49 @@ pub struct UpdateStatus {
     pub error: Option<String>,
     /// The command that installs the update on the host.
     pub command: String,
+    /// Updates started from the API (`POST /system/update`): whether they are possible and how
+    /// the last one went.
+    #[serde(default)]
+    pub api: ApiUpdateInfo,
+}
+
+/// `GET /system/update` `api`: updates started from the API and the dashboard (AD-73).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApiUpdateInfo {
+    /// `settings.update.api`.
+    pub enabled: bool,
+    /// Whether the update helper of the host was found (its systemd units or its status file).
+    pub helper: bool,
+    /// The last update started from the API, as the helper reports it; absent before the first.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub run: Option<gammity_update::status::UpdateStatusFile>,
+    /// Why the status file could not be read, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+}
+
+/// `POST /system/update` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SystemUpdateRequest {
+    /// `"latest"` or a release tag `vX.Y.Z`.
+    pub version: String,
+    /// Allow a release older than the running one (admins only, like the whole route).
+    #[serde(default)]
+    pub allow_downgrade: bool,
+}
+
+/// `POST /system/update` answer (202): the request the helper will pick up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SystemUpdateAccepted {
+    /// Id of the request (also in the status).
+    pub id: String,
+    /// The running version.
+    pub from: String,
+    /// The release that will be installed.
+    pub to: String,
+    /// Always `requested`; follow `GET /system/update` `api.run`.
+    pub state: gammity_update::status::UpdateState,
 }
 
 impl UpdateStatus {
@@ -1284,6 +1327,7 @@ impl UpdateStatus {
             checked_at_ms: None,
             error: None,
             command: "sudo gammity update".to_owned(),
+            api: ApiUpdateInfo::default(),
         }
     }
 
@@ -3068,6 +3112,8 @@ struct ApiTypes {
     session: SessionInfo,
     system: SystemInfo,
     update_status: UpdateStatus,
+    system_update_request: SystemUpdateRequest,
+    system_update_accepted: SystemUpdateAccepted,
     log_line: LogLine,
     config_view: ConfigView,
     config_status: ConfigStatus,

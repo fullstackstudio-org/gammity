@@ -65,6 +65,45 @@ pub fn restart(unit: &str) -> Result<()> {
     }
 }
 
+/// `systemctl reset-failed <unit>` (best effort): clears the start limit of a unit that was
+/// restarted too often, so the next restart is not refused.
+pub fn reset_failed(unit: &str) {
+    let _ = Command::new("systemctl")
+        .args(["reset-failed", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Whether `unit` is active.
+#[must_use]
+pub fn is_active(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["is-active", "--quiet", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The main process id of `unit` (`None` when it has none or systemd cannot be asked).
+#[must_use]
+pub fn main_pid(unit: &str) -> Option<u32> {
+    let out = Command::new("systemctl")
+        .args(["show", "--property=MainPID", "--value", unit])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .ok()
+        .filter(|pid| *pid != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

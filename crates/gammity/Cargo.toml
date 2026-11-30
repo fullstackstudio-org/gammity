@@ -58,3 +58,8 @@ gammity-srt.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
+
+[features]
+# TEST ONLY: trust the fixed-seed test release key (end-to-end tests of installing locally
+# signed releases). Never enabled for release builds; the release workflow checks that.
+test-release-key = ["gammity-update/test-release-key"]

@@ -790,6 +790,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "update_check",
         &mut live,
     );
+    field(old.update != new.update, "update", &mut live);
     field(old.sessions != new.sessions, "sessions", &mut live);
     field(old.geoip != new.geoip, "geoip", &mut live);
     field(old.audit != new.audit, "audit", &mut live);

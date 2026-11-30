@@ -80,6 +80,13 @@ pub struct Settings {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub update_check: bool,
+    /// Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
+    /// "Update now" button). Off by default; the host also needs the update helper that
+    /// `gammity service install` sets up. See `docs/operations.md` ("Updating from the
+    /// dashboard"). Applies live.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<UpdateSettings>)]
+    pub update: UpdateSettings,
     /// Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
     /// controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
     /// stream also needs `processing.scte35.insert`. Applies live.
@@ -124,6 +131,21 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<NetSettings>)]
     pub net: NetSettings,
+}
+
+/// `settings.update`: updates started from the API (AD-73).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdateSettings {
+    /// Let admins start an update from the API and the dashboard. The service only writes a
+    /// request; the root helper `gammity-update.service` downloads, verifies and installs the
+    /// signed release and rolls back when the new version does not come up healthy.
+    #[serde(skip_serializing_if = "is_false")]
+    pub api: bool,
+    /// Also offer and allow releases that GitHub marks as pre-releases (for the update check
+    /// and for updates from the API).
+    #[serde(skip_serializing_if = "is_false")]
+    pub pre: bool,
 }
 
 /// `settings.net`: socket-level offload of the UDP datapath. Both options are Linux-only and
@@ -279,6 +301,7 @@ impl Default for Settings {
             failover: Failover::default(),
             quality: QualityDefaults::default(),
             update_check: d::yes::get(),
+            update: UpdateSettings::default(),
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
             audit: AuditSettings::default(),

@@ -304,7 +304,10 @@ pub fn router_with_api(
                 .route("/epg/channels", get(routes::epg::list_channels))
                 .route("/epg/channels/{id}/now", get(routes::epg::channel_now))
                 .route("/system", get(system))
-                .route("/system/update", get(system_update))
+                .route(
+                    "/system/update",
+                    get(routes::update::get).post(routes::update::post),
+                )
                 .route("/history", get(history))
                 .route("/logs", get(logs))
                 .route("/ws", get(ws_upgrade))
@@ -977,10 +980,6 @@ async fn close_session(State(api): State<ApiState>, Path(id): Path<String>) -> R
 
 async fn system(State(api): State<ApiState>) -> Response {
     ok(&api, &api.hub().system_info())
-}
-
-async fn system_update(State(api): State<ApiState>) -> Response {
-    ok(&api, &api.hub().update_status())
 }
 
 #[derive(Debug, Deserialize)]

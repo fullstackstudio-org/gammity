@@ -9348,6 +9348,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "update": {
+          "$ref": "#/$defs/UpdateSettings",
+          "default": {},
+          "description": "Updates started from the API and the dashboard (`POST /api/v1/system/update`, the\n\"Update now\" button). Off by default; the host also needs the update helper that\n`gammity service install` sets up. See `docs/operations.md` (\"Updating from the\ndashboard\"). Applies live."
+        },
         "update_check": {
           "default": true,
           "description": "Check GitHub for a newer gammity release (once at start-up after a minute, then every\n12 hours) and show an \"update available\" notice in the dashboard and in\n`GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a\nmanual `gammity update`. The check only queries the GitHub releases API and sends\nnothing about this server. Set to `false` to turn it off (for example on hosts without\ninternet access). Applies live.",
@@ -11587,6 +11592,21 @@
           "type": "string"
         }
       ]
+    },
+    "UpdateSettings": {
+      "additionalProperties": false,
+      "description": "`settings.update`: updates started from the API (AD-73).",
+      "properties": {
+        "api": {
+          "description": "Let admins start an update from the API and the dashboard. The service only writes a\nrequest; the root helper `gammity-update.service` downloads, verifies and installs the\nsigned release and rolls back when the new version does not come up healthy.",
+          "type": "boolean"
+        },
+        "pre": {
+          "description": "Also offer and allow releases that GitHub marks as pre-releases (for the update check\nand for updates from the API).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "User": {
       "additionalProperties": false,

@@ -2732,6 +2732,11 @@ export interface Settings {
    * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
+  /** Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
+   * "Update now" button). Off by default; the host also needs the update helper that
+   * `gammity service install` sets up. See `docs/operations.md` ("Updating from the
+   * dashboard"). Applies live. */
+  update?: UpdateSettings;
   /** Check GitHub for a newer gammity release (once at start-up after a minute, then every
    * 12 hours) and show an "update available" notice in the dashboard and in
    * `GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a
@@ -3392,6 +3397,17 @@ export type UnicablePosition = number | UnicableLetter;
 /** What happens to a client whose country is not known: a private or loopback address, an
  * address the GeoIP database does not list, or no GeoIP database at all. */
 export type UnknownCountry = "allow" | "deny";
+
+/** `settings.update`: updates started from the API (AD-73). */
+export interface UpdateSettings {
+  /** Let admins start an update from the API and the dashboard. The service only writes a
+   * request; the root helper `gammity-update.service` downloads, verifies and installs the
+   * signed release and rolls back when the new version does not come up healthy. */
+  api?: boolean;
+  /** Also offer and allow releases that GitHub marks as pre-releases (for the update check
+   * and for updates from the API). */
+  pre?: boolean;
+}
 
 /** A dashboard/API user. */
 export interface User {

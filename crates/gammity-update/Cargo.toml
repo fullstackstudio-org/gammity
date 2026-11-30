@@ -13,17 +13,22 @@ workspace = true
 [features]
 # Test helpers: a minisign signer for a test-only key and a tar writer.
 test-util = ["dep:ring", "dep:blake2"]
+# TEST ONLY: trust the fixed-seed test key instead of the release key (end-to-end tests of
+# installing locally signed releases). Never enabled for release builds.
+test-release-key = []
 
 [dependencies]
 flate2.workspace = true
 minisign-verify.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+schemars.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
 ring = { workspace = true, optional = true }
 blake2 = { workspace = true, optional = true }
 
@@ -31,3 +36,7 @@ blake2 = { workspace = true, optional = true }
 axum.workspace = true
 gammity-update = { path = ".", features = ["test-util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+
+[[example]]
+name = "fake_release"
+required-features = ["test-util"]

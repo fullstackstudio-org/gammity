@@ -67,6 +67,7 @@ pub use router::{
     router_with_roles,
 };
 pub use routes::image::data_dir;
+pub use routes::update::UpdateApiConfig;
 pub use stats_hub::StatsHub;
 pub use ws::{CloseReason, WsLimits};
 
