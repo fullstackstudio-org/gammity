@@ -33,7 +33,7 @@ fn config() -> String {
           "streams": [
             {{ "id": "src", "inputs": [{{ "type": "file", "id": "f", "path": "{fixture}", "loop": true }}],
                "outputs": [{{ "type": "http_ts", "id": "http" }}] }},
-            {{ "id": "out",
+            {{ "id": "out", "backup": {{ "return_after_s": 1 }},
                "inputs": [
                  {{ "type": "transcode", "id": "tc", "transcoder": "t", "rendition": "low", "timeout_s": 1 }},
                  {{ "type": "file", "id": "backup", "path": "{fixture}", "loop": true }}
@@ -73,17 +73,26 @@ async fn a_rendition_is_a_clean_stream_and_a_dead_worker_fails_over() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    server
-        .wait_until("out is on air from the rendition", async |s| {
-            let row = s.row("out").await;
-            row["active_input"]["id"] == "tc" && row["bitrate_bps"].as_u64().unwrap_or(0) > 0
-        })
-        .await;
-    // A few seconds of the rendition: no continuity errors.
+    // `out` may have started on the backup while the probe ran; it returns after 1 s.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let row = server.row("out").await;
+        if row["active_input"]["id"] == "tc" && row["bitrate_bps"].as_u64().unwrap_or(0) > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "out is not on air from the rendition: {row}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // A few seconds of the rendition: no new continuity errors (a switch from the backup may
+    // have counted some before).
+    let before = server.row("out").await["cc_errors"].as_u64().unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let row = server.row("out").await;
     assert_eq!(row["active_input"]["id"], "tc");
-    assert_eq!(row["cc_errors"], 0, "{row}");
+    assert_eq!(row["cc_errors"].as_u64().unwrap(), before, "{row}");
     let status = transcoder(&server).await;
     assert_eq!(status["renditions"][0]["subscribers"], 1);
     assert!(status["renditions"][0]["bytes"].as_u64().unwrap() > 0);
