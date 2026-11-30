@@ -1338,7 +1338,7 @@ fn part_resources_parse() {
 }
 
 #[test]
-fn low_latency_needs_ts_without_encryption() {
+fn low_latency_needs_no_encryption() {
     let reg = PlayRegistry::default();
     reg.hls_keys()
         .set_deriver(Arc::new(KeyDeriver::from_secret(TEST_SECRET)));
@@ -1349,12 +1349,16 @@ fn low_latency_needs_ts_without_encryption() {
     )
     .unwrap();
     assert_eq!(ok.part, Some(Duration::from_millis(300)));
-    for bad in [
-        serde_json::json!({ "low_latency": {}, "container": "fmp4" }),
-        serde_json::json!({ "low_latency": {}, "encryption": { "method": "aes-128" } }),
-    ] {
-        assert!(HlsFactory::new("tv1", &cfg(bad), reg.clone()).is_err());
-    }
+    // fMP4 segments have parts too.
+    let fmp4 = HlsFactory::new(
+        "tv1",
+        &cfg(serde_json::json!({ "low_latency": {}, "container": "fmp4" })),
+        reg.clone(),
+    )
+    .unwrap();
+    assert_eq!(fmp4.part, Some(Duration::from_millis(500)));
+    let bad = serde_json::json!({ "low_latency": {}, "encryption": { "method": "aes-128" } });
+    assert!(HlsFactory::new("tv1", &cfg(bad), reg).is_err());
 }
 
 /// The `URI` attributes of the `EXT-X-PART` lines.
@@ -1473,6 +1477,178 @@ async fn output_without_low_latency_keeps_its_playlist_and_has_no_parts() {
         HlsReply::NotFound
     );
     assert!(ep.store().open_segment().parts.is_empty());
+    out.stop().await;
+}
+
+// --- Low latency with fMP4 segments: CMAF chunks (AD-28) ---
+
+/// An fMP4 low-latency output fed with the H.264/AAC fixture (2 s, a discontinuity per
+/// pass) until `segments` segments are complete.
+async fn fmp4_ll_output(segments: usize) -> Running {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 4, "container": "fmp4", "low_latency": { "part_ms": 200 }
+    }))
+    .await;
+    let data = crate::testing::read_fixture("h264_aac_spts.ts");
+    let ep = out.endpoint();
+    let store = ep.cmaf_store().unwrap().clone();
+    let mut pass = 0;
+    while store.len() < segments && pass < 40 {
+        out.send(&data).await;
+        pass += 1;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        wait_until(Duration::from_secs(5), || store.len() >= segments).await,
+        "only {} segments",
+        store.len()
+    );
+    out
+}
+
+#[tokio::test]
+async fn fmp4_low_latency_lists_and_serves_chunks_per_track() {
+    use gammity_segment::mp4check::{check_chunked, check_fragment};
+    let out = fmp4_ll_output(5).await;
+    let ep = out.endpoint();
+    assert_eq!(ep.part_target(), Some(Duration::from_millis(200)));
+    let store = ep.cmaf_store().unwrap().clone();
+    let c = || HlsClient {
+        raw_query: Some("token=abc".into()),
+        token: Some("abc".into()),
+        ..client("10.0.0.1", "a")
+    };
+    for (name, other) in [("video", "audio0"), ("audio0", "video")] {
+        let (_, r) = out
+            .play
+            .hls()
+            .lookup(&format!("/hls/s1/{name}.m3u8"))
+            .unwrap();
+        let HlsReply::Playlist(text) = ep.serve(r, c(), false) else {
+            panic!("no playlist for {name}");
+        };
+        assert!(text.starts_with("#EXTM3U\n#EXT-X-VERSION:9\n"), "{text}");
+        assert!(text.contains("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK="));
+        assert!(text.contains("#EXT-X-PROGRAM-DATE-TIME:"), "{text}");
+        assert!(
+            text.contains("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\""),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "#EXT-X-RENDITION-REPORT:URI=\"{other}.m3u8?token=abc\",LAST-MSN="
+            )),
+            "{text}"
+        );
+        // Every listed part is served, as a valid chunk; the parts of the newest complete
+        // segment add up to its media segment.
+        let uris = part_uris(&text);
+        assert!(uris.len() >= 3, "{text}");
+        assert!(uris.iter().all(|u| u.ends_with(".m4s?token=abc")), "{text}");
+        let latest = store.latest().unwrap();
+        let key = &latest.period.track_named(name).unwrap().1.key;
+        let mut joined = Vec::new();
+        for uri in uris
+            .iter()
+            .filter(|u| u.starts_with(&format!("{key}/{}.", latest.sequence)))
+        {
+            let path = format!("/hls/s1/{}", uri.split('?').next().unwrap());
+            let (_, r) = out.play.hls().lookup(&path).unwrap();
+            assert!(matches!(r, HlsResource::FragmentPart(..)), "{path}");
+            let HlsReply::Mp4(chunk) = ep.serve(r, c(), false) else {
+                panic!("no part {path}");
+            };
+            check_fragment(&chunk).unwrap();
+            joined.extend_from_slice(&chunk);
+        }
+        let (_, r) = out
+            .play
+            .hls()
+            .lookup(&format!("/hls/s1/{key}/{}.m4s", latest.sequence))
+            .unwrap();
+        let HlsReply::Mp4(segment) = ep.serve(r, c(), false) else {
+            panic!("no segment");
+        };
+        assert_eq!(
+            joined,
+            segment.as_ref(),
+            "{name}: the parts are the segment"
+        );
+        assert!(check_chunked(&segment).unwrap().len() >= 2);
+        // A part that does not exist is a 404.
+        let (_, r) = out
+            .play
+            .hls()
+            .lookup(&format!("/hls/s1/{key}/{}.99.m4s", latest.sequence))
+            .unwrap();
+        assert_eq!(ep.serve(r, c(), false), HlsReply::NotFound);
+    }
+    // The multivariant playlist is unchanged; the status reports the part target.
+    let HlsReply::Playlist(master) = ep.serve(HlsResource::Playlist, c(), false) else {
+        panic!("no multivariant playlist");
+    };
+    assert!(
+        master.contains(",AUDIO=\"aud\"\nvideo.m3u8?token=abc\n"),
+        "{master}"
+    );
+    let (target, _) = ep.low_latency_status().unwrap();
+    assert!(target >= Duration::from_millis(200));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn fmp4_low_latency_blocks_per_track() {
+    let out = fmp4_ll_output(3).await;
+    let ep = out.endpoint();
+    let store = ep.cmaf_store().unwrap().clone();
+    let edge = store.live_edge("video");
+    // A request for the next part of the video track waits until it exists.
+    let (seq, part) = if edge.open_parts > 0 {
+        (edge.open_sequence, edge.open_parts)
+    } else {
+        (edge.open_sequence, 0)
+    };
+    let waiting = {
+        let ep = Arc::clone(&ep);
+        tokio::spawn(async move {
+            let c = HlsClient {
+                raw_query: Some(format!("_HLS_msn={seq}&_HLS_part={part}")),
+                ..client("10.0.0.2", "b")
+            };
+            ep.serve_async(HlsResource::MediaPlaylist("video".into()), c, false)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished(), "the part is not there yet");
+    // More stream: the part closes and the playlist comes back with it.
+    let data = crate::testing::read_fixture("h264_aac_spts.ts");
+    out.send(&data).await;
+    let reply = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("answered")
+        .unwrap();
+    let HlsReply::Playlist(text) = reply else {
+        panic!("{reply:?}");
+    };
+    let latest = store.latest().unwrap();
+    let key = &latest.period.track_named("video").unwrap().1.key;
+    assert!(
+        text.contains(&format!("URI=\"{key}/{seq}.{part}.m4s\""))
+            || text.contains(&format!("URI=\"{key}/{}.0.m4s\"", seq + 1)),
+        "{seq}.{part} missing:\n{text}"
+    );
+    assert!(!text.contains("_HLS_"), "directives are not copied: {text}");
+    // `_HLS_msn` far ahead is refused.
+    let c = HlsClient {
+        raw_query: Some(format!("_HLS_msn={}", seq + 10)),
+        ..client("10.0.0.2", "b")
+    };
+    assert!(matches!(
+        ep.serve_async(HlsResource::MediaPlaylist("audio0".into()), c, false)
+            .await,
+        HlsReply::BadRequest(_)
+    ));
     out.stop().await;
 }
 

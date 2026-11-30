@@ -425,14 +425,35 @@ pub fn media_segment(
     data: &[u8],
     video: bool,
 ) -> Vec<u8> {
-    let mut w = BoxWriter::new();
-    w.begin(b"styp");
-    w.bytes(b"msdh");
-    w.u32(0);
-    for brand in [b"msdh", b"cmfs", b"iso6"] {
-        w.bytes(brand);
+    chunk(true, sequence, base_decode_time, samples, &[data], video)
+}
+
+/// Writes a CMAF chunk: `moof` + `mdat` (with `styp` in front when `styp` is set: the first
+/// chunk of a segment), the `mdat` holding the `data` slices back to back. The sample data
+/// is copied once, straight into the output. A segment of several chunks is the chunks one
+/// after the other; [`media_segment`] is the one-chunk case.
+pub fn chunk(
+    styp: bool,
+    sequence: u32,
+    base_decode_time: u64,
+    samples: &[SampleInfo],
+    data: &[&[u8]],
+    video: bool,
+) -> Vec<u8> {
+    let data_len: usize = data.iter().map(|d| d.len()).sum();
+    let mut w = BoxWriter {
+        buf: Vec::with_capacity(data_len + 128 + samples.len() * 16),
+        open: Vec::new(),
+    };
+    if styp {
+        w.begin(b"styp");
+        w.bytes(b"msdh");
+        w.u32(0);
+        for brand in [b"msdh", b"cmfs", b"iso6"] {
+            w.bytes(brand);
+        }
+        w.end();
     }
-    w.end();
     let moof_start = w.len();
     w.begin(b"moof");
     w.begin_full(b"mfhd", 0, 0);
@@ -468,10 +489,12 @@ pub fn media_segment(
         data_offset_at,
         u32::try_from(moof_len + 8).unwrap_or(u32::MAX),
     );
-    let mdat_len = u32::try_from(data.len() + 8).unwrap_or(u32::MAX);
+    let mdat_len = u32::try_from(data_len + 8).unwrap_or(u32::MAX);
     w.u32(mdat_len);
     w.bytes(b"mdat");
-    w.bytes(data);
+    for d in data {
+        w.bytes(d);
+    }
     w.finish()
 }
 
@@ -513,5 +536,15 @@ mod tests {
         let trun = seg.windows(4).position(|w| w == b"trun").unwrap();
         let off = u32::from_be_bytes(seg[trun + 12..trun + 16].try_into().unwrap()) as usize;
         assert_eq!(off, moof + 8);
+        // The same samples as a chunk from two slices: the same bytes.
+        assert_eq!(
+            chunk(true, 7, 48000, &samples, &[&[1, 2], &[3, 4, 5]], false),
+            seg
+        );
+        // Without `styp` it is the moof and mdat alone.
+        assert_eq!(
+            chunk(false, 7, 48000, &samples, &[&[1, 2, 3, 4, 5]], false),
+            seg[styp..]
+        );
     }
 }

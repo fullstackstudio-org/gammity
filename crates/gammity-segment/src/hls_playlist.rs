@@ -53,7 +53,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::cmaf::{CmafSegment, TrackKind};
+use crate::cmaf::{CmafChunk, CmafPartWindow, CmafSegment, TrackKind};
 use crate::cutter::PTS_HZ;
 use crate::mpd::xs_datetime;
 use crate::store::{PartWindow, SegmentParts, StoredSegment};
@@ -181,6 +181,12 @@ pub fn part_target_ms(window: &PartWindow, part_target_90k: u64) -> u64 {
         .max(1)
 }
 
+/// Whether two dates are the same to the millisecond (what `EXT-X-PROGRAM-DATE-TIME` shows).
+fn same_time(a: SystemTime, b: SystemTime) -> bool {
+    let d = a.duration_since(b).unwrap_or_else(|e| e.duration());
+    d < std::time::Duration::from_millis(1)
+}
+
 fn program_date_time(out: &mut String, t: SystemTime) {
     let _ = writeln!(out, "#EXT-X-PROGRAM-DATE-TIME:{}", xs_datetime(t));
 }
@@ -205,8 +211,9 @@ fn part_lines(out: &mut String, parts: &SegmentParts, uri_suffix: &str) {
 /// of about `part_target_90k`; `before` adds lines before each segment's tags, as in
 /// [`render_with`]. The parts of the newest complete segments are listed before their
 /// `#EXTINF`, those of the open segment after the last segment, followed by the preload
-/// hint of its next part. `EXT-X-PROGRAM-DATE-TIME` is written before the first segment and
-/// after every discontinuity.
+/// hint of its next part. `EXT-X-PROGRAM-DATE-TIME` is written before the first segment,
+/// after every discontinuity, and before every segment whose date does not follow on from
+/// the previous one (the store re-anchored it on the wall clock).
 #[must_use]
 pub fn render_low_latency(
     window: &PartWindow,
@@ -241,7 +248,10 @@ pub fn render_low_latency(
         if s.segment.discontinuity {
             out.push_str("#EXT-X-DISCONTINUITY\n");
         }
-        if i == 0 || s.segment.discontinuity {
+        let follows = i
+            .checked_sub(1)
+            .is_some_and(|p| same_time(segments[p].program_end(), s.program_time));
+        if i == 0 || s.segment.discontinuity || !follows {
             program_date_time(&mut out, s.program_time);
         }
         out.push_str(&before(s.sequence));
@@ -257,9 +267,14 @@ pub fn render_low_latency(
         if open.discontinuity {
             out.push_str("#EXT-X-DISCONTINUITY\n");
         }
+        let follows = |t: SystemTime| {
+            segments
+                .last()
+                .is_some_and(|last| same_time(last.program_end(), t))
+        };
         if let Some(t) = open
             .program_time
-            .filter(|_| open.discontinuity || segments.is_empty())
+            .filter(|t| open.discontinuity || !follows(*t))
         {
             program_date_time(&mut out, t);
         }
@@ -587,6 +602,215 @@ pub fn render_cmaf_media_with(
         let _ = writeln!(out, "#EXTINF:{}.{:03},", d / 1000, d % 1000);
         let _ = writeln!(out, "{}/{}.m4s{uri_suffix}", t.key, s.sequence);
     }
+    Some(out)
+}
+
+/// The URI of part `index` of segment `sequence` of the CMAF track `key`, relative to the
+/// playlist (`{key}/{sequence}.{index}.m4s`).
+#[must_use]
+pub fn cmaf_part_uri(key: &str, sequence: u64, index: u32) -> String {
+    format!("{key}/{sequence}.{index}.m4s")
+}
+
+/// Milliseconds of `duration` timescale units, rounded to nearest.
+fn millis_in(duration: u64, timescale: u32) -> u64 {
+    (duration * 1000 + u64::from(timescale) / 2) / u64::from(timescale.max(1))
+}
+
+/// Milliseconds of `duration` timescale units, rounded up.
+fn millis_up_in(duration: u64, timescale: u32) -> u64 {
+    (duration * 1000).div_ceil(u64::from(timescale.max(1)))
+}
+
+/// `t` moved by the signed number of microseconds `us`.
+fn shifted(t: SystemTime, us: i128) -> SystemTime {
+    let d = std::time::Duration::from_micros(u64::try_from(us.unsigned_abs()).unwrap_or(u64::MAX));
+    if us >= 0 {
+        t + d
+    } else {
+        t.checked_sub(d).unwrap_or(t)
+    }
+}
+
+/// The program time of the start of a track: the program time of its segment (the anchor
+/// track's start) moved by how much earlier or later the track starts on the timeline.
+fn track_time(
+    segment_time: SystemTime,
+    segment_start_90k: u64,
+    base_time: u64,
+    timescale: u32,
+) -> SystemTime {
+    let track_us = i128::from(base_time) * 1_000_000 / i128::from(timescale.max(1));
+    let anchor_us = i128::from(segment_start_90k) * 1_000_000 / i128::from(PTS_HZ);
+    shifted(segment_time, track_us - anchor_us)
+}
+
+fn cmaf_part_lines(
+    out: &mut String,
+    track: &crate::cmaf::TrackInfo,
+    sequence: u64,
+    chunks: &[Arc<CmafChunk>],
+    uri_suffix: &str,
+) {
+    for c in chunks {
+        out.push_str("#EXT-X-PART:DURATION=");
+        secs(out, millis_in(c.duration, track.timescale));
+        let _ = write!(
+            out,
+            ",URI=\"{}{uri_suffix}\"",
+            cmaf_part_uri(&track.key, sequence, c.index)
+        );
+        if c.independent {
+            out.push_str(",INDEPENDENT=YES");
+        }
+        out.push('\n');
+    }
+}
+
+/// The `PART-TARGET` (milliseconds) of the low-latency playlist of a CMAF track: the
+/// configured part target, or the longest listed part of the track when that is longer.
+#[must_use]
+pub fn cmaf_part_target_ms(window: &CmafPartWindow, track_name: &str, part_target_90k: u64) -> u64 {
+    window
+        .complete
+        .iter()
+        .chain(window.open.iter())
+        .filter_map(|p| {
+            let (_, t) = p.period.track_named(track_name)?;
+            Some(
+                p.track(track_name)?
+                    .iter()
+                    .map(|c| millis_up_in(c.duration, t.timescale))
+                    .max()
+                    .unwrap_or(0),
+            )
+        })
+        .fold(millis_up(part_target_90k), u64::max)
+        .max(1)
+}
+
+/// Renders the low-latency media playlist (version 9, fMP4) of the track with logical name
+/// `track_name` for `window`, with parts of about `part_target_90k`: as
+/// [`render_cmaf_media_with`], plus the parts (`{key}/{sequence}.{part}.m4s`, one CMAF chunk
+/// each) of the newest complete segments before their `#EXTINF`, those of the open segment
+/// after the last segment and the preload hint of its next part, `EXT-X-SERVER-CONTROL`,
+/// `EXT-X-PART-INF` and `EXT-X-PROGRAM-DATE-TIME` (before the first segment, with every new
+/// period, and wherever a segment's date does not follow on from the previous one: the
+/// program time of the segment moved to where this track starts). The track's parts are
+/// numbered per track. `None` when no listed segment has the track.
+#[must_use]
+pub fn render_cmaf_low_latency(
+    window: &CmafPartWindow,
+    track_name: &str,
+    part_target_90k: u64,
+    uri_suffix: &str,
+    before: &dyn Fn(u64) -> String,
+) -> Option<String> {
+    let listed: Vec<(usize, &crate::cmaf::TrackInfo, &crate::cmaf::TrackFragment)> = window
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(n, s)| {
+            let (i, t) = s.period.track_named(track_name)?;
+            Some((n, t, s.fragments.get(i)?))
+        })
+        .collect();
+    let (first_n, _, _) = listed.first()?;
+    let first = &window.segments[*first_n];
+    let target = listed
+        .iter()
+        .map(|(_, t, f)| millis_in(f.duration, t.timescale).div_ceil(1000))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let part_target = cmaf_part_target_ms(window, track_name, part_target_90k);
+    let mut out = String::with_capacity(400 + listed.len() * (100 + 4 * 70));
+    out.push_str("#EXTM3U\n#EXT-X-VERSION:9\n");
+    let _ = writeln!(out, "#EXT-X-TARGETDURATION:{target}");
+    out.push_str("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=");
+    secs(&mut out, 3 * part_target);
+    out.push_str("\n#EXT-X-PART-INF:PART-TARGET=");
+    secs(&mut out, part_target);
+    out.push('\n');
+    let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{}", first.sequence);
+    let _ = writeln!(
+        out,
+        "#EXT-X-DISCONTINUITY-SEQUENCE:{}",
+        first.period.ordinal
+    );
+    let mut current: Option<u64> = None;
+    let mut last_key = None;
+    // The end of the previous listed segment on the wall clock.
+    let mut end: Option<SystemTime> = None;
+    for (n, t, f) in &listed {
+        let s = &window.segments[*n];
+        let time = window.program_times.get(*n).copied();
+        let new_period = current != Some(s.period.id);
+        if new_period {
+            if current.is_some() {
+                out.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
+            current = Some(s.period.id);
+        }
+        if let Some(time) = time
+            && (new_period || !end.is_some_and(|e| same_time(e, time)))
+        {
+            program_date_time(
+                &mut out,
+                track_time(time, s.start_90k, f.base_time, t.timescale),
+            );
+        }
+        end =
+            time.map(|t| t + std::time::Duration::from_micros(s.duration_90k * 1_000_000 / PTS_HZ));
+        out.push_str(&before(s.sequence));
+        if let Some(chunks) = window
+            .parts_of(s.sequence)
+            .and_then(|p| p.track(track_name))
+        {
+            cmaf_part_lines(&mut out, t, s.sequence, chunks, uri_suffix);
+        }
+        let d = millis_in(f.duration, t.timescale);
+        let _ = writeln!(out, "#EXTINF:{}.{:03},", d / 1000, d % 1000);
+        let _ = writeln!(out, "{}/{}.m4s{uri_suffix}", t.key, s.sequence);
+        last_key = Some(t.key.as_str());
+    }
+    let mut next = 0;
+    if let Some(open) = &window.open
+        && let Some((i, t)) = open.period.track_named(track_name)
+        && let Some(chunks) = open.tracks.get(i).filter(|c| !c.is_empty())
+    {
+        let new_period = current != Some(open.period.id);
+        if new_period {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+            let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
+        }
+        if new_period || !end.is_some_and(|e| same_time(e, open.program_time)) {
+            program_date_time(
+                &mut out,
+                track_time(
+                    open.program_time,
+                    open.start_90k,
+                    chunks[0].base_time,
+                    t.timescale,
+                ),
+            );
+        }
+        cmaf_part_lines(&mut out, t, open.sequence, chunks, uri_suffix);
+        next = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
+        last_key = Some(t.key.as_str());
+    }
+    let key = window
+        .open
+        .as_ref()
+        .and_then(|o| o.period.track_named(track_name))
+        .map(|(_, t)| t.key.as_str())
+        .or(last_key)?;
+    let _ = writeln!(
+        out,
+        "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"{}{uri_suffix}\"",
+        cmaf_part_uri(key, window.open_sequence, next)
+    );
     Some(out)
 }
 
@@ -939,6 +1163,36 @@ mod tests {
     }
 
     #[test]
+    fn low_latency_playlist_dates_a_segment_that_was_re_anchored() {
+        // The third segment arrives 50 ms before the chain of durations says (a source
+        // clock that runs fast): it is dated from its arrival, and the playlist says so.
+        let store = SegmentStore::new(StoreConfig::new(3, 0));
+        push_ll_segment(&store, 1_764_300_001_000, false);
+        push_ll_segment(&store, 1_764_300_002_000, false);
+        push_ll_segment(&store, 1_764_300_002_950, false);
+        let text = render_low_latency(&store.part_window(), 45_000, "", &|_| String::new());
+        assert_eq!(text.matches("PROGRAM-DATE-TIME").count(), 2, "{text}");
+        assert!(
+            text.contains(
+                "1.ts\n#EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:01.950Z\n\
+                 #EXT-X-PART:DURATION=0.520,URI=\"2.0.ts\""
+            ),
+            "{text}"
+        );
+        // The open segment's first part arriving early is dated the same way.
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_764_300_003_400);
+        store.push_part_at(ll_part(0, 46_800, true, false), t);
+        let text = render_low_latency(&store.part_window(), 45_000, "", &|_| String::new());
+        assert!(
+            text.contains(
+                "2.ts\n#EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:02.880Z\n\
+                 #EXT-X-PART:DURATION=0.520,URI=\"3.0.ts\""
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn part_target_covers_the_longest_listed_part() {
         let store = SegmentStore::new(StoreConfig::new(3, 0));
         push_ll_segment(&store, 1_764_300_001_000, false);
@@ -1000,5 +1254,284 @@ mod tests {
              #EXT-X-RENDITION-REPORT:URI=\"video.m3u8?t=1\",LAST-MSN=40\n"
         );
         assert_eq!(rendition_reports(&[], ""), "");
+    }
+
+    // --- Low-latency playlists of fMP4 tracks (AD-28) ---
+
+    fn av_period(id: u64, ordinal: u64) -> Arc<crate::cmaf::Period> {
+        use crate::cmaf::audio::AudioConfig;
+        use crate::cmaf::boxes::SampleEntry;
+        let entry = SampleEntry::Audio {
+            config: AudioConfig::Aac {
+                asc: [0x11, 0x90],
+                object_type: 2,
+            },
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let track = |name: &str, kind, timescale| crate::cmaf::TrackInfo {
+            name: name.into(),
+            key: format!("{name}_{id}"),
+            kind,
+            pid: 0x100,
+            codecs: "mp4a.40.2".into(),
+            timescale,
+            language: None,
+            entry: entry.clone(),
+            frame_duration: 0,
+            init: Bytes::from_static(b"init"),
+        };
+        Arc::new(crate::cmaf::Period {
+            id,
+            ordinal,
+            start_90k: 0,
+            tracks: vec![
+                track("video", TrackKind::Video, 90_000),
+                track("audio0", TrackKind::Audio, 48_000),
+            ],
+        })
+    }
+
+    fn chunk(index: u32, base_time: u64, duration: u64, tag: u8) -> crate::cmaf::TrackChunk {
+        crate::cmaf::TrackChunk {
+            index,
+            data: Bytes::from(vec![tag; 10 + index as usize]),
+            base_time,
+            duration,
+            samples: 1,
+            independent: index == 0,
+            source_dts: 0,
+        }
+    }
+
+    /// Pushes the two parts (video 0.52 s + 0.48 s, audio 25 + 22 AAC frames starting 20 ms
+    /// earlier) of 1 s segment `sequence` of `period`, the first part closing at
+    /// `first_ms` (Unix milliseconds); `whole` pushes the segment as well.
+    fn push_av(
+        store: &crate::CmafStore,
+        period: &Arc<crate::cmaf::Period>,
+        sequence: u64,
+        first_ms: u64,
+        whole: bool,
+    ) {
+        let t = |ms: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        let n = sequence - 100;
+        let v0 = 900_000 + n * 90_000;
+        let a0 = (480_000 + n * 48_000) - 960;
+        let parts = [
+            (chunk(0, v0, 46_800, 1), chunk(0, a0, 25_600, 2)),
+            (
+                chunk(1, v0 + 46_800, 43_200, 3),
+                chunk(1, a0 + 25_600, 22_400, 4),
+            ),
+        ];
+        for (index, (v, a)) in parts.iter().enumerate() {
+            let part = crate::CmafPart {
+                sequence,
+                index: index as u32,
+                period: Arc::clone(period),
+                chunks: vec![Some(v.clone()), Some(a.clone())],
+                segment_start_90k: v0,
+                duration_90k: v.duration,
+            };
+            assert!(store.push_part_at(part, t(first_ms + 480 * index as u64)));
+        }
+        if !whole {
+            return;
+        }
+        let joined = |a: &crate::cmaf::TrackChunk, b: &crate::cmaf::TrackChunk| {
+            let mut v = a.data.to_vec();
+            v.extend_from_slice(&b.data);
+            crate::cmaf::TrackFragment {
+                data: Bytes::from(v),
+                base_time: a.base_time,
+                duration: a.duration + b.duration,
+                samples: 2,
+                source_dts: 0,
+            }
+        };
+        let segment = CmafSegment {
+            sequence,
+            period: Arc::clone(period),
+            fragments: vec![
+                joined(&parts[0].0, &parts[1].0),
+                joined(&parts[0].1, &parts[1].1),
+            ],
+            start_90k: v0,
+            duration_90k: 90_000,
+            availability_start: at(1_000),
+            key_period: None,
+        };
+        store.push_at(segment, t(first_ms + 480));
+    }
+
+    #[test]
+    fn renders_low_latency_fmp4_playlists_per_track() {
+        let store = crate::CmafStore::new(crate::CmafStoreConfig::new(4));
+        let p = av_period(100, 0);
+        for seq in 100..105 {
+            push_av(
+                &store,
+                &p,
+                seq,
+                1_764_300_001_520 + (seq - 100) * 1000,
+                true,
+            );
+        }
+        // The open segment: its first part.
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_764_300_006_520);
+        let part = crate::CmafPart {
+            sequence: 105,
+            index: 0,
+            period: Arc::clone(&p),
+            chunks: vec![Some(chunk(0, 1_350_000, 46_800, 5)), None],
+            segment_start_90k: 1_350_000,
+            duration_90k: 46_800,
+        };
+        assert!(store.push_part_at(part, t));
+        let window = store.part_window();
+        let video =
+            render_cmaf_low_latency(&window, "video", 45_000, "?t=1", &|_| String::new()).unwrap();
+        assert_eq!(
+            video,
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:1\n\
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560\n\
+             #EXT-X-PART-INF:PART-TARGET=0.520\n\
+             #EXT-X-MEDIA-SEQUENCE:101\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n\
+             #EXT-X-MAP:URI=\"video_100/init.mp4?t=1\"\n\
+             #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:02.000Z\n\
+             #EXTINF:1.000,\nvideo_100/101.m4s?t=1\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"video_100/102.0.m4s?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.480,URI=\"video_100/102.1.m4s?t=1\"\n\
+             #EXTINF:1.000,\nvideo_100/102.m4s?t=1\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"video_100/103.0.m4s?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.480,URI=\"video_100/103.1.m4s?t=1\"\n\
+             #EXTINF:1.000,\nvideo_100/103.m4s?t=1\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"video_100/104.0.m4s?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.480,URI=\"video_100/104.1.m4s?t=1\"\n\
+             #EXTINF:1.000,\nvideo_100/104.m4s?t=1\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"video_100/105.0.m4s?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"video_100/105.1.m4s?t=1\"\n"
+        );
+        // The audio track: its own part durations and target, a program date-time 20 ms
+        // earlier (where its first frame is), and no part of the open segment yet.
+        let audio =
+            render_cmaf_low_latency(&window, "audio0", 45_000, "", &|_| String::new()).unwrap();
+        assert_eq!(
+            audio,
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:1\n\
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.602\n\
+             #EXT-X-PART-INF:PART-TARGET=0.534\n\
+             #EXT-X-MEDIA-SEQUENCE:101\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n\
+             #EXT-X-MAP:URI=\"audio0_100/init.mp4\"\n\
+             #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:01.980Z\n\
+             #EXTINF:1.000,\naudio0_100/101.m4s\n\
+             #EXT-X-PART:DURATION=0.533,URI=\"audio0_100/102.0.m4s\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.467,URI=\"audio0_100/102.1.m4s\"\n\
+             #EXTINF:1.000,\naudio0_100/102.m4s\n\
+             #EXT-X-PART:DURATION=0.533,URI=\"audio0_100/103.0.m4s\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.467,URI=\"audio0_100/103.1.m4s\"\n\
+             #EXTINF:1.000,\naudio0_100/103.m4s\n\
+             #EXT-X-PART:DURATION=0.533,URI=\"audio0_100/104.0.m4s\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.467,URI=\"audio0_100/104.1.m4s\"\n\
+             #EXTINF:1.000,\naudio0_100/104.m4s\n\
+             #EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"audio0_100/105.0.m4s\"\n"
+        );
+        // A track the period does not have.
+        assert!(
+            render_cmaf_low_latency(&window, "audio1", 45_000, "", &|_| String::new()).is_none()
+        );
+        // The parts are served from the store under their URIs.
+        assert_eq!(store.part("audio0_100", 103, 1).unwrap().data.len(), 11);
+        assert_eq!(store.part("video_100", 105, 0).unwrap().data[0], 5);
+        assert!(
+            store.part("video_100", 101, 0).is_none(),
+            "parts of the newest three only"
+        );
+    }
+
+    #[test]
+    fn low_latency_fmp4_playlist_starts_a_new_period_in_the_open_segment() {
+        let store = crate::CmafStore::new(crate::CmafStoreConfig::new(3));
+        let p = av_period(100, 0);
+        for seq in 100..103 {
+            push_av(
+                &store,
+                &p,
+                seq,
+                1_764_300_001_520 + (seq - 100) * 1000,
+                true,
+            );
+        }
+        // Another encoder: segment 103 starts period 103 (its parts only so far).
+        let q = av_period(103, 1);
+        push_av(&store, &q, 103, 1_764_300_005_020, false);
+        let window = store.part_window();
+        let ads = |seq: u64| {
+            if seq == 101 {
+                "#EXT-X-CUE-OUT:30.000\n".to_owned()
+            } else {
+                String::new()
+            }
+        };
+        let text = render_cmaf_low_latency(&window, "video", 45_000, "", &ads).unwrap();
+        assert!(
+            text.contains(
+                "#EXT-X-CUE-OUT:30.000\n#EXT-X-PART:DURATION=0.520,URI=\"video_100/101.0.m4s\""
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "video_100/102.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"video_103/init.mp4\"\n\
+                 #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:04.500Z\n\
+                 #EXT-X-PART:DURATION=0.520,URI=\"video_103/103.0.m4s\",INDEPENDENT=YES\n\
+                 #EXT-X-PART:DURATION=0.480,URI=\"video_103/103.1.m4s\"\n\
+                 #EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"video_103/103.2.m4s\"\n"
+            ),
+            "{text}"
+        );
+        // The init segment of the new period is served while its first segment is open.
+        assert!(store.init("video_103").is_some());
+    }
+
+    #[test]
+    fn low_latency_fmp4_playlist_dates_a_segment_that_was_re_anchored() {
+        let store = crate::CmafStore::new(crate::CmafStoreConfig::new(3));
+        let p = av_period(100, 0);
+        push_av(&store, &p, 100, 1_764_300_001_520, true);
+        push_av(&store, &p, 101, 1_764_300_002_520, true);
+        // Arrived 50 ms before the chain says: dated from its arrival.
+        push_av(&store, &p, 102, 1_764_300_003_470, true);
+        let window = store.part_window();
+        let text =
+            render_cmaf_low_latency(&window, "video", 45_000, "", &|_| String::new()).unwrap();
+        assert_eq!(text.matches("PROGRAM-DATE-TIME").count(), 2, "{text}");
+        assert!(
+            text.contains(
+                "video_100/101.m4s\n#EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:02.950Z\n\
+                 #EXT-X-PART:DURATION=0.520,URI=\"video_100/102.0.m4s\""
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn low_latency_fmp4_program_time_never_runs_ahead_of_arrival() {
+        // Parts arrive 1 % faster than their durations say: the open segment's program time
+        // is never later than its first part's arrival minus its duration.
+        let store = crate::CmafStore::new(crate::CmafStoreConfig::new(10));
+        let p = av_period(100, 0);
+        for seq in 100..140 {
+            let first = 1_764_300_001_520 + (seq - 100) * 990;
+            push_av(&store, &p, seq, first, false);
+            let open = store.part_window().open.unwrap();
+            let arrived = std::time::UNIX_EPOCH + std::time::Duration::from_millis(first);
+            assert!(
+                open.program_time + std::time::Duration::from_millis(520) <= arrived,
+                "{seq}"
+            );
+            push_av(&store, &p, seq, first, true);
+        }
     }
 }

@@ -7,6 +7,12 @@
 //! playlists, and every hinted part must arrive in full. The latency of the newest listed
 //! part behind the wall clock (from `EXT-X-PROGRAM-DATE-TIME`) is measured and printed.
 //! At the end ffmpeg plays the playlist as an ordinary (non-LL) client.
+//!
+//! The same client runs against an fMP4 output (`container: "fmp4"`): it follows the video
+//! track's playlist, whose parts are CMAF chunks (`{track}/{sequence}.{part}.m4s`), checks
+//! that every hinted chunk is a `moof` + `mdat` (with `styp` in front of a segment's first
+//! one) and that the playlist reports the audio rendition, and at the end `ffprobe` and
+//! `ffmpeg -c copy` read the multivariant playlist as an ordinary client.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,17 +35,36 @@ struct LlPlaylist {
     segments: Vec<(u64, f64)>,
     /// The preload hint.
     hint: Option<(u64, u32)>,
-    /// Program date-time of the first segment, in Unix milliseconds.
-    first_pdt_ms: Option<f64>,
+    /// The track path element of the preload hint (fMP4).
+    hint_key: Option<String>,
+    /// `EXT-X-RENDITION-REPORT` URIs.
+    reports: Vec<String>,
+    /// The newest `EXT-X-PROGRAM-DATE-TIME` (Unix milliseconds) and the seconds of media
+    /// listed after it (segments, then the parts of the open segment): where the newest
+    /// listed media ends.
+    edge: Option<(f64, f64)>,
     /// `PART-HOLD-BACK` in seconds.
     hold_back: f64,
     media_sequence: u64,
 }
 
-fn part_name(uri: &str) -> Option<(u64, u32)> {
-    let stem = uri.split('?').next()?.strip_suffix(".ts")?;
+/// `{sequence}.{part}.ts` or `{track}/{sequence}.{part}.m4s`: the track (fMP4), the
+/// sequence number and the part index.
+fn part_ref(uri: &str) -> Option<(Option<String>, u64, u32)> {
+    let path = uri.split('?').next()?;
+    let (key, name) = match path.rsplit_once('/') {
+        Some((k, n)) => (Some(k.to_owned()), n),
+        None => (None, path),
+    };
+    let stem = name
+        .strip_suffix(".ts")
+        .or_else(|| name.strip_suffix(".m4s"))?;
     let (s, p) = stem.split_once('.')?;
-    Some((s.parse().ok()?, p.parse().ok()?))
+    Some((key, s.parse().ok()?, p.parse().ok()?))
+}
+
+fn part_name(uri: &str) -> Option<(u64, u32)> {
+    part_ref(uri).map(|(_, s, p)| (s, p))
 }
 
 fn attr<'a>(line: &'a str, name: &str) -> Option<&'a str> {
@@ -75,49 +100,54 @@ fn parse_pdt(text: &str) -> Option<f64> {
 fn parse(text: &str) -> LlPlaylist {
     let mut p = LlPlaylist::default();
     let mut pending: Option<f64> = None;
+    // Seconds of parts since the last segment line (the open segment's, at the end).
+    let mut open_parts = 0.0;
     for line in text.lines() {
         if line.starts_with("#EXT-X-SERVER-CONTROL:") {
             p.hold_back = attr(line, "PART-HOLD-BACK").unwrap().parse().unwrap();
         } else if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             p.media_sequence = v.parse().unwrap();
         } else if let Some(v) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
-            if p.first_pdt_ms.is_none() && p.segments.is_empty() {
-                p.first_pdt_ms = parse_pdt(v);
-            }
+            p.edge = parse_pdt(v).map(|t| (t, 0.0));
         } else if line.starts_with("#EXT-X-PART:") {
             let (s, i) = part_name(attr(line, "URI").unwrap()).unwrap();
             let d: f64 = attr(line, "DURATION").unwrap().parse().unwrap();
             p.parts.push((s, i, d));
+            open_parts += d;
         } else if line.starts_with("#EXT-X-PRELOAD-HINT:") {
-            p.hint = part_name(attr(line, "URI").unwrap());
+            let hint = part_ref(attr(line, "URI").unwrap());
+            p.hint = hint.as_ref().map(|(_, s, i)| (*s, *i));
+            p.hint_key = hint.and_then(|(k, _, _)| k);
+        } else if line.starts_with("#EXT-X-RENDITION-REPORT:") {
+            p.reports.push(attr(line, "URI").unwrap().to_owned());
         } else if let Some(v) = line.strip_prefix("#EXTINF:") {
             pending = Some(v.trim_end_matches(',').parse().unwrap());
         } else if !line.starts_with('#') && !line.is_empty() {
-            let seq: u64 = line
-                .split('?')
-                .next()
-                .unwrap()
+            let path = line.split('?').next().unwrap();
+            let name = path.rsplit('/').next().unwrap();
+            let seq: u64 = name
                 .trim_end_matches(".ts")
+                .trim_end_matches(".m4s")
                 .parse()
                 .unwrap();
-            p.segments.push((seq, pending.take().unwrap()));
+            let d = pending.take().unwrap();
+            p.segments.push((seq, d));
+            if let Some((_, after)) = &mut p.edge {
+                *after += d;
+            }
+            open_parts = 0.0;
         }
+    }
+    if let Some((_, after)) = &mut p.edge {
+        *after += open_parts;
     }
     p
 }
 
 /// The end of the newest listed media (last segment plus the parts of the open segment), in
-/// Unix milliseconds.
+/// Unix milliseconds, counted from the newest program date-time.
 fn edge_ms(p: &LlPlaylist) -> Option<f64> {
-    let start = p.first_pdt_ms?;
-    let last_segment = p.segments.last().map_or(0, |s| s.0);
-    let listed: f64 = p.segments.iter().map(|s| s.1).sum::<f64>()
-        + p.parts
-            .iter()
-            .filter(|(s, _, _)| *s > last_segment)
-            .map(|(_, _, d)| d)
-            .sum::<f64>();
-    Some(start + listed * 1000.0)
+    p.edge.map(|(t, after)| t + after * 1000.0)
 }
 
 fn now_ms() -> f64 {
@@ -177,19 +207,36 @@ fn ffmpeg_live(port: u16) -> ChildGuard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ll_hls_blocking_reloads_for_a_minute() {
     require_tool!("ffmpeg");
+    blocking_client("ts").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ll_hls_fmp4_blocking_reloads_for_a_minute() {
+    require_tool!("ffmpeg");
+    require_tool!("ffprobe");
+    blocking_client("fmp4").await;
+}
+
+/// The LL-HLS client of the module documentation against an output with `container`.
+async fn blocking_client(container: &str) {
+    let fmp4 = container == "fmp4";
     let dir = TempDir::new("ll-hls");
     let input = udp_port();
     let mut g = Gammity::start(json!([{
         "id": "ll",
         "inputs": [{ "type": "udp", "id": "in", "address": "127.0.0.1", "port": input }],
         "outputs": [{
-            "type": "hls", "id": "hls", "segment_s": 4, "window": 5,
+            "type": "hls", "id": "hls", "segment_s": 4, "window": 5, "container": container,
             "low_latency": { "part_ms": 500 }
         }]
     }]));
     let _ffmpeg = ffmpeg_live(input);
     let port = g.http_port;
-    let path = "/hls/ll/index.m3u8";
+    let path = if fmp4 {
+        "/hls/ll/video.m3u8"
+    } else {
+        "/hls/ll/index.m3u8"
+    };
 
     // Wait for the playlist (two segments of 4 s).
     let deadline = Instant::now() + Duration::from_secs(40);
@@ -204,7 +251,15 @@ async fn ll_hls_blocking_reloads_for_a_minute() {
     };
     g.assert_alive();
     let mut next = first.hint.expect("preload hint");
+    let mut next_key = first.hint_key.clone();
     let mut newest = first.parts.last().map(|p| (p.0, p.1));
+    if fmp4 {
+        assert_eq!(
+            first.reports,
+            ["audio0.m3u8"],
+            "rendition report of the audio track"
+        );
+    }
 
     let started = Instant::now();
     let mut reloads = 0u32;
@@ -215,9 +270,13 @@ async fn ll_hls_blocking_reloads_for_a_minute() {
     let mut hold_back = 0.0f64;
     while started.elapsed() < RUN {
         let (seq, part) = next;
+        let part_path = match &next_key {
+            Some(key) => format!("/hls/ll/{key}/{seq}.{part}.m4s"),
+            None => format!("/hls/ll/{seq}.{part}.ts"),
+        };
         let hinted = tokio::spawn(async move {
             let t = Instant::now();
-            let r = get(port, &format!("/hls/ll/{seq}.{part}.ts"), "ll-e2e").await;
+            let r = get(port, &part_path, "ll-e2e").await;
             (r, t.elapsed())
         });
         let t = Instant::now();
@@ -274,10 +333,26 @@ async fn ll_hls_blocking_reloads_for_a_minute() {
         let (part_reply, part_took) = hinted.await.unwrap();
         let part_reply = part_reply.expect("part response");
         if part_reply.status == 200 {
-            assert!(
-                !part_reply.body.is_empty() && part_reply.body.len() % 188 == 0,
-                "{seq}.{part}: whole packets"
-            );
+            if fmp4 {
+                // A CMAF chunk: `moof` + `mdat`, with `styp` in front of a segment's first.
+                let body = &part_reply.body;
+                assert!(body.len() > 16, "{seq}.{part}: empty chunk");
+                let first_box = &body[4..8];
+                assert!(
+                    first_box == b"moof" || (part == 0 && first_box == b"styp"),
+                    "{seq}.{part} starts with {:?}",
+                    String::from_utf8_lossy(first_box)
+                );
+                assert!(
+                    body.windows(4).any(|w| w == b"mdat"),
+                    "{seq}.{part}: no mdat"
+                );
+            } else {
+                assert!(
+                    !part_reply.body.is_empty() && part_reply.body.len() % 188 == 0,
+                    "{seq}.{part}: whole packets"
+                );
+            }
             assert!(part_took < BLOCK_TIMEOUT);
             parts_fetched += 1;
         } else {
@@ -289,6 +364,7 @@ async fn ll_hls_blocking_reloads_for_a_minute() {
             );
         }
         next = p.hint.expect("preload hint");
+        next_key = p.hint_key.clone();
     }
     g.assert_alive();
     latencies.sort_by(f64::total_cmp);
@@ -315,18 +391,52 @@ async fn ll_hls_blocking_reloads_for_a_minute() {
     assert!(parts_fetched >= 90, "only {parts_fetched} parts");
     assert!(slowest < Duration::from_secs(2), "slowest {slowest:?}");
     assert!(avg.abs() < 1500.0, "program date-time off by {avg} ms");
+    // Program times do not run ahead of the wall clock: a segment is dated from its arrival
+    // at the latest. Within the segment in progress the parts can only be counted from their
+    // (source clock) durations, so a source clock that runs fast still puts the newest part
+    // up to its drift over one segment ahead (about 80 ms over 4 s with ffmpeg's `testsrc`),
+    // never more; chaining segments alone let it run up to a second ahead.
+    let earliest = latencies.first().copied().unwrap_or(0.0);
+    assert!(
+        earliest > -150.0,
+        "the newest part was dated {:.0} ms in the future",
+        -earliest
+    );
     assert!(hold_back + wait_p95 / 1000.0 < 3.0, "latency over 3 s");
 
-    // An ordinary HLS client (ffmpeg ignores the parts) plays the same playlist.
+    // An ordinary HLS client (ffmpeg ignores the parts) plays the same output: the TS
+    // playlist, or the multivariant playlist of the fMP4 tracks.
+    let played = if fmp4 { "/hls/ll/index.m3u8" } else { path };
+    let url = format!("http://127.0.0.1:{port}{played}");
+    if fmp4 {
+        let probe = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&url)
+            .output()
+            .unwrap();
+        let codecs = String::from_utf8_lossy(&probe.stdout);
+        assert!(probe.status.success(), "ffprobe reads the playlist");
+        assert!(
+            codecs.contains("h264") && codecs.contains("aac"),
+            "{codecs}"
+        );
+    }
     let out = dir.path().join("ffmpeg.ts");
     let status = std::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(format!("http://127.0.0.1:{port}{path}"))
+        .arg(&url)
         .args(["-t", "6", "-c", "copy"])
         .arg(&out)
         .status()
         .unwrap();
-    assert!(status.success(), "ffmpeg plays the LL playlist");
+    assert!(status.success(), "ffmpeg plays the LL output");
     assert!(std::fs::metadata(&out).unwrap().len() > 100_000);
     g.assert_alive();
 }

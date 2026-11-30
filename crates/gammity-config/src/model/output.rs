@@ -659,15 +659,16 @@ pub struct HlsOutput {
     /// `docs/push.md`. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<HttpPush>,
-    /// Low-latency HLS (partial segments): present enables it. TS segments only for now;
+    /// Low-latency HLS (partial segments): present enables it, with TS and fMP4 segments;
     /// cannot be combined with `encryption`. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low_latency: Option<HlsLowLatency>,
 }
 
 /// Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
-/// `part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9
-/// playlist, so a player can stay a few parts behind the live edge.
+/// `part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,
+/// `{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a
+/// player can stay a few parts behind the live edge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HlsLowLatency {

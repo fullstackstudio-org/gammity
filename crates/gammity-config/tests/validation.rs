@@ -1721,7 +1721,7 @@ fn hls_low_latency_part_length_and_combinations() {
         "streams[0].outputs[0].low_latency.part_ms",
         "half of segment_s",
     );
-    // Not with encryption, not with fMP4 (yet).
+    // Not with encryption.
     c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500 });
     c["streams"][0]["outputs"][0]["encryption"] = json!({ "method": "aes-128" });
     assert_error(&c, "streams[0].outputs[0].low_latency", "encryption");
@@ -1729,8 +1729,11 @@ fn hls_low_latency_part_length_and_combinations() {
         .as_object_mut()
         .unwrap()
         .remove("encryption");
+    // Both containers have parts.
     c["streams"][0]["outputs"][0]["container"] = json!("fmp4");
-    assert_error(&c, "streams[0].outputs[0].low_latency", "container \"ts\"");
+    assert_valid(&c);
+    c["streams"][0]["outputs"][0]["container"] = json!("ts");
+    assert_valid(&c);
     // Unknown fields are refused.
     c["streams"][0]["outputs"][0]["container"] = json!("ts");
     c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500, "parts": 3 });

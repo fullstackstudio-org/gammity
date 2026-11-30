@@ -44,7 +44,8 @@ pub mod testing;
 
 pub use cmaf::thumb::{ThumbError, keyframe_mp4};
 pub use cmaf::{
-    CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig, PackagerResume,
+    CmafChunk, CmafPart, CmafPartWindow, CmafSegment, CmafSegmentParts, CmafStore, CmafStoreConfig,
+    Packaged, Packager, PackagerConfig, PackagerResume, PartOutcome, PartPackaged, TrackChunk,
 };
 pub use crypto::{HlsKey, KeyDeriver, SegmentCipher};
 pub use cutter::{Cut, Cutter, CutterConfig, PTS_HZ, Part, Segment};

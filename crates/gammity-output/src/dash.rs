@@ -637,6 +637,7 @@ impl Output for DashTask {
         let start = |resume: CmafResume| {
             CmafPipeline::resume(
                 f.segment_s,
+                None,
                 Arc::clone(&store),
                 Arc::clone(&unsupported),
                 resume,

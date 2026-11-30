@@ -279,8 +279,19 @@ reload (`_HLS_msn`/`_HLS_part`) and fetches the hinted part next to it, like hls
 well before the block timeout (the slowest under 2 s), contain the part it asked for, keep the parts contiguous
 over all playlists, and every hinted part must arrive in whole TS packets (or, after its segment closed without
 it, as a 404). It prints the number of reloads and the latency of the newest listed part behind the wall clock
-(from `EXT-X-PROGRAM-DATE-TIME`), and finally lets ffmpeg (no LL support) record from the same playlist. Apple's
-`mediastreamvalidator` and an hls.js player are manual checks (docs/hls.md).
+(from `EXT-X-PROGRAM-DATE-TIME`, which must never put the newest part in the future), and finally lets ffmpeg
+(no LL support) record from the same playlist. `ll_hls_fmp4_blocking_reloads_for_a_minute` runs the same client
+against an output with `container: "fmp4"`: it follows `video.m3u8`, every hinted part must be a CMAF chunk
+(`moof` + `mdat`, `styp` in front of a segment's first part) and the playlist must report `audio0.m3u8`; at the end
+`ffprobe` (H.264 and AAC) and `ffmpeg -c copy` read the multivariant playlist. Apple's `mediastreamvalidator`,
+an hls.js player and the dash.js/Shaka smoke tests with a `low_latency` output are manual checks (docs/hls.md).
+
+The packager tests (`crates/gammity-segment/src/cmaf/tests.rs`) cover the chunks themselves: every segment of a
+low-latency run is byte for byte its chunks one after the other and passes `mp4check::check_chunked` (increasing
+`mfhd` numbers, `tfdt` of each chunk following on from the one before), every chunk alone is a valid fragment, the
+video samples (durations, sizes, flags, composition offsets) are exactly those of the same input packaged without
+parts, audio chunks end within one frame of their video part, and a decoder change within a segment closes it at
+the keyframe. The non-LL packager output is byte for byte what it was before chunks existed.
 
 ### HLS input (`crates/gammity-input/tests/hls.rs`, `crates/gammity/tests/hls_loop.rs`)
 

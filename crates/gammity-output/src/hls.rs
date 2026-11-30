@@ -64,14 +64,23 @@
 //! from the installation secret ([`HlsKeys`]); a key request counts towards the client's
 //! session but never opens one.
 //!
-//! With `low_latency: { "part_ms": 500 }` (AD-28, TS segments) the cutter also closes parts
-//! of about `part_ms` at video frame starts (radio: audio frame starts); they are kept for
-//! the open segment and the newest three complete segments and served as
-//! `{base}/{sequence}.{part}.ts` (immutable, like segments; a part that does not exist,
-//! other than the hinted one, is a 404). The media playlist becomes a version 9 low-latency playlist with
-//! `EXT-X-PART`, `EXT-X-PRELOAD-HINT`, `EXT-X-SERVER-CONTROL` and
-//! `EXT-X-PROGRAM-DATE-TIME` (see [`hls_playlist::render_low_latency`]); the segments
-//! themselves are cut exactly as without it.
+//! With `low_latency: { "part_ms": 500 }` (AD-28) the cutter also closes parts of about
+//! `part_ms` at video frame starts (radio: audio frame starts); they are kept for the open
+//! segment and the newest three complete segments and served as `{base}/{sequence}.{part}.ts`
+//! (immutable, like segments; a part that does not exist, other than the hinted one, is a
+//! 404). The media playlist becomes a version 9 low-latency playlist with `EXT-X-PART`,
+//! `EXT-X-PRELOAD-HINT`, `EXT-X-SERVER-CONTROL` and `EXT-X-PROGRAM-DATE-TIME` (see
+//! [`hls_playlist::render_low_latency`]); the segments themselves are cut exactly as without
+//! it.
+//!
+//! With `container: "fmp4"` and `low_latency` every part is one CMAF chunk (`moof` +
+//! `mdat`) per track, `{base}/{track}/{sequence}.{part}.m4s` (the first part of a segment
+//! starts with `styp`), and the media segment `{track}/{sequence}.m4s` is exactly its parts
+//! one after the other, so ordinary clients get valid segments as before. Audio parts are cut
+//! where the video parts end on the timeline, and every track counts its own parts. Every
+//! media playlist of a track (`video.m3u8`, `audio0.m3u8`, ...) is a version 9 low-latency
+//! playlist ([`hls_playlist::render_cmaf_low_latency`]) with an `EXT-X-RENDITION-REPORT`
+//! for each of the other tracks.
 //!
 //! Blocking requests ([`HlsEndpoint::serve_async`]): a request for the low-latency media
 //! playlist with `_HLS_msn=M` waits until segment `M` is complete, with `_HLS_part=N` as
@@ -84,7 +93,8 @@
 //! at once (more: 429); a client with a waiting request counts as active, so its session
 //! does not expire meanwhile. The `_HLS_` directives are not copied into the URIs of the
 //! playlist. A TS output has a single media rendition (subtitle renditions do not get
-//! `EXT-X-RENDITION-REPORT`), so its playlists carry no rendition reports.
+//! `EXT-X-RENDITION-REPORT`), so its playlists carry no rendition reports; with fMP4 every
+//! track's playlist blocks on that track's own segments and parts, and reports the others.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -103,6 +113,7 @@ use gammity_segment::{
     CmafStore, CmafStoreConfig, Cut, Cutter, CutterConfig, HlsKey, KeyDeriver, LiveEdge, PTS_HZ,
     Segment, SegmentCipher, SegmentStore, StoreConfig, hls_playlist,
 };
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, hls_style};
@@ -293,6 +304,9 @@ pub enum HlsResource {
     Init(String),
     /// `{track}/{sequence}.m4s` (fMP4).
     Fragment(String, u64),
+    /// `{track}/{sequence}.{part}.m4s`: a part (one CMAF chunk) of a media segment (fMP4,
+    /// `low_latency`).
+    FragmentPart(String, u64, u32),
     /// `key/{period}.key`: the AES-128 key of a period (outputs with `encryption`).
     Key(u64),
 }
@@ -333,17 +347,14 @@ impl HlsResource {
         if let Some(stem) = name.strip_suffix(".ts")
             && let Some((sequence, part)) = stem.split_once('.')
         {
-            let part =
-                (!part.is_empty() && part.len() <= 5 && part.bytes().all(|b| b.is_ascii_digit()))
-                    .then(|| part.parse().ok())
-                    .flatten()?;
+            let part = parse_part(part)?;
             return parse_sequence(sequence, "").map(|s| Self::Part(s, part));
         }
         parse_sequence(name, ".ts").map(Self::Segment)
     }
 
     /// Parses the last two path elements of an fMP4 file (`{track}/init.mp4`,
-    /// `{track}/{sequence}.m4s`).
+    /// `{track}/{sequence}.m4s`, `{track}/{sequence}.{part}.m4s`).
     #[must_use]
     pub fn parse_nested(track: &str, name: &str) -> Option<Self> {
         if track == KEY_DIR {
@@ -358,8 +369,22 @@ impl HlsResource {
         if let Some(n) = parse_sequence(name, ".vtt") {
             return Some(Self::WebVtt(track.to_owned(), n));
         }
+        if let Some(stem) = name.strip_suffix(".m4s")
+            && let Some((sequence, part)) = stem.split_once('.')
+        {
+            let part = parse_part(part)?;
+            return parse_sequence(sequence, "")
+                .map(|s| Self::FragmentPart(track.to_owned(), s, part));
+        }
         parse_sequence(name, ".m4s").map(|n| Self::Fragment(track.to_owned(), n))
     }
+}
+
+/// A part index in a file name: up to five decimal digits.
+fn parse_part(text: &str) -> Option<u32> {
+    (!text.is_empty() && text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
 }
 
 /// An admitted request: what was asked and what the access policy answered.
@@ -497,7 +522,26 @@ impl HlsEndpoint {
     /// `low_latency`.
     pub fn low_latency_status(&self) -> Option<(Duration, Duration)> {
         let configured = self.part_target_90k?;
-        let ms = hls_playlist::part_target_ms(&self.store.part_window(), configured);
+        let ms = match &self.fmp4 {
+            None => hls_playlist::part_target_ms(&self.store.part_window(), configured),
+            Some(fmp4) => {
+                // The figures of the main rendition (video, else the first audio track).
+                let window = fmp4.store.part_window();
+                let main = window
+                    .segments
+                    .last()
+                    .and_then(|s| {
+                        s.period
+                            .track_named("video")
+                            .or_else(|| s.period.tracks.first().map(|t| (0, t)))
+                    })
+                    .map(|(_, t)| t.name.clone());
+                match main {
+                    Some(name) => hls_playlist::cmaf_part_target_ms(&window, &name, configured),
+                    None => configured * 1000 / PTS_HZ,
+                }
+            }
+        };
         Some((Duration::from_millis(ms), Duration::from_millis(ms * 4)))
     }
 
@@ -506,16 +550,34 @@ impl HlsEndpoint {
         Duration::from_secs(u64::from(self.segment_s.max(1)) * u64::from(BLOCK_TIMEOUT_SEGMENTS))
     }
 
-    /// Whether `resource` is the low-latency media playlist (TS segments with
-    /// `low_latency`; `index.m3u8` unless it is the multivariant playlist of subtitles).
+    /// Whether `resource` is a low-latency media playlist of an output with `low_latency`:
+    /// TS segments: the media playlist (`index.m3u8` unless it is the multivariant playlist
+    /// of subtitles); fMP4: the playlist of a track (not of a subtitle track).
     fn is_low_latency_media(&self, resource: &HlsResource) -> bool {
         self.part_target_90k.is_some()
-            && self.fmp4.is_none()
-            && match resource {
-                HlsResource::TsMedia => true,
-                HlsResource::Playlist => self.subtitle_tracks().is_empty(),
+            && match (resource, &self.fmp4) {
+                (HlsResource::TsMedia, None) => true,
+                (HlsResource::Playlist, None) => self.subtitle_tracks().is_empty(),
+                (HlsResource::MediaPlaylist(name), Some(_)) => !name.starts_with("sub"),
                 _ => false,
             }
+    }
+
+    /// The live edge a low-latency request waits on: the TS store's, or that of the fMP4
+    /// track with logical name `track`.
+    fn live_edge(&self, track: Option<&str>) -> LiveEdge {
+        match (&self.fmp4, track) {
+            (Some(fmp4), Some(name)) => fmp4.store.live_edge(name),
+            _ => self.store.live_edge(),
+        }
+    }
+
+    /// The generation of the store that holds the parts.
+    fn subscribe(&self) -> watch::Receiver<u64> {
+        match &self.fmp4 {
+            Some(fmp4) => fmp4.store.subscribe(),
+            None => self.store.subscribe(),
+        }
     }
 
     /// Whether the output runs on demand (see the module documentation).
@@ -576,11 +638,19 @@ impl HlsEndpoint {
         if self.cancel.is_cancelled() {
             return HlsReply::NotFound;
         }
-        if self.part_target_90k.is_none() || self.fmp4.is_some() {
+        if self.part_target_90k.is_none() {
             return self.serve(resource, client, head);
         }
-        if let HlsResource::Part(sequence, index) = resource {
-            return self.serve_part(sequence, index, client, head).await;
+        match resource {
+            HlsResource::Part(sequence, index) if self.fmp4.is_none() => {
+                return self.serve_part(sequence, index, client, head).await;
+            }
+            HlsResource::FragmentPart(key, sequence, index) if self.fmp4.is_some() => {
+                return self
+                    .serve_cmaf_part(key, sequence, index, client, head)
+                    .await;
+            }
+            _ => {}
         }
         if !resource.is_playlist() {
             return self.serve(resource, client, head);
@@ -595,7 +665,11 @@ impl HlsEndpoint {
             Ok(None) => return self.serve(resource, client, head),
             Err(reason) => return HlsReply::BadRequest(reason),
         };
-        let edge = self.store.live_edge();
+        let track = match &resource {
+            HlsResource::MediaPlaylist(name) => Some(name.as_str()),
+            _ => None,
+        };
+        let edge = self.live_edge(track);
         let live = edge.latest.unwrap_or(edge.open_sequence.saturating_sub(1));
         if request.msn > live.saturating_add(MAX_MSN_AHEAD) {
             return HlsReply::BadRequest(
@@ -605,8 +679,11 @@ impl HlsEndpoint {
         if let Some(reply) = self.closed_session(&client) {
             return reply;
         }
+        let track = track.map(str::to_owned);
         match self
-            .wait_for(&client, |e| request.reached(e) && self.can_answer())
+            .wait_for(&client, track.as_deref(), |e| {
+                request.reached(e) && self.can_answer()
+            })
             .await
         {
             WaitEnd::Reached => self.serve(resource, client, head),
@@ -631,7 +708,7 @@ impl HlsEndpoint {
             }
             // Done once the part exists, or the segment closed without it (then a 404).
             match self
-                .wait_for(&client, |e| {
+                .wait_for(&client, None, |e| {
                     e.open_sequence != sequence || e.open_parts > index
                 })
                 .await
@@ -645,6 +722,46 @@ impl HlsEndpoint {
         self.serve(HlsResource::Part(sequence, index), client, head)
     }
 
+    /// A part of an fMP4 track (`{key}/{sequence}.{part}.m4s`); the hinted one (the track's
+    /// next part of the open segment) is waited for.
+    async fn serve_cmaf_part(
+        &self,
+        key: String,
+        sequence: u64,
+        index: u32,
+        client: HlsClient,
+        head: bool,
+    ) -> HlsReply {
+        let Some(name) = self.fmp4.as_ref().and_then(|f| {
+            let period = f.store.period_of(&key)?;
+            period.track(&key).map(|(_, t)| t.name.clone())
+        }) else {
+            return HlsReply::NotFound;
+        };
+        let edge = self.live_edge(Some(&name));
+        if edge.open_sequence == sequence && edge.open_parts == index {
+            if let Some(reply) = self.closed_session(&client) {
+                return reply;
+            }
+            match self
+                .wait_for(&client, Some(&name), |e| {
+                    e.open_sequence != sequence || e.open_parts > index
+                })
+                .await
+            {
+                WaitEnd::Reached => {}
+                WaitEnd::Stopped => return HlsReply::NotFound,
+                WaitEnd::TimedOut => return HlsReply::BlockTimeout,
+                WaitEnd::Busy => return HlsReply::TooManyWaiters,
+            }
+        }
+        self.serve(
+            HlsResource::FragmentPart(key, sequence, index),
+            client,
+            head,
+        )
+    }
+
     /// `SessionClosed` for a client whose session an administrator closed (marking a known
     /// client as seen: a blocking request is activity).
     fn closed_session(&self, client: &HlsClient) -> Option<HlsReply> {
@@ -652,14 +769,19 @@ impl HlsEndpoint {
             .then_some(HlsReply::SessionClosed)
     }
 
-    /// Waits until `done` holds for the live edge, the output stops or the block timeout
-    /// passes. Wakes on every move of the store's generation; between checks it holds no
-    /// lock and no segment data. A request that has to wait counts against the client's
-    /// cap of `window` waiting requests.
-    async fn wait_for(&self, client: &HlsClient, done: impl Fn(&LiveEdge) -> bool) -> WaitEnd {
-        let mut generation = self.store.subscribe();
+    /// Waits until `done` holds for the live edge (of the fMP4 track `track`, else of the TS
+    /// store), the output stops or the block timeout passes. Wakes on every move of the
+    /// store's generation; between checks it holds no lock and no segment data. A request
+    /// that has to wait counts against the client's cap of `window` waiting requests.
+    async fn wait_for(
+        &self,
+        client: &HlsClient,
+        track: Option<&str>,
+        done: impl Fn(&LiveEdge) -> bool,
+    ) -> WaitEnd {
+        let mut generation = self.subscribe();
         generation.borrow_and_update();
-        if done(&self.store.live_edge()) {
+        if done(&self.live_edge(track)) {
             return WaitEnd::Reached;
         }
         let Some(_waiting) = self.clients.begin_wait(client, self.store.config().window) else {
@@ -677,7 +799,7 @@ impl HlsEndpoint {
                 }
                 () = tokio::time::sleep_until(deadline) => return WaitEnd::TimedOut,
             }
-            if done(&self.store.live_edge()) {
+            if done(&self.live_edge(track)) {
                 return WaitEnd::Reached;
             }
         }
@@ -901,6 +1023,12 @@ impl HlsEndpoint {
                 },
                 None => self.not_ready(),
             },
+            HlsResource::MediaPlaylist(name) if self.part_target_90k.is_some() => {
+                match ready_segments(&fmp4.store, MIN_SEGMENTS) {
+                    Some(_) => self.cmaf_low_latency(fmp4, &name, client),
+                    None => self.not_ready(),
+                }
+            }
             HlsResource::MediaPlaylist(name) => match ready_segments(&fmp4.store, MIN_SEGMENTS) {
                 Some(segments) => match &self.ads {
                     Some((style, timeline)) => hls_playlist::render_cmaf_media_with(
@@ -922,6 +1050,10 @@ impl HlsEndpoint {
                 .store
                 .fragment(&track, sequence)
                 .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            HlsResource::FragmentPart(track, sequence, index) => fmp4
+                .store
+                .part(&track, sequence, index)
+                .map_or(HlsReply::NotFound, |c| HlsReply::Mp4(c.data.clone())),
             HlsResource::Segment(_)
             | HlsResource::Part(..)
             | HlsResource::TsMedia
@@ -929,6 +1061,65 @@ impl HlsEndpoint {
             | HlsResource::Srt(_)
             | HlsResource::Key(_) => HlsReply::NotFound,
         }
+    }
+
+    /// The low-latency media playlist of fMP4 track `name`, with a rendition report for
+    /// every other track of the newest period.
+    fn cmaf_low_latency(&self, fmp4: &Fmp4, name: &str, client: &HlsClient) -> HlsReply {
+        let Some(part_target) = self.part_target_90k else {
+            return HlsReply::NotFound;
+        };
+        let window = fmp4.store.part_window();
+        let suffix = client.uri_suffix();
+        let text = match &self.ads {
+            Some((style, timeline)) => {
+                hls_playlist::render_cmaf_low_latency(&window, name, part_target, &suffix, &|seq| {
+                    timeline.hls_lines(seq, *style)
+                })
+            }
+            None => {
+                hls_playlist::render_cmaf_low_latency(&window, name, part_target, &suffix, &|_| {
+                    String::new()
+                })
+            }
+        };
+        let Some(mut text) = text else {
+            return HlsReply::NotFound;
+        };
+        let others: Vec<String> = window
+            .open
+            .as_ref()
+            .map(|o| &o.period)
+            .or_else(|| window.segments.last().map(|s| &s.period))
+            .map(|p| {
+                p.tracks
+                    .iter()
+                    .filter(|t| t.name != name)
+                    .map(|t| t.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reports: Vec<hls_playlist::RenditionReport> = others
+            .iter()
+            .filter_map(|other| {
+                let edge = fmp4.store.live_edge(other);
+                let (last_msn, last_part) = if edge.open_parts > 0 {
+                    (edge.open_sequence, Some(edge.open_parts - 1))
+                } else {
+                    (
+                        edge.latest?,
+                        edge.latest_parts.and_then(|n| n.checked_sub(1)),
+                    )
+                };
+                Some(hls_playlist::RenditionReport {
+                    uri: hls_playlist::cmaf_playlist_name(other),
+                    last_msn,
+                    last_part,
+                })
+            })
+            .collect();
+        text.push_str(&hls_playlist::rendition_reports(&reports, &suffix));
+        HlsReply::Playlist(text)
     }
 
     /// Ends the sessions of clients that made no request for three segment durations, and
@@ -1233,11 +1424,9 @@ impl HlsFactory {
                 "segment_s and window must be at least 1".into(),
             ));
         }
-        if cfg.low_latency.is_some()
-            && (cfg.encryption.is_some() || cfg.container != HlsContainer::Ts)
-        {
+        if cfg.low_latency.is_some() && cfg.encryption.is_some() {
             return Err(OutputBuildError::Invalid(
-                "low_latency needs container \"ts\" and no encryption".into(),
+                "low_latency cannot be combined with encryption".into(),
             ));
         }
         let cipher = match &cfg.encryption {
@@ -1320,6 +1509,7 @@ impl HlsRun {
         let pipeline = fmp4.map(|m| {
             CmafPipeline::resume(
                 f.segment_s,
+                f.part,
                 Arc::clone(&m.store),
                 Arc::clone(&m.unsupported),
                 resume,
@@ -1471,7 +1661,6 @@ impl Output for HlsTask {
             cipher: f.cipher.clone(),
             part_target_90k: f
                 .part
-                .filter(|_| f.container == HlsContainer::Ts)
                 .map(|p| u64::try_from(p.as_micros()).unwrap_or(u64::MAX) * PTS_HZ / 1_000_000),
             clients: ClientSessions::new(
                 f.stream.clone(),
