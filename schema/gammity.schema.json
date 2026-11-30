@@ -7783,6 +7783,17 @@
           "$ref": "#/$defs/TdtMode",
           "default": "pass",
           "description": "TDT/TOT handling. Default: `pass`."
+        },
+        "tot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamTot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TOT generated next to the TDT, with the same interval. Needs `tdt: \"generate\"`. Without\nit only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper."
         }
       },
       "type": "object"
@@ -9144,6 +9155,40 @@
       },
       "type": "object"
     },
+    "StreamTot": {
+      "additionalProperties": false,
+      "description": "The TOT (time offset table) that gammity generates next to a generated TDT. It carries one\n`local_time_offset_descriptor` (EN 300 468 section 5.2.6).",
+      "properties": {
+        "country": {
+          "description": "ISO 3166-1 alpha-3 country code, for example `NLD`.",
+          "pattern": "^[A-Z]{3}$",
+          "type": "string"
+        },
+        "offset": {
+          "default": "auto",
+          "description": "`auto` derives the current offset, the next daylight saving change and the offset after\nit from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without\na change. Default: `auto`.",
+          "type": "string"
+        },
+        "region_id": {
+          "description": "`country_region_id` (0..=63). Default: 0.",
+          "format": "uint8",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timezone": {
+          "description": "IANA time zone, for example `Europe/Amsterdam`. Required with `offset: \"auto\"`, not\nallowed with a fixed offset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "country"
+      ],
+      "type": "object"
+    },
     "SubscribersConfig": {
       "additionalProperties": false,
       "description": "Subscribers (Xtream \"lines\"): accounts with a password, an expiry, a connection limit and\npackages. They are kept in `<data_dir>/subscribers/` and managed through the API; this\nsection only switches the feature on and sets how it behaves.",
@@ -9627,7 +9672,7 @@
         },
         {
           "const": "generate",
-          "description": "Generate a TDT from the system clock (no TOT).",
+          "description": "Generate a TDT from the system clock. Add `psi.tot` to send a TOT as well.",
           "type": "string"
         }
       ]

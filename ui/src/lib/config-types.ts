@@ -2225,6 +2225,9 @@ export interface Psi {
   sdt_interval_ms?: number;
   /** TDT/TOT handling. Default: `pass`. */
   tdt?: TdtMode;
+  /** TOT generated next to the TDT, with the same interval. Needs `tdt: "generate"`. Without
+   * it only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper. */
+  tot?: StreamTot | null;
 }
 
 /** Whether PSI is rebuilt or passed through. */
@@ -2675,6 +2678,22 @@ export interface StreamQuality {
   video?: VideoCheck | null;
   /** PID of the video to check. Default: the first video of the program. */
   video_pid?: number | null;
+}
+
+/** The TOT (time offset table) that gammity generates next to a generated TDT. It carries one
+ * `local_time_offset_descriptor` (EN 300 468 section 5.2.6). */
+export interface StreamTot {
+  /** ISO 3166-1 alpha-3 country code, for example `NLD`. */
+  country: string;
+  /** `auto` derives the current offset, the next daylight saving change and the offset after
+   * it from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without
+   * a change. Default: `auto`. */
+  offset?: string;
+  /** `country_region_id` (0..=63). Default: 0. */
+  region_id?: number;
+  /** IANA time zone, for example `Europe/Amsterdam`. Required with `offset: "auto"`, not
+   * allowed with a fixed offset. */
+  timezone?: string | null;
 }
 
 /** Subscribers (Xtream "lines"): accounts with a password, an expiry, a connection limit and

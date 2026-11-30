@@ -33,11 +33,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gammity_ts::descriptor::KnownDescriptor;
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::psi::{
     PID_EIT, PID_SDT, PID_TDT, TABLE_ID_PAT, TABLE_ID_PMT, TABLE_ID_TDT, TABLE_ID_TOT,
 };
-use gammity_ts::{SectionPacketizer, Tdt, UtcTime, crc32_mpeg2};
+use gammity_ts::{SectionPacketizer, Tdt, Tot, UtcTime, crc32_mpeg2};
 use tokio::time::Instant;
 
 use crate::batch::TsBatch;
@@ -47,6 +48,7 @@ use crate::stream::stages::{
     EitPolicy, ProcessingSpec, ProgramPlan, PsiMode, TDT_INTERVAL, TdtPolicy, plan,
 };
 use crate::stream::{PacketStage, StageCtx, StreamId};
+use crate::time_offset::{TotSpec, local_time_offset_entry};
 
 /// Identity of one table in the carousel (`table_id` plus `table_id_extension`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -451,6 +453,22 @@ fn patch_eit_ids(section: &[u8], ids: ServiceIds) -> Vec<u8> {
     s
 }
 
+/// The TOT section for `spec` at `unix` (UTC `utc`): one local time offset descriptor. `None`
+/// when the zone is unknown or the section cannot be built.
+#[must_use]
+pub fn tot_section(spec: &TotSpec, unix: i64, utc: UtcTime, who: &str) -> Option<Vec<u8>> {
+    let entry = local_time_offset_entry(spec, unix, utc, who)?;
+    let descriptor = KnownDescriptor::LocalTimeOffset(vec![entry])
+        .to_descriptor()
+        .ok()?;
+    Tot {
+        utc,
+        descriptors: vec![descriptor],
+    }
+    .to_section()
+    .ok()
+}
+
 /// The `psi_carousel` stage: regenerated PAT, PMT and SDT of the plan, a generated TDT and the
 /// generated EIT (regenerate mode).
 ///
@@ -633,6 +651,20 @@ impl PsiCarousel {
                         .set_sections(key, PID_TDT, TDT_INTERVAL, &[&section], ctx.now)
                 {
                     tracing::warn!(error = %e, "cannot carousel the generated TDT");
+                }
+                if let Some(spec) = &self.spec.tables.tot
+                    && let Some(section) = tot_section(spec, unix, utc, "stream")
+                {
+                    let key = TableKey {
+                        table_id: TABLE_ID_TOT,
+                        extension: 0,
+                    };
+                    if let Err(e) =
+                        self.carousel
+                            .set_sections(key, PID_TDT, TDT_INTERVAL, &[&section], ctx.now)
+                    {
+                        tracing::warn!(error = %e, "cannot carousel the generated TOT");
+                    }
                 }
             }
         }

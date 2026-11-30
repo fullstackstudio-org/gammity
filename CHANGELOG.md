@@ -125,13 +125,18 @@ All notable changes to gammity are documented in this file. The format is based 
 - Dashboard restyle with its own identity: a deep navy primary colour (rail, buttons, links, focus rings), a slimmer
   rail with an inset active item, underline tabs, bordered inputs with modest radii, a segmented status pill and
   hairline table rows. Cooler greys; status colours and layout are unchanged.
-=======
 - `gammity import astra` converts Astra `mpts` entries with exactly one `sdt` service into a normal stream:
   PNR, TSID, ONID, service name, provider and type, a generated TDT, the channel input and the outputs. Loopback
   UDP inputs (an EIT helper's feed) are reported instead of becoming backup inputs, and the TOT `country` and
   `offset` are reported as not converted. MPTS entries with several services stay unsupported. See
   docs/import.md and docs/astra-migration.md.
->>>>>>> worktree-agent-ad9a1610ea7e759b6
+=======
+- TOT generation per stream: `processing.psi.tot` (`country`, `region_id`, `offset`, `timezone`) sends a TOT with a
+  local time offset descriptor next to the generated TDT, with the same 5 s interval. `offset: "auto"` (default)
+  follows an IANA `timezone` including the next daylight saving change; a fixed offset such as `+01:00` is sent as
+  is. It needs `processing.psi.tdt: "generate"`. Receivers that take their local time from the TOT no longer show
+  UTC after a migration from Astra's EIT helper (`[tdt-tot]`). See docs/epg.md and docs/astra-migration.md.
+>>>>>>> worktree-agent-ad869ceea446c9eae
 
 ## [0.3.0] - 2026-11-30
 

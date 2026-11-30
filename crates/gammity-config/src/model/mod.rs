@@ -87,7 +87,8 @@ pub use settings::{
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
-    TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
+    StreamTot, TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
+    parse_fixed_offset,
 };
 
 pub use subscribers::{OnLimit, SubscribersConfig};
