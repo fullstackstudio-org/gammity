@@ -429,25 +429,6 @@ struct Capture {
 impl Capture {
     fn new(mut data: Vec<u8>) -> Self {
         data.truncate(data.len() / 188 * 188);
-        // A viewer that joins a running stream first gets the PAT and PMT gammity has kept
-        // (with their old continuity counters) and then the live ones, so the counters of
-        // those two jump once. That is how an HTTP-TS join works for any stream, not what the
-        // transcoder wrote; the capture starts at the first live PAT.
-        let pat: Vec<usize> = data
-            .as_chunks::<188>()
-            .0
-            .iter()
-            .take(400)
-            .enumerate()
-            .filter(|(_, p)| TsPacket::new(p).pid() == 0)
-            .map(|(i, _)| i)
-            .collect();
-        if let [first, second, ..] = pat[..] {
-            let cc = |i: usize| data[i * 188 + 3] & 0x0F;
-            if cc(second) != (cc(first) + 1) & 0x0F {
-                data.drain(..second * 188);
-            }
-        }
         Self {
             data,
             dir: TempDir::new("matrix-capture"),
@@ -1403,14 +1384,13 @@ async fn audio_and_video_stay_in_sync_and_do_not_drift() {
                 .collect(),
         )
         .await;
-        // For the record: the join of a stream that no transcoder touched (the looping source
-        // itself) shows the same jump in the PAT and PMT counters, which is why the captures
-        // start at the first live PAT.
+        // The join of a stream that no transcoder touched must be continuity-clean as well.
         let raw = grab_one(g.http_port, "src_plain".into(), 100_000)
             .await
             .expect("capture of the source stream");
         let raw = analyze(&raw);
-        eprintln!(
+        assert!(
+            raw.cc_errors.is_empty(),
             "the untouched source stream, joined at {:.0} s: continuity errors {:?} at packets {:?}",
             wall.as_secs_f64(),
             raw.cc_errors,
