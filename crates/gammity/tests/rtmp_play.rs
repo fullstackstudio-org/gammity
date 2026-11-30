@@ -1,5 +1,5 @@
 //! Tests of RTMP play (task 16.6): a listener `rtmp` output behind the real RTMP server of
-//! `gammity-input`, played by test clients built on `gammity-rtmp` (`ClientSession`).
+//! `gammity-input` (here, because the output crate cannot see the input crate), played by test clients built on `gammity-rtmp` (`ClientSession`).
 
 #![allow(
     clippy::unwrap_used,
@@ -97,7 +97,7 @@ async fn setup(cfg: RtmpOutput, gate: Option<Arc<dyn AccessDecider>>) -> Env {
     let port = server.listeners()[0].local.unwrap().port();
     let factory = RtmpOutputFactory::new("news", &cfg)
         .unwrap()
-        .with_play(registry.clone(), sessions.clone());
+        .with_play(registry.plays().clone(), sessions.clone());
     let stats = factory.stats();
     let bus = StreamBusTx::new(1 << 12);
     let cancel = CancellationToken::new();

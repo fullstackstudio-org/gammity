@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_core::access::supervise;
+use gammity_core::rtmp_play::{PlayClient, PlayRegistration, RtmpIo, RtmpPlayRegistry};
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SHUTDOWN, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED,
     SessionProtocol, sanitize_query,
@@ -42,7 +43,6 @@ use gammity_core::{
     NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputId, OutputStatus, Session,
     SessionGuard, SessionRegistry, StreamId,
 };
-use gammity_input::rtmp::{PlayClient, PlayRegistration, RtmpIo, RtmpRegistry};
 use gammity_rtmp::session::{CODE_PLAY_FAILED, CODE_PUBLISH_UNAUTHORIZED};
 use gammity_rtmp::{DataMessage, ServerSession, SessionEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -165,7 +165,7 @@ pub(super) struct PlayTask {
     pub(super) name: String,
     pub(super) max_clients: Option<usize>,
     pub(super) cues: bool,
-    pub(super) registry: RtmpRegistry,
+    pub(super) registry: RtmpPlayRegistry,
     pub(super) sessions: SessionRegistry,
     pub(super) stream: StreamId,
     pub(super) output: OutputId,
@@ -176,7 +176,7 @@ pub(super) struct PlayTask {
 impl Output for PlayTask {
     async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
         let ready = Arc::new(AtomicBool::new(true));
-        let (_guard, mut incoming) = self.registry.register_play(
+        let (_guard, mut incoming) = self.registry.register(
             &self.name,
             PlayRegistration {
                 stream: self.stream.clone(),

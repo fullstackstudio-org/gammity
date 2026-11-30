@@ -13,7 +13,7 @@
 //!   aligned TS chunks out. The status says `waiting for publisher` until one publishes.
 //!
 //! - Play (AD-69): a listener `rtmp` output registers its play name in the same registry
-//!   ([`RtmpRegistry::register_play`]). The server admits a `play` (failed-attempt backoff,
+//!   ([`RtmpPlayRegistry::register`]). The server admits a `play` (failed-attempt backoff,
 //!   registered name, access policy with protocol `rtmp`) and hands the connection, with the
 //!   `play` still pending, to that output as a [`PlayClient`]; the output serves it.
 //!
@@ -39,13 +39,15 @@ use gammity_core::{
 };
 use gammity_rtmp::session::CODE_PUBLISH_BAD_NAME;
 use gammity_rtmp::{ServerSession, SessionEvent};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 pub use caller::{RtmpCallerFactory, RtmpCallerStats};
+pub use gammity_core::rtmp_play::{
+    PlayClient, PlayGuard, PlayPermit, PlayRegistration, RtmpIo, RtmpPlayInfo, RtmpPlayRegistry,
+};
 pub use registry::{
-    PlayGuard, PlayRegistration, RtmpListenerStatus, RtmpNameInfo, RtmpPlayInfo, RtmpPublisherInfo,
-    RtmpRegistry, RtmpSnapshot,
+    RtmpListenerStatus, RtmpNameInfo, RtmpPublisherInfo, RtmpRegistry, RtmpSnapshot,
 };
 pub use server::{
     FAILED_PUBLISH_WINDOW, MAX_FAILED_PUBLISHES, RtmpServer, RtmpServerConfig, RtmpServerListener,
@@ -67,10 +69,6 @@ const READ_BUF: usize = 64 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Status of a listener input without a publisher.
 pub const WAITING_FOR_PUBLISHER: &str = "waiting for publisher";
-
-/// A byte stream to a client: TCP or TLS over TCP.
-pub trait RtmpIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> RtmpIo for T {}
 
 /// Counters of one publisher connection; the API reads them from [`RtmpPublisherInfo`].
 #[derive(Debug, Default)]
@@ -138,49 +136,6 @@ impl fmt::Debug for Publisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Publisher")
             .field("slot", &self.slot)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A player the server admitted (its play name is registered by a running listener output
-/// and the access policy let it in), handed to that output. The `play` is still pending on
-/// [`PlayClient::stream_id`]: the output answers it with [`ServerSession::accept_play`] or
-/// [`ServerSession::reject_play`], and from then on drives the connection itself.
-pub struct PlayClient {
-    /// The connection (TCP, or TLS over TCP for RTMPS).
-    pub io: Box<dyn RtmpIo>,
-    /// The RTMP session, with the `play` pending.
-    pub session: ServerSession,
-    /// Message stream id of the pending `play`.
-    pub stream_id: u32,
-    /// The play name, without its query.
-    pub name: String,
-    /// Client address.
-    pub remote: std::net::SocketAddr,
-    /// Whether it came in over RTMPS.
-    pub tls: bool,
-    /// What the access policy was asked, for re-checks.
-    pub access: gammity_core::access::AccessRequest,
-    /// What the access policy answered (user, `max_duration`, `recheck`).
-    pub decision: gammity_core::access::Decision,
-    /// Connection limits; hold it for as long as the player is connected.
-    pub permit: PlayPermit,
-    /// Cancelled when the RTMP server stops (a changed `rtmp` section restarts it): the
-    /// player must go then.
-    pub server_cancel: tokio_util::sync::CancellationToken,
-}
-
-/// The connection limits (global and per client network) a player holds; they are given
-/// back when it is dropped.
-#[derive(Debug)]
-pub struct PlayPermit(#[allow(dead_code)] pub(crate) server::ConnPermit);
-
-impl fmt::Debug for PlayClient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Neither the query nor the decision (it may carry a user) are shown.
-        f.debug_struct("PlayClient")
-            .field("name", &self.name)
-            .field("remote", &self.remote)
             .finish_non_exhaustive()
     }
 }

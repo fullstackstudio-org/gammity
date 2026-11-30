@@ -115,7 +115,7 @@ impl Engine {
         // The RTMP registry holds the publish names of the listener inputs and the play
         // names of the listener outputs.
         let rtmp_registry = gammity_input::rtmp::RtmpRegistry::new(runtime.events().clone());
-        let play = PlayRegistry::new(sessions.clone()).with_rtmp(rtmp_registry.clone());
+        let play = PlayRegistry::new(sessions.clone()).with_rtmp(rtmp_registry.plays().clone());
         // Every admitted play client of an on-demand stream starts it (see `OnDemand`).
         sessions
             .access()

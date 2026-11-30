@@ -7,7 +7,7 @@
 //! connection to the source. The API lists names and publishers ([`RtmpRegistry::snapshot`])
 //! and disconnects a publisher ([`RtmpRegistry::disconnect`]).
 //!
-//! Listener outputs register their play name the same way ([`RtmpRegistry::register_play`]):
+//! Listener outputs register their play name the same way ([`RtmpPlayRegistry::register`]):
 //! the server admits a player (name, access policy), then hands the connection, with its
 //! `play` still pending, to the output on the channel it got back. Any number of players may
 //! play one name, so nothing is claimed.
@@ -17,21 +17,20 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gammity_config::Secret;
+use gammity_core::rtmp_play::{RtmpPlayInfo, RtmpPlayRegistry};
 use gammity_core::{StreamEvent, StreamEventKind, StreamEvents, StreamId};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{PlayClient, Publisher, PublisherStats};
+use super::{Publisher, PublisherStats};
 
 /// Publishers that may wait for their source at the same time (one is being served).
 const HANDOFF_QUEUE: usize = 1;
-/// Players that may wait for their output at the same time.
-const PLAY_HANDOFF_QUEUE: usize = 16;
 
 /// One RTMP listener of the server and whether it is bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,17 +58,6 @@ pub struct RtmpNameInfo {
     pub key_required: bool,
     /// The id of its publisher, when one is connected.
     pub publisher: Option<u64>,
-}
-
-/// A registered play name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RtmpPlayInfo {
-    /// Play name.
-    pub name: String,
-    /// Stream of the output.
-    pub stream: String,
-    /// Output id.
-    pub output: String,
 }
 
 /// A connected publisher.
@@ -118,27 +106,6 @@ pub(crate) struct Registration {
     pub(crate) key: Option<Secret>,
 }
 
-/// What a listener output registers for its play name.
-#[derive(Debug, Clone)]
-pub struct PlayRegistration {
-    /// Stream of the output.
-    pub stream: StreamId,
-    /// Output id.
-    pub output: String,
-    /// Whether the output takes new players now. The output clears it while the stream has
-    /// codecs RTMP cannot carry; a player is then refused like an unknown name.
-    pub ready: Arc<AtomicBool>,
-}
-
-/// What the server needs about a registered play name.
-#[derive(Debug, Clone)]
-pub(crate) struct PlayTarget {
-    pub(crate) stream: StreamId,
-    pub(crate) output: String,
-    pub(crate) ready: bool,
-    pub(crate) handoff: mpsc::Sender<PlayClient>,
-}
-
 /// What the server needs about a registered name.
 #[derive(Debug, Clone)]
 pub(crate) struct Target {
@@ -178,21 +145,15 @@ struct Entry {
     publisher: Option<Arc<Record>>,
 }
 
-struct PlayEntry {
-    generation: u64,
-    registration: PlayRegistration,
-    handoff: mpsc::Sender<PlayClient>,
-}
-
 #[derive(Default)]
 struct State {
     names: HashMap<String, Entry>,
-    plays: HashMap<String, PlayEntry>,
     listeners: Vec<RtmpListenerStatus>,
     app: Option<String>,
 }
 
 struct Inner {
+    plays: RtmpPlayRegistry,
     state: Mutex<State>,
     next: AtomicU64,
     events: StreamEvents,
@@ -225,6 +186,7 @@ impl RtmpRegistry {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
+                plays: RtmpPlayRegistry::new(),
                 next: AtomicU64::new(0),
                 events,
             }),
@@ -277,43 +239,10 @@ impl RtmpRegistry {
         )
     }
 
-    /// Registers the play name `name` of a listener output; players for it arrive on the
-    /// returned channel (their `play` still pending) until the guard is dropped. A later
-    /// registration of the same name replaces this one (a restarting output); the old guard
-    /// then leaves the name alone.
-    pub fn register_play(
-        &self,
-        name: &str,
-        registration: PlayRegistration,
-    ) -> (PlayGuard, mpsc::Receiver<PlayClient>) {
-        let (tx, rx) = mpsc::channel(PLAY_HANDOFF_QUEUE);
-        let generation = self.next_id();
-        self.lock().plays.insert(
-            name.to_owned(),
-            PlayEntry {
-                generation,
-                registration,
-                handoff: tx,
-            },
-        );
-        (
-            PlayGuard {
-                registry: self.clone(),
-                name: name.to_owned(),
-                generation,
-            },
-            rx,
-        )
-    }
-
-    /// The registration of play name `name`, if any.
-    pub(crate) fn lookup_play(&self, name: &str) -> Option<PlayTarget> {
-        self.lock().plays.get(name).map(|e| PlayTarget {
-            stream: e.registration.stream.clone(),
-            output: e.registration.output.clone(),
-            ready: e.registration.ready.load(Ordering::Relaxed),
-            handoff: e.handoff.clone(),
-        })
+    /// The play names of the listener outputs (shared with the outputs).
+    #[must_use]
+    pub fn plays(&self) -> &RtmpPlayRegistry {
+        &self.inner.plays
     }
 
     /// The registration of `name`, if any.
@@ -427,16 +356,6 @@ impl RtmpRegistry {
             })
             .collect();
         names.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut plays: Vec<RtmpPlayInfo> = state
-            .plays
-            .iter()
-            .map(|(name, e)| RtmpPlayInfo {
-                name: name.clone(),
-                stream: e.registration.stream.as_str().to_owned(),
-                output: e.registration.output.clone(),
-            })
-            .collect();
-        plays.sort_by(|a, b| a.name.cmp(&b.name));
         let mut publishers: Vec<RtmpPublisherInfo> = state
             .names
             .values()
@@ -447,7 +366,7 @@ impl RtmpRegistry {
             listeners: state.listeners.clone(),
             app: state.app.clone(),
             names,
-            plays,
+            plays: self.inner.plays.list(),
             publishers,
         }
     }
@@ -495,28 +414,6 @@ impl Drop for RegistrationGuard {
             .is_some_and(|e| e.generation == self.generation)
         {
             state.names.remove(&self.name);
-        }
-    }
-}
-
-/// Keeps a play name registered; dropping it removes the registration (unless a newer one
-/// replaced it).
-#[derive(Debug)]
-pub struct PlayGuard {
-    registry: RtmpRegistry,
-    name: String,
-    generation: u64,
-}
-
-impl Drop for PlayGuard {
-    fn drop(&mut self) {
-        let mut state = self.registry.lock();
-        if state
-            .plays
-            .get(&self.name)
-            .is_some_and(|e| e.generation == self.generation)
-        {
-            state.plays.remove(&self.name);
         }
     }
 }

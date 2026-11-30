@@ -38,6 +38,7 @@ pub mod publisher;
 pub mod registry;
 pub mod repeat;
 pub mod restart;
+pub mod rtmp_play;
 pub mod runtime;
 pub mod scte35;
 pub mod session;

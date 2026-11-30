@@ -34,12 +34,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use gammity_config::model::{RtmpAdMarkers, RtmpOutput, RtmpOutputMode};
 use gammity_core::repeat::RepeatedFailure;
+use gammity_core::rtmp_play::RtmpPlayRegistry;
 use gammity_core::stats::Counter;
 use gammity_core::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus,
     SessionRegistry, StreamId,
 };
-use gammity_input::rtmp::RtmpRegistry;
 use gammity_rtmp::{ClientConfig, ClientRole, ClientSession, RtmpUrl, SessionEvent};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -124,7 +124,7 @@ pub struct RtmpOutputFactory {
     /// Listener mode: the play name.
     play_name: String,
     /// Listener mode: where the play name is registered and the sessions are recorded.
-    play: Option<(RtmpRegistry, SessionRegistry)>,
+    play: Option<(RtmpPlayRegistry, SessionRegistry)>,
     stream: StreamId,
     output: OutputId,
     stats: Arc<RtmpOutputStats>,
@@ -180,7 +180,7 @@ impl RtmpOutputFactory {
     /// Listener mode: registers the play name in `registry` while the output runs and
     /// records the players in `sessions`.
     #[must_use]
-    pub fn with_play(mut self, registry: RtmpRegistry, sessions: SessionRegistry) -> Self {
+    pub fn with_play(mut self, registry: RtmpPlayRegistry, sessions: SessionRegistry) -> Self {
         self.play = Some((registry, sessions));
         self
     }

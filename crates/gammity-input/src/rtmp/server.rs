@@ -558,7 +558,7 @@ async fn admit(
                                 tls: secure,
                                 access,
                                 decision,
-                                permit: PlayPermit(permit.admitted()),
+                                permit: PlayPermit::new(permit.admitted()),
                                 server_cancel: shared.cancel.child_token(),
                             };
                             return match handoff.try_send(client) {
@@ -664,7 +664,7 @@ pub(crate) async fn decide_play(
         }
         refuse(log, notable)
     };
-    let Some(target) = registry.lookup_play(name) else {
+    let Some(target) = registry.plays().lookup(name) else {
         return Err(fail(
             format!("play of unknown name {shown_name} refused"),
             false,
@@ -909,6 +909,7 @@ mod tests {
     use gammity_core::StreamId;
     use gammity_core::access::{AccessDecider, Decision};
 
+    use super::super::PlayRegistration;
     use super::super::registry::Registration;
     use super::*;
 
@@ -1312,9 +1313,9 @@ mod tests {
 
     fn registry_with_play(ready: bool) -> (RtmpRegistry, impl Sized) {
         let registry = RtmpRegistry::default();
-        let guard = registry.register_play(
+        let guard = registry.plays().register(
             "tv",
-            super::super::registry::PlayRegistration {
+            PlayRegistration {
                 stream: StreamId::new("s1"),
                 output: "rtmp-out".into(),
                 ready: Arc::new(std::sync::atomic::AtomicBool::new(ready)),
