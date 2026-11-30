@@ -496,7 +496,9 @@ On the remote server (Studio 2):
 
 ## Monitoring export
 
-`monitoring.exporters[]` pushes numbers and events to other systems. Each exporter is independent; they read
+`monitoring.exporters[]` pushes numbers and events to other systems. Metrics go to InfluxDB and Zabbix; events
+(alerts) go to a webhook, Slack or Telegram, described in [alerts.md](alerts.md) with their message templates,
+cooldown, test action and status. Each exporter is independent; they read
 the same counters as `/metrics` and never touch the datapath. Queues are bounded, network calls have timeouts,
 and an unreachable server is logged once when it starts failing and once when it recovers. An exporter whose
 definition did not change keeps running across reloads. Secrets (`token`, `password`, header values) can be
@@ -544,8 +546,12 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `all_failed` | every input of a stream failed | `reason` |
 | `errors_high` | a stream's continuity errors over the last minute reached `errors_threshold` (once per episode; needs the threshold) | `value`, `reason` |
 | `black_start`, `black_end`, `freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range`, `loudness_in_range` | quality monitoring of a stream found or lost a problem (see [quality.md](quality.md)) | `reason` |
+| `session_start`, `session_end` | a client session started or ended (only when listed in `events`) | `session` |
+| `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (only when listed in `events`) | `input`, `reason` |
 
-`events` selects what is sent (default: all). A failed delivery (connection error or a non-2xx answer) is retried
+`events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
+limits an event to once per that many seconds per stream, `template` and `content_type` change the body
+(see [alerts.md](alerts.md#templates)). A failed delivery (connection error or a non-2xx answer) is retried
 `retries` times (default 5) with exponential backoff, 1 s doubling up to 60 s, then the event is dropped with a
 warning. At most `queue` events (default 1000) wait for delivery; when the receiver is too slow the oldest are
 dropped. Events are sent in order, one at a time.

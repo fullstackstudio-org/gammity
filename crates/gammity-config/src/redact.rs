@@ -5,9 +5,10 @@
 //! secret as the placeholder [`REDACTED`] (`"***"`):
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
-//!   `password_hash`, `token`, `token_hash`, `des_key`, `key`), and every element of a list
-//!   under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is a file
-//!   path),
+//!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`), and every element
+//!   of a list under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is
+//!   a file path),
+//! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
 //! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
 //!   are only secret inside such an object: `id` is the name of every list entry and `key` is
 //!   a file path in `settings...tls`),
@@ -49,6 +50,7 @@ pub const SECRET_KEYS: &[&str] = &[
     "des_key",
     "token_deny",
     "key",
+    "bot_token",
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with
@@ -74,6 +76,12 @@ fn is_cas_object_key(key: &str) -> bool {
 #[must_use]
 pub fn is_secret_key(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
+}
+
+/// Whether `map` is a Slack exporter: its whole `url` is a secret, not only the user info
+/// and the query of it.
+fn is_slack_exporter(map: &Map<String, Value>) -> bool {
+    map.get("type").and_then(Value::as_str) == Some("slack")
 }
 
 fn is_secret_map_key(key: &str) -> bool {
@@ -105,11 +113,12 @@ fn redact_secret(value: &mut Value) {
 pub fn redact(value: &mut Value) {
     match value {
         Value::Object(map) => {
+            let slack = is_slack_exporter(map);
             for (key, v) in map.iter_mut() {
                 if is_plain_object_key(key) && v.is_object() {
                     continue;
                 }
-                if is_secret_key(key) {
+                if is_secret_key(key) || (slack && key == "url") {
                     redact_secret(v);
                 } else if is_cas_object_key(key) && v.is_object() {
                     if let Value::Object(cas) = v {
@@ -350,13 +359,14 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
     match incoming {
         Value::Object(map) => {
             let current = current.and_then(Value::as_object);
+            let slack = is_slack_exporter(map);
             for (key, v) in map.iter_mut() {
                 let here = join(path, key);
                 let stored = current.and_then(|c| c.get(key));
                 if is_plain_object_key(key) && v.is_object() {
                     continue;
                 }
-                if is_secret_key(key) {
+                if is_secret_key(key) || (slack && key == "url") {
                     restore_secret_value(v, stored, &here, out);
                 } else if is_cas_object_key(key) && v.is_object() {
                     if let Value::Object(cas) = v {
@@ -469,12 +479,13 @@ fn collect(value: &Value, path: &str, found: &mut Vec<String>) {
 }
 
 fn collect_object(map: &Map<String, Value>, path: &str, found: &mut Vec<String>) {
+    let slack = is_slack_exporter(map);
     for (key, v) in map {
         let here = join(path, key);
         if is_plain_object_key(key) && v.is_object() {
             continue;
         }
-        if is_secret_key(key) {
+        if is_secret_key(key) || (slack && key == "url") {
             match v {
                 Value::Array(items) => {
                     for (i, item) in items.iter().enumerate() {
@@ -738,6 +749,9 @@ mod tests {
         Key(String),
         Item,
         Entry,
+        /// The object here is a variant of a tagged union (`"type": <tag>`); a few secrets
+        /// are only recognized in the context of their variant.
+        Tag(String),
     }
 
     /// Collects the path of every `Secret` in the config schema (following `$ref`s, every
@@ -771,7 +785,16 @@ mod tests {
                 .into_iter()
                 .flatten()
             {
+                let tag = variant
+                    .pointer("/properties/type/const")
+                    .and_then(Value::as_str);
+                if let Some(tag) = tag {
+                    path.push(Step::Tag(tag.to_owned()));
+                }
                 secret_paths(variant, defs, path, stack, out);
+                if tag.is_some() {
+                    path.pop();
+                }
             }
         }
         if let Some(properties) = obj.get("properties").and_then(Value::as_object) {
@@ -799,6 +822,13 @@ mod tests {
             Step::Key(key) => json!({ key.clone(): inner }),
             Step::Item => json!([inner]),
             Step::Entry => json!({ "entry": inner }),
+            Step::Tag(tag) => {
+                let mut inner = inner;
+                if let Some(object) = inner.as_object_mut() {
+                    object.insert("type".to_owned(), json!(tag));
+                }
+                inner
+            }
         })
     }
 
@@ -831,5 +861,28 @@ mod tests {
         let mut together = Value::Array(all);
         redact(&mut together);
         assert!(!together.to_string().contains(SENTINEL));
+    }
+
+    #[test]
+    fn exporter_secrets_are_redacted_and_restored() {
+        let original = json!({ "monitoring": { "exporters": [
+            { "type": "slack", "id": "chat", "url": "https://hooks.example.com/services/T0/B0/xyz" },
+            { "type": "telegram", "id": "tg", "bot_token": "123:abc", "chat_id": "-100" },
+            { "type": "webhook", "id": "w", "url": "https://hooks.example.com/in?token=abc" },
+            { "type": "slack", "id": "env", "url": "${env:SLACK_URL}" }
+        ] } });
+        let mut v = original.clone();
+        redact(&mut v);
+        let ex = &v["monitoring"]["exporters"];
+        assert_eq!(ex[0]["url"], REDACTED);
+        assert_eq!(ex[1]["bot_token"], REDACTED);
+        assert_eq!(ex[1]["chat_id"], "-100");
+        // A webhook URL keeps its path; only the query values are hidden.
+        assert_eq!(ex[2]["url"], "https://hooks.example.com/in?token=***");
+        assert_eq!(ex[3]["url"], "${env:SLACK_URL}");
+        assert_eq!(placeholders(&v).len(), 3, "{:?}", placeholders(&v));
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v, original);
     }
 }

@@ -110,6 +110,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     // `PUT /config` (admin).
     (On::Get, "/cas", Level::Read),
     (On::Get, "/cas/*", Level::Read),
+    // Monitoring exporters: their state shows delivery errors of the receivers, and a test
+    // sends a message to an outside system; both are for admins, like the exporters' config.
+    (On::Get, "/monitoring", Level::Admin),
+    (On::Post, "/monitoring/exporters/*/test", Level::Admin),
     // Config and users. Validation is admin-only as well: only admins edit the config.
     // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
     // the default for mutating methods. So are the dry runs of those writes
@@ -189,6 +193,11 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/rtmp"), Level::Read);
+        assert_eq!(required(&Method::GET, "/monitoring"), Level::Admin);
+        assert_eq!(
+            required(&Method::POST, "/monitoring/exporters/chat/test"),
+            Level::Admin
+        );
         assert_eq!(required(&Method::POST, "/bulk/sessions"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/bulk/streams/plan"),

@@ -144,7 +144,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'monitoring',
         label: 'Monitoring',
         title: 'Monitoring',
-        context: 'Send metrics and events to InfluxDB, Zabbix or a webhook.',
+        context: 'Send metrics to InfluxDB or Zabbix, and alerts to a webhook, Slack or Telegram.',
         kind: 'form',
         groups: [{ path: 'monitoring' }],
       },

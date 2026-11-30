@@ -1,4 +1,5 @@
-//! Monitoring export: push metrics and events to InfluxDB, Zabbix and webhooks.
+//! Monitoring export: push metrics and events to InfluxDB, Zabbix and webhooks, and route
+//! alerts to webhooks, Slack, Telegram and e-mail (AD-43).
 
 use std::collections::BTreeMap;
 
@@ -15,6 +16,11 @@ pub struct Monitoring {
     /// Exporters; each one runs independently and never blocks the stream datapath.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exporters: Vec<Exporter>,
+    /// Base URL of this dashboard, for example `https://gammity.example.net`. It makes the
+    /// `{{url}}` field of alert templates a link to the stream (`<base>/#/streams/<id>`);
+    /// without it the field is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashboard_url: Option<String>,
 }
 
 /// One exporter. The `type` key selects the variant.
@@ -25,6 +31,11 @@ pub enum Exporter {
     Influxdb(InfluxExporter),
     /// JSON events posted to a URL.
     Webhook(WebhookExporter),
+    /// Alerts as chat messages in a Slack channel (an incoming webhook; Mattermost and
+    /// Discord's Slack-compatible endpoint work as well).
+    Slack(SlackExporter),
+    /// Alerts as messages from a Telegram bot.
+    Telegram(TelegramExporter),
     /// Zabbix sender protocol to a trapper port, pushed every `interval_s`.
     Zabbix(ZabbixExporter),
 }
@@ -36,6 +47,8 @@ impl Exporter {
         match self {
             Self::Influxdb(e) => &e.id,
             Self::Webhook(e) => &e.id,
+            Self::Slack(e) => &e.id,
+            Self::Telegram(e) => &e.id,
             Self::Zabbix(e) => &e.id,
         }
     }
@@ -46,6 +59,8 @@ impl Exporter {
         match self {
             Self::Influxdb(_) => "influxdb",
             Self::Webhook(_) => "webhook",
+            Self::Slack(_) => "slack",
+            Self::Telegram(_) => "telegram",
             Self::Zabbix(_) => "zabbix",
         }
     }
@@ -56,8 +71,50 @@ impl Exporter {
         match self {
             Self::Influxdb(e) => e.enabled,
             Self::Webhook(e) => e.enabled,
+            Self::Slack(e) => e.enabled,
+            Self::Telegram(e) => e.enabled,
             Self::Zabbix(e) => e.enabled,
         }
+    }
+
+    /// The alert routing of an exporter that delivers events (webhook, Slack, Telegram);
+    /// `None` for the exporters that push metrics.
+    #[must_use]
+    pub fn alerts(&self) -> Option<AlertRouting<'_>> {
+        match self {
+            Self::Webhook(e) => Some(e.routing()),
+            Self::Slack(e) => Some(e.routing()),
+            Self::Telegram(e) => Some(e.routing()),
+            Self::Influxdb(_) | Self::Zabbix(_) => None,
+        }
+    }
+}
+
+/// The settings every alert exporter shares, borrowed from its definition.
+#[derive(Debug, Clone, Copy)]
+pub struct AlertRouting<'a> {
+    /// Events to send (empty: the default selection, see [`WebhookEvent::opt_in`]).
+    pub events: &'a [WebhookEvent],
+    /// Threshold of `errors_high`.
+    pub errors_threshold: Option<u32>,
+    /// Minimum seconds between two alerts of the same event for the same stream.
+    pub cooldown_s: u32,
+    /// Timeout of one delivery, in seconds.
+    pub timeout_s: u32,
+    /// Retries of a failed delivery.
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery.
+    pub queue: u32,
+    /// Message template.
+    pub template: Option<&'a str>,
+}
+
+impl AlertRouting<'_> {
+    /// Whether the exporter wants events of `kind`: the listed ones, or, when the list is
+    /// empty, all events except the opt-in ones (per viewer or per publisher).
+    #[must_use]
+    pub fn wants(&self, kind: WebhookEvent) -> bool {
+        self.events.contains(&kind) || (self.events.is_empty() && !kind.opt_in())
     }
 }
 
@@ -168,6 +225,11 @@ pub enum WebhookEvent {
     LoudnessOutOfRange,
     /// The loudness of an audio track is back in the target range.
     LoudnessInRange,
+    /// An RTMP publisher started publishing to a listener input. Only sent when listed in
+    /// `events`.
+    RtmpPublishStart,
+    /// The RTMP publisher of a listener input went away. Only sent when listed in `events`.
+    RtmpPublishEnd,
 }
 
 impl WebhookEvent {
@@ -192,11 +254,23 @@ impl WebhookEvent {
             Self::SilenceEnd => "silence_end",
             Self::LoudnessOutOfRange => "loudness_out_of_range",
             Self::LoudnessInRange => "loudness_in_range",
+            Self::RtmpPublishStart => "rtmp_publish_start",
+            Self::RtmpPublishEnd => "rtmp_publish_end",
         }
     }
 
+    /// Whether the event is only sent when it is listed in `events`: events that occur once
+    /// per viewer or per publisher would flood a receiver that did not ask for them.
+    #[must_use]
+    pub fn opt_in(self) -> bool {
+        matches!(
+            self,
+            Self::SessionStart | Self::SessionEnd | Self::RtmpPublishStart | Self::RtmpPublishEnd
+        )
+    }
+
     /// Every event.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -214,6 +288,8 @@ impl WebhookEvent {
         Self::SilenceEnd,
         Self::LoudnessOutOfRange,
         Self::LoudnessInRange,
+        Self::RtmpPublishStart,
+        Self::RtmpPublishEnd,
     ];
 }
 
@@ -233,8 +309,9 @@ pub struct WebhookExporter {
     /// Extra request headers (for example an `Authorization` header).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, Secret>,
-    /// Events to send. Default: all of them, except `session_start` and `session_end`, which
-    /// are only sent when listed here (they are one event per viewer).
+    /// Events to send. Default: all of them, except `session_start`, `session_end`,
+    /// `rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they
+    /// are one event per viewer or publisher).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
     /// Send `errors_high` when a stream's continuity errors over the last minute reach this
@@ -242,6 +319,23 @@ pub struct WebhookExporter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream;
+    /// events inside the window are dropped. Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the request body, with `{{field}}` placeholders (`event`, `stream`,
+    /// `stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
+    /// Without it the standard JSON object is posted. In a JSON `content_type` the values are
+    /// escaped as JSON string contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// `Content-Type` of the request body. Default: `application/json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
     /// Timeout of one request, in seconds. Default: 5.
     #[serde(
         default = "d::monitoring_timeout_s::get",
@@ -267,6 +361,179 @@ pub struct WebhookExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+}
+
+/// Slack exporter: one message per event, posted to an incoming webhook (`{"text": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SlackExporter {
+    /// Unique id.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled exporters do not run.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a
+    /// secret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well.
+    pub url: Secret,
+    /// Events to send; same rules as the webhook exporter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<WebhookEvent>,
+    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
+    /// number. Without it `errors_high` is never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream.
+    /// Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the whole request body (a JSON document, for example
+    /// `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it
+    /// `{"text": ...}` with a one-line description of the event is posted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Timeout of one request, in seconds. Default: 5.
+    #[serde(
+        default = "d::monitoring_timeout_s::get",
+        skip_serializing_if = "d::monitoring_timeout_s::is"
+    )]
+    #[schemars(transform = d::monitoring_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+    /// How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+    /// before the event is dropped. Default: 5.
+    #[serde(
+        default = "d::webhook_retries::get",
+        skip_serializing_if = "d::webhook_retries::is"
+    )]
+    #[schemars(transform = d::webhook_retries::schema)]
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery; the oldest are dropped when the
+    /// receiver is too slow. Default: 1000.
+    #[serde(
+        default = "d::webhook_queue::get",
+        skip_serializing_if = "d::webhook_queue::is"
+    )]
+    #[schemars(transform = d::webhook_queue::schema)]
+    #[schemars(range(min = 1))]
+    pub queue: u32,
+}
+
+/// Telegram exporter: one message per event, sent by a bot (`sendMessage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramExporter {
+    /// Unique id.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled exporters do not run.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The token of the bot (from @BotFather, like `123456:ABC-DEF...`).
+    pub bot_token: Secret,
+    /// The chat that receives the messages: a numeric chat id (negative for groups and
+    /// channels) or `@channelusername`. The bot must be a member of the chat.
+    pub chat_id: String,
+    /// Events to send; same rules as the webhook exporter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<WebhookEvent>,
+    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
+    /// number. Without it `errors_high` is never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream.
+    /// Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the message text (plain text), with `{{field}}` placeholders. Without it a
+    /// one-line description of the event is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Timeout of one request, in seconds. Default: 5.
+    #[serde(
+        default = "d::monitoring_timeout_s::get",
+        skip_serializing_if = "d::monitoring_timeout_s::is"
+    )]
+    #[schemars(transform = d::monitoring_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+    /// How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+    /// before the event is dropped. Default: 5.
+    #[serde(
+        default = "d::webhook_retries::get",
+        skip_serializing_if = "d::webhook_retries::is"
+    )]
+    #[schemars(transform = d::webhook_retries::schema)]
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery; the oldest are dropped when Telegram
+    /// is unreachable. Default: 1000.
+    #[serde(
+        default = "d::webhook_queue::get",
+        skip_serializing_if = "d::webhook_queue::is"
+    )]
+    #[schemars(transform = d::webhook_queue::schema)]
+    #[schemars(range(min = 1))]
+    pub queue: u32,
+}
+
+impl WebhookExporter {
+    /// The settings this webhook exporter shares with the other alert exporters.
+    #[must_use]
+    pub fn routing(&self) -> AlertRouting<'_> {
+        AlertRouting {
+            events: &self.events,
+            errors_threshold: self.errors_threshold,
+            cooldown_s: self.cooldown_s,
+            timeout_s: self.timeout_s,
+            retries: self.retries,
+            queue: self.queue,
+            template: self.template.as_deref(),
+        }
+    }
+}
+
+impl SlackExporter {
+    /// The settings this Slack exporter shares with the other alert exporters.
+    #[must_use]
+    pub fn routing(&self) -> AlertRouting<'_> {
+        AlertRouting {
+            events: &self.events,
+            errors_threshold: self.errors_threshold,
+            cooldown_s: self.cooldown_s,
+            timeout_s: self.timeout_s,
+            retries: self.retries,
+            queue: self.queue,
+            template: self.template.as_deref(),
+        }
+    }
+}
+
+impl TelegramExporter {
+    /// The settings this Telegram exporter shares with the other alert exporters.
+    #[must_use]
+    pub fn routing(&self) -> AlertRouting<'_> {
+        AlertRouting {
+            events: &self.events,
+            errors_threshold: self.errors_threshold,
+            cooldown_s: self.cooldown_s,
+            timeout_s: self.timeout_s,
+            retries: self.retries,
+            queue: self.queue,
+            template: self.template.as_deref(),
+        }
+    }
 }
 
 /// Zabbix exporter (Zabbix sender protocol, "trapper" items).

@@ -1,0 +1,413 @@
+//! The alert event pipeline (AD-43): one producer turns what happens in the engine into
+//! [`AlertEvent`]s on an [`AlertBus`], and every alert exporter (webhook, Slack, Telegram,
+//! e-mail) is a sink that listens to the bus.
+//!
+//! Events come from three places: the failover event bus (`input_switch`, `input_down`,
+//! `input_up`, `all_failed`, the quality events and the RTMP publish events), a once-a-second
+//! look at the stream states (`stream_onair`, `stream_offair`) and the error counters
+//! (`errors_high`), and the starts and ends of client sessions. The producer never waits for
+//! a sink: a sink that cannot keep up misses events on its own receiver.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gammity_config::model::WebhookEvent;
+use gammity_core::StreamEventKind;
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, watch};
+use tokio_util::sync::CancellationToken;
+
+use super::rfc3339_utc;
+use crate::ApiState;
+use crate::dto::StreamState;
+use crate::session_stats::SessionEvent;
+use crate::session_stats::record::parse_rfc3339;
+
+/// How often the stream states are looked at.
+const POLL: Duration = Duration::from_secs(1);
+/// Events a sink can lag behind before it starts missing them.
+const BUS_CAPACITY: usize = 1024;
+
+/// One event to deliver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertEvent {
+    /// What happened.
+    pub kind: WebhookEvent,
+    /// The stream.
+    pub stream: String,
+    /// When, Unix milliseconds.
+    pub at_ms: u64,
+    /// The input concerned.
+    pub input: Option<String>,
+    /// The previous input of a switch.
+    pub from: Option<String>,
+    /// Why, for people.
+    pub reason: Option<String>,
+    /// A number belonging to the event (errors in the last minute).
+    pub value: Option<u64>,
+    /// The session of a `session_start` or `session_end` event.
+    pub session: Option<Value>,
+    /// For `errors_high`: the threshold that was crossed; only the exporters with this
+    /// `errors_threshold` get the event.
+    pub threshold: Option<u32>,
+    /// A message that tests an exporter; it never comes from the engine.
+    pub test: bool,
+}
+
+impl AlertEvent {
+    /// An event of `kind` for `stream`, stamped with the current time.
+    #[must_use]
+    pub fn new(kind: WebhookEvent, stream: &str) -> Self {
+        Self {
+            kind,
+            stream: stream.to_owned(),
+            at_ms: now_ms(),
+            input: None,
+            from: None,
+            reason: None,
+            value: None,
+            session: None,
+            threshold: None,
+            test: false,
+        }
+    }
+
+    /// The message that `POST /monitoring/exporters/{id}/test` sends: clearly marked as a
+    /// test, for no stream.
+    #[must_use]
+    pub fn test_message() -> Self {
+        let mut e = Self::new(WebhookEvent::InputSwitch, "");
+        e.test = true;
+        e.reason = Some(
+            "This is a test message from the gammity dashboard. Nothing is wrong; no action is needed."
+                .to_owned(),
+        );
+        e
+    }
+
+    /// The name of the event as receivers see it: the kind, or `test`.
+    #[must_use]
+    pub fn event_name(&self) -> &'static str {
+        if self.test {
+            "test"
+        } else {
+            self.kind.as_str()
+        }
+    }
+
+    /// The posted JSON of the webhook exporter.
+    #[must_use]
+    pub fn to_json(&self, host: Option<&str>) -> Value {
+        let mut v = json!({
+            "source": "gammity",
+            "version": env!("CARGO_PKG_VERSION"),
+            "event": self.event_name(),
+            "stream": self.stream,
+            "time_ms": self.at_ms,
+            "time": rfc3339_utc(UNIX_EPOCH + Duration::from_millis(self.at_ms)),
+        });
+        let o = v.as_object_mut();
+        if let Some(o) = o {
+            if let Some(h) = host {
+                o.insert("host".into(), json!(h));
+            }
+            if let Some(x) = &self.input {
+                o.insert("input".into(), json!(x));
+            }
+            if let Some(x) = &self.from {
+                o.insert("from".into(), json!(x));
+            }
+            if let Some(x) = &self.reason {
+                o.insert("reason".into(), json!(x));
+            }
+            if let Some(x) = self.value {
+                o.insert("value".into(), json!(x));
+            }
+            if let Some(x) = &self.session {
+                o.insert("session".into(), x.clone());
+            }
+            if self.test {
+                o.insert("test".into(), json!(true));
+            }
+        }
+        v
+    }
+}
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The broadcast of alert events. Cheap to clone; clones share the channel.
+#[derive(Debug, Clone)]
+pub struct AlertBus {
+    tx: broadcast::Sender<Arc<AlertEvent>>,
+    thresholds: Arc<watch::Sender<BTreeSet<u32>>>,
+}
+
+impl Default for AlertBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AlertBus {
+    /// A bus without listeners.
+    #[must_use]
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(BUS_CAPACITY);
+        let (thresholds, _) = watch::channel(BTreeSet::new());
+        Self {
+            tx,
+            thresholds: Arc::new(thresholds),
+        }
+    }
+
+    /// A receiver of the events published from now on.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<AlertEvent>> {
+        self.tx.subscribe()
+    }
+
+    /// Publishes an event; dropped when nobody listens.
+    pub fn publish(&self, event: AlertEvent) {
+        let _ = self.tx.send(Arc::new(event));
+    }
+
+    /// Number of listeners.
+    #[must_use]
+    pub fn receivers(&self) -> usize {
+        self.tx.receiver_count()
+    }
+
+    /// Sets the `errors_threshold`s the exporters ask for: the producer raises `errors_high`
+    /// once per threshold.
+    pub fn set_thresholds(&self, thresholds: BTreeSet<u32>) {
+        self.thresholds.send_if_modified(|current| {
+            if *current == thresholds {
+                false
+            } else {
+                *current = thresholds;
+                true
+            }
+        });
+    }
+}
+
+/// Runs the producer until `cancel` fires: failover and quality events, stream state changes
+/// and session events, published on `bus`.
+pub(super) async fn produce(api: ApiState, bus: AlertBus, cancel: CancellationToken) {
+    tokio::join!(
+        bus_events(&api, &bus, &cancel),
+        state_events(&api, &bus, &cancel),
+        session_events(&api, &bus, &cancel)
+    );
+}
+
+/// Publishes the starts and ends of client sessions.
+async fn session_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) {
+    let mut rx = api.session_stats().subscribe();
+    loop {
+        let event = tokio::select! {
+            () = cancel.cancelled() => return,
+            e = rx.recv() => e,
+        };
+        match event {
+            Ok(SessionEvent::Started(s)) => {
+                let mut ev = AlertEvent::new(WebhookEvent::SessionStart, &s.stream);
+                ev.at_ms = u64::try_from(s.started_at_ms).unwrap_or(0);
+                ev.session = Some(json!({
+                    "id": s.id,
+                    "output": s.output,
+                    "protocol": s.protocol,
+                    "user": s.user,
+                    "ip": s.ip,
+                    "started_at": s.started_at,
+                }));
+                bus.publish(ev);
+            }
+            Ok(SessionEvent::Ended(r)) => {
+                let mut ev = AlertEvent::new(WebhookEvent::SessionEnd, &r.stream);
+                ev.at_ms = parse_rfc3339(&r.ended_at)
+                    .and_then(|ms| u64::try_from(ms).ok())
+                    .unwrap_or_else(now_ms);
+                ev.reason = Some(r.end_reason.clone());
+                ev.session = serde_json::to_value(&*r).ok();
+                bus.publish(ev);
+            }
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!(missed = n, "alerts missed session events");
+            }
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Publishes the failover, quality and RTMP events of the stream event bus.
+async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) {
+    let mut rx = api.runtime().events().subscribe();
+    loop {
+        let event = tokio::select! {
+            () = cancel.cancelled() => return,
+            e = rx.recv() => e,
+        };
+        let e = match event {
+            Ok(e) => e,
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!(missed = n, "alerts missed failover events");
+                continue;
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let kind = match e.kind {
+            StreamEventKind::InputSwitch => WebhookEvent::InputSwitch,
+            StreamEventKind::InputDown => WebhookEvent::InputDown,
+            StreamEventKind::InputUp => WebhookEvent::InputUp,
+            StreamEventKind::AllFailed => WebhookEvent::AllFailed,
+            StreamEventKind::BlackStart => WebhookEvent::BlackStart,
+            StreamEventKind::BlackEnd => WebhookEvent::BlackEnd,
+            StreamEventKind::FreezeStart => WebhookEvent::FreezeStart,
+            StreamEventKind::FreezeEnd => WebhookEvent::FreezeEnd,
+            StreamEventKind::SilenceStart => WebhookEvent::SilenceStart,
+            StreamEventKind::SilenceEnd => WebhookEvent::SilenceEnd,
+            StreamEventKind::LoudnessOutOfRange => WebhookEvent::LoudnessOutOfRange,
+            StreamEventKind::LoudnessInRange => WebhookEvent::LoudnessInRange,
+            StreamEventKind::RtmpPublishStart => WebhookEvent::RtmpPublishStart,
+            StreamEventKind::RtmpPublishEnd => WebhookEvent::RtmpPublishEnd,
+            StreamEventKind::Stopped | StreamEventKind::Manual => continue,
+        };
+        let mut ev = AlertEvent::new(kind, e.stream.as_str());
+        ev.at_ms = e.at_ms;
+        ev.input = e.input;
+        ev.from = e.from;
+        ev.reason = Some(e.reason);
+        bus.publish(ev);
+    }
+}
+
+/// Watches the stream states and error counters and publishes the changes.
+async fn state_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) {
+    // The last known state; the first look only records it.
+    let mut onair: HashMap<String, bool> = HashMap::new();
+    // Per threshold: whether a stream's errors were at or over it.
+    let mut high: HashMap<u32, HashMap<String, bool>> = HashMap::new();
+    let thresholds = bus.thresholds.subscribe();
+    let mut tick = tokio::time::interval(POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        let wanted: BTreeSet<u32> = thresholds.borrow().clone();
+        high.retain(|t, _| wanted.contains(t));
+        let rows = api.hub().rows();
+        onair.retain(|id, _| rows.iter().any(|r| &r.id == id));
+        for states in high.values_mut() {
+            states.retain(|id, _| rows.iter().any(|r| &r.id == id));
+        }
+        for row in &rows {
+            // Only a stream that is delivering or failing changes state; a stream that is
+            // starting, turned off or idle (on demand) keeps its last state.
+            let now = match row.status {
+                StreamState::Onair => Some(true),
+                StreamState::Error => Some(false),
+                _ => None,
+            };
+            if let Some(now) = now {
+                match onair.insert(row.id.clone(), now) {
+                    Some(before) if before != now => {
+                        let kind = if now {
+                            WebhookEvent::StreamOnair
+                        } else {
+                            WebhookEvent::StreamOffair
+                        };
+                        let mut ev = AlertEvent::new(kind, &row.id);
+                        ev.reason = row.issue.clone();
+                        bus.publish(ev);
+                    }
+                    _ => {}
+                }
+            }
+            for &limit in &wanted {
+                let is_high = row.cc_errors_1m >= u64::from(limit);
+                let was_high = high
+                    .entry(limit)
+                    .or_default()
+                    .insert(row.id.clone(), is_high)
+                    .unwrap_or(false);
+                if is_high && !was_high {
+                    let mut ev = AlertEvent::new(WebhookEvent::ErrorsHigh, &row.id);
+                    ev.value = Some(row.cc_errors_1m);
+                    ev.threshold = Some(limit);
+                    ev.reason = Some(format!(
+                        "{} continuity errors in the last minute (threshold {limit})",
+                        row.cc_errors_1m
+                    ));
+                    bus.publish(ev);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_posted_json_has_the_documented_fields() {
+        let mut e = AlertEvent::new(WebhookEvent::InputSwitch, "news");
+        e.at_ms = 1_795_865_696_789;
+        e.input = Some("backup".into());
+        e.from = Some("main".into());
+        e.reason = Some("no data".into());
+        let v = e.to_json(Some("edge1"));
+        assert_eq!(v["event"], "input_switch");
+        assert_eq!(v["stream"], "news");
+        assert_eq!(v["input"], "backup");
+        assert_eq!(v["from"], "main");
+        assert_eq!(v["host"], "edge1");
+        assert_eq!(v["time"], "2026-11-28T11:34:56.789Z");
+        assert!(v.get("value").is_none());
+        assert!(v.get("session").is_none());
+        assert!(v.get("test").is_none());
+    }
+
+    #[test]
+    fn a_test_message_is_marked_in_the_json() {
+        let v = AlertEvent::test_message().to_json(None);
+        assert_eq!(v["event"], "test");
+        assert_eq!(v["test"], true);
+        assert_eq!(v["stream"], "");
+    }
+
+    #[tokio::test]
+    async fn the_bus_reaches_every_subscriber_and_ignores_the_absence_of_any() {
+        let bus = AlertBus::new();
+        bus.publish(AlertEvent::new(WebhookEvent::InputUp, "lost"));
+        let mut a = bus.subscribe();
+        let mut b = bus.subscribe();
+        assert_eq!(bus.receivers(), 2);
+        bus.publish(AlertEvent::new(WebhookEvent::InputUp, "news"));
+        assert_eq!(a.recv().await.unwrap().stream, "news");
+        assert_eq!(b.recv().await.unwrap().stream, "news");
+    }
+
+    #[test]
+    fn thresholds_only_notify_when_they_change() {
+        let bus = AlertBus::new();
+        let mut rx = bus.thresholds.subscribe();
+        bus.set_thresholds(BTreeSet::from([10, 50]));
+        assert!(rx.has_changed().unwrap());
+        rx.mark_unchanged();
+        bus.set_thresholds(BTreeSet::from([10, 50]));
+        assert!(!rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow(), BTreeSet::from([10, 50]));
+    }
+}

@@ -3669,6 +3669,158 @@
       ],
       "type": "object"
     },
+    "ExporterDelivery": {
+      "description": "What an alert exporter delivered since it started.",
+      "properties": {
+        "dropped": {
+          "description": "Events dropped because the queue was full.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Events given up on after their retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExporterError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last failed attempt."
+        },
+        "last_success": {
+          "description": "When the last delivery worked, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queued": {
+          "description": "Events waiting for delivery.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sent": {
+          "description": "Events delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suppressed": {
+          "description": "Events left out by `cooldown_s`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queued",
+        "sent",
+        "failed",
+        "dropped",
+        "suppressed"
+      ],
+      "type": "object"
+    },
+    "ExporterError": {
+      "description": "A failed delivery attempt.",
+      "properties": {
+        "at": {
+          "description": "When, RFC 3339.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What went wrong.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ExporterStatus": {
+      "description": "One exporter of `monitoring.exporters`.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExporterDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Delivery counters; only the exporters that send events have them."
+        },
+        "enabled": {
+          "description": "Whether the config enables it.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why an enabled exporter does not run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Exporter id.",
+          "type": "string"
+        },
+        "running": {
+          "description": "Whether it runs (an enabled exporter that cannot start does not).",
+          "type": "boolean"
+        },
+        "type": {
+          "description": "The `type` of the exporter.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "enabled",
+        "running"
+      ],
+      "type": "object"
+    },
+    "ExporterTestResult": {
+      "description": "Answer of `POST /monitoring/exporters/{id}/test`.",
+      "properties": {
+        "duration_ms": {
+          "description": "How long the attempt took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why it did not.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "description": "The receiver accepted the test message.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
     "Fec": {
       "description": "Inner FEC / code rate.",
       "oneOf": [
@@ -4407,6 +4559,22 @@
       "required": [
         "role",
         "auth_enabled"
+      ],
+      "type": "object"
+    },
+    "MonitoringStatus": {
+      "description": "Answer of `GET /monitoring`.",
+      "properties": {
+        "exporters": {
+          "description": "The exporters of the config, in file order.",
+          "items": {
+            "$ref": "#/$defs/ExporterStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "exporters"
       ],
       "type": "object"
     },
@@ -11378,6 +11546,9 @@
     "error": {
       "$ref": "#/$defs/ApiError"
     },
+    "exporter_test": {
+      "$ref": "#/$defs/ExporterTestResult"
+    },
     "history": {
       "$ref": "#/$defs/HistoryResponse"
     },
@@ -11392,6 +11563,9 @@
     },
     "me": {
       "$ref": "#/$defs/MeInfo"
+    },
+    "monitoring_status": {
+      "$ref": "#/$defs/MonitoringStatus"
     },
     "mux_pids": {
       "$ref": "#/$defs/MuxPidsResponse"
@@ -11569,7 +11743,9 @@
     "scte35_insert",
     "scte35_insert_result",
     "scte35",
-    "rtmp"
+    "rtmp",
+    "monitoring_status",
+    "exporter_test"
   ],
   "title": "gammity API",
   "type": "object"

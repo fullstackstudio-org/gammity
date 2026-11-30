@@ -7,6 +7,22 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Alert routing: one event pipeline with several sinks. New exporter types `slack` (an incoming webhook URL as a
+  secret; Mattermost and Discord's Slack-compatible endpoint work as well) and `telegram` (`bot_token` as a secret,
+  `chat_id`; Bot API `sendMessage`, a `429` answer is waited out as Telegram asks). The `webhook` exporter and the new ones share
+  `events`, `errors_threshold`, `timeout_s`, `retries`, `queue` and the new `cooldown_s` (minimum seconds between
+  two events of one kind for one stream) and `template`: text with `{{field}}` placeholders (`event`, `stream`,
+  `stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`; values are JSON-escaped
+  where the body is JSON, an unknown field is a validation error). The webhook also gets `content_type`, and
+  `monitoring.dashboard_url` makes `{{url}}` a link to the stream. The events `rtmp_publish_start` and
+  `rtmp_publish_end` can be sent (only when listed in `events`). `POST /monitoring/exporters/{id}/test` sends a
+  clearly marked test message through one exporter and returns the delivery result, `GET /monitoring` shows what
+  each exporter delivered, and Settings, Monitoring has a status table with a *Send test* button. Webhook requests
+  are unchanged for existing configs. Secrets (the Slack URL, the bot token) are hidden in the API and the
+  dashboard and never logged or shown in error messages. See docs/alerts.md.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

@@ -12,12 +12,12 @@ use std::{
 use crate::{
     model::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
-        EpgSourceType, Exporter, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput,
-        InfluxApi, InfluxExporter, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout,
-        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
-        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
-        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
-        UdpInput, UdpOutput, WebhookExporter,
+        EpgSourceType, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput, Input,
+        ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy, PlayRequire,
+        PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport, SCHEMA_VERSION,
+        ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream, StreamEpg,
+        SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput,
+        UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -25,6 +25,7 @@ use crate::{
 mod adapters;
 mod cas;
 mod modulator;
+mod monitoring;
 mod rtmp;
 mod simulcrypt;
 mod ui;
@@ -796,111 +797,6 @@ impl Validator {
                     "must be 1 to 48 printable ASCII characters without spaces",
                 );
             }
-        }
-    }
-
-    fn monitoring(&mut self, c: &Config) {
-        let mut seen: HashMap<&str, usize> = HashMap::new();
-        for (i, e) in c.monitoring.exporters.iter().enumerate() {
-            let base = format!("monitoring.exporters[{i}]");
-            if !valid_id(e.id()) {
-                self.error(&format!("{base}.id"), ID_RULE);
-            } else if let Some(first) = seen.insert(e.id(), i) {
-                self.error(
-                    &format!("{base}.id"),
-                    format!(
-                        "exporter id {:?} also appears in monitoring.exporters[{first}]",
-                        e.id()
-                    ),
-                );
-            }
-            match e {
-                Exporter::Influxdb(x) => self.influx_exporter(&base, x),
-                Exporter::Webhook(x) => self.webhook_exporter(&base, x),
-                Exporter::Zabbix(x) => {
-                    if x.address.is_empty() || x.address.contains(char::is_whitespace) {
-                        self.error(
-                            &format!("{base}.address"),
-                            "expected host or host:port without spaces",
-                        );
-                    }
-                    if x.host.is_empty() {
-                        self.error(&format!("{base}.host"), "must not be empty");
-                    }
-                    self.min(&format!("{base}.interval_s"), x.interval_s, 1);
-                    self.min(&format!("{base}.timeout_s"), x.timeout_s, 1);
-                }
-            }
-        }
-    }
-
-    fn influx_exporter(&mut self, base: &str, x: &InfluxExporter) {
-        if !is_http_url(&x.url) {
-            self.error(&format!("{base}.url"), URL_RULE);
-        }
-        self.min(&format!("{base}.interval_s"), x.interval_s, 1);
-        self.min(&format!("{base}.timeout_s"), x.timeout_s, 1);
-        match x.api {
-            InfluxApi::V2 => {
-                for (name, v) in [("org", &x.org), ("bucket", &x.bucket)] {
-                    if v.as_deref().is_none_or(str::is_empty) {
-                        self.error(
-                            &format!("{base}.{name}"),
-                            "is required for the v2 write API",
-                        );
-                    }
-                }
-                if x.token.is_none() {
-                    self.warn(
-                        &format!("{base}.token"),
-                        "InfluxDB 2 normally needs an API token",
-                    );
-                }
-            }
-            InfluxApi::V1 => {
-                if x.database.as_deref().is_none_or(str::is_empty) {
-                    self.error(
-                        &format!("{base}.database"),
-                        "is required for the v1 write API",
-                    );
-                }
-                if x.password.is_some() && x.username.is_none() {
-                    self.error(
-                        &format!("{base}.username"),
-                        "is required together with password",
-                    );
-                }
-            }
-        }
-        if let Some(t) = &x.token {
-            self.secret(&format!("{base}.token"), t);
-        }
-        if let Some(p) = &x.password {
-            self.secret(&format!("{base}.password"), p);
-        }
-        for (k, v) in &x.tags {
-            if k.is_empty() || k.contains(['\n', '\r']) || v.contains(['\n', '\r']) {
-                self.error(&format!("{base}.tags"), "tags must be single-line text");
-            }
-        }
-    }
-
-    fn webhook_exporter(&mut self, base: &str, x: &WebhookExporter) {
-        if !is_http_url(&x.url) {
-            self.error(&format!("{base}.url"), URL_RULE);
-        }
-        self.min(&format!("{base}.timeout_s"), x.timeout_s, 1);
-        self.min(&format!("{base}.queue"), x.queue, 1);
-        for (name, value) in &x.headers {
-            self.secret(&format!("{base}.headers.{name}"), value);
-        }
-        for (k, ev) in x.events.iter().enumerate() {
-            if x.events[..k].contains(ev) {
-                self.error(&format!("{base}.events[{k}]"), "duplicate event");
-            }
-        }
-        if let Some(t) = x.errors_threshold {
-            self.min(&format!("{base}.errors_threshold"), t, 1);
         }
     }
 

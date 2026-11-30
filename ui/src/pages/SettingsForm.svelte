@@ -21,6 +21,7 @@
   import FormScope from '../lib/form/FormScope.svelte';
   import Field from '../lib/form/Field.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import ExporterStatus from '../lib/components/ExporterStatus.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -411,6 +412,10 @@
       onconfirm={() => save()}
       describe={(path) => ({ label: describePath(path, live.configRaw), go: () => void tick().then(() => window.setTimeout(() => ctx?.focus(path), 60)) })}
     />
+  {/if}
+
+  {#if section.key === 'monitoring'}
+    <ExporterStatus />
   {/if}
 </div>
 

@@ -1,0 +1,313 @@
+//! Alert templates (AD-43): text with `{{field}}` placeholders, filled from the event. There
+//! is no logic and no engine, only substitution; an empty optional field renders as nothing.
+//! The grammar and the field names are checked by `gammity-config` when the config loads, so a
+//! template that gets here parses.
+
+use gammity_config::alert_template::{self, Segment};
+
+use super::events::AlertEvent;
+use super::rfc3339_utc;
+
+/// How the value of a field is written into the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escape {
+    /// As is (plain text bodies).
+    None,
+    /// As the contents of a JSON string: quotes, backslashes and control characters escaped.
+    Json,
+}
+
+/// The values a template can use, as text (empty when the event has no such value).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fields {
+    /// The event kind (`input_switch`), or `test` for a test message.
+    pub event: String,
+    /// The stream id.
+    pub stream: String,
+    /// The display name of the stream, empty when it has none.
+    pub stream_name: String,
+    /// The input concerned.
+    pub input: String,
+    /// The previous input of a switch.
+    pub from: String,
+    /// Why, for people.
+    pub reason: String,
+    /// A number belonging to the event.
+    pub value: String,
+    /// When, RFC 3339 in UTC.
+    pub time: String,
+    /// The host name of this server.
+    pub host: String,
+    /// The gammity version.
+    pub version: String,
+    /// Link to the stream in the dashboard, empty without `monitoring.dashboard_url`.
+    pub url: String,
+}
+
+impl Fields {
+    /// The fields of `event`. `stream_name` and `dashboard_url` come from the running config.
+    #[must_use]
+    pub fn of(
+        event: &AlertEvent,
+        host: Option<&str>,
+        stream_name: Option<&str>,
+        dashboard_url: Option<&str>,
+    ) -> Self {
+        let url = match dashboard_url {
+            Some(base) if !event.stream.is_empty() && !event.test => {
+                format!("{}/#/streams/{}", base.trim_end_matches('/'), event.stream)
+            }
+            _ => String::new(),
+        };
+        Self {
+            event: event.event_name().to_owned(),
+            stream: event.stream.clone(),
+            stream_name: stream_name.unwrap_or_default().to_owned(),
+            input: event.input.clone().unwrap_or_default(),
+            from: event.from.clone().unwrap_or_default(),
+            reason: event.reason.clone().unwrap_or_default(),
+            value: event.value.map(|v| v.to_string()).unwrap_or_default(),
+            time: rfc3339_utc(
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(event.at_ms),
+            ),
+            host: host.unwrap_or_default().to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            url,
+        }
+    }
+
+    fn get(&self, name: &str) -> &str {
+        match name {
+            "event" => &self.event,
+            "stream" => &self.stream,
+            "stream_name" => &self.stream_name,
+            "input" => &self.input,
+            "from" => &self.from,
+            "reason" => &self.reason,
+            "value" => &self.value,
+            "time" => &self.time,
+            "host" => &self.host,
+            "version" => &self.version,
+            "url" => &self.url,
+            _ => "",
+        }
+    }
+
+    /// The stream as people know it: `News HD (news)`, or just the id.
+    #[must_use]
+    pub fn stream_label(&self) -> String {
+        if self.stream_name.is_empty() || self.stream_name == self.stream {
+            self.stream.clone()
+        } else {
+            format!("{} ({})", self.stream_name, self.stream)
+        }
+    }
+
+    /// One line that says what happened, for chat messages and mail lines when the exporter
+    /// has no template: `[edge1] News HD (news): input_switch, input backup (from main) - no data`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let mut line = String::new();
+        if !self.host.is_empty() {
+            line.push_str(&format!("[{}] ", self.host));
+        }
+        if self.event == "test" {
+            line.push_str("gammity test message");
+            if !self.reason.is_empty() {
+                line.push_str(": ");
+                line.push_str(&self.reason);
+            }
+            return line;
+        }
+        line.push_str(&format!("{}: {}", self.stream_label(), self.event));
+        if !self.input.is_empty() {
+            line.push_str(&format!(", input {}", self.input));
+            if !self.from.is_empty() {
+                line.push_str(&format!(" (from {})", self.from));
+            }
+        }
+        if !self.value.is_empty() {
+            line.push_str(&format!(", value {}", self.value));
+        }
+        if !self.reason.is_empty() {
+            line.push_str(" - ");
+            line.push_str(&self.reason);
+        }
+        line
+    }
+}
+
+/// A parsed template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Template {
+    parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Text(String),
+    Field(String),
+}
+
+impl Template {
+    /// Parses `source`.
+    ///
+    /// # Errors
+    ///
+    /// An unknown field or a `{{` without `}}`, described for people.
+    pub fn parse(source: &str) -> Result<Self, String> {
+        let parts = alert_template::scan(source)?
+            .into_iter()
+            .map(|s| match s {
+                Segment::Text(t) => Part::Text(t.to_owned()),
+                Segment::Field(f) => Part::Field(f.to_owned()),
+            })
+            .collect();
+        Ok(Self { parts })
+    }
+
+    /// The text with every field replaced by its value, written as `escape` says.
+    #[must_use]
+    pub fn render(&self, fields: &Fields, escape: Escape) -> String {
+        let mut out = String::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(t) => out.push_str(t),
+                Part::Field(name) => {
+                    let value = fields.get(name);
+                    match escape {
+                        Escape::None => out.push_str(value),
+                        Escape::Json => push_json_escaped(&mut out, value),
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Appends `value` as the contents of a JSON string (without the quotes).
+fn push_json_escaped(out: &mut String, value: &str) {
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use gammity_config::model::WebhookEvent;
+
+    fn fields() -> Fields {
+        Fields {
+            event: "input_switch".into(),
+            stream: "news".into(),
+            stream_name: "News \"HD\"".into(),
+            input: "backup".into(),
+            from: "main".into(),
+            reason: "line one\nline two \\ end".into(),
+            value: String::new(),
+            time: "2026-11-28T11:34:56.789Z".into(),
+            host: "edge1".into(),
+            version: "0.2.0".into(),
+            url: String::new(),
+        }
+    }
+
+    #[test]
+    fn fields_are_substituted() {
+        let t = Template::parse("{{stream}}: {{event}} -> {{ input }} ({{from}})").unwrap();
+        assert_eq!(
+            t.render(&fields(), Escape::None),
+            "news: input_switch -> backup (main)"
+        );
+    }
+
+    #[test]
+    fn an_empty_optional_field_renders_as_nothing() {
+        let t = Template::parse("[{{value}}]{{url}}").unwrap();
+        assert_eq!(t.render(&fields(), Escape::None), "[]");
+    }
+
+    #[test]
+    fn json_escaping_keeps_the_document_valid() {
+        let t =
+            Template::parse("{\"name\": \"{{stream_name}}\", \"why\": \"{{reason}}\"}").unwrap();
+        let text = t.render(&fields(), Escape::Json);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["name"], "News \"HD\"");
+        assert_eq!(v["why"], "line one\nline two \\ end");
+        // Plain text is left alone.
+        assert!(t.render(&fields(), Escape::None).contains("News \"HD\""));
+    }
+
+    #[test]
+    fn control_characters_are_escaped_as_unicode() {
+        let mut f = fields();
+        f.reason = "a\u{1}b\tc".into();
+        let t = Template::parse("\"{{reason}}\"").unwrap();
+        let text = t.render(&f, Escape::Json);
+        assert_eq!(text, "\"a\\u0001b\\tc\"");
+        assert_eq!(serde_json::from_str::<String>(&text).unwrap(), "a\u{1}b\tc");
+    }
+
+    #[test]
+    fn unknown_fields_do_not_parse() {
+        assert!(Template::parse("{{nope}}").unwrap_err().contains("nope"));
+        assert!(Template::parse("{{event").is_err());
+    }
+
+    #[test]
+    fn the_fields_of_an_event() {
+        let mut e = AlertEvent::new(WebhookEvent::ErrorsHigh, "news");
+        e.at_ms = 1_795_865_696_789;
+        e.value = Some(42);
+        let f = Fields::of(
+            &e,
+            Some("edge1"),
+            Some("News HD"),
+            Some("https://gammity.example.net/"),
+        );
+        assert_eq!(f.event, "errors_high");
+        assert_eq!(f.value, "42");
+        assert_eq!(f.time, "2026-11-28T11:34:56.789Z");
+        assert_eq!(f.url, "https://gammity.example.net/#/streams/news");
+        assert_eq!(f.stream_label(), "News HD (news)");
+        assert_eq!(f.input, "");
+        let none = Fields::of(&e, None, None, None);
+        assert_eq!(none.url, "");
+        assert_eq!(none.host, "");
+    }
+
+    #[test]
+    fn the_default_description() {
+        let f = Fields {
+            event: "input_switch".into(),
+            stream: "news".into(),
+            input: "backup".into(),
+            from: "main".into(),
+            reason: "no data".into(),
+            host: "edge1".into(),
+            ..Fields::default()
+        };
+        assert_eq!(
+            f.describe(),
+            "[edge1] news: input_switch, input backup (from main) - no data"
+        );
+        let f = Fields {
+            event: "test".into(),
+            reason: "just checking".into(),
+            ..Fields::default()
+        };
+        assert_eq!(f.describe(), "gammity test message: just checking");
+    }
+}
