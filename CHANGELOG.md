@@ -50,6 +50,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- The shipped systemd unit could not open DVB adapters: `ProtectClock=` and `ProtectKernelLogs=` turn on a device
+  allow list, so opening `/dev/dvb/adapterN/frontend0` failed with `Operation not permitted`. The unit now has
+  `DeviceAllow=char-DVB rw`. Existing installs: add that line to `/etc/systemd/system/gammity.service` (or a drop-in)
+  and run `systemctl daemon-reload && systemctl restart gammity`. Found on real TBS 6209/6216 cards.
 - A copied SCTE-35 track of a transcoded rendition now has stream type `0x86`, the `CUEI` registration in the
   program info and its cues as sections in the packets. ffmpeg's MPEG-TS muxer wrote the track as a private PES
   stream (type `0x06`, the sections wrapped in PES packets), so the cues were invisible to everything that looks

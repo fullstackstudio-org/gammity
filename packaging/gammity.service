@@ -18,6 +18,9 @@ User=gammity
 Group=gammity
 # DVB adapters (/dev/dvb/adapterN/*) belong to the `video` group on most distributions.
 SupplementaryGroups=video
+# ProtectClock= and ProtectKernelLogs= below turn on a device allow list (only /dev/rtc and
+# /dev/kmsg), which makes opening /dev/dvb fail with EPERM. Allow the DVB character devices.
+DeviceAllow=char-DVB rw
 ExecStart=/usr/local/bin/gammity run -c /etc/gammity/gammity.json
 # SIGHUP reloads the config file (the file watcher does that too); running streams that did
 # not change keep running.
