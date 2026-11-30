@@ -23,6 +23,200 @@ All notable changes to gammity are documented in this file. The format is based 
   catalogue only when it changed. `GET /api/v1/cluster`, `GET /api/v1/cluster/nodes[/{id}]`, the metrics
   `gammity_cluster_node_up`, `gammity_cluster_rtt_seconds` and `gammity_cluster_clock_skew_seconds`, and `gammity
   cluster status`. Without a `cluster` section nothing changes. See docs/cluster.md.
+- DVR timeshift and clip export over HTTP-TS: `timeshift_abs-{from}.ts` and `timeshift_rel-{seconds}.ts` below
+  `/dvr/{stream}/` (and the Flussonic alias) stream the archive as plain MPEG-TS at real time, the first segment at
+  once and then one per segment duration, following the recording at the live edge and marking gaps with a packet with
+  `discontinuity_indicator`; `archive-{from}-{duration}.ts` downloads a range unpaced with `Content-Disposition`
+  and, when the range is complete, `Content-Length`. `settings.dvr.max_exports` (default 4) limits concurrent
+  exports (429). Streams and exports are sessions with protocol `http_ts` and output `dvr` with `max_duration` and
+  re-checks, `HEAD` is supported, a client that does not read is closed as a slow consumer, and each request reads one
+  segment at a time. `recording_status.json` lists the state and the recorded ranges. `POST /streams/{id}/dvr/urls`
+  also returns `clip` and `timeshift_ts` addresses and the dashboard offers *Download clip*. See docs/dvr.md.
+- HTTP push (task 16.7): gammity uploads its output to a server it does not run. An `hls` or `dash` output takes a
+  `push { url, method, headers, auth, delete_old, timeout_s, retries, queue }`: every segment and init segment
+  is uploaded with `PUT` (or `POST`), then the playlists or the manifest that name them, and with `delete_old`
+  the segments that left the window are deleted. Works with TS and fMP4 HLS, WebVTT renditions, AES-128 (the
+  key files are uploaded too), `on_demand` and DASH. Uploads never block the segmenter: a bounded queue (`queue`)
+  drops the oldest waiting upload when the destination is slow, and failed uploads are retried with a growing
+  pause. `auth` is `none`, `basic`, `bearer` or AWS Signature Version 4 (`sigv4`, for S3 and compatible stores,
+  built on the RustCrypto primitives already in the tree and tested against the published AWS vectors). Redirects
+  are followed only within the same host; header values and credentials are secrets (redacted, never logged).
+- Output `type: "http_push"`: the transport stream as one chunked `POST` or `PUT` to a URL, reconnected with a
+  growing wait when the connection ends.
+- Per-output push status in the stream detail (`outputs[].push`: uploaded, failed, dropped, retried, deleted,
+  bytes, queued, `lag_ms`, `last_success_ms`, `last_failure_ms`, `last_error`). See [docs/push.md](docs/push.md)
+  and `examples/push.json`.
+- DVR catch-up over HLS: the archive of a stream plays at `/dvr/{stream}/` as a VOD playlist
+  (`index-{from}-{duration}.m3u8`, `archive-...`), a growing EVENT playlist (`index-{from}-now.m3u8`,
+  `timeshift_abs-{from}.m3u8`) and a sliding timeshift playlist (`timeshift_rel-{seconds}.m3u8`), with the archived
+  segments as `{start_ms}.ts`. Playlists carry `EXT-X-PROGRAM-DATE-TIME`, `EXT-X-DISCONTINUITY` at gaps and the
+  archive sequence as media sequence. With `settings.dvr.flussonic_urls` (default) the same file names answer at
+  `/{stream}/` (only the exact names, after every other route). Access uses output id `dvr` and the new
+  `streams[].dvr.play` (else the normal precedence), sessions are HLS sessions with output `dvr`, `max_clip_h` and
+  `max_event_h` bound the ranges, and `streams[].dvr.encryption` serves segments AES-128 encrypted with an explicit
+  IV per segment and keys at `key/{period}.key`. `POST /streams/{id}/dvr/urls` builds (signed) catch-up URLs, and the
+  DVR tab of a stream has *Play from archive*. See docs/dvr.md.
+- Thumbnails from the DVR archive: `{unix}-preview.jpg` below `/dvr/{stream}/` (and the Flussonic alias `/{stream}/`)
+  is the JPEG of the nearest keyframe at or before the time, made with the existing preview decoder, and
+  `{unix}-preview.mp4` is the same keyframe wrapped as a one-frame MP4 without `ffmpeg` (H.264 and HEVC; other times
+  are redirected to the keyframe's own second, and `preview.mp4` to the newest keyframe). `thumbnails-{from}-{duration}.vtt`
+  is a WebVTT thumbnail track for the scrub bar of a player. Access is as for the playlists, a picture opens no session;
+  requests for one picture share a generation, finished pictures are cached (bounded), at most 16 are made at once
+  and decodes stay inside `settings.preview_concurrency`. `POST /streams/{id}/dvr/urls` also returns the
+  thumbnail addresses, and *Play from archive* in the dashboard shows the picture at the start time. See docs/dvr.md.
+- T2-MI decapsulation in the sources: `"t2mi": { "pid": 4096, "plp": 0 }` on an adapter or on a `udp`, `http`, `srt` or `file` input
+  takes the inner transport stream of one PLP out of a T2-MI feed (normal and high efficiency mode, ISSY, null packet
+  deletion, packets split over frames) and puts it on the source bus in chunks of at most 7 packets. On an adapter the
+  hardware filter passes the PAT and the T2-MI PID, and the service list, the `current` scan and the SI monitor read the
+  inner stream; a `file` input is paced on the PCR of the inner stream. Two inputs with the same address and another
+  `t2mi` are two sources; sources without `t2mi` are untouched. The adapter page, the stream page (input panel) and
+  the API show the PLPs seen in the feed and the counters (CRC errors, counter gaps and packets lost, dropped frames,
+  inner packets); the importer converts `#t2mi_pid=` and `#plp=` on network and file inputs. **Untested on real feeds and
+  hardware**: it was tested with a synthetic encapsulator, the fake DVB backend and a TSDuck cross-check only. See
+  docs/dvb.md.
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
+- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
+  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
+  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
+  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
+  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
+  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
+  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
+  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
+  `encryption`. Blocking playlist reloads follow. See docs/hls.md.
+- Low-latency HLS with fMP4 segments: `low_latency` now also works with `container: "fmp4"`. Every part is one
+  CMAF chunk (`moof` + `mdat`) per track, served as `{track}/{sequence}.{part}.m4s`; the first chunk of a segment
+  starts with `styp` and the media segment is exactly its chunks one after the other, so players without LL-HLS
+  (and `ffmpeg -c copy`) read the segments as before. Audio parts end where the video parts end on the timeline.
+  Every track's media playlist is a version 9 low-latency playlist with its parts, a preload hint, blocking reloads
+  per track and an `EXT-X-RENDITION-REPORT` for the other tracks. A new decoder configuration within a segment
+  closes the segment at the keyframe where it starts. The DASH output and outputs without `low_latency` are
+  unchanged (their segments are byte for byte the same). See docs/hls.md.
+- LL-HLS program date-time: the dates of segments and parts no longer run ahead of the wall clock when the source's
+  clock runs fast (the newest part was dated about 300 ms in the future); a segment whose date had to be re-anchored
+  gets its own `EXT-X-PROGRAM-DATE-TIME`.
+- DVR recorder: a stream with `"dvr": { "retention_h": 168, "max_size_gb": 200 }` records its outgoing transport
+  stream into an archive of immutable 10-minute files (`settings.dvr.dir`, default `<data_dir>/dvr`), written by a pool
+  of I/O threads (`settings.dvr.io_threads`, default half the cores, 2 to 8) through a bounded queue per archive: a slow
+  or full disk drops segments (counted) and never slows the stream or its other outputs. The recorder is an output of
+  its own with the reserved id `dvr` and restarts alone when `streams[].dvr` changes; `segment_s` (default 6) sets the
+  segment length. Retention per stream (`retention_h`, `max_size_gb`) and over all archives (`settings.dvr.min_free_gb`,
+  `max_size_gb`, `on_full`: `delete_oldest` or `pause`) is applied by a janitor every minute; a full disk puts the
+  archive in `disk_full`, retried every 10 s. After a crash the archive is truncated to its last good record and shows
+  one range up to about two seconds before the crash and a new range after the restart; archives are recovered in the
+  background at start so streams start at once. A renamed stream takes its archive along; archives of removed streams
+  stay on disk and show in `GET /dvr`. `GET /api/v1/streams/{id}/dvr` (state, recorded ranges, size, dropped segments),
+  `GET /api/v1/dvr` (all archives and the disk), `DELETE /api/v1/streams/{id}/dvr?before=` (administrators, audited as
+  `dvr.delete`), a `dvr` block in the stream rows and status, the metrics `gammity_dvr_bytes`, `gammity_dvr_seconds`,
+  `gammity_dvr_dropped_segments_total`, `gammity_dvr_state` and `gammity_dvr_disk_free_bytes`, and the opt-in alert
+  events `dvr_disk_full` and `dvr_recording`. The dashboard has a DVR column in the stream table and a DVR tab on the
+  stream page (state, ranges, size, settings, delete before a time). Playing the archive back follows in later
+  changes. See docs/dvr.md.
+- Subscriber access: an access backend `{ "type": "subscribers", "id": "..." }` checks play clients against the
+  subscriber store. Subscribers present `?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream
+  id) on HTTP-TS, HLS, DASH and SRT; the check runs after the policy's address, country and `require` steps and
+  refuses with stable reasons (`invalid_credentials` for an unknown user and a wrong password alike, with equal work
+  and a constant-time comparison; `disabled`, `expired`, `ip_not_allowed`, `user_agent_not_allowed`, `not_entitled`,
+  `too_many_connections`, `too_many_failed_attempts`). Entitlement follows the stream's `packages` (or `"*"`). The
+  connection limit counts distinct client sessions (an HLS or DASH player is one), taken at admission, confirmed when
+  the session opens and freed when it ends; `subscribers.on_limit` refuses or closes the oldest session. Sessions are
+  re-checked every `subscribers.recheck_s`, and at once when a store change disables, deletes or changes the password,
+  address rules or packages of their subscriber. Failed credentials are rate limited per address
+  (`auth.login_rate_limit`). New metrics `gammity_subscriber_denials_total{reason}` and
+  `gammity_subscriber_connections`. Session records show the username only; the `s` field of an SRT stream id is now
+  redacted in session details. See docs/auth-backend.md.
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
+- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
+  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
+  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
+  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
+  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
+  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
+  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
+  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
+  `encryption` or `container: "fmp4"`. See docs/hls.md.
+- Low-latency HLS, blocking requests: a playlist request with `_HLS_msn` (and `_HLS_part`) is held until that
+  segment (part) exists, and a request for the hinted part until it is complete, then served; the wait is on the
+  output's part counter (no polling), at most three segment durations (`503`), and ends with a `404` when the
+  output stops. Malformed directives, `_HLS_part` without `_HLS_msn` and `_HLS_msn` more than two segments ahead
+  of the live edge are a `400`; a client has at most `window` waiting requests (`429`); a waiting request keeps
+  the client's session alive; `_HLS_` parameters are no longer copied into the URIs of the playlist. Error
+  answers are `no-store`. Stream status: `low_latency` (part target and latency estimate) for running LL outputs,
+  shown in the dashboard; the HLS output form has `low_latency`. The playlist renderer can write
+  `EXT-X-RENDITION-REPORT` (TS outputs have no other media rendition, so they write none). See docs/hls.md.
+- Transcoding configuration and capability probe (the first part of the transcoder; the ffmpeg command builder and
+  process supervision follow, so a `transcode` input validates but delivers no data yet). New top-level
+  `transcoders[]` (one ffmpeg process per ladder: `source` stream, `renditions[]` with `video` as `"copy"` or an
+  encoder setup, `audio` and `audio_tracks[]`, `logo`, `burn[]`, `hw`, `device`, `deinterlace`, `crop`, `gop_s`,
+  `fps`, `on_full`, ...), reusable `transcode_profiles[]` that a transcoder names and overrides field by field,
+  `settings.transcoding` (`max_processes`, `nice`, per-GPU limits) and an input type `transcode` that makes a
+  rendition a stream. Validation covers ids, references, loops (a transcoder feeding on its own output), even
+  dimensions, rate-control and per-codec value ranges, 10-bit rules, files for logos and fonts inside `data_dir`,
+  and `encoder_options` keys and values (no option that writes files or changes inputs, outputs or filters).
+  `GET /api/v1/transcoding/capabilities` reports what this node's ffmpeg and GPUs can do: the version, encoders,
+  decoders, filters and hardware acceleration methods, the NVIDIA GPUs (`nvidia-smi`) and DRM render nodes, a short
+  test encode per device and encoder with a 5 s timeout, and whether AV1 can be muxed into MPEG-TS; it needs no GPU,
+  a failing device does not hide the others, and `POST .../refresh` probes again. Hardware paths are untested on
+  hardware. See docs/transcoding.md and examples/transcode.json.
+
+  Audio profiles take `encoder_options` (the same rules as for video). The command builder now also maps audio
+  tracks explicitly, filters and encodes them (`aac`, `mp2`, `ac3`, `eac3`, `opus`, G.711), keeps the PIDs of
+  copied tracks, the program number and the service name, and copies teletext, DVB subtitle and data tracks;
+  the Opus streams of an input are recognised and packaged for HLS and DASH (`Opus`/`dOps`).
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
+- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
+  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
+  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
+  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
+  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
+  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
+  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
+  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
+  `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
+
+### Changed
+
+- Dashboard restyle with its own identity: a deep navy primary colour (rail, buttons, links, focus rings), a slimmer
+  rail with an inset active item, underline tabs, bordered inputs with modest radii, a segmented status pill and
+  hairline table rows. Cooler greys; status colours and layout are unchanged.
+- `gammity import astra` converts Astra `mpts` entries with exactly one `sdt` service into a normal stream:
+  PNR, TSID, ONID, service name, provider and type, a generated TDT, the channel input and the outputs. Loopback
+  UDP inputs (an EIT helper's feed) are reported instead of becoming backup inputs, and the TOT `country` and
+  `offset` (minutes) become `processing.psi.tot` with a fixed `"+HH:MM"` offset (one `info` line suggests
+  `"offset": "auto"` with a `timezone` for daylight saving). MPTS entries with several services stay unsupported. See
+  docs/import.md and docs/astra-migration.md.
+- TOT generation per stream: `processing.psi.tot` (`country`, `region_id`, `offset`, `timezone`) sends a TOT with a
+  local time offset descriptor next to the generated TDT, with the same 5 s interval. `offset: "auto"` (default)
+  follows an IANA `timezone` including the next daylight saving change; a fixed offset such as `+01:00` is sent as
+  is. It needs `processing.psi.tdt: "generate"`. Receivers that take their local time from the TOT no longer show
+  UTC after a migration from Astra's EIT helper (`[tdt-tot]`). See docs/epg.md and docs/astra-migration.md.
+- Unicable I (EN 50494) and Unicable II / JESS (EN 50607): `adapters[].lnb.unicable` (`version`, `scr`,
+  `frequency_mhz` of the user band, `position`, optional `pin`) tunes through a single-cable LNB or multiswitch. The
+  adapter sends the channel change command (18 V, command, 13 V), then tunes to the user band frequency with the
+  tone off, on every tune, retune and scan step; a tune without lock is repeated up to five times after a random
+  50-500 ms delay (collisions on the shared cable) before the normal failure handling. The adapter status and
+  dashboard show the version, user band, its frequency and the last command. The fake backend can simulate
+  collisions (`unicable_collisions`). The Astra import converts `unicable` and `uni_*`. Untested on hardware.
+- Internet radio output: `{ "type": "icecast" }` serves the audio of a stream (ADTS AAC as `audio/aac`, MPEG audio as
+  `audio/mpeg`, passed on without re-encoding) over HTTP with ICY headers (`icy-name`, `icy-genre`, `icy-br`) at
+  `/radio/<stream id>` and `/<stream id>/shoutcast`, for Icecast/SHOUTcast players. A client that sends
+  `Icy-MetaData: 1` gets `StreamTitle` metadata (the programme on air from the EPG, else the stream name); a new
+  listener gets a burst of two seconds for a fast start; `language` picks the audio track. Listeners go through the
+  access gate and are sessions with the protocol `icecast`; slow listeners are closed without holding up the
+  stream. AC-3, E-AC-3 and DTS audio gives the status `unsupported_codec` (use a transcoder profile). See
+  docs/operations.md.
 
 ## [0.3.0] - 2026-11-30
 

@@ -2,6 +2,7 @@
 //! changes, HTTP listeners and `gammity run`. The `gammity` binary adds the CLI on top.
 
 pub mod dvb;
+pub mod dvr;
 pub mod engine;
 pub mod epg;
 pub mod http;

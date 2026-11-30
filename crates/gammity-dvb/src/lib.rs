@@ -44,6 +44,7 @@ pub mod testing;
 pub mod time;
 pub mod tune;
 pub mod uapi;
+pub mod unicable;
 
 pub use backend::{
     CaDevice, CaSlotInfo, CiTsPipe, DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan,
@@ -64,6 +65,6 @@ pub use si::{
 pub use source::{DvbSource, DvbSourceFactory, source_key, source_status};
 pub use status::{
     AdapterEvent, AdapterEventKind, AdapterState, AdapterStatus, CiProgram, CiProgramState,
-    CiState, CiStatus, FilterMode, SignalStatus,
+    CiState, CiStatus, FilterMode, SignalStatus, UnicableStatus,
 };
 pub use time::{Clock, ManualClock, Sleeper, SystemClock};

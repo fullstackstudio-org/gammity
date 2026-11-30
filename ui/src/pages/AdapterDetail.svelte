@@ -32,6 +32,7 @@
   import Icon from '../lib/components/Icon.svelte';
   import Meter from '../lib/components/Meter.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import T2miPanel from '../lib/components/T2miPanel.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import AdvancedJson from '../lib/components/AdvancedJson.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
@@ -411,8 +412,19 @@
             <div><dt>Receiver buffer overflows</dt><dd class="num" class:warn={status.dvr_overflows > 0}>{int(status.dvr_overflows)}</dd></div>
             <div><dt>Readers</dt><dd class="num">{int(status.subscribers)}</dd></div>
           </dl>
+          {#if status.unicable}
+            {@const uni = status.unicable}
+            <dl class="facts" aria-label="Unicable">
+              <div><dt>Unicable</dt><dd class="num">{uni.version === 2 ? 'II (EN 50607)' : 'I (EN 50494)'}</dd></div>
+              <div><dt>User band (SCR)</dt><dd class="num">{uni.scr}</dd></div>
+              <div><dt>User band frequency</dt><dd class="num">{uni.user_band_mhz} MHz</dd></div>
+              <div><dt>Last command</dt><dd class="mono">{uni.last_command ?? 'none yet'}</dd></div>
+            </dl>
+          {/if}
         </div>
       </section>
+
+        {#if status.t2mi}<T2miPanel t2mi={status.t2mi} subject="adapter {id}" />{/if}
 
         {#if status.ci}
         {@const ci = status.ci}
@@ -498,6 +510,9 @@
               <Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" />
               <Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" />
             </div>
+          </SettingsPanel>
+          <SettingsPanel title="T2-MI" intro="For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. The services of this adapter are then those of the inner stream. Not verified on real hardware.">
+            <Field node={s.props.t2mi} bind:value={s.draft.t2mi} path="t2mi" label="T2-MI decapsulation" />
           </SettingsPanel>
         {/if}
       {/snippet}

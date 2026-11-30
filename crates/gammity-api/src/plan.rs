@@ -144,6 +144,7 @@ fn renamed_paths(stream: &Stream, old: &str, new: &str) -> Vec<(String, String)>
             Some("http_ts") => "/play/{id}",
             Some("hls") => "/hls/{id}",
             Some("dash") => "/dash/{id}",
+            Some("icecast") => "/radio/{id}",
             Some("preview") => "/preview/{id}.jpg",
             _ => continue,
         };
@@ -523,6 +524,27 @@ fn output_changes(old: &Value, new: &Value) -> (Vec<String>, Vec<String>, Vec<St
     (added, changed, removed)
 }
 
+/// What a change of the `dvr` section of a stream does to its recorder, if anything.
+fn dvr_phrase(old: &Value, new: &Value) -> Option<String> {
+    let (a, b) = (old.get("dvr"), new.get("dvr"));
+    if a == b {
+        return None;
+    }
+    let records = |v: Option<&Value>| {
+        v.is_some_and(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+    };
+    Some(match (records(a), records(b)) {
+        (false, true) => "starts the DVR recorder (the stream is not affected)".to_owned(),
+        (true, false) => "stops the DVR recorder (the archive stays until its retention removes it)"
+            .to_owned(),
+        (true, true) => {
+            "restarts the DVR recorder (a new archive file starts, the archive stays; the stream is not affected)"
+                .to_owned()
+        }
+        (false, false) => "changes the DVR settings of the archive".to_owned(),
+    })
+}
+
 /// "adds `u2`; changes `u`; removes `x`" for an output change.
 fn output_phrase(added: &[String], changed: &[String], removed: &[String]) -> String {
     let mut parts = Vec::new();
@@ -682,10 +704,16 @@ impl Ctx<'_> {
                 let (o, n) = (json(&old?), json(&new?));
                 let (added, changed, removed) = output_changes(&o, &n);
                 item.interrupts = !changed.is_empty() || !removed.is_empty();
+                let outputs_changed = o.get("outputs") != n.get("outputs");
+                let mut parts = Vec::new();
+                if outputs_changed {
+                    parts.push(output_phrase(&added, &changed, &removed));
+                }
+                parts.extend(dvr_phrase(&o, &n));
                 item.description = format!(
                     "Reconciles the outputs of stream `{id}`: {}. The stream and its other \
                      outputs keep running.",
-                    output_phrase(&added, &changed, &removed)
+                    parts.join("; ")
                 );
             }
             StreamChange::Restart => {
@@ -1592,6 +1620,43 @@ mod tests {
         );
         assert_eq!(item(&plan, PlanItemKind::Stream, "d").action, "add");
         assert_eq!(plan.severity, PlanSeverity::Local);
+    }
+
+    #[test]
+    fn a_dvr_change_only_touches_the_recorder() {
+        let before = base(vec![file_stream("a"), file_stream("b")]);
+        let with_dvr = |dvr: Value| {
+            let mut a = file_stream("a");
+            a["dvr"] = dvr;
+            base(vec![a, file_stream("b")])
+        };
+        let started = with_dvr(json!({ "retention_h": 24 }));
+        let plan = plan_of(&before, &started);
+        let a = item(&plan, PlanItemKind::Stream, "a");
+        assert_eq!(a.action, "reconcile_outputs");
+        assert!(!a.interrupts, "viewers are not affected");
+        assert_eq!(a.fields, vec!["streams[a].dvr"]);
+        assert!(
+            a.description.contains("starts the DVR recorder"),
+            "{}",
+            a.description
+        );
+        let longer = with_dvr(json!({ "retention_h": 48 }));
+        let a = item(&plan_of(&started, &longer), PlanItemKind::Stream, "a").clone();
+        assert!(
+            a.description.contains("restarts the DVR recorder"),
+            "{}",
+            a.description
+        );
+        assert!(!a.interrupts);
+        let off = with_dvr(json!({ "enabled": false, "retention_h": 48 }));
+        let a = item(&plan_of(&longer, &off), PlanItemKind::Stream, "a").clone();
+        assert!(
+            a.description.contains("stops the DVR recorder"),
+            "{}",
+            a.description
+        );
+        assert!(!a.description.contains("reorders"));
     }
 
     #[test]

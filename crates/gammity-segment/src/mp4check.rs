@@ -85,7 +85,7 @@ pub struct InitInfo {
     pub timescale: u32,
     /// `hdlr` handler type (`vide` / `soun`).
     pub handler: String,
-    /// The sample entry type (`avc1`, `hvc1`, `mp4a`, `ac-3`, `ec-3`).
+    /// The sample entry type (`avc1`, `hvc1`, `mp4a`, `ac-3`, `ec-3`, `Opus`).
     pub sample_entry: String,
     /// `tkhd` track id.
     pub track_id: u32,
@@ -238,6 +238,53 @@ pub fn check_fragment(data: &[u8]) -> Result<FragmentInfo, String> {
         return Err("empty fragment".into());
     }
     Ok(info)
+}
+
+/// Checks a media segment made of CMAF chunks (LL-HLS): an optional `styp` first, then one
+/// or more `moof` + `mdat` pairs, each a valid fragment ([`check_fragment`]), with `mfhd`
+/// sequence numbers that increase and decode times that follow on (`tfdt` of a chunk is the
+/// `tfdt` plus the duration of the one before). A plain one-fragment segment passes as one
+/// chunk. Returns the chunks in order.
+pub fn check_chunked(data: &[u8]) -> Result<Vec<FragmentInfo>, String> {
+    let boxes = parse_boxes(data, 0)?;
+    let mut rest = boxes.as_slice();
+    if rest.first().is_some_and(|b| b.kind == "styp") {
+        rest = &rest[1..];
+    }
+    if rest.is_empty() {
+        return Err("no chunk".into());
+    }
+    let mut out: Vec<FragmentInfo> = Vec::new();
+    for pair in rest.chunks(2) {
+        let [moof, mdat] = pair else {
+            return Err("a moof without mdat".into());
+        };
+        if moof.kind != "moof" || mdat.kind != "mdat" {
+            return Err(format!(
+                "expected moof + mdat, found {} + {}",
+                moof.kind, mdat.kind
+            ));
+        }
+        let info = check_fragment(&data[moof.offset..mdat.offset + mdat.size])?;
+        if let Some(prev) = out.last() {
+            if info.sequence <= prev.sequence {
+                return Err(format!(
+                    "mfhd sequence {} after {}",
+                    info.sequence, prev.sequence
+                ));
+            }
+            if info.base_time != prev.base_time + prev.duration() {
+                return Err(format!(
+                    "chunk at {} does not follow on from {} + {}",
+                    info.base_time,
+                    prev.base_time,
+                    prev.duration()
+                ));
+            }
+        }
+        out.push(info);
+    }
+    Ok(out)
 }
 
 /// Checks that a length-prefixed video sample is a sequence of complete NAL units.

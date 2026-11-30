@@ -1310,3 +1310,791 @@ async fn encrypted_on_demand_output_restarts_with_keys() {
     }
     out.stop().await;
 }
+
+// --- Low-latency HLS (AD-28) ---
+
+#[test]
+fn part_resources_parse() {
+    assert_eq!(
+        HlsResource::parse("1764300000.3.ts"),
+        Some(HlsResource::Part(1_764_300_000, 3))
+    );
+    assert_eq!(HlsResource::parse("1.0.ts"), Some(HlsResource::Part(1, 0)));
+    for bad in [
+        "1..ts",
+        ".1.ts",
+        "1.x.ts",
+        "1.2.3.ts",
+        "1.-2.ts",
+        "1.123456.ts",
+        "1.2.m4s",
+    ] {
+        assert_eq!(HlsResource::parse(bad), None, "{bad}");
+    }
+    assert!(
+        HlsResource::parse("1.2.3.ts").is_none(),
+        "only one part number"
+    );
+}
+
+#[test]
+fn low_latency_needs_no_encryption() {
+    let reg = PlayRegistry::default();
+    reg.hls_keys()
+        .set_deriver(Arc::new(KeyDeriver::from_secret(TEST_SECRET)));
+    let ok = HlsFactory::new(
+        "tv1",
+        &cfg(serde_json::json!({ "low_latency": { "part_ms": 300 } })),
+        reg.clone(),
+    )
+    .unwrap();
+    assert_eq!(ok.part, Some(Duration::from_millis(300)));
+    // fMP4 segments have parts too.
+    let fmp4 = HlsFactory::new(
+        "tv1",
+        &cfg(serde_json::json!({ "low_latency": {}, "container": "fmp4" })),
+        reg.clone(),
+    )
+    .unwrap();
+    assert_eq!(fmp4.part, Some(Duration::from_millis(500)));
+    let bad = serde_json::json!({ "low_latency": {}, "encryption": { "method": "aes-128" } });
+    assert!(HlsFactory::new("tv1", &cfg(bad), reg).is_err());
+}
+
+/// The `URI` attributes of the `EXT-X-PART` lines.
+fn part_uris(playlist: &str) -> Vec<String> {
+    playlist
+        .lines()
+        .filter(|l| l.starts_with("#EXT-X-PART:"))
+        .filter_map(|l| l.split("URI=\"").nth(1))
+        .map(|u| u.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn low_latency_output_lists_and_serves_parts() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 4, "low_latency": { "part_ms": 200 }
+    }))
+    .await;
+    let ep = out.endpoint();
+    assert_eq!(ep.part_target(), Some(Duration::from_millis(200)));
+    let mut synth = Synth::video(25, 25);
+    // Six segments, and two frames short of the second part of the open one.
+    out.send(&synth.frames(25 * 6 + 8)).await;
+    out.wait_segments(6).await;
+    assert!(
+        wait_until(Duration::from_secs(5), || ep
+            .store()
+            .open_segment()
+            .parts
+            .len()
+            == 1)
+        .await
+    );
+    let c = || HlsClient {
+        raw_query: Some("token=abc".into()),
+        token: Some("abc".into()),
+        ..client("10.0.0.1", "a")
+    };
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, c(), false) else {
+        panic!("no playlist");
+    };
+    assert!(
+        text.starts_with(
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:1\n\
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=0.600\n\
+             #EXT-X-PART-INF:PART-TARGET=0.200\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("#EXT-X-PROGRAM-DATE-TIME:"), "{text}");
+    assert!(
+        text.contains("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\""),
+        "{text}"
+    );
+    // 1 s segments of 25 frames in parts of 5 frames: 5 parts per segment, listed for the
+    // newest three complete segments plus the parts of the open one.
+    let uris = part_uris(&text);
+    let open = ep.store().open_segment();
+    assert_eq!(uris.len(), 3 * 5 + open.parts.len(), "{text}");
+    assert!(uris.iter().all(|u| u.ends_with(".ts?token=abc")));
+    assert_eq!(
+        text.matches("INDEPENDENT=YES").count(),
+        3 + usize::from(!open.parts.is_empty()),
+        "one keyframe per segment: {text}"
+    );
+    // Every listed part is served; the parts of a segment add up to the segment.
+    let latest = ep.store().latest().unwrap();
+    let mut joined = Vec::new();
+    for i in 0..5 {
+        let reply = ep.serve(HlsResource::Part(latest.sequence, i), c(), false);
+        let HlsReply::Segment { parts, len } = reply else {
+            panic!("part {i}: {reply:?}");
+        };
+        assert_eq!(len, parts.iter().map(Bytes::len).sum::<usize>());
+        for p in parts {
+            joined.extend_from_slice(&p);
+        }
+    }
+    assert_eq!(joined.len(), latest.len());
+    let whole: Vec<u8> = latest.parts().iter().flat_map(|b| b.to_vec()).collect();
+    assert_eq!(joined, whole);
+    // A part that does not exist (yet) is a 404.
+    assert_eq!(
+        ep.serve(HlsResource::Part(latest.sequence, 5), c(), false),
+        HlsReply::NotFound
+    );
+    assert_eq!(
+        ep.serve(HlsResource::Part(latest.sequence + 5, 0), c(), false),
+        HlsReply::NotFound
+    );
+    // Parts count towards the client's session like segments.
+    let sessions = out.play.sessions().snapshots();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0].bytes_sent >= joined.len() as u64);
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn output_without_low_latency_keeps_its_playlist_and_has_no_parts() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    assert_eq!(ep.part_target(), None);
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 6)).await;
+    out.wait_segments(4).await;
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(text.starts_with("#EXTM3U\n#EXT-X-VERSION:3\n"), "{text}");
+    assert!(!text.contains("PART"), "{text}");
+    assert!(!text.contains("PROGRAM-DATE-TIME"), "{text}");
+    let latest = ep.store().latest().unwrap().sequence;
+    assert_eq!(
+        ep.serve(HlsResource::Part(latest, 0), client("10.0.0.1", "a"), false),
+        HlsReply::NotFound
+    );
+    assert!(ep.store().open_segment().parts.is_empty());
+    out.stop().await;
+}
+
+// --- Low latency with fMP4 segments: CMAF chunks (AD-28) ---
+
+/// An fMP4 low-latency output fed with the H.264/AAC fixture (2 s, a discontinuity per
+/// pass) until `segments` segments are complete.
+async fn fmp4_ll_output(segments: usize) -> Running {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 4, "container": "fmp4", "low_latency": { "part_ms": 200 }
+    }))
+    .await;
+    let data = crate::testing::read_fixture("h264_aac_spts.ts");
+    let ep = out.endpoint();
+    let store = ep.cmaf_store().unwrap().clone();
+    let mut pass = 0;
+    while store.len() < segments && pass < 40 {
+        out.send(&data).await;
+        pass += 1;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        wait_until(Duration::from_secs(5), || store.len() >= segments).await,
+        "only {} segments",
+        store.len()
+    );
+    out
+}
+
+#[tokio::test]
+async fn fmp4_low_latency_lists_and_serves_chunks_per_track() {
+    use gammity_segment::mp4check::{check_chunked, check_fragment};
+    let out = fmp4_ll_output(5).await;
+    let ep = out.endpoint();
+    assert_eq!(ep.part_target(), Some(Duration::from_millis(200)));
+    let store = ep.cmaf_store().unwrap().clone();
+    let c = || HlsClient {
+        raw_query: Some("token=abc".into()),
+        token: Some("abc".into()),
+        ..client("10.0.0.1", "a")
+    };
+    for (name, other) in [("video", "audio0"), ("audio0", "video")] {
+        let (_, r) = out
+            .play
+            .hls()
+            .lookup(&format!("/hls/s1/{name}.m3u8"))
+            .unwrap();
+        let HlsReply::Playlist(text) = ep.serve(r, c(), false) else {
+            panic!("no playlist for {name}");
+        };
+        assert!(text.starts_with("#EXTM3U\n#EXT-X-VERSION:9\n"), "{text}");
+        assert!(text.contains("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK="));
+        assert!(text.contains("#EXT-X-PROGRAM-DATE-TIME:"), "{text}");
+        assert!(
+            text.contains("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\""),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "#EXT-X-RENDITION-REPORT:URI=\"{other}.m3u8?token=abc\",LAST-MSN="
+            )),
+            "{text}"
+        );
+        // Every listed part is served, as a valid chunk; the parts of the newest complete
+        // segment add up to its media segment.
+        let uris = part_uris(&text);
+        assert!(uris.len() >= 3, "{text}");
+        assert!(uris.iter().all(|u| u.ends_with(".m4s?token=abc")), "{text}");
+        let latest = store.latest().unwrap();
+        let key = &latest.period.track_named(name).unwrap().1.key;
+        let mut joined = Vec::new();
+        for uri in uris
+            .iter()
+            .filter(|u| u.starts_with(&format!("{key}/{}.", latest.sequence)))
+        {
+            let path = format!("/hls/s1/{}", uri.split('?').next().unwrap());
+            let (_, r) = out.play.hls().lookup(&path).unwrap();
+            assert!(matches!(r, HlsResource::FragmentPart(..)), "{path}");
+            let HlsReply::Mp4(chunk) = ep.serve(r, c(), false) else {
+                panic!("no part {path}");
+            };
+            check_fragment(&chunk).unwrap();
+            joined.extend_from_slice(&chunk);
+        }
+        let (_, r) = out
+            .play
+            .hls()
+            .lookup(&format!("/hls/s1/{key}/{}.m4s", latest.sequence))
+            .unwrap();
+        let HlsReply::Mp4(segment) = ep.serve(r, c(), false) else {
+            panic!("no segment");
+        };
+        assert_eq!(
+            joined,
+            segment.as_ref(),
+            "{name}: the parts are the segment"
+        );
+        assert!(check_chunked(&segment).unwrap().len() >= 2);
+        // A part that does not exist is a 404.
+        let (_, r) = out
+            .play
+            .hls()
+            .lookup(&format!("/hls/s1/{key}/{}.99.m4s", latest.sequence))
+            .unwrap();
+        assert_eq!(ep.serve(r, c(), false), HlsReply::NotFound);
+    }
+    // The multivariant playlist is unchanged; the status reports the part target.
+    let HlsReply::Playlist(master) = ep.serve(HlsResource::Playlist, c(), false) else {
+        panic!("no multivariant playlist");
+    };
+    assert!(
+        master.contains(",AUDIO=\"aud\"\nvideo.m3u8?token=abc\n"),
+        "{master}"
+    );
+    let (target, _) = ep.low_latency_status().unwrap();
+    assert!(target >= Duration::from_millis(200));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn fmp4_low_latency_blocks_per_track() {
+    let out = fmp4_ll_output(3).await;
+    let ep = out.endpoint();
+    let store = ep.cmaf_store().unwrap().clone();
+    let edge = store.live_edge("video");
+    // A request for the next part of the video track waits until it exists.
+    let (seq, part) = if edge.open_parts > 0 {
+        (edge.open_sequence, edge.open_parts)
+    } else {
+        (edge.open_sequence, 0)
+    };
+    let waiting = {
+        let ep = Arc::clone(&ep);
+        tokio::spawn(async move {
+            let c = HlsClient {
+                raw_query: Some(format!("_HLS_msn={seq}&_HLS_part={part}")),
+                ..client("10.0.0.2", "b")
+            };
+            ep.serve_async(HlsResource::MediaPlaylist("video".into()), c, false)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished(), "the part is not there yet");
+    // More stream: the part closes and the playlist comes back with it.
+    let data = crate::testing::read_fixture("h264_aac_spts.ts");
+    out.send(&data).await;
+    let reply = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("answered")
+        .unwrap();
+    let HlsReply::Playlist(text) = reply else {
+        panic!("{reply:?}");
+    };
+    let latest = store.latest().unwrap();
+    let key = &latest.period.track_named("video").unwrap().1.key;
+    assert!(
+        text.contains(&format!("URI=\"{key}/{seq}.{part}.m4s\""))
+            || text.contains(&format!("URI=\"{key}/{}.0.m4s\"", seq + 1)),
+        "{seq}.{part} missing:\n{text}"
+    );
+    assert!(!text.contains("_HLS_"), "directives are not copied: {text}");
+    // `_HLS_msn` far ahead is refused.
+    let c = HlsClient {
+        raw_query: Some(format!("_HLS_msn={}", seq + 10)),
+        ..client("10.0.0.2", "b")
+    };
+    assert!(matches!(
+        ep.serve_async(HlsResource::MediaPlaylist("audio0".into()), c, false)
+            .await,
+        HlsReply::BadRequest(_)
+    ));
+    out.stop().await;
+}
+
+// --- Blocking requests (LL-HLS, AD-28), on an endpoint whose store the test fills ---
+
+#[test]
+fn delivery_directives_parse_and_strip() {
+    let p = |q: &str| BlockingRequest::parse(Some(q));
+    assert_eq!(p("token=a"), Ok(None));
+    assert_eq!(BlockingRequest::parse(None), Ok(None));
+    assert_eq!(
+        p("token=a&_HLS_msn=12&_HLS_part=3"),
+        Ok(Some(BlockingRequest {
+            msn: 12,
+            part: Some(3)
+        }))
+    );
+    assert_eq!(
+        p("_HLS_msn=12"),
+        Ok(Some(BlockingRequest {
+            msn: 12,
+            part: None
+        }))
+    );
+    assert_eq!(
+        p("_HLS_msn=12&_HLS_msn=99"),
+        Ok(Some(BlockingRequest {
+            msn: 12,
+            part: None
+        })),
+        "the first one counts"
+    );
+    for bad in [
+        "_HLS_part=1",
+        "_HLS_msn=",
+        "_HLS_msn=-1",
+        "_HLS_msn=1x",
+        "_HLS_msn",
+        "_HLS_msn=1&_HLS_part=a",
+        "_HLS_msn=1&_HLS_part=99999999999",
+        "_HLS_msn=999999999999999999999",
+    ] {
+        assert!(p(bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        strip_directives("token=a&_HLS_msn=1&_HLS_part=2&x=y"),
+        Some("token=a&x=y".to_owned())
+    );
+    assert_eq!(strip_directives("_HLS_msn=1&_HLS_skip=YES"), None);
+    assert_eq!(strip_directives(""), None);
+}
+
+/// An LL endpoint (`segment_s` 1, parts of 0.5 s) on a store the test fills by hand, so the
+/// tests run on tokio's paused clock.
+struct LlEndpoint {
+    ep: Arc<HlsEndpoint>,
+    cancel: CancellationToken,
+    play: PlayRegistry,
+}
+
+impl LlEndpoint {
+    fn new(window: usize) -> Self {
+        let play = PlayRegistry::default();
+        let cancel = CancellationToken::new();
+        let ep = Arc::new(HlsEndpoint {
+            base: "/hls/tv1".into(),
+            stream: StreamId::new("tv1"),
+            output: OutputId::new("hls"),
+            store: Arc::new(SegmentStore::new(StoreConfig::new(window, 100))),
+            fmp4: None,
+            subtitles: None,
+            offer: SubtitleOffer::default(),
+            segment_s: 1,
+            cancel: cancel.clone(),
+            clients: ClientSessions::new(
+                StreamId::new("tv1"),
+                OutputId::new("hls"),
+                SessionProtocol::Hls,
+                1,
+                cancel.clone(),
+                Arc::new(OutputStats::default()),
+                play.sessions().clone(),
+            ),
+            ads: None,
+            gate: None,
+            cipher: None,
+            part_target_90k: Some(45_000),
+        });
+        Self { ep, cancel, play }
+    }
+
+    fn part(&self, index: u32) {
+        self.ep.store.push_part(gammity_segment::Part {
+            index,
+            parts: vec![Bytes::from(vec![0x47u8; 188])],
+            len: 188,
+            duration_90k: 45_000,
+            independent: index == 0,
+            discontinuity: false,
+        });
+    }
+
+    /// Closes the open segment, which has `parts` parts of one packet each.
+    fn close(&self, parts: u32) -> u64 {
+        let n = parts as usize;
+        self.ep.store.push(Segment {
+            parts: vec![Bytes::from(vec![0x47u8; 188 * n])],
+            len: 188 * n,
+            duration_90k: 45_000 * u64::from(parts),
+            start_pts: None,
+            discontinuity: false,
+            keyframe: true,
+        })
+    }
+
+    /// A whole segment of two parts.
+    fn segment(&self) -> u64 {
+        self.part(0);
+        self.part(1);
+        self.close(2)
+    }
+
+    /// Spawns a request of client `who` with this query.
+    fn spawn(
+        &self,
+        resource: HlsResource,
+        who: &str,
+        query: &str,
+    ) -> JoinHandle<(HlsReply, tokio::time::Instant)> {
+        let ep = Arc::clone(&self.ep);
+        let c = HlsClient {
+            raw_query: Some(query.to_owned()),
+            token: Some(who.to_owned()),
+            ..client("10.0.0.1", "ll")
+        };
+        tokio::spawn(async move {
+            let reply = ep.serve_async(resource, c, false).await;
+            (reply, tokio::time::Instant::now())
+        })
+    }
+
+    fn ask(&self, who: &str) -> HlsClient {
+        HlsClient {
+            token: Some(who.to_owned()),
+            ..client("10.0.0.1", "ll")
+        }
+    }
+}
+
+/// Lets spawned requests run up to their wait (the clock is paused, so this takes no time).
+async fn settle() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn playlist(reply: HlsReply) -> String {
+    match reply {
+        HlsReply::Playlist(text) => text,
+        other => panic!("not a playlist: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocking_playlist_returns_as_soon_as_the_part_exists() {
+    let ll = LlEndpoint::new(3);
+    ll.segment(); // 100
+    ll.segment(); // 101; the open segment is 102
+    let start = tokio::time::Instant::now();
+    let part = ll.spawn(
+        HlsResource::Playlist,
+        "a",
+        "token=a&_HLS_msn=102&_HLS_part=0",
+    );
+    let whole = ll.spawn(HlsResource::Playlist, "b", "token=b&_HLS_msn=102");
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!part.is_finished() && !whole.is_finished());
+    ll.part(0);
+    let (reply, at) = part.await.unwrap();
+    assert_eq!(at - start, Duration::from_millis(400), "answered at once");
+    let text = playlist(reply);
+    assert!(
+        text.contains("#EXT-X-PART:DURATION=0.500,URI=\"102.0.ts?token=a\",INDEPENDENT=YES"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"102.1.ts?token=a\"\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("_HLS_"),
+        "directives stay out of the URIs: {text}"
+    );
+    assert!(
+        !text.contains("RENDITION-REPORT"),
+        "a TS output has one rendition"
+    );
+    // `_HLS_msn` alone waits for the complete segment.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    ll.part(1);
+    settle().await;
+    assert!(!whole.is_finished(), "segment 102 is not complete yet");
+    ll.close(2);
+    let (reply, at) = whole.await.unwrap();
+    assert_eq!(at - start, Duration::from_millis(900));
+    let text = playlist(reply);
+    assert!(text.contains("\n102.ts?token=b\n"), "{text}");
+    // Reached already: answered without waiting.
+    let (reply, at) = ll
+        .spawn(HlsResource::Playlist, "a", "_HLS_msn=101&_HLS_part=5")
+        .await
+        .unwrap();
+    assert_eq!(at - start, Duration::from_millis(900));
+    assert!(playlist(reply).contains("102.ts"));
+    // A part beyond the last part of a complete segment means the first part of the next.
+    let next = ll.spawn(HlsResource::Playlist, "a", "_HLS_msn=102&_HLS_part=2");
+    settle().await;
+    assert!(!next.is_finished());
+    ll.part(0);
+    assert!(playlist(next.await.unwrap().0).contains("103.0.ts"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocking_playlist_times_out_with_503() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment();
+    let start = tokio::time::Instant::now();
+    let (reply, at) = ll
+        .spawn(HlsResource::Playlist, "a", "_HLS_msn=102&_HLS_part=0")
+        .await
+        .unwrap();
+    assert_eq!(reply, HlsReply::BlockTimeout);
+    assert_eq!(
+        at - start,
+        Duration::from_secs(3),
+        "three segment durations"
+    );
+    assert_eq!(ll.ep.clients.waiting(&ll.ask("a")), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocking_playlist_rejects_bad_directives() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment(); // live edge: 101
+    let bad = |q: &'static str| {
+        let h = ll.spawn(HlsResource::Playlist, "a", q);
+        async move { h.await.unwrap().0 }
+    };
+    assert!(matches!(bad("_HLS_part=0").await, HlsReply::BadRequest(_)));
+    assert!(matches!(bad("_HLS_msn=x").await, HlsReply::BadRequest(_)));
+    assert!(
+        matches!(bad("_HLS_msn=104").await, HlsReply::BadRequest(_)),
+        "live + 3"
+    );
+    assert!(matches!(
+        bad("_HLS_msn=104&_HLS_part=0").await,
+        HlsReply::BadRequest(_)
+    ));
+    // Live edge + 2 is allowed (and times out here, nothing arrives).
+    assert_eq!(bad("_HLS_msn=103").await, HlsReply::BlockTimeout);
+    // The media playlist alias is blocking too; segments ignore the directives.
+    assert!(matches!(
+        ll.spawn(HlsResource::TsMedia, "a", "_HLS_part=0")
+            .await
+            .unwrap()
+            .0,
+        HlsReply::BadRequest(_)
+    ));
+    assert!(matches!(
+        ll.spawn(HlsResource::Segment(100), "a", "_HLS_part=0")
+            .await
+            .unwrap()
+            .0,
+        HlsReply::Segment { .. }
+    ));
+}
+
+#[tokio::test]
+async fn output_without_low_latency_ignores_directives() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 3 + 2)).await;
+    out.wait_segments(3).await;
+    let c = HlsClient {
+        raw_query: Some("_HLS_part=1".into()),
+        ..client("10.0.0.1", "a")
+    };
+    let text = playlist(ep.serve_async(HlsResource::Playlist, c, false).await);
+    assert!(text.starts_with("#EXTM3U\n#EXT-X-VERSION:3\n"), "{text}");
+    out.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_part_wakes_every_waiter_once() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment();
+    let first: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|who| ll.spawn(HlsResource::Playlist, who, "_HLS_msn=102&_HLS_part=0"))
+        .collect();
+    let second = ll.spawn(HlsResource::Playlist, "d", "_HLS_msn=102&_HLS_part=1");
+    settle().await;
+    assert!(first.iter().all(|h| !h.is_finished()));
+    ll.part(0);
+    let start = tokio::time::Instant::now();
+    for h in first {
+        let (reply, at) = h.await.unwrap();
+        assert_eq!(at, start, "woken by the same part");
+        assert!(playlist(reply).contains("102.0.ts"));
+    }
+    settle().await;
+    assert!(!second.is_finished(), "part 1 is not there yet");
+    ll.part(1);
+    assert!(playlist(second.await.unwrap().0).contains("102.1.ts"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn hinted_part_waits_until_it_is_complete() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment();
+    let start = tokio::time::Instant::now();
+    let hinted = ll.spawn(HlsResource::Part(102, 0), "a", "token=a");
+    settle().await;
+    // A part further ahead than the hint does not wait.
+    let (reply, _) = ll.spawn(HlsResource::Part(102, 1), "a", "").await.unwrap();
+    assert_eq!(reply, HlsReply::NotFound);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!hinted.is_finished());
+    ll.part(0);
+    let (reply, at) = hinted.await.unwrap();
+    assert_eq!(at - start, Duration::from_millis(500));
+    assert_eq!(
+        reply,
+        HlsReply::Segment {
+            parts: vec![Bytes::from(vec![0x47u8; 188])],
+            len: 188
+        }
+    );
+    // The hinted part of a segment that then closes without it: a 404 once it closed.
+    let never = ll.spawn(HlsResource::Part(102, 1), "a", "");
+    settle().await;
+    assert!(!never.is_finished());
+    ll.close(1);
+    assert_eq!(never.await.unwrap().0, HlsReply::NotFound);
+    // The hinted part times out like a playlist.
+    let start = tokio::time::Instant::now();
+    let (reply, at) = ll.spawn(HlsResource::Part(103, 0), "a", "").await.unwrap();
+    assert_eq!(reply, HlsReply::BlockTimeout);
+    assert_eq!(at - start, Duration::from_secs(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiters_per_client_are_capped_at_the_window() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment();
+    let waiting: Vec<_> = (0..3)
+        .map(|_| ll.spawn(HlsResource::Playlist, "a", "_HLS_msn=102&_HLS_part=0"))
+        .collect();
+    settle().await;
+    assert_eq!(ll.ep.clients.waiting(&ll.ask("a")), 3);
+    let (reply, _) = ll.spawn(HlsResource::Part(102, 0), "a", "").await.unwrap();
+    assert_eq!(reply, HlsReply::TooManyWaiters);
+    // Another client is not affected.
+    let other = ll.spawn(HlsResource::Playlist, "b", "_HLS_msn=102&_HLS_part=0");
+    settle().await;
+    assert!(!other.is_finished());
+    // A client that goes away frees its waiter at once.
+    waiting[0].abort();
+    settle().await;
+    assert_eq!(ll.ep.clients.waiting(&ll.ask("a")), 2);
+    let again = ll.spawn(HlsResource::Playlist, "a", "_HLS_msn=102&_HLS_part=0");
+    settle().await;
+    assert_eq!(ll.ep.clients.waiting(&ll.ask("a")), 3);
+    ll.part(0);
+    for h in waiting.into_iter().skip(1).chain([again, other]) {
+        assert!(matches!(h.await.unwrap().0, HlsReply::Playlist(_)));
+    }
+    assert_eq!(ll.ep.clients.waiting(&ll.ask("a")), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_stop_wakes_waiters_with_not_found() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment();
+    let start = tokio::time::Instant::now();
+    let playlist_wait = ll.spawn(HlsResource::Playlist, "a", "_HLS_msn=102&_HLS_part=0");
+    let part_wait = ll.spawn(HlsResource::Part(102, 0), "b", "");
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    ll.cancel.cancel();
+    for h in [playlist_wait, part_wait] {
+        let (reply, at) = h.await.unwrap();
+        assert_eq!(reply, HlsReply::NotFound);
+        assert_eq!(at - start, Duration::from_millis(200));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_client_keeps_its_session() {
+    let ll = LlEndpoint::new(3);
+    ll.segment();
+    ll.segment();
+    assert!(matches!(
+        ll.ep.serve(HlsResource::Playlist, ll.ask("a"), false),
+        HlsReply::Playlist(_)
+    ));
+    assert_eq!(ll.play.sessions().snapshots().len(), 1);
+    let wait = ll.spawn(HlsResource::Playlist, "a", "_HLS_msn=102&_HLS_part=0");
+    settle().await;
+    // Long after the last answer the client is still waiting: the session stays.
+    ll.ep
+        .expire_sessions(Instant::now() + Duration::from_secs(60));
+    assert_eq!(ll.play.sessions().snapshots().len(), 1);
+    ll.part(0);
+    assert!(matches!(wait.await.unwrap().0, HlsReply::Playlist(_)));
+    // Without a waiting request it expires as before.
+    ll.ep
+        .expire_sessions(Instant::now() + Duration::from_secs(120));
+    assert!(ll.play.sessions().snapshots().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn low_latency_status_follows_the_longest_part() {
+    let ll = LlEndpoint::new(3);
+    assert_eq!(
+        ll.ep.low_latency_status(),
+        Some((Duration::from_millis(500), Duration::from_millis(2000)))
+    );
+    ll.ep.store.push_part(gammity_segment::Part {
+        index: 0,
+        parts: vec![Bytes::from(vec![0x47u8; 188])],
+        len: 188,
+        duration_90k: 48_600, // 540 ms: a frame over
+        independent: true,
+        discontinuity: false,
+    });
+    assert_eq!(
+        ll.ep.low_latency_status(),
+        Some((Duration::from_millis(540), Duration::from_millis(2160)))
+    );
+}

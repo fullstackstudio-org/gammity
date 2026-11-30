@@ -151,6 +151,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/auth/password", "user.password"),
     ("DELETE", "/sessions/{id}", "session.close"),
     ("DELETE", "/rtmp/publishers/{id}", "rtmp.disconnect"),
+    ("DELETE", "/streams/{id}/dvr", "dvr.delete"),
     ("POST", "/softcams/{id}/reconnect", "softcam.reconnect"),
     ("POST", "/epg/sources/{id}/refresh", "epg.refresh"),
     ("POST", "/auth/logout", "auth.logout"),

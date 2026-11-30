@@ -387,6 +387,7 @@ pub fn render(api: &ApiState) -> String {
         &mut out,
     );
     render_audit(&api.audit().status(), &mut out);
+    render_subscriber_access(api.auth().subscriber_access(), &mut out);
     if let Some(cas) = api.cas() {
         render_cas(cas, &mut out);
         render_simulcrypt(cas, &mut out);
@@ -396,6 +397,10 @@ pub fn render(api: &ApiState) -> String {
     }
     if let Some(cluster) = api.cluster() {
         render_cluster(&cluster.view(), &mut out);
+    }
+    if let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get) {
+        let config = api.config().config();
+        render_dvr(&manager, &config.streams, &mut out);
     }
     out
 }
@@ -431,6 +436,56 @@ fn render_cluster(view: &crate::cluster::view::ClusterView, out: &mut String) {
         }
     }
     for family in [&up, &rtt, &skew] {
+        family.render(out);
+    }
+}
+
+/// DVR families, one sample per archive. The `stream` label is the archive name (the id of its
+/// stream, also for archives of streams that are gone); no paths.
+fn render_dvr(
+    manager: &gammity_dvr::DvrManager,
+    streams: &[gammity_config::model::Stream],
+    out: &mut String,
+) {
+    use crate::dto::DvrState;
+    let mut bytes = gauge(
+        "gammity_dvr_bytes",
+        "Bytes of recorded data on disk, per archive.",
+    );
+    let mut seconds = gauge(
+        "gammity_dvr_seconds",
+        "Seconds of recorded data, per archive.",
+    );
+    let mut dropped = counter(
+        "gammity_dvr_dropped_segments_total",
+        "Segments the archive lost because the writer could not keep up or the disk refused them.",
+    );
+    let mut state = gauge(
+        "gammity_dvr_state",
+        "State of the archive: 1 for the current state, 0 for the others.",
+    );
+    for s in manager.all_stats() {
+        let name = s.name.as_str();
+        let l = [("stream", name)];
+        bytes.add(&l, s.bytes);
+        seconds.add(&l, format!("{:.3}", s.seconds));
+        dropped.add(&l, s.dropped_segments);
+        let configured = streams
+            .iter()
+            .any(|c| c.id == name && crate::dvr::records(c));
+        let now = crate::dvr::state_of(&s, configured);
+        for st in DvrState::ALL {
+            state.add(&[("stream", name), ("state", st.as_str())], flag(st == now));
+        }
+    }
+    let mut free = gauge(
+        "gammity_dvr_disk_free_bytes",
+        "Free space on the archive disk, as the last janitor run saw it.",
+    );
+    if let Some(n) = manager.disk_free_bytes() {
+        free.add(&[], n);
+    }
+    for family in [&bytes, &seconds, &dropped, &state, &free] {
         family.render(out);
     }
 }
@@ -488,6 +543,26 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
     );
     lost.add(&[], dropped);
     for family in [&ended, &watch, &lost] {
+        family.render(out);
+    }
+}
+
+/// The `subscribers` access backend: refused admissions by reason (a fixed set) and the
+/// connection slots held. No usernames, addresses or credentials.
+fn render_subscriber_access(access: &crate::auth::subscriber::SubscriberAccess, out: &mut String) {
+    let mut denials = counter(
+        "gammity_subscriber_denials_total",
+        "Subscriber admissions refused by the subscribers access backend, by reason.",
+    );
+    for (reason, count) in access.denials() {
+        denials.add(&[("reason", reason)], count);
+    }
+    let mut connections = gauge(
+        "gammity_subscriber_connections",
+        "Connection slots held by subscribers right now (reserved or in use).",
+    );
+    connections.add(&[], access.connections());
+    for family in [&denials, &connections] {
         family.render(out);
     }
 }

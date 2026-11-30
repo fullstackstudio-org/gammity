@@ -66,7 +66,8 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
-| `settings.threads`, `settings.source_bus_chunks`, `settings.stream_bus_chunks` | `process_restart_required`: takes effect after a restart of gammity; `GET /config` lists them under the restart needed | `process_restart` |
+| `streams[].dvr` (added, removed or changed) | `reconcile_outputs`: only the recorder of the stream (the output `dvr`) starts, stops or restarts; the stream and its viewers are not affected, and a restart starts a new archive file | `local` |
+| `settings.threads`, `settings.source_bus_chunks`, `settings.stream_bus_chunks`, `settings.dvr` | `process_restart_required`: takes effect after a restart of gammity; `GET /config` lists them under the restart needed | `process_restart` |
 
 ## Installing as a service
 
@@ -276,7 +277,7 @@ scrape_configs:
 ```
 
 Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `service` ids, `protocol` (`http_ts`, `hls`, `dash`,
-`srt`) and `state`. There are no PID, client or user labels.
+`srt`, `icecast`) and `state`. There are no PID, client or user labels.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -371,6 +372,18 @@ now and then:
 Idle on-demand outputs still take chunks off the stream bus (and drop them), so they cost almost nothing. The
 trade-off is the start-up delay of the first viewer: about two segments plus the time until the next keyframe.
 
+An output with `push` (HTTP push to an origin or an object store, [push.md](push.md)) can be on demand too, but
+the request that wakes it must come to the output's own play path: viewers of the origin do not reach gammity. The
+files at the destination are deleted when the output goes idle (with `delete_old`). For a pushed output you almost
+always want `on_demand: false`.
+
+## HTTP push
+
+An `hls` or `dash` output can upload its files to a server with `push`, and `type: "http_push"` sends a transport
+stream to a URL as one long request. Both show their state (`uploaded`, `failed`, `dropped`, `queued`, `lag_ms`,
+`last_success_ms`, `last_error`) in the stream detail, never carry a credential in a log or an API answer, and
+never follow a redirect to another host. All of it is described in [push.md](push.md).
+
 ## M3U playlists
 
 ```json
@@ -446,6 +459,42 @@ TV. The HLS and DASH outputs cut audio-only segments at audio PES starts. The da
 the stream picture, see below) where a TV stream shows its preview; a `preview` output on a radio stream finds
 no video to decode and makes no picture. Combining an `image` with the audio of a radio stream into a video
 stream is not supported (gammity does not transcode).
+
+### Internet radio: the `icecast` output
+
+An `icecast` output serves the audio of a stream to internet radio players (VLC, mpv, Winamp, car and kitchen
+radios, `ffplay`) as an Icecast/SHOUTcast station. It also works on streams that have video: only the audio is
+sent.
+
+```json
+{ "type": "icecast", "id": "radio", "name": "Radio One", "genre": "Talk", "language": "nld" }
+```
+
+- **Where**: `/radio/<stream id>` on the listeners with the `play` role (`path` changes it, `{id}` is the stream id).
+  The same station is also answered at `/<stream id>/shoutcast`, a path SHOUTcast-style players and directories
+  know. Plain HTTP/1.0 clients work too.
+- **What is sent**: the audio elementary stream as it is in the stream, cut into whole frames and never re-encoded:
+  AAC in ADTS as `audio/aac`, MPEG audio (MP2/MP3) as `audio/mpeg`. The response has the usual ICY headers
+  (`icy-name`, `icy-genre`, `icy-br`; `icy-pub: 0`). A stream whose audio is AC-3, E-AC-3, DTS or LATM AAC (or that
+  has no audio) gives the output status `unsupported_codec` and listeners get `503` with the reason; add a
+  `transcode` profile that produces AAC to serve such a stream. The output recovers by itself when the codec
+  changes (an input switch). Listeners that are connected when the format changes (AAC to MPEG audio) are closed
+  and must reconnect, since the content type changed.
+- **Fast start**: a new listener first gets the last two seconds of audio, so the player starts at once.
+- **Track**: with `language` (ISO 639-2, `nld`) the first audio track with that language that can be carried is
+  served; otherwise, or when no track has the language, the first audio track that can be carried.
+- **Metadata**: a client that sends `Icy-MetaData: 1` gets `icy-metaint: 16000` and, after every 16000 audio bytes,
+  a metadata block with `StreamTitle`. The title is the programme on air in the EPG channel of the stream
+  (`streams[].epg`, see [epg.md](epg.md)), refreshed every 5 seconds, else the name of the stream (`streams[].name`,
+  else its id). A block is only filled when the title changed for that listener; otherwise it is the single zero
+  byte. `ffprobe -show_format http://host/radio/<id>` shows the `icy-*` values; players show the `StreamTitle`.
+- **Access and sessions**: every listener goes through the access gate as protocol `icecast` (`play` policies,
+  tokens in the query as `?token=`, backends), is a session in the session list and statistics, and is subject to
+  `max_clients`, `max_duration` and re-checks like HTTP-TS clients.
+- **Slow listeners** never hold up the stream or other listeners: a listener whose queue is full loses audio, and
+  one that keeps falling behind is closed as `slow_consumer`.
+
+`ffprobe http://127.0.0.1:8000/radio/<id>` reports one AAC audio stream for an AAC radio stream.
 
 ## Stream pictures
 
@@ -552,6 +601,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `black_start`, `black_end`, `freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range`, `loudness_in_range` | quality monitoring of a stream found or lost a problem (see [quality.md](quality.md)) | `reason` |
 | `session_start`, `session_end` | a client session started or ended (only when listed in `events`) | `session` |
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (only when listed in `events`) | `input`, `reason` |
+| `dvr_disk_full`, `dvr_recording` | the DVR archive of a stream stopped recording because the disk is full, and records again (only when listed in `events`; see [dvr.md](dvr.md)) | `reason` |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body

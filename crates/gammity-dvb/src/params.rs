@@ -13,7 +13,7 @@ use gammity_config::model::{
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{SecStep, Voltage};
-use crate::diseqc;
+use crate::{diseqc, unicable::Plan as UnicablePlan};
 
 /// The delivery system of the frontend (`DTV_DELIVERY_SYSTEM`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -216,6 +216,8 @@ pub struct Prepared {
     pub sat: Option<SatSetup>,
     /// The DiSEqC settings (satellite systems only).
     pub diseqc: Option<Diseqc>,
+    /// The Unicable plan, when the LNB is a Unicable one (replaces the DiSEqC sequence).
+    pub unicable: Option<UnicablePlan>,
 }
 
 impl Prepared {
@@ -223,10 +225,13 @@ impl Prepared {
     /// true for the first tune after the frontend was opened: switches need longer to settle.
     #[must_use]
     pub fn sec_sequence(&self, first_tune: bool) -> Vec<SecStep> {
-        self.sat
-            .as_ref()
-            .map(|sat| diseqc::sec_sequence(sat, self.diseqc.as_ref(), first_tune))
-            .unwrap_or_default()
+        let Some(sat) = self.sat.as_ref() else {
+            return Vec::new();
+        };
+        match &self.unicable {
+            Some(plan) => plan.sec_sequence(sat.high_voltage),
+            None => diseqc::sec_sequence(sat, self.diseqc.as_ref(), first_tune),
+        }
     }
 }
 
@@ -257,6 +262,9 @@ pub enum ParamError {
     /// The adapter has no tuning (a `ci` adapter).
     #[error("the adapter has no tuning")]
     NoTune,
+    /// The Unicable command does not fit the configured version.
+    #[error("Unicable: {0}")]
+    Unicable(#[from] crate::unicable::CommandError),
 }
 
 /// Builds the properties and the SEC setup for `adapter`.
@@ -269,20 +277,21 @@ pub fn prepare(adapter: &Adapter) -> Result<Prepared, ParamError> {
     let system = DeliverySystem::of(tune);
     let transponder_khz =
         to_u32(tune.frequency_mhz() * 1000.0).ok_or(ParamError::Frequency(tune.frequency_mhz()))?;
+    let mut unicable = None;
     let (props, sat, diseqc) = match tune {
         Tune::Dvbs(t) => {
             let lnb = adapter.lnb_or_default();
             let sat = sat_setup(t.frequency_mhz, t.polarization, &lnb)?;
-            (dvbs_props(t, sat.if_khz), Some(sat), adapter.diseqc.clone())
+            unicable = unicable_plan(&lnb, &sat)?;
+            let if_khz = unicable.map_or(sat.if_khz, |p| p.user_band_khz);
+            (dvbs_props(t, if_khz), Some(sat), adapter.diseqc.clone())
         }
         Tune::Dvbs2(t) => {
             let lnb = adapter.lnb_or_default();
             let sat = sat_setup(t.frequency_mhz, t.polarization, &lnb)?;
-            (
-                dvbs2_props(t, sat.if_khz)?,
-                Some(sat),
-                adapter.diseqc.clone(),
-            )
+            unicable = unicable_plan(&lnb, &sat)?;
+            let if_khz = unicable.map_or(sat.if_khz, |p| p.user_band_khz);
+            (dvbs2_props(t, if_khz)?, Some(sat), adapter.diseqc.clone())
         }
         Tune::Dvbt(t) => (dvbt_props(t)?, None, None),
         Tune::Dvbt2(t) => (dvbt2_props(t)?, None, None),
@@ -297,7 +306,17 @@ pub fn prepare(adapter: &Adapter) -> Result<Prepared, ParamError> {
         },
         sat,
         diseqc,
+        unicable,
     })
+}
+
+/// The Unicable plan of a satellite tune, when the LNB has a `unicable` section.
+fn unicable_plan(lnb: &Lnb, sat: &SatSetup) -> Result<Option<UnicablePlan>, ParamError> {
+    lnb.unicable
+        .as_ref()
+        .map(|u| UnicablePlan::new(u, sat))
+        .transpose()
+        .map_err(ParamError::from)
 }
 
 /// The LNB arithmetic for a transponder: band, intermediate frequency, voltage and tone.

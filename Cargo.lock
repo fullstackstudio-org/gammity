@@ -825,6 +825,7 @@ dependencies = [
  "gammity-core",
  "gammity-csa",
  "gammity-dvb",
+ "gammity-dvr",
  "gammity-epg",
  "gammity-import",
  "gammity-input",
@@ -866,6 +867,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-dvb",
+ "gammity-dvr",
  "gammity-epg",
  "gammity-import",
  "gammity-input",
@@ -879,6 +881,7 @@ dependencies = [
  "lettre",
  "maxminddb",
  "md-5 0.11.0",
+ "proptest",
  "rcgen",
  "reqwest",
  "ring",
@@ -990,8 +993,12 @@ dependencies = [
 name = "gammity-dvr"
 version = "0.3.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "crc32fast",
+ "gammity-core",
+ "gammity-segment",
+ "gammity-ts",
  "proptest",
  "rustix",
  "serde",
@@ -999,6 +1006,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1060,6 +1068,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-rtmp",
+ "gammity-rtsp",
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
@@ -1111,11 +1120,15 @@ dependencies = [
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
+ "hmac",
+ "http-body",
  "jiff",
  "libc",
+ "reqwest",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
+ "sha2",
  "socket2",
  "thiserror",
  "tokio",
@@ -1134,6 +1147,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gammity-rtsp"
+version = "0.3.0"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.3",
+ "md-5 0.11.0",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "gammity-segment"
 version = "0.3.0"
 dependencies = [
@@ -1147,6 +1171,8 @@ dependencies = [
  "quick-xml",
  "sha2",
  "swash",
+ "thiserror",
+ "tokio",
  "tracing",
  "zeroize",
 ]

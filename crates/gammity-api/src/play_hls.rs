@@ -16,6 +16,15 @@
 //! track names are unique too). Browsers (hls.js) need CORS: every
 //! HLS response carries `Access-Control-Allow-Origin` (`*` unless configured otherwise with
 //! [`PlayState::set_cors_origin`]) and `OPTIONS` preflights are answered.
+//!
+//! Low-latency outputs (AD-28) answer blocking requests: a playlist request with
+//! `_HLS_msn`/`_HLS_part` and a request for the hinted part wait (see
+//! [`gammity_output::HlsEndpoint::serve_async`]). Malformed directives are a 400, a wait
+//! that times out a 503 and a client with too many waiting requests a 429, all `no-store`;
+//! the playlist of a blocking request is `no-cache` like any playlist, parts are immutable
+//! like segments (with fMP4 also the CMAF chunks `{base}/{track}/{sequence}.{part}.m4s`). A
+//! client that goes away while waiting frees its waiter at once (the request future is
+//! dropped).
 
 use std::io;
 use std::net::SocketAddr;
@@ -100,7 +109,7 @@ pub(super) async fn serve(
     // An on-demand output starts its segmenter now and a playlist request waits for the
     // first segments (after the access check: a refused request starts nothing).
     endpoint.demand(&resource).await;
-    let response = match endpoint.serve(resource, client, head) {
+    let response = match endpoint.serve_async(resource, client, head).await {
         HlsReply::Playlist(text) => {
             let len = text.len();
             let body = if head {
@@ -156,8 +165,25 @@ pub(super) async fn serve(
             r
         }
         HlsReply::SessionClosed => (StatusCode::FORBIDDEN, "session closed\n").into_response(),
+        HlsReply::BadRequest(reason) => no_store(StatusCode::BAD_REQUEST, format!("{reason}\n")),
+        HlsReply::BlockTimeout => no_store(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the requested segment or part did not arrive in time\n".to_owned(),
+        ),
+        HlsReply::TooManyWaiters => no_store(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many blocking requests\n".to_owned(),
+        ),
     };
     Some(with_cors(state, response))
+}
+
+/// An error answer that no cache may keep.
+fn no_store(status: StatusCode, text: String) -> Response {
+    let mut r = (status, text).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 /// Runs the access gate for a segmented-output request (HLS or DASH) and describes the
@@ -170,6 +196,22 @@ pub(super) async fn admit(
     stream: &StreamId,
     output: &OutputId,
     protocol: AccessProtocol,
+) -> Result<SegmentClient, Box<Response>> {
+    admit_probe(state, uri, headers, peer, stream, output, protocol, false).await
+}
+
+/// [`admit`] for a request that may only be asking whether the client could play (an HTTP
+/// `HEAD`): `probe` keeps a connection-counting decider from reserving a slot.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn admit_probe(
+    state: &PlayState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    stream: &StreamId,
+    output: &OutputId,
+    protocol: AccessProtocol,
+    probe: bool,
 ) -> Result<SegmentClient, Box<Response>> {
     let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
     let ip = remote.map(|a| a.ip().to_canonical());
@@ -188,6 +230,7 @@ pub(super) async fn admit(
         .and_then(|v| v.to_str().ok())
         .map(|h| h.chars().take(MAX_USER_AGENT).collect());
     access.token.clone_from(&token);
+    access.probe = probe;
     access.user = state
         .auth
         .as_ref()

@@ -26,6 +26,7 @@
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../lib/components/DescramblePanel.svelte';
+  import T2miPanel from '../lib/components/T2miPanel.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -45,6 +46,7 @@
   import ScramblePanel from '../lib/components/ScramblePanel.svelte';
   import QualityBadge from '../lib/components/QualityBadge.svelte';
   import QualityPanel from '../lib/components/QualityPanel.svelte';
+  import DvrPanel from '../lib/components/DvrPanel.svelte';
   import RtmpPanel from '../lib/components/RtmpPanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SettingsPanel from '../lib/components/SettingsPanel.svelte';
@@ -303,6 +305,8 @@
     scte35: 'SCTE-35 cue',
     rtmp_publish_start: 'Publisher connected',
     rtmp_publish_end: 'Publisher left',
+    dvr_disk_full: 'Archive disk full',
+    dvr_recording: 'Archive recording',
   };
 
   /** Microseconds as milliseconds with one decimal. */
@@ -340,7 +344,7 @@
   );
 
   /** Settings the Overview draws in their own places; the rest of the schema follows below them. */
-  const CLAIMED = ['id', 'name', 'description', 'tags', 'category', 'enabled', 'on_demand', 'inputs', 'backup', 'processing', 'outputs', 'epg', 'scramble', 'play', 'image'];
+  const CLAIMED = ['id', 'name', 'description', 'tags', 'category', 'enabled', 'on_demand', 'inputs', 'backup', 'processing', 'outputs', 'epg', 'scramble', 'play', 'image', 'dvr'];
   const moreKeys = $derived(Object.keys(s.props).filter((k) => !CLAIMED.includes(k)));
   /** Some of those settings have a value, or a problem: the group opens by itself. */
   const moreSet = $derived(moreKeys.some((k) => s.draft?.[k] !== undefined && s.draft?.[k] !== null && s.draft?.[k] !== ''));
@@ -685,6 +689,9 @@
           {/each}
         {/if}
         {#if detail}
+          {#each detail.inputs.filter((i) => i.t2mi) as input (input.id)}
+            {#if input.t2mi}<T2miPanel t2mi={input.t2mi} subject="input {input.id}" />{/if}
+          {/each}
           {#each detail.inputs.filter((i) => i.descramble) as input (input.id)}
             {#if input.descramble}<DescramblePanel input={input.id} d={input.descramble} active={input.active} />{/if}
           {/each}
@@ -769,6 +776,17 @@
         </SettingsPanel>
       {/snippet}
       {@render settingsOnly(casBody)}
+    {:else if tab === 'dvr'}
+      {#snippet dvrBody()}
+        {#if !creating && watched}<DvrPanel stream={watched} name={row?.name ?? watched} />{/if}
+        <SettingsPanel
+          title="Recording"
+          intro="Record the outgoing stream into an archive on disk. Set how long to keep it, how large it may grow, or both; the oldest recordings go first. Changing this restarts only the recorder."
+        >
+          <Field node={s.props.dvr} bind:value={s.draft.dvr} path="dvr" label="Record this stream (DVR)" />
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(dvrBody)}
     {:else if tab === 'logs'}
       <LogView stream={watched ?? ''} height="calc(100vh - 330px)" />
     {:else if tab === 'advanced'}

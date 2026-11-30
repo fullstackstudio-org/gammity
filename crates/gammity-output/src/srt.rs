@@ -464,7 +464,13 @@ impl SrtOutputTask {
                 remote: Some(peer),
                 user_agent: None,
                 protocol: SessionProtocol::Srt,
-                peer_info: stream_id.map(|id| format!("streamid={id}")),
+                // The `s` field of an access-control stream id is a token or password.
+                peer_info: stream_id.map(|id| {
+                    format!(
+                        "streamid={}",
+                        gammity_core::access::redact_srt_streamid(&id)
+                    )
+                }),
                 user: decision.user.clone(),
                 query: Vec::new(),
                 parent_cancel: ctx.cancel.clone(),

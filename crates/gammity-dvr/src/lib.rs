@@ -19,6 +19,10 @@
 //! - [`reader`]: [`ArchiveReader`], recorded ranges, segment lookups and positioned reads.
 //! - [`retention`]: the retention janitor (per archive time and size, global size and free
 //!   space) and the free-space provider.
+//! - [`recorder`]: [`DvrRecorder`], the stream output that feeds an archive (needs the
+//!   stream bus, so it is the one module that depends on `gammity-core` and `gammity-segment`).
+//! - [`timeshift`]: the paced timeshift feed and the unpaced export feed of an archive over
+//!   a bounded channel (HTTP-TS catch-up).
 //! - [`manager`]: [`DvrManager`], the I/O thread pool, the bounded queue per archive and the
 //!   archive states.
 //!
@@ -35,10 +39,12 @@ pub mod format;
 pub mod index;
 pub mod manager;
 pub mod reader;
+pub mod recorder;
 pub mod recover;
 pub mod retention;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
+pub mod timeshift;
 pub mod writer;
 
 #[cfg(test)]
@@ -51,8 +57,15 @@ pub use manager::{
     ArchiveHandle, ArchiveState, ArchiveStats, DvrConfig, DvrManager, OnFull, PushOutcome,
 };
 pub use reader::{ArchiveReader, RangeReader, SegmentMeta, TimeRange};
+pub use recorder::{
+    DvrHandle, DvrRecorder, DvrRecorderFactory, RecorderConfig, SystemWall, WallClock,
+};
 pub use retention::{FreeSpace, RetentionConfig, StatvfsFreeSpace};
+pub use timeshift::{End, FeedOptions, SegmentSource, run_export, run_timeshift};
 pub use writer::ArchiveWriter;
+
+/// The output id of the recorder of a stream, reserved in the config (`dvr`).
+pub const OUTPUT_ID: &str = "dvr";
 
 /// Errors of the DVR engine.
 #[derive(Debug, thiserror::Error)]

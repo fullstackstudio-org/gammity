@@ -292,6 +292,22 @@ export interface AdapterStatusInfo {
   state: AdapterRunState;
   /** Sources attached to the adapter (all streams of an adapter share one source). */
   subscribers: number;
+  /** The T2-MI decapsulation, for adapters with a `t2mi` setting. */
+  t2mi?: T2miInfo | null;
+  /** The Unicable setup, for adapters behind a Unicable LNB or multiswitch. */
+  unicable?: AdapterUnicable | null;
+}
+
+/** What an adapter behind a Unicable LNB or multiswitch is doing. */
+export interface AdapterUnicable {
+  /** The last channel change command sent, as hex bytes; `null` before the first one. */
+  last_command?: string | null;
+  /** The user band (SCR) number, from 1. */
+  scr: number;
+  /** The user band frequency in MHz, where the frontend tunes. */
+  user_band_mhz: number;
+  /** 1 (EN 50494) or 2 (EN 50607). */
+  version: number;
 }
 
 /** A stream input that reads from an adapter. */
@@ -1021,6 +1037,149 @@ export interface DescriptorInfo {
   tag: number;
 }
 
+/** One archive in `GET /dvr`. */
+export interface DvrArchiveEntry {
+  /** Bytes on disk. */
+  bytes: number;
+  /** The stream still has a `dvr` section; otherwise the archive is a leftover that
+   * retention removes in time. */
+  configured: boolean;
+  /** Segments lost since the archive was loaded. */
+  dropped_segments: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** Seconds of recorded data. */
+  seconds: number;
+  /** State of the archive. */
+  state: DvrState;
+  /** Archive name (the id of the stream it belongs to). */
+  stream: string;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
+/** The archive of a stream in the stream table. */
+export interface DvrBadge {
+  /** Start of the oldest recorded data, Unix milliseconds; absent while the archive is
+   * empty. The depth of the archive is the time from here until now. */
+  from_ms?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+}
+
+/** Answer of `DELETE /streams/{id}/dvr?before=`. */
+export interface DvrDeleted {
+  /** Bytes freed. */
+  bytes: number;
+  /** Extents deleted. */
+  extents: number;
+}
+
+/** Answer of `GET /dvr`. */
+export interface DvrOverview {
+  /** Every archive on disk, configured or not. */
+  archives: DvrArchiveEntry[];
+  /** Free space on the archive disk in bytes, as the last janitor run saw it. */
+  disk_free_bytes?: number | null;
+  /** Why the archive directory cannot be used, if it cannot. */
+  error?: string | null;
+  /** Free space that is kept (`settings.dvr.min_free_gb`) in bytes. */
+  min_free_bytes: number;
+  /** What happens when the disk is full (`delete_oldest` or `pause`). */
+  on_full: string;
+  /** The archive writer runs (it starts when a stream records or archives exist). */
+  running: boolean;
+  /** All archives together, in bytes. */
+  total_bytes: number;
+}
+
+/** One continuous recorded range. */
+export interface DvrRange {
+  /** Start, Unix milliseconds. */
+  from_ms: number;
+  /** End (exclusive), Unix milliseconds. */
+  to_ms: number;
+}
+
+/** State of the archive of a stream. */
+export type DvrState = "recording" | "disk_full" | "error" | "paused" | "disabled" | "starting";
+
+/** The archive of a stream in the stream status. */
+export interface DvrStatus {
+  /** Bytes on disk. */
+  bytes: number;
+  /** Segments lost because the writer could not keep up or the disk refused them. */
+  dropped_segments: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
+/** One set of catch-up URLs (paths with the token query, relative to a play listener). */
+export interface DvrUrlSet {
+  /** Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one
+   * file, unpaced. */
+  clip: string;
+  /** Growing playlist from the start of the range to the live edge
+   * (`index-{from}-now.m3u8`). */
+  event: string;
+  /** JPEG of the keyframe at the start of the range (`{from}-preview.jpg`). */
+  thumbnail: string;
+  /** The same keyframe as a one-frame MP4 (`{from}-preview.mp4`). */
+  thumbnail_mp4: string;
+  /** WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
+   * with a scrub bar. */
+  thumbnails: string;
+  /** Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`). */
+  timeshift: string;
+  /** Continuous HTTP-TS stream delayed by `delay_s`, paced at real time
+   * (`timeshift_rel-{delay}.ts`). */
+  timeshift_ts: string;
+  /** VOD playlist of the range (`index-{from}-{duration}.m3u8`). */
+  vod: string;
+}
+
+/** Answer of `POST /streams/{id}/dvr/urls`. */
+export interface DvrUrls {
+  /** Delay of the timeshift playlist, seconds. */
+  delay_s: number;
+  /** Length of the range, seconds. */
+  duration_s: number;
+  /** The token expires at this Unix time (signed URLs only). */
+  expires?: number | null;
+  /** The same files at `/{stream}/` (`settings.dvr.flussonic_urls`). */
+  flussonic?: DvrUrlSet | null;
+  /** Start of the range, Unix seconds. */
+  from: number;
+  /** The policy needs a logged-in user: the URLs only work where that user is logged in. */
+  requires_user: boolean;
+  /** The URLs carry a signed token (the effective policy has `require: "token"`). */
+  signed: boolean;
+  /** The stream. */
+  stream: string;
+  /** The URLs below `/dvr/{stream}/`. */
+  urls: DvrUrlSet;
+}
+
+/** Body of `POST /streams/{id}/dvr/urls`: what to build catch-up URLs for. Every field is
+ * optional. */
+export interface DvrUrlsRequest {
+  /** Delay of the timeshift playlist in seconds. Default: 60. */
+  delay_s?: number | null;
+  /** Length of the catch-up range in seconds. Default: 3600, at most `max_clip_h` hours. */
+  duration_s?: number | null;
+  /** Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour
+   * before the end of the recording (or its start, when it is shorter). */
+  from?: string | null;
+  /** Client address to bind the token to (required when the policy has `token_bind_ip`). */
+  ip?: string | null;
+  /** Token lifetime in seconds. Default: the policy's `token_ttl_s`. */
+  ttl_s?: number | null;
+}
+
 /** Channel parameters the ECMG gave in `channel_status`. */
 export interface EcmgChannelInfo {
   /** `CW_per_msg`. */
@@ -1652,6 +1811,8 @@ export interface InputInfo {
   running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
+  /** T2-MI decapsulation of this input, when it has `t2mi`. */
+  t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
 }
@@ -2176,6 +2337,11 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
+  /** Low-latency HLS figures of a running HLS output with `low_latency`. */
+  low_latency?: OutputLowLatency | null;
+  /** The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
+   * `push` (never a URL or a credential). */
+  push?: OutputPush | null;
   /** Why it failed or could not start. */
   reason?: string | null;
   /** Client sessions on this output. */
@@ -2184,6 +2350,44 @@ export interface OutputInfo {
   state: OutputState;
   /** Destination address or path. */
   target?: string | null;
+}
+
+/** The low-latency HLS state of a running output, in the stream detail. */
+export interface OutputLowLatency {
+  /** Estimated latency of a player that keeps the `PART-HOLD-BACK` of the playlist
+   * (three part targets) behind the live edge, plus the one part that is always in
+   * progress, in milliseconds. */
+  latency_ms: number;
+  /** The `PART-TARGET` the playlist announces now, in milliseconds: the configured part
+   * length, or the longest listed part when that is longer (a part ends at the first
+   * frame at or after the target). */
+  part_target_ms: number;
+}
+
+/** The state of an HTTP push, in the stream detail. */
+export interface OutputPush {
+  /** Bytes sent. */
+  bytes: number;
+  /** Files deleted from the destination. */
+  deleted: number;
+  /** Uploads dropped because the destination was too slow (queue full). */
+  dropped: number;
+  /** Requests that failed for good, after their retries. */
+  failed: number;
+  /** Milliseconds the latest finished upload waited and took. */
+  lag_ms: number;
+  /** The last failure, without URLs or credentials. */
+  last_error?: string | null;
+  /** Unix time in milliseconds of the last failure. */
+  last_failure_ms?: number | null;
+  /** Unix time in milliseconds of the last successful request. */
+  last_success_ms?: number | null;
+  /** Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`). */
+  queued: number;
+  /** Attempts repeated after a failure. */
+  retried: number;
+  /** Files uploaded (HLS and DASH). */
+  uploaded: number;
 }
 
 /** State of an output. */
@@ -3332,6 +3536,43 @@ export interface StreamDetail {
   time_ms: number;
 }
 
+/** Answer of `GET /streams/{id}/dvr`. */
+export interface StreamDvrInfo {
+  /** Bytes on disk. */
+  bytes: number;
+  /** The stream has a `dvr` section in the config (otherwise this is the archive of a
+   * stream that is gone). */
+  configured: boolean;
+  /** Segments lost since the archive was loaded. */
+  dropped_segments: number;
+  /** `dvr.enabled` of the stream. */
+  enabled: boolean;
+  /** Number of extents (files of up to 10 minutes). */
+  extents: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** Why the archive is in `error` or `disk_full`. */
+  last_error?: string | null;
+  /** Size limit in GB (`dvr.max_size_gb`). */
+  max_size_gb?: number | null;
+  /** Segments waiting to be written. */
+  queue_depth: number;
+  /** The recorded ranges, oldest first; a gap between two of them is time without data. */
+  ranges: DvrRange[];
+  /** Retention in hours (`dvr.retention_h`). */
+  retention_h?: number | null;
+  /** Seconds of recorded data (the ranges added up). */
+  seconds: number;
+  /** Target segment length in seconds (`dvr.segment_s`). */
+  segment_s?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+  /** Stream id. */
+  stream: string;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
  * down or come back, all inputs failed, manual selections, SCTE-35 cues. */
 export interface StreamEventInfo {
@@ -3413,6 +3654,8 @@ export interface StreamRow {
   cc_errors_1m: number;
   /** Free-form description from the config. */
   description?: string | null;
+  /** The DVR archive of the stream, when it records or has recorded. */
+  dvr?: DvrBadge | null;
   /** Whether the stream is enabled in the config. */
   enabled: boolean;
   /** Stream id. */
@@ -3469,6 +3712,8 @@ export interface StreamStatus {
   backup: BackupInfo;
   /** Datapath counters. */
   counters: StreamCounters;
+  /** The DVR archive of the stream, when it records or has recorded. */
+  dvr?: DvrStatus | null;
   /** All inputs, in config order (each carries its priority). */
   inputs: InputInfo[];
   /** Numbers and PSI of the outgoing transport stream. */
@@ -3677,6 +3922,45 @@ export interface SystemStats {
   update?: UpdateNotice | null;
   /** Seconds since gammity started. */
   uptime_s: number;
+}
+
+/** The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
+ * `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
+ * Untested on real feeds. */
+export interface T2miInfo {
+  /** Baseband frames dropped for a header error or an unsupported format. */
+  bad_frames: number;
+  /** Times the T2-MI packet counter did not continue. */
+  count_gaps: number;
+  /** T2-MI packets whose CRC-32 failed. */
+  crc_errors: number;
+  /** Baseband frames of the selected PLP that were decoded. */
+  frames: number;
+  /** Inner transport stream packets delivered. */
+  inner_packets: number;
+  /** T2-MI packets lost, as the packet counter jumps tell. */
+  lost_packets: number;
+  /** The PID of the outer stream that carries the T2-MI packets. */
+  pid: number;
+  /** The PLP that is extracted. */
+  plp: number;
+  /** The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the
+   * setting is wrong. */
+  plps: T2miPlp[];
+  /** T2-MI packets that passed the CRC-32. */
+  t2mi_packets: number;
+  /** Packets of the T2-MI PID dropped (continuity jump, transport error). */
+  ts_errors: number;
+  /** Packets of the T2-MI PID received. */
+  ts_packets: number;
+}
+
+/** A PLP seen in a T2-MI feed. */
+export interface T2miPlp {
+  /** Baseband frames seen. */
+  frames: number;
+  /** PLP id. */
+  plp: number;
 }
 
 /** Modulation of a terrestrial channel. */

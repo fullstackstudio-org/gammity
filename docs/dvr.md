@@ -1,0 +1,334 @@
+# DVR: recording the outgoing stream
+
+A stream with a `dvr` section records its **outgoing** transport stream (what the viewers get, after processing and
+failover) into an archive on disk. The recorder is an output of its own: it reads the stream bus like any other output
+and can never slow the stream down. A failing archive (full disk, write error, slow storage) leaves the stream and all
+its other outputs running.
+
+This page covers recording, retention and disk handling, state, events and metrics, and playing the archive back
+over HLS ([catch-up](#catch-up-over-hls)). Continuous timeshift over HTTP-TS and clip export come in a later task of
+the DVR work.
+
+```json
+{
+  "settings": { "dvr": { "dir": "/srv/gammity-dvr", "min_free_gb": 20, "max_size_gb": 2000 } },
+  "streams": [
+    { "id": "news",
+      "inputs": [{ "type": "udp", "id": "feed", "address": "239.255.0.1", "port": 1234 }],
+      "dvr": { "retention_h": 168, "max_size_gb": 200 } }
+  ]
+}
+```
+
+## Configuration
+
+`streams[].dvr`:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Record this stream. A disabled archive keeps its data until retention removes it. |
+| `retention_h` | none | Keep this many hours. |
+| `max_size_gb` | none | Keep the archive of this stream below this size. |
+| `segment_s` | `6` | Target length of an archived segment, 1 to 30 seconds. Segments end at a keyframe, so they can be longer. |
+| `play` | none | Access policy of the archive (same fields as `streams[].play`). Default: the normal precedence, `streams[].play`, then `auth.play`. See [access](#access). |
+| `max_clip_h` | `6` | Longest range of a catch-up playlist and of a clip export, 1 to 168 hours. |
+| `max_event_h` | `6` | How far back a growing (`index-{from}-now`) playlist or a `timeshift_abs-{from}.ts` stream may start, 1 to 168 hours. |
+| `encryption` | none | `{ "method": "aes-128", "rotate_s": 3600 }`: archived segments are encrypted with AES-128 when they are served over HLS (the archive on disk stays clear). See [encryption](#encryption). |
+
+Changing `play`, `max_clip_h`, `max_event_h` or `encryption` never restarts the recorder; they apply to the next
+request. While a stream records, `retention_h` or `max_size_gb` must be set, unless `settings.dvr.max_size_gb` bounds all
+archives (validation refuses an archive without any limit). The output id `dvr` is reserved for the recorder: no other
+output of the stream may use it. A stream with `on_demand` records only while it runs (a warning says so).
+
+`settings.dvr` (read when gammity starts; a change is listed in `restart_required` and takes effect after a restart, except `flussonic_urls` and `max_exports`):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `dir` | `<data_dir>/dvr` | Directory with one archive per stream. A relative path is resolved against the config file. It must not lie inside `sessions/`, `audit/` or `config-history/` of the data directory. |
+| `io_threads` | half the CPU cores, at least 2, at most 8 | Threads that write the archives, shared by all streams. |
+| `min_free_gb` | `5` | Free space kept on the archive disk. |
+| `max_size_gb` | none | All archives together stay below this size. |
+| `on_full` | `delete_oldest` | What happens when the disk is full and nothing is old enough to delete: `delete_oldest` or `pause`. |
+| `flussonic_urls` | `true` | Also answer the catch-up file names at `/{stream}/<file>` (Flussonic layout). Read on every request: a change needs no restart. |
+| `max_exports` | `4` | Most clip exports (`archive-{from}-{duration}.ts`) running at the same time over all streams, 1 to 64; one more is answered with 429. Read on every request. |
+
+Put `dir` on a disk of its own. A recorder that fills the disk of the config file and the logs takes more with it than
+the archive.
+
+### Writer threads
+
+Sealing a 10-minute file computes its SHA-256 (the `.sum` sidecar), and that dominates the cost of writing. The load
+benchmark of `gammity-dvr` (200 archives at 8 Mbit/s, 200 MB/s in total, see [perf.md](perf.md#dvr-archive-writes-gammity-dvr))
+on a CPU without SHA extensions (Xeon E7-4870, 2011) measured:
+
+| I/O threads | Dropped | Backlog at the end | Sustained write rate |
+|---:|---:|---:|---:|
+| 2 | 0 | 17.3 s | 168 MB/s |
+| 4 | 0 | 0.6 s | 198 MB/s |
+
+Two threads therefore sustain about 165 MB/s there (about 165 archives at 8 Mbit/s). A CPU with SHA extensions (Intel
+since Ice Lake, AMD since Zen) hashes at more than 1 GB/s per core, where two threads are plenty. The default of half the
+cores (2 to 8) follows this; raise `io_threads` on older hardware with many streams.
+
+## How it is stored
+
+Each archive is a directory of immutable *extents*: raw TS in `<HHMMSS>.ts` and an append-only index in
+`<HHMMSS>.idx`, in a directory per UTC day. A new extent starts after 10 minutes or 1 GiB, and after every recorder
+restart. A closed extent never changes; a `.sum` sidecar holds its SHA-256. The recorder stamps every segment with the
+wall clock of its first packet; consecutive segments of an unbroken stream are chained, so the archive has no overlaps or
+tiny holes from the delivery jitter.
+
+**Crash safety.** Data goes to the `.ts` file first, the record to the `.idx` after it, and both are synced every two
+seconds. After a crash (a `kill -9`, a power cut) gammity drops the torn last record, truncates both files to the last
+good one and starts a new extent: the archive shows one continuous range up to about two seconds before the crash and a
+new range after the restart. The archives are recovered in the background at start, off the async runtime: the streams
+start right away and their recorders begin writing as soon as their archive is ready. Until then the stream's DVR state
+is `starting`.
+
+**Archives of removed streams** stay on disk. They are listed by `GET /dvr` (`configured: false`) and trimmed by the
+global limits; their own retention only applies for as long as gammity runs (it is not stored in the archive), so after
+a restart an archive of a stream that is gone is only removed under disk pressure (`settings.dvr.min_free_gb`,
+`max_size_gb`) or by `DELETE /streams/{id}/dvr`. A stream that is renamed takes its archive along
+(`POST /streams/{id}/rename` moves the directory; 409 `dvr_archive_exists` when the new id already has an archive).
+
+## Retention and a full disk
+
+A janitor runs every minute and deletes whole extents, oldest first:
+
+1. per stream, extents that ended before `now - retention_h`, then the oldest while the archive exceeds `max_size_gb`;
+2. then, while the free space is below `settings.dvr.min_free_gb` or all archives together exceed
+   `settings.dvr.max_size_gb`, the globally oldest extent.
+
+With `on_full: pause` nothing inside a stream's own retention is ever deleted (and an archive without a retention of its
+own is not trimmed by pressure at all); the recorders pause instead (`paused`). With `delete_oldest` the globally oldest
+extent goes, even inside the retention of a stream. When the disk is full and there is nothing left to delete, or a write fails with `ENOSPC`, the archive goes to
+`disk_full`, stops writing, retries every 10 seconds and raises the `dvr_disk_full` event; once writing works again the
+state returns to `recording` and `dvr_recording` follows. Segments that arrive meanwhile are dropped and counted
+(`dropped_segments`); the stream itself is not affected.
+
+An extent that a reader has open is deleted normally (Linux keeps the file until the reader closes it).
+
+Slow storage (NFS, an object store mounted with FUSE) shows up as dropped segments, not as trouble for the stream: every
+archive has a queue of 64 segments, and a full queue drops the segment and marks the gap in the next record.
+
+## States
+
+| State | Meaning |
+|---|---|
+| `recording` | Writing. |
+| `disk_full` | The disk is full and nothing is left to delete; retried every 10 s. |
+| `error` | A write failed (not a full disk); retried every 10 s. |
+| `paused` | The stream is off air (no data for 5 s: the open extent is sealed), or the disk is under pressure with `on_full: pause`. |
+| `disabled` | No recorder runs (`dvr.enabled: false`, or the archive of a removed stream). |
+| `starting` | The recorder is set up but not writing yet (archives still being recovered, or waiting for data). |
+
+## Events
+
+Two alert events, opt-in like `session_start`: they are only sent by an exporter that lists them in `events`
+([alerts.md](alerts.md)).
+
+| `event` | When |
+|---|---|
+| `dvr_disk_full` | The archive stopped recording because the disk is full or nothing is left to delete. `reason` is the error. |
+| `dvr_recording` | The archive records: at the start of the recorder and when it recovers from a full disk, an error or a pause. |
+
+## Catch-up over HLS
+
+The archive is played back as HLS with TS segments: a segment of a playlist is a segment of the archive, served as it
+was recorded. The play listeners (role `play`) answer, below `/dvr/{stream}/`:
+
+| File | Answer |
+|---|---|
+| `index-{from}-{duration}.m3u8`, `archive-{from}-{duration}.m3u8` | VOD playlist (`EXT-X-PLAYLIST-TYPE:VOD`, `EXT-X-ENDLIST`) of `[from, from + duration)`. `from` in Unix seconds, `duration` in seconds, at most `max_clip_h` hours (else 400). |
+| `index-{from}-now.m3u8`, `timeshift_abs-{from}.m3u8` | EVENT playlist (`EXT-X-PLAYLIST-TYPE:EVENT`) from `from` to the live edge; it grows as the recording goes on. A `from` older than `max_event_h` hours is refused (400). |
+| `timeshift_rel-{seconds}.m3u8` | Sliding playlist of 5 segments ending `seconds` before now: live, delayed. |
+| `{start_ms}.ts` | One archived segment, named by its wall-clock start in Unix milliseconds. |
+| `key/{period}.key` | The AES-128 key of a key period (only with `encryption`). |
+| `timeshift_abs-{from}.ts`, `timeshift_rel-{seconds}.ts` | An endless transport stream from the archive, paced at real time (see [HTTP-TS](#timeshift-and-clip-export-over-http-ts)). |
+| `archive-{from}-{duration}.ts` | The range as one download, unpaced (clip export, see [HTTP-TS](#timeshift-and-clip-export-over-http-ts)). |
+| `recording_status.json` | The state of the archive and its recorded ranges. |
+
+With `settings.dvr.flussonic_urls` (the default) the same file names are also answered at `/{stream}/<file>`, so
+players and middleware made for Flussonic's URL layout work unchanged (`http://host/news/index-1796040000-3600.m3u8`).
+Only these exact names match there (digits only, bounded lengths), and the alias is tried after every other play
+route, so no dashboard page and no HLS, DASH or HTTP-TS address is shadowed. A stream without a `dvr` section is never
+claimed by the alias.
+
+```sh
+# The hour from 12:00 UTC on 30 November 2026, as one file:
+ffmpeg -i http://host:8000/dvr/news/index-1796040000-3600.m3u8 -c copy news-1200.ts
+# Live, one minute behind:
+ffplay http://host:8000/dvr/news/timeshift_rel-60.m3u8
+```
+
+Playlists:
+
+- Ranges snap outward to segment boundaries: the segment that contains `from` is the first one listed.
+- `EXT-X-MEDIA-SEQUENCE` is the archive sequence number of the first listed segment. Archive numbers never restart,
+  so the sequence of a sliding playlist only grows.
+- `EXT-X-PROGRAM-DATE-TIME` is on the first segment and after every discontinuity: players and tools can map every
+  segment to wall-clock time.
+- `EXT-X-DISCONTINUITY` marks every gap (the stream was off air, gammity was stopped, segments were dropped) and every
+  segment the recorder flagged as a new timeline. A sliding playlist carries `EXT-X-DISCONTINUITY-SEQUENCE`: the
+  discontinuities in the archive before its first segment. When retention deletes old files with discontinuities in
+  them, that number drops by those.
+- A range without any recorded segment is a 404. So are malformed names below `/dvr/` and a stream without an
+  archive.
+
+Playlists are sent with `Cache-Control: no-cache`; segments, whose names never point at other content, with
+`max-age=86400, immutable`, and always with `Content-Length`. Every response carries `Access-Control-Allow-Origin`
+like live HLS, and `OPTIONS` preflights are answered. Archive reads run off the stream workers; one client (token,
+else address and `User-Agent`) runs at most 8 archive requests at a time (more get a 503 with `Retry-After: 1`).
+
+### Timeshift and clip export over HTTP-TS
+
+Players that cannot do HLS (set-top boxes, `ffplay`, VLC, `ffmpeg` pulling a stream) get plain MPEG-TS:
+
+```sh
+# Live, two minutes behind, as a continuous stream (30 seconds of it, copied):
+ffmpeg -i http://host:8000/dvr/news/timeshift_rel-120.ts -t 30 -c copy part.ts
+# The hour from 12:00 UTC on 30 November 2026, as one download:
+curl -OJ http://host:8000/dvr/news/archive-1796040000-3600.ts
+```
+
+- `timeshift_abs-{from}.ts` and `timeshift_rel-{seconds}.ts` are endless responses. The first segment is sent at once,
+  then one segment per segment duration: the stream plays at 1x from the archive. When it catches up with the live edge
+  it waits for the next segment (looking again twice a second) and follows the recording from then on. `from` older
+  than `max_event_h` is refused (400); a `from` before the oldest data starts at the oldest segment.
+- At a gap (a hole in the recording, a segment the recorder flagged as a new timeline, a file retention removed while
+  the stream was being read) one transport packet with `discontinuity_indicator` is inserted on the PCR PID of the
+  segment that follows, so decoders reset their clock instead of reporting a PCR jump. The hole itself is not waited
+  for: the pace counts recorded time only.
+- `archive-{from}-{duration}.ts` sends the range `[from, from + duration)` (snapped outward to segments, at most
+  `max_clip_h` hours) as fast as the client reads, with `Content-Disposition: attachment; filename="{stream}-{from}-{duration}.ts"`.
+  `Content-Length` is sent when the clip is complete, that is when the archive covers the whole range without a gap:
+  then the body is exactly the archived segments. Otherwise the response is chunked. At most `settings.dvr.max_exports`
+  exports run at once; one more gets 429 with `Retry-After: 5`. Timeshift streams are not limited by it.
+- `HEAD` answers the status and headers (`Content-Length` and `Content-Disposition` of an export) without opening a
+  session or taking an export place; the access check is the same as for a `GET`.
+- Access is decided with output id `dvr` and protocol `http_ts`; the policy is `streams[].dvr.play`, else the normal
+  precedence, exactly as for the playlists (see [access](#access)). Every stream or export is one session with protocol
+  `http_ts` and output `dvr`; `max_duration` and the backend's re-checks work as for live HTTP-TS (`max_duration`
+  ends the response; a refused re-check closes it with `access_revoked`).
+- A client that does not read is closed as a slow consumer, as on a live HTTP-TS output: the write buffer is four
+  chunks of at most 256 KiB, a chunk that cannot be queued for 5 seconds ends the response, and so does a paced stream
+  whose client receives a segment more than 10 seconds later than the 1x schedule (it reads slower than real time).
+  Waiting for the archive never counts. Each request reads one segment at a time, so memory per client is one
+  segment plus the buffer.
+- `?token=...` and the other query parameters work as for live HTTP-TS; encryption does not apply (the TS forms are
+  clear, protect them with access rules).
+
+### Recording status
+
+`recording_status.json` answers `{ "stream": "news", "state": "recording", "ranges": [ { "from": 1796040000, "duration":
+3600 } ] }`: the state of the archive (`recording`, `disk_full`, `error`, `paused`, `disabled`, or `none` when no
+archive exists yet) and the recorded ranges merged, in Unix seconds (`from` rounded down, the end rounded up). It is
+sent with `Cache-Control: no-store`, under `/dvr/{stream}/` and, with `flussonic_urls`, at `/{stream}/`, after the same
+access check as the playlists.
+
+### Access
+
+Every request (playlist, segment, key, status) is decided by the access gate with output id `dvr` and protocol `hls`, and the TS forms with protocol `http_ts`:
+
+- the policy is `streams[].dvr.play` when it is set, else the normal precedence (`streams[].play`, then `auth.play`);
+- a play token signs the stream id, so the token of a live URL of the stream also opens its archive (unless
+  `dvr.play` has another secret or format). The query string of a playlist is appended to every segment and key URI;
+- a refused client gets exactly what a refused live HLS client gets (401 or 403 with the reason, or the promo
+  redirect), before anything about the archive is looked at. Limits (`max_clip_h`, `max_event_h`) are checked after
+  admission.
+
+Archives of streams that are no longer in the config are not served (they stay on disk until retention removes them).
+
+Sessions: a viewer has one HLS session per stream with output `dvr`, opened by its first playlist or segment request
+and closed three segment durations after the last one; key requests count into it but never open one. The sessions
+list, statistics, `max_duration` and the backend's re-checks work as for live HLS.
+
+`POST /api/v1/streams/{id}/dvr/urls` (operators and admins) returns ready catch-up, EVENT, timeshift and clip download addresses,
+signed when the archive's policy has `require: "token"`. Body (all optional): `from` (Unix seconds or RFC 3339;
+default: the last `duration_s` of the recording), `duration_s` (default 3600), `delay_s` (default 60), `ip` (required
+with `token_bind_ip`), `ttl_s` (default: the policy's `token_ttl_s`). The answer has `urls` (`vod`, `event`,
+`timeshift`, `clip`, `timeshift_ts`, `thumbnail`, `thumbnail_mp4`, `thumbnails`: paths below `/dvr/{id}/`), `flussonic` (the same at `/{id}/`, when enabled), `signed`, `expires` and
+`requires_user`. The paths are relative to a play listener.
+
+### Encryption
+
+With `"encryption": { "method": "aes-128", "rotate_s": 3600 }` every listed segment gets an `#EXT-X-KEY` line with the
+URI of its key period (`key/{period}.key` plus the client's query string) and an explicit `IV`. Segments are encrypted
+when they are served (AES-128-CBC, PKCS#7); the archive itself stays clear, so encryption can be switched on and off at
+any time.
+
+- `period = floor(segment start in Unix seconds / rotate_s)` (`rotate_s: 0` is one key forever).
+- The key of a period is derived from the installation secret `<data_dir>/keys/hls.key` (the one live HLS uses) for
+  the stream and the output id `dvr`; no key is stored.
+- The IV of a segment is derived from the secret, the stream and the segment's start time, so it is the same in every
+  playlist that lists the segment.
+- `key/{period}.key` answers 16 bytes (`application/octet-stream`, `Cache-Control: no-store`) after the same access
+  check as a segment, and only for periods that overlap the recorded range of the stream (404 otherwise).
+
+As with live HLS, AES-128 with an authenticated key endpoint stops casual copying, not a determined client, and the key
+endpoint belongs on HTTPS (validation warns when no HTTPS listener has the `play` role).
+
+## Thumbnails
+
+The archive also answers pictures, for players with a scrub bar and for middleware that wants a still of a moment.
+The same play listeners and the same Flussonic alias as the playlists, below `/dvr/{stream}/` and `/{stream}/`:
+
+| File | Answer |
+|---|---|
+| `{unix}-preview.jpg` | JPEG of the nearest keyframe at or before `unix` (Unix seconds), 320 pixels wide. Made with the preview decoder (`ffmpeg`, `settings.ffmpeg_path`, as for the JPEG previews of live streams): without `ffmpeg` it is a 503 `preview_unavailable`. |
+| `{unix}-preview.mp4` | The same keyframe as a one-frame MP4 (`video/mp4`, H.264 and HEVC), at the size it was encoded. No `ffmpeg` is needed: the picture is wrapped, not decoded. A `unix` that is not the keyframe's own second is answered with a 302 to the one that is, so every keyframe has one address (the query string, a token, goes along). |
+| `preview.mp4` | A 302 to the `{unix}-preview.mp4` of the newest keyframe in the archive. |
+| `thumbnails-{from}-{duration}.vtt` | A WebVTT thumbnail track for the range (at most `max_clip_h` hours): one cue every 5 seconds, more when the range is long (at most 200 cues), only where something was recorded. Every cue points at the `{unix}-preview.jpg` of its time, with the query string of the request. There is no sprite sheet: the pictures are fetched one by one, and the browser cache keeps them. |
+
+The keyframe is the first one of the segment at the time. A segment that does not start with a keyframe (radio, or an
+encoder that missed it) uses the one before it, but never across a gap or a discontinuity: a time in a hole, before the
+archive or after its end is a 404. The newest segment may still be being recorded; a time up to two segment durations
+after the end of the archive counts as inside it. The pictures never change once the keyframe exists, so they carry an
+`ETag` and `Cache-Control: private, max-age=3600` and answer `If-None-Match` with 304.
+
+Access is as for the playlists: output id `dvr`, protocol `hls`, policy `streams[].dvr.play`, and a token in the query
+string. A picture opens no session. Limits: a client runs at most 8 archive requests at a time (shared with the
+playlists); at most 16 pictures are made at once in the process, more get a 503 with `Retry-After: 1`; requests for the
+same picture share one generation; the finished pictures are cached (at most 256 and 24 MiB, the oldest go first). Decodes
+share the limit of `settings.preview_concurrency` with the live previews, so a scrub bar cannot starve them.
+
+```sh
+# A picture of 12:00:05 UTC on 30 November 2026, and the one-frame MP4 of the same keyframe:
+curl -o still.jpg http://host:8000/dvr/news/1796040005-preview.jpg
+curl -L -o still.mp4 http://host:8000/dvr/news/1796040005-preview.mp4
+```
+
+## API
+
+All under `/api/v1`, see [api.md](api.md).
+
+| Route | Role | Purpose |
+|---|---|---|
+| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream. 404 `dvr_not_found` when the stream has no archive. |
+| `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
+| `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive, signed when its policy needs a token (see [access](#access)). |
+| `DELETE /streams/{id}/dvr?before=` | admin | Deletes the closed extents that ended at or before `before` (Unix seconds or an RFC 3339 time; required). The extent being written and every extent holding newer data stay. Answers `{ "extents", "bytes" }`. Audited as `dvr.delete`. |
+
+The stream rows (`GET /streams`) carry `dvr: { state, from_ms }` and the stream status `dvr: { state, from_ms, to_ms,
+bytes, dropped_segments }`. The `dvr` object is absent for a stream that never recorded.
+
+## Metrics
+
+On `/metrics`, labelled with `stream` (the archive name, which is the stream id, also for archives of removed streams):
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `gammity_dvr_bytes` | gauge | Bytes on disk. |
+| `gammity_dvr_seconds` | gauge | Seconds of recorded data. |
+| `gammity_dvr_dropped_segments_total` | counter | Segments lost since gammity started. |
+| `gammity_dvr_state` | gauge | `1` for the current `state` label, `0` for the other states. |
+| `gammity_dvr_disk_free_bytes` | gauge | Free space of the archive disk. |
+
+## Dashboard
+
+The stream table has a DVR column: the state of the recorder and how far back the archive reaches (`Archive from ...`),
+or muted *Archive disabled* for a stream without DVR. The DVR tab of a stream shows the state, the recorded ranges, size,
+dropped segments and limits, the recording settings as a form and, for operators, *Play from archive*: pick a start
+time, a length and a timeshift delay and get the catch-up, from-then-to-now, timeshift, TS timeshift, *Download clip* and thumbnail addresses (signed
+when the archive needs a token) to copy, open or download, with the picture at the start time shown above them. Administrators also get *Delete before...* (the files that end before the
+chosen time; they go whole, so some minutes before the time may remain).

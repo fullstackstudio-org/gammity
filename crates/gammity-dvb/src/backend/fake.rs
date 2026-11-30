@@ -170,6 +170,10 @@ pub struct DeviceScript {
     pub max_filters: Option<usize>,
     /// The transponders that can be tuned. Tuning anything else never locks.
     pub transponders: Vec<TransponderScript>,
+    /// Simulates collisions on a Unicable cable: the first this many Unicable channel change
+    /// commands are ignored by the "ODU", so the tune that follows one never locks.
+    /// Default: 0.
+    pub unicable_collisions: u32,
 }
 
 impl Default for DeviceScript {
@@ -187,6 +191,7 @@ impl Default for DeviceScript {
             open_error: None,
             max_filters: None,
             transponders: Vec::new(),
+            unicable_collisions: 0,
         }
     }
 }
@@ -678,6 +683,8 @@ impl TunerBackend for FakeBackend {
                     tuned: None,
                     filter: FilterPlan::none(),
                     generation: 0,
+                    collisions_left: device.unicable_collisions,
+                    command_ignored: false,
                 }),
             }),
             info,
@@ -699,6 +706,15 @@ struct TunerState {
     filter: FilterPlan,
     /// Counts tunes, so the DVR pump notices a retune.
     generation: u64,
+    /// Unicable commands still to be ignored (simulated collisions).
+    collisions_left: u32,
+    /// The last Unicable command was ignored: the next tune does not lock.
+    command_ignored: bool,
+}
+
+/// Whether `bytes` is a Unicable I or II channel change command.
+fn is_unicable_command(bytes: &[u8]) -> bool {
+    matches!(bytes, [0xE0, 0x10, 0x5A | 0x5C, ..] | [0x70 | 0x71, ..])
 }
 
 /// What the tuner and its DVR share.
@@ -781,6 +797,13 @@ impl Tuner for FakeTuner {
         if self.core.shared.control(self.core.dev).gone {
             return Err(device_gone_error());
         }
+        if let SecStep::Command(cmd) = step
+            && is_unicable_command(cmd.as_bytes())
+        {
+            let mut state = lock(&self.core.state);
+            state.command_ignored = state.collisions_left > 0;
+            state.collisions_left = state.collisions_left.saturating_sub(1);
+        }
         self.core
             .shared
             .record(self.core.dev, FakeEvent::Sec(*step));
@@ -798,7 +821,12 @@ impl Tuner for FakeTuner {
             ));
         }
         let device = self.core.device();
-        let transponder = device.transponders.iter().position(|t| t.matches(props));
+        // A Unicable command the ODU did not hear leaves the user band on whatever it was.
+        let ignored = std::mem::take(&mut lock(&self.core.state).command_ignored);
+        let transponder = device
+            .transponders
+            .iter()
+            .position(|t| !ignored && t.matches(props));
         let stream = match transponder {
             Some(i) => load_stream(&device.transponders[i], &self.core.shared.base_dir)?,
             None => None,
@@ -1419,6 +1447,95 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
+    // -- Unicable ---------------------------------------------------------------------------
+
+    fn unicable_adapter(unicable: &str) -> Adapter {
+        adapter(&format!(
+            r#"{{ "id": "u1", "tune": {{ "system": "dvbs2", "frequency_mhz": 10744,
+                 "polarization": "h", "symbol_rate": 27500 }},
+                 "lnb": {{ "unicable": {unicable} }} }}"#
+        ))
+    }
+
+    #[test]
+    fn unicable_timeline_is_18v_wait_command_wait_13v_then_the_user_band() {
+        let (backend, clock) = backend_with(TransponderScript::new(10744.0));
+        let a = unicable_adapter(
+            r#"{ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" }"#,
+        );
+        let prepared = prepare(&a).unwrap();
+        let steps = prepared.sec_sequence(true);
+        let mut tuner = open(&backend);
+        run_sequence(
+            tuner.as_mut(),
+            &steps,
+            clock.as_ref(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        tuner.tune(&prepared.props).unwrap();
+        let command = crate::backend::DiseqcCommand::new(&[0xE0, 0x10, 0x5A, 0x08, 0xC9]).unwrap();
+        assert_eq!(
+            backend.sec_log(),
+            [
+                (ms(0), SecStep::Tone(false)),
+                (ms(0), SecStep::Voltage(crate::Voltage::V18)),
+                (ms(15), SecStep::Command(command)),
+                (ms(65), SecStep::Voltage(crate::Voltage::V13)),
+            ]
+        );
+        // The frontend gets the user band, tone off; the log keeps the transponder.
+        let tunes = backend.tune_log();
+        assert_eq!(tunes[0].frequency(), Some(1_210_000));
+        assert_eq!(tunes[0].transponder_khz, 10_744_000);
+        assert!(
+            tuner.status().unwrap().lock,
+            "the fake matches on the transponder"
+        );
+    }
+
+    #[test]
+    fn unicable_version_2_uses_the_jess_command() {
+        let a = unicable_adapter(
+            r#"{ "version": 2, "scr": 32, "frequency_mhz": 1210, "position": 64, "pin": 7 }"#,
+        );
+        let prepared = prepare(&a).unwrap();
+        let plan = prepared.unicable.unwrap();
+        // 10744 MHz H low band: IF 994, T = 894 = 0x37E; d1 = 31 << 3 | 3; d3 = 63 << 2 | 2.
+        assert_eq!(plan.command_hex(), "71 FB 7E FE 07");
+        assert_eq!(plan.scr, 32);
+    }
+
+    #[test]
+    fn a_simulated_collision_ignores_the_command_so_the_tune_does_not_lock() {
+        let clock = Arc::new(ManualClock::new());
+        let mut device = DeviceScript::new(0, 0).with_transponder(TransponderScript::new(10744.0));
+        device.unicable_collisions = 1;
+        let backend = FakeBackend::with_clock(
+            Scenario {
+                cams: Vec::new(),
+                devices: vec![device],
+            },
+            clock.clone(),
+        );
+        let a = unicable_adapter(
+            r#"{ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" }"#,
+        );
+        let prepared = prepare(&a).unwrap();
+        let mut tuner = open(&backend);
+        for expect_lock in [false, true] {
+            let steps = prepared.sec_sequence(false);
+            run_sequence(
+                tuner.as_mut(),
+                &steps,
+                clock.as_ref(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            tuner.tune(&prepared.props).unwrap();
+            assert_eq!(tuner.status().unwrap().lock, expect_lock);
+        }
+    }
     // -- the log ---------------------------------------------------------------------------
 
     #[test]

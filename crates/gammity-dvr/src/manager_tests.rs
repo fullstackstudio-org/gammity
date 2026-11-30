@@ -554,6 +554,18 @@ fn shutdown_seals_and_a_new_manager_finds_the_archives() {
         r.read(&metas[3]).expect("read").expect("present").to_vec(),
         bytes(&segs[3])
     );
+    // A prefix is a whole-packet part of the segment from its start.
+    let whole = r.read(&metas[3]).expect("read").expect("present");
+    let head = r
+        .read_prefix(&metas[3], 188 * 3 + 50)
+        .expect("prefix")
+        .expect("present");
+    assert_eq!(head.len(), 188 * 3);
+    assert_eq!(&whole[..head.len()], &head[..]);
+    assert_eq!(
+        r.read_prefix(&metas[3], usize::MAX).expect("prefix"),
+        Some(whole)
+    );
     let st = m.stats("x").expect("stats");
     assert_eq!(st.state, ArchiveState::Recording);
     assert!(!st.recorder_attached);
@@ -581,4 +593,47 @@ fn maintenance_syncs_the_active_extent() {
     clock.set(T0 + 2500);
     m.run_maintenance();
     wait_for("the sync", || synced() == Some(true));
+}
+
+#[test]
+fn discontinuities_before_matches_the_segment_flags_across_extents() {
+    let (tmp, clock, disk) = setup("m-disc");
+    let m = manager(&tmp, &clock, &disk, |c| {
+        c.writer.roll.max_duration_ms = 60_000;
+    });
+    let h = m
+        .open_archive("news", RetentionConfig::default())
+        .expect("open");
+    // 30 segments, a time hole, 30 more, a flagged discontinuity, 20 more.
+    record(&h, &clock, T0, 30, 0);
+    let t1 = T0 + 30 * 6000 + 60_000;
+    record(&h, &clock, t1, 30, 100);
+    let t2 = t1 + 30 * 6000;
+    clock.set(t2);
+    let mut s = segment(2000, 7, 6000);
+    s.discontinuity = true;
+    assert_eq!(h.push(s, t2), PushOutcome::Queued);
+    h.flush().expect("flush");
+    record(&h, &clock, t2 + 6000, 20, 200);
+    let r = m.reader("news").expect("reader");
+    assert!(r.extents().len() > 3, "the roll rule made several extents");
+
+    let all = r.segments(T0, t2 + 200_000).expect("segments");
+    let expected = |at: i64| {
+        all.iter()
+            .filter(|m| m.start_ms < at && (m.discontinuity || m.gap_before))
+            .count() as u64
+    };
+    for _ in 0..2 {
+        // The second round uses the cached counts of the sealed extents.
+        for m in &all {
+            assert_eq!(
+                r.discontinuities_before(m.start_ms).expect("count"),
+                expected(m.start_ms),
+                "before {}",
+                m.start_ms
+            );
+        }
+    }
+    assert_eq!(expected(t2 + 200_000), 2);
 }

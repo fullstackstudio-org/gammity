@@ -278,6 +278,8 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::LoudnessInRange => WebhookEvent::LoudnessInRange,
             StreamEventKind::RtmpPublishStart => WebhookEvent::RtmpPublishStart,
             StreamEventKind::RtmpPublishEnd => WebhookEvent::RtmpPublishEnd,
+            StreamEventKind::DvrDiskFull => WebhookEvent::DvrDiskFull,
+            StreamEventKind::DvrRecording => WebhookEvent::DvrRecording,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

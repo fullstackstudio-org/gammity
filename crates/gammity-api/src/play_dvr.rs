@@ -1,0 +1,1095 @@
+//! DVR catch-up over HLS (AD-19, task 10.3): playlists and segments of the archive of a
+//! stream at `/dvr/{stream}/<file>` and, with `settings.dvr.flussonic_urls` (default), the
+//! same file names at `/{stream}/<file>` (Flussonic layout).
+//!
+//! | File | Answer |
+//! | --- | --- |
+//! | `index-{from}-{duration}.m3u8`, `archive-{from}-{duration}.m3u8` | VOD playlist of `[from, from + duration)` (Unix seconds) |
+//! | `index-{from}-now.m3u8`, `timeshift_abs-{from}.m3u8` | EVENT playlist from `from` to the live edge |
+//! | `timeshift_rel-{seconds}.m3u8` | sliding playlist (5 segments) ending `seconds` before now |
+//! | `{start_ms}.ts` | one archived segment |
+//! | `timeshift_abs-{from}.ts`, `timeshift_rel-{seconds}.ts` | continuous TS from the archive, paced at 1x (HTTP-TS) |
+//! | `archive-{from}-{duration}.ts` | clip export: the range as one download (HTTP-TS) |
+//! | `recording_status.json` | state and recorded ranges |
+//! | `key/{period}.key` | the AES-128 key of a period (with `streams[].dvr.encryption`) |
+//! | `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4`, `thumbnails-{from}-{duration}.vtt` | thumbnails, see the `thumbs` module (task 16.9) |
+//!
+//! Only these exact patterns match (digits only, bounded lengths), so the Flussonic alias
+//! never shadows a dashboard route or another play path; the alias is also only tried after
+//! every other play route and only for streams with a `dvr` section. No file system path is
+//! ever built from the request: the stream id selects an archive from the manager's table and
+//! the numbers select segments from its index.
+//!
+//! Order of checks: the path pattern and the stream (a stream without `dvr` is a 404 under
+//! `/dvr/`, like an unknown HLS output under `/hls/`), the method, then the access gate with
+//! output id `dvr` and protocol `hls` (policy `streams[].dvr.play`, else the normal
+//! precedence), so a refused client gets exactly what a refused live HLS client gets. After
+//! admission: the limits `max_clip_h` and `max_event_h` (400), then the data (404 for a range
+//! without data). Playlist and segment requests open or touch an HLS client session (output
+//! `dvr`); key requests only touch an existing one.
+//!
+//! Archive reads run on the blocking pool, at most [`MAX_PER_CLIENT`] at a time per client.
+//! The `.ts` forms with a time range are HTTP-TS: access with protocol `http_ts`, a session
+//! per stream or export (see [`ts`]).
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use gammity_config::ConfigStore;
+use gammity_config::model::{Stream, StreamDvr};
+use gammity_core::access::AccessProtocol;
+use gammity_core::stats::OutputStats;
+use gammity_core::{OutputId, Session, SessionProtocol, SessionRegistry, StreamId};
+use gammity_dvr::{ArchiveReader, DvrHandle, SegmentMeta};
+use gammity_output::{ClientSessions, KnownClient, SegmentClient};
+use gammity_segment::archive_playlist::{
+    ArchiveKey, ArchivePlaylist, ArchivePlaylistKind, ArchiveSegment, render_archive,
+};
+use gammity_segment::crypto::{encrypt_segment, period_of};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use super::PlayState;
+use super::hls::{SEGMENT_CACHE, admit_probe, with_cors};
+use crate::auth::play_policy::DVR_OUTPUT;
+
+#[path = "play_dvr_thumbs.rs"]
+mod thumbs;
+
+pub use self::thumbs::ThumbFile;
+
+/// Canonical path prefix of the archive routes.
+pub const DVR_PREFIX: &str = "/dvr/";
+/// Segments in a sliding (`timeshift_rel`) playlist.
+pub const SLIDING_WINDOW: usize = 5;
+/// Concurrent archive requests of one client (token, else address and `User-Agent`).
+pub const MAX_PER_CLIENT: usize = 8;
+/// Longest stream id in a path (config ids are at most 64 characters).
+const MAX_STREAM_ID: usize = 64;
+/// First Unix second accepted in a path (2000-01-01) and the first one refused (2100-01-01).
+const MIN_UNIX_S: u64 = 946_684_800;
+const MAX_UNIX_S: u64 = 4_102_444_800;
+/// Longest duration or delay in seconds accepted by the parser (the policy limits are lower).
+const MAX_SECONDS: u64 = 999_999;
+/// Chunk size of streamed segments.
+const CHUNK: usize = 256 * 1024;
+
+#[path = "play_dvr_ts.rs"]
+mod ts;
+
+/// One file of the archive routes, parsed from the last path component(s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DvrFile {
+    /// `index-{from}-{duration}.m3u8`, `archive-{from}-{duration}.m3u8`.
+    Vod {
+        /// Start, Unix seconds.
+        from_s: i64,
+        /// Length in seconds.
+        duration_s: i64,
+    },
+    /// `index-{from}-now.m3u8`, `timeshift_abs-{from}.m3u8`.
+    Event {
+        /// Start, Unix seconds.
+        from_s: i64,
+    },
+    /// `timeshift_rel-{seconds}.m3u8`.
+    Sliding {
+        /// Delay behind now, seconds.
+        delay_s: i64,
+    },
+    /// `{start_ms}.ts`.
+    Segment {
+        /// Wall-clock start of the segment, Unix ms.
+        start_ms: i64,
+    },
+    /// `key/{period}.key`.
+    Key {
+        /// Key period.
+        period: u64,
+    },
+    /// `timeshift_abs-{from}.ts`: endless TS from `from`, paced at real time.
+    TsAbs {
+        /// Start, Unix seconds.
+        from_s: i64,
+    },
+    /// `timeshift_rel-{seconds}.ts`: endless TS from `seconds` ago, paced at real time.
+    TsRel {
+        /// Delay behind now, seconds.
+        delay_s: i64,
+    },
+    /// `archive-{from}-{duration}.ts`: the range as a download.
+    Export {
+        /// Start, Unix seconds.
+        from_s: i64,
+        /// Length in seconds.
+        duration_s: i64,
+    },
+    /// `recording_status.json`.
+    Status,
+    /// Thumbnails: `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4` and
+    /// `thumbnails-{from}-{duration}.vtt` (see the `thumbs` module).
+    Thumb(ThumbFile),
+}
+
+impl DvrFile {
+    /// An HTTP-TS stream or download (access with protocol `http_ts`).
+    fn is_ts_stream(self) -> bool {
+        matches!(
+            self,
+            Self::TsAbs { .. } | Self::TsRel { .. } | Self::Export { .. }
+        )
+    }
+}
+
+/// A number of at most `max_len` ASCII digits.
+fn digits(s: &str, max_len: usize) -> Option<u64> {
+    if s.is_empty() || s.len() > max_len || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// A Unix time in seconds between 2000 and 2100.
+fn unix_s(s: &str) -> Option<i64> {
+    digits(s, 10)
+        .filter(|v| (MIN_UNIX_S..MAX_UNIX_S).contains(v))
+        .and_then(|v| i64::try_from(v).ok())
+}
+
+/// A number of seconds (`min..=999999`).
+fn seconds(s: &str, min: u64) -> Option<i64> {
+    digits(s, 6)
+        .filter(|v| (min..=MAX_SECONDS).contains(v))
+        .and_then(|v| i64::try_from(v).ok())
+}
+
+/// Parses the file name below the stream directory (`key/{period}.key` included).
+#[must_use]
+pub fn parse_file(file: &str) -> Option<DvrFile> {
+    if let Some(thumb) = thumbs::parse(file) {
+        return Some(DvrFile::Thumb(thumb));
+    }
+    if let Some(rest) = file.strip_prefix("key/") {
+        let period = digits(rest.strip_suffix(".key")?, 20)?;
+        return Some(DvrFile::Key { period });
+    }
+    if file == "recording_status.json" {
+        return Some(DvrFile::Status);
+    }
+    if let Some(name) = file.strip_suffix(".ts") {
+        if let Some(start_ms) = digits(name, 13)
+            .filter(|v| (MIN_UNIX_S * 1000..MAX_UNIX_S * 1000).contains(v))
+            .and_then(|v| i64::try_from(v).ok())
+        {
+            return Some(DvrFile::Segment { start_ms });
+        }
+        if let Some(from) = name.strip_prefix("timeshift_abs-") {
+            return Some(DvrFile::TsAbs {
+                from_s: unix_s(from)?,
+            });
+        }
+        if let Some(delay) = name.strip_prefix("timeshift_rel-") {
+            return Some(DvrFile::TsRel {
+                delay_s: seconds(delay, 0)?,
+            });
+        }
+        let (from, duration) = name.strip_prefix("archive-")?.split_once('-')?;
+        return Some(DvrFile::Export {
+            from_s: unix_s(from)?,
+            duration_s: seconds(duration, 1)?,
+        });
+    }
+    let name = file.strip_suffix(".m3u8")?;
+    if let Some(rest) = name
+        .strip_prefix("index-")
+        .or_else(|| name.strip_prefix("archive-"))
+    {
+        let (from, tail) = rest.split_once('-')?;
+        let from_s = unix_s(from)?;
+        if tail == "now" && name.starts_with("index-") {
+            return Some(DvrFile::Event { from_s });
+        }
+        let duration_s = seconds(tail, 1)?;
+        return Some(DvrFile::Vod { from_s, duration_s });
+    }
+    if let Some(from) = name.strip_prefix("timeshift_abs-") {
+        return Some(DvrFile::Event {
+            from_s: unix_s(from)?,
+        });
+    }
+    if let Some(delay) = name.strip_prefix("timeshift_rel-") {
+        return Some(DvrFile::Sliding {
+            delay_s: seconds(delay, 0)?,
+        });
+    }
+    None
+}
+
+/// A stream id as it may appear in an archive path: `^[a-z0-9][a-z0-9_-]{0,63}$` (the config's
+/// id rule).
+fn stream_id_ok(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    matches!(bytes.next(), Some(b) if b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id.len() <= MAX_STREAM_ID
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Where a path points in the archive routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DvrPath<'a> {
+    /// The stream id.
+    pub stream: &'a str,
+    /// The file.
+    pub file: DvrFile,
+    /// The path is below `/dvr/` (not the Flussonic alias).
+    pub canonical: bool,
+}
+
+/// Parses `/dvr/{stream}/<file>` and, when `flussonic` is set, `/{stream}/<file>`.
+#[must_use]
+pub fn parse_path(path: &str, flussonic: bool) -> Option<DvrPath<'_>> {
+    let (rest, canonical) = match path.strip_prefix(DVR_PREFIX) {
+        Some(rest) => (rest, true),
+        None if flussonic => (path.strip_prefix('/')?, false),
+        None => return None,
+    };
+    let (stream, file) = rest.split_once('/')?;
+    if !stream_id_ok(stream) {
+        return None;
+    }
+    Some(DvrPath {
+        stream,
+        file: parse_file(file)?,
+        canonical,
+    })
+}
+
+/// State of the archive routes, shared by all clones of the [`PlayState`].
+#[derive(Debug)]
+pub(crate) struct DvrPlay {
+    handle: DvrHandle,
+    config: ConfigStore,
+    sessions: Mutex<HashMap<String, Arc<ClientSessions>>>,
+    limits: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Running clip exports (`settings.dvr.max_exports`).
+    exports: Arc<AtomicUsize>,
+    /// Running HTTP-TS sessions of the archive routes, with their stream.
+    live: Mutex<Vec<(String, Weak<Session>)>>,
+    stats: Arc<OutputStats>,
+    cancel: CancellationToken,
+    sweeper: std::sync::Once,
+    thumbs: Arc<thumbs::Thumbs>,
+}
+
+impl Drop for DvrPlay {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl DvrPlay {
+    pub(crate) fn new(handle: DvrHandle, config: ConfigStore) -> Self {
+        Self {
+            handle,
+            config,
+            sessions: Mutex::default(),
+            limits: Mutex::default(),
+            exports: Arc::default(),
+            live: Mutex::default(),
+            stats: Arc::new(OutputStats::default()),
+            cancel: CancellationToken::new(),
+            sweeper: std::sync::Once::new(),
+            thumbs: Arc::default(),
+        }
+    }
+
+    /// The client sessions of the archive of `stream`, created on first use.
+    fn sessions_of(
+        self: &Arc<Self>,
+        registry: &SessionRegistry,
+        stream: &str,
+        dvr: &StreamDvr,
+    ) -> Arc<ClientSessions> {
+        self.start_sweeper();
+        let mut map = lock(&self.sessions);
+        Arc::clone(map.entry(stream.to_owned()).or_insert_with(|| {
+            Arc::new(ClientSessions::new(
+                StreamId::new(stream),
+                OutputId::new(DVR_OUTPUT),
+                SessionProtocol::Hls,
+                dvr.segment_s,
+                self.cancel.child_token(),
+                Arc::clone(&self.stats),
+                registry.clone(),
+            ))
+        }))
+    }
+
+    /// Ends idle sessions every second, and every session of a stream that lost its `dvr`
+    /// section. Runs while this state lives.
+    fn start_sweeper(self: &Arc<Self>) {
+        self.sweeper.call_once(|| {
+            let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            let weak: Weak<Self> = Arc::downgrade(self);
+            let cancel = self.cancel.clone();
+            rt.spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        _ = tick.tick() => {}
+                    }
+                    let Some(this) = weak.upgrade() else { break };
+                    this.sweep(Instant::now());
+                }
+            });
+        });
+    }
+
+    fn sweep(&self, now: Instant) {
+        let config = self.config.config();
+        let all: Vec<(String, Arc<ClientSessions>)> = lock(&self.sessions)
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        let mut gone = Vec::new();
+        for (stream, sessions) in all {
+            if config.stream(&stream).is_some_and(|s| s.dvr.is_some()) {
+                sessions.expire(now);
+            } else {
+                sessions.close_all();
+                gone.push(stream);
+            }
+        }
+        if !gone.is_empty() {
+            let mut map = lock(&self.sessions);
+            for stream in gone {
+                map.remove(&stream);
+            }
+        }
+        self.close_orphans(|stream| config.stream(stream).is_some_and(|s| s.dvr.is_some()));
+        lock(&self.limits)
+            .retain(|_, s| Arc::strong_count(s) > 1 || s.available_permits() < MAX_PER_CLIENT);
+    }
+
+    /// A permit for one more archive request of `client`, or `None` when it has
+    /// [`MAX_PER_CLIENT`] running.
+    fn permit(&self, client: &SegmentClient) -> Option<OwnedSemaphorePermit> {
+        let key = match &client.token {
+            Some(t) => format!("t:{t}"),
+            None => format!(
+                "a:{:?}|{}",
+                client.remote.map(|a| a.ip()),
+                client.user_agent.as_deref().unwrap_or("")
+            ),
+        };
+        let sem = Arc::clone(
+            lock(&self.limits)
+                .entry(key)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_PER_CLIENT))),
+        );
+        sem.try_acquire_owned().ok()
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn plain(status: StatusCode, text: &'static str) -> Response {
+    let mut r = (status, text).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// Serves `uri` if it is an archive path. Returns `None` when it is not (or when it is the
+/// Flussonic alias of a stream without an archive).
+pub(super) async fn serve(
+    state: &PlayState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<Response> {
+    let dvr = state.dvr.as_ref()?;
+    let path = uri.path();
+    let config = dvr.config.config();
+    let Some(target) = parse_path(path, config.settings.dvr.flussonic_urls) else {
+        return path
+            .starts_with(DVR_PREFIX)
+            .then(|| with_cors(state, plain(StatusCode::NOT_FOUND, "no such file\n")));
+    };
+    let Some((stream, stream_dvr)) = config
+        .stream(target.stream)
+        .and_then(|s| s.dvr.as_ref().map(|d| (s, d)))
+    else {
+        return target
+            .canonical
+            .then(|| with_cors(state, plain(StatusCode::NOT_FOUND, "no such stream\n")));
+    };
+    Some(with_cors(
+        state,
+        serve_file(
+            state,
+            dvr,
+            stream,
+            stream_dvr,
+            target.file,
+            method,
+            uri,
+            headers,
+            peer,
+        )
+        .await,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_file(
+    state: &PlayState,
+    dvr: &Arc<DvrPlay>,
+    stream: &Stream,
+    stream_dvr: &StreamDvr,
+    file: DvrFile,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Response {
+    if method == Method::OPTIONS {
+        let mut r = StatusCode::NO_CONTENT.into_response();
+        let h = r.headers_mut();
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("range"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("86400"),
+        );
+        return r;
+    }
+    let head = method == Method::HEAD;
+    if method != Method::GET && !head {
+        let mut r = (StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n").into_response();
+        r.headers_mut().insert(
+            header::ALLOW,
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        return r;
+    }
+    let stream_id = StreamId::new(stream.id.as_str());
+    // The HTTP-TS forms are admitted like a live HTTP-TS client (a `HEAD` opens nothing).
+    let is_ts = file.is_ts_stream();
+    let client = match admit_probe(
+        state,
+        uri,
+        headers,
+        peer,
+        &stream_id,
+        &OutputId::new(DVR_OUTPUT),
+        if is_ts {
+            AccessProtocol::HttpTs
+        } else {
+            AccessProtocol::Hls
+        },
+        is_ts && head,
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(response) => return *response,
+    };
+    let Some(permit) = dvr.permit(&client) else {
+        let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many requests\n");
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        return r;
+    };
+    let Some(manager) = dvr.handle.get() else {
+        let mut r = plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the archive is not ready\n",
+        );
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return r;
+    };
+    let reader = manager.reader(&stream.id);
+    if file == DvrFile::Status {
+        return ts::status(&stream.id, reader.as_ref(), manager.state(&stream.id), head)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+                plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
+            });
+    }
+    let Some(reader) = reader else {
+        return plain(StatusCode::NOT_FOUND, "nothing recorded\n");
+    };
+    if is_ts {
+        let request = ts::TsRequest {
+            state,
+            dvr,
+            stream: &stream.id,
+            stream_dvr,
+            client,
+            permit,
+            head,
+        };
+        return request.serve(reader, file).await.unwrap_or_else(|e| {
+            tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+            plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
+        });
+    }
+    let sessions = dvr.sessions_of(state.registry.sessions(), &stream.id, stream_dvr);
+    let req = Request {
+        state,
+        stream: &stream.id,
+        dvr: stream_dvr,
+        reader: &reader,
+        sessions: &sessions,
+        head,
+    };
+    let result = match file {
+        DvrFile::Vod { from_s, duration_s } => req.vod(client, from_s, duration_s).await,
+        DvrFile::Event { from_s } => req.event(client, from_s).await,
+        DvrFile::Sliding { delay_s } => req.sliding(client, delay_s).await,
+        DvrFile::Segment { start_ms } => req.segment(client, start_ms).await,
+        DvrFile::Key { period } => req.key(&client, period).await,
+        DvrFile::Thumb(file) => thumbs::serve(&req, dvr, &client, file, uri, headers).await,
+        // Handled above.
+        DvrFile::TsAbs { .. }
+        | DvrFile::TsRel { .. }
+        | DvrFile::Export { .. }
+        | DvrFile::Status => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
+    };
+    result.unwrap_or_else(|e| {
+        tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+        plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
+    })
+}
+
+/// One admitted archive request.
+struct Request<'a> {
+    state: &'a PlayState,
+    stream: &'a str,
+    dvr: &'a StreamDvr,
+    reader: &'a ArchiveReader,
+    sessions: &'a Arc<ClientSessions>,
+    head: bool,
+}
+
+impl Request<'_> {
+    async fn vod(
+        &self,
+        client: SegmentClient,
+        from_s: i64,
+        duration_s: i64,
+    ) -> io::Result<Response> {
+        if duration_s > i64::from(self.dvr.max_clip_h) * 3600 {
+            return Ok(plain(
+                StatusCode::BAD_REQUEST,
+                "the range is longer than max_clip_h\n",
+            ));
+        }
+        let from_ms = from_s * 1000;
+        let metas = self
+            .reader
+            .segments_async(from_ms, from_ms + duration_s * 1000)
+            .await?;
+        self.playlist(client, ArchivePlaylistKind::Vod, &metas, 0)
+    }
+
+    async fn event(&self, client: SegmentClient, from_s: i64) -> io::Result<Response> {
+        let from_ms = from_s * 1000;
+        if from_ms < now_ms() - i64::from(self.dvr.max_event_h) * 3_600_000 {
+            return Ok(plain(
+                StatusCode::BAD_REQUEST,
+                "the start is older than max_event_h\n",
+            ));
+        }
+        let metas = self.reader.segments_async(from_ms, i64::MAX).await?;
+        self.playlist(client, ArchivePlaylistKind::Event, &metas, 0)
+    }
+
+    async fn sliding(&self, client: SegmentClient, delay_s: i64) -> io::Result<Response> {
+        let end = now_ms() - delay_s * 1000;
+        // Segments end at keyframes and may be longer than `segment_s`: look back generously.
+        let lookback = i64::from(self.dvr.segment_s.max(1)) * 3000 * SLIDING_WINDOW as i64;
+        let mut metas = self
+            .reader
+            .segments_async(end - lookback.max(60_000), end)
+            .await?;
+        metas.retain(|m| m.start_ms <= end);
+        let skip = metas.len().saturating_sub(SLIDING_WINDOW);
+        metas.drain(..skip);
+        let before = match metas.first() {
+            Some(first) => {
+                self.reader
+                    .discontinuities_before_async(first.start_ms)
+                    .await?
+            }
+            None => 0,
+        };
+        self.playlist(client, ArchivePlaylistKind::Sliding, &metas, before)
+    }
+
+    fn playlist(
+        &self,
+        client: SegmentClient,
+        kind: ArchivePlaylistKind,
+        metas: &[SegmentMeta],
+        discontinuity_sequence: u64,
+    ) -> io::Result<Response> {
+        let Some(first) = metas.first() else {
+            return Ok(plain(
+                StatusCode::NOT_FOUND,
+                "nothing recorded in this range\n",
+            ));
+        };
+        let deriver = match &self.dvr.encryption {
+            Some(_) => match self.state.registry.hls_keys().deriver() {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    tracing::warn!(stream = %self.stream, error = %e, "DVR encryption has no key secret");
+                    return Ok(plain(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "encryption keys unavailable\n",
+                    ));
+                }
+            },
+            None => None,
+        };
+        let rotate_s = self.dvr.encryption.as_ref().map_or(0, |e| e.rotate_s);
+        let segments: Vec<ArchiveSegment> = metas
+            .iter()
+            .map(|m| ArchiveSegment {
+                start_ms: m.start_ms,
+                duration_90k: m.duration_90k,
+                discontinuity: m.discontinuity || m.gap_before,
+                key: deriver.as_ref().map(|d| ArchiveKey {
+                    period: period_of(start_s(m.start_ms), rotate_s),
+                    iv: d.dvr_iv(self.stream, start_ms_u64(m.start_ms)),
+                }),
+            })
+            .collect();
+        let suffix = client.uri_suffix();
+        let text = render_archive(&ArchivePlaylist {
+            kind,
+            media_sequence: first.sequence,
+            discontinuity_sequence,
+            segments: &segments,
+            uri_suffix: &suffix,
+        });
+        let Some(session) = self.sessions.touch(client) else {
+            return Ok((StatusCode::FORBIDDEN, "session closed\n").into_response());
+        };
+        let len = text.len();
+        if !self.head {
+            self.sessions.sent(&session, len);
+        }
+        let mut r = Response::new(if self.head {
+            Body::empty()
+        } else {
+            Body::from(text)
+        });
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/vnd.apple.mpegurl"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+        Ok(r)
+    }
+
+    async fn segment(&self, client: SegmentClient, start_ms: i64) -> io::Result<Response> {
+        let Some(meta) = self.reader.segment_at_async(start_ms).await? else {
+            return Ok(plain(StatusCode::NOT_FOUND, "no such segment\n"));
+        };
+        let encrypted = match &self.dvr.encryption {
+            Some(enc) => {
+                let deriver = match self.state.registry.hls_keys().deriver() {
+                    Ok(d) => d,
+                    Err(_) => {
+                        return Ok(plain(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "encryption keys unavailable\n",
+                        ));
+                    }
+                };
+                let Some(data) = self.reader.read_async(meta).await? else {
+                    return Ok(plain(StatusCode::NOT_FOUND, "no such segment\n"));
+                };
+                let period = period_of(start_s(meta.start_ms), enc.rotate_s);
+                let key = deriver.key(self.stream, DVR_OUTPUT, period);
+                let iv = deriver.dvr_iv(self.stream, start_ms_u64(meta.start_ms));
+                Some(encrypt_segment(&key, &iv, &[data]))
+            }
+            None => None,
+        };
+        let Some(session) = self.sessions.touch(client) else {
+            return Ok((StatusCode::FORBIDDEN, "session closed\n").into_response());
+        };
+        let len = encrypted.as_ref().map_or(meta.len as usize, Bytes::len);
+        let body = if self.head {
+            Body::empty()
+        } else {
+            self.sessions.sent(&session, len);
+            match encrypted {
+                Some(data) => Body::from(data),
+                None => Body::from_stream(Chunks(self.reader.stream(
+                    meta.start_ms,
+                    meta.start_ms,
+                    CHUNK,
+                ))),
+            }
+        };
+        let mut r = Response::new(body);
+        let h = r.headers_mut();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+        // A segment's name is its start time: the content behind it never changes.
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(SEGMENT_CACHE),
+        );
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+        Ok(r)
+    }
+
+    async fn key(&self, client: &SegmentClient, period: u64) -> io::Result<Response> {
+        let Some(enc) = &self.dvr.encryption else {
+            return Ok(plain(StatusCode::NOT_FOUND, "no such key\n"));
+        };
+        // Only periods that overlap the recorded range have a key.
+        let rotate_ms = i64::from(enc.rotate_s) * 1000;
+        let (from, to) = if rotate_ms == 0 {
+            if period != 0 {
+                return Ok(plain(StatusCode::NOT_FOUND, "no such key\n"));
+            }
+            (i64::MIN, i64::MAX)
+        } else {
+            let Some(from) = i64::try_from(period)
+                .ok()
+                .and_then(|p| p.checked_mul(rotate_ms))
+            else {
+                return Ok(plain(StatusCode::NOT_FOUND, "no such key\n"));
+            };
+            (from, from.saturating_add(rotate_ms))
+        };
+        let ranges = self.reader.ranges_async().await?;
+        if !ranges.iter().any(|r| r.start_ms < to && r.end_ms > from) {
+            return Ok(plain(StatusCode::NOT_FOUND, "no such key\n"));
+        }
+        let deriver = match self.state.registry.hls_keys().deriver() {
+            Ok(d) => d,
+            Err(_) => {
+                return Ok(plain(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "encryption keys unavailable\n",
+                ));
+            }
+        };
+        let key = deriver.key(self.stream, DVR_OUTPUT, period);
+        match self.sessions.touch_existing(client) {
+            KnownClient::Closed => {
+                return Ok((StatusCode::FORBIDDEN, "session closed\n").into_response());
+            }
+            KnownClient::Live(session) if !self.head => {
+                self.sessions.sent(&session, key.as_bytes().len());
+            }
+            KnownClient::Live(_) | KnownClient::Unknown => {}
+        }
+        let mut r = Response::new(if self.head {
+            Body::empty()
+        } else {
+            Body::from(Bytes::copy_from_slice(key.as_bytes()))
+        });
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            header::CONTENT_LENGTH,
+            HeaderValue::from(key.as_bytes().len()),
+        );
+        Ok(r)
+    }
+}
+
+fn start_s(start_ms: i64) -> u64 {
+    u64::try_from(start_ms.div_euclid(1000)).unwrap_or(0)
+}
+
+fn start_ms_u64(start_ms: i64) -> u64 {
+    u64::try_from(start_ms).unwrap_or(0)
+}
+
+/// A segment streamed from the archive reader.
+struct Chunks(mpsc::Receiver<io::Result<Bytes>>);
+
+impl futures_core::Stream for Chunks {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_file_form_parses() {
+        assert_eq!(
+            parse_file("index-1796040000-120.m3u8"),
+            Some(DvrFile::Vod {
+                from_s: 1_796_040_000,
+                duration_s: 120
+            })
+        );
+        assert_eq!(
+            parse_file("archive-1796040000-3600.m3u8"),
+            Some(DvrFile::Vod {
+                from_s: 1_796_040_000,
+                duration_s: 3600
+            })
+        );
+        assert_eq!(
+            parse_file("index-1796040000-now.m3u8"),
+            Some(DvrFile::Event {
+                from_s: 1_796_040_000
+            })
+        );
+        assert_eq!(
+            parse_file("timeshift_abs-1796040000.m3u8"),
+            Some(DvrFile::Event {
+                from_s: 1_796_040_000
+            })
+        );
+        assert_eq!(
+            parse_file("timeshift_rel-60.m3u8"),
+            Some(DvrFile::Sliding { delay_s: 60 })
+        );
+        assert_eq!(
+            parse_file("timeshift_rel-0.m3u8"),
+            Some(DvrFile::Sliding { delay_s: 0 })
+        );
+        assert_eq!(
+            parse_file("1796040000123.ts"),
+            Some(DvrFile::Segment {
+                start_ms: 1_796_040_000_123
+            })
+        );
+        assert_eq!(
+            parse_file("key/498900.key"),
+            Some(DvrFile::Key { period: 498_900 })
+        );
+    }
+
+    #[test]
+    fn the_ts_and_status_forms_parse() {
+        assert_eq!(
+            parse_file("timeshift_abs-1796040000.ts"),
+            Some(DvrFile::TsAbs {
+                from_s: 1_796_040_000
+            })
+        );
+        assert_eq!(
+            parse_file("timeshift_rel-120.ts"),
+            Some(DvrFile::TsRel { delay_s: 120 })
+        );
+        assert_eq!(
+            parse_file("timeshift_rel-0.ts"),
+            Some(DvrFile::TsRel { delay_s: 0 })
+        );
+        assert_eq!(
+            parse_file("archive-1796040000-300.ts"),
+            Some(DvrFile::Export {
+                from_s: 1_796_040_000,
+                duration_s: 300
+            })
+        );
+        assert_eq!(parse_file("recording_status.json"), Some(DvrFile::Status));
+        for f in [
+            "timeshift_abs-1796040000.ts",
+            "timeshift_rel-5.ts",
+            "archive-1796040000-300.ts",
+        ] {
+            assert!(parse_file(f).unwrap().is_ts_stream(), "{f}");
+        }
+        assert!(!parse_file("recording_status.json").unwrap().is_ts_stream());
+        assert!(!parse_file("1796040000123.ts").unwrap().is_ts_stream());
+        let p = parse_path("/news/recording_status.json", true).unwrap();
+        assert_eq!(
+            (p.stream, p.file, p.canonical),
+            ("news", DvrFile::Status, false)
+        );
+        assert_eq!(parse_path("/news/recording_status.json", false), None);
+        let p = parse_path("/dvr/news/archive-1796040000-60.ts", false).unwrap();
+        assert!(p.canonical);
+    }
+
+    #[test]
+    fn near_misses_are_rejected() {
+        for bad in [
+            "index-1796040000-120.m3u",
+            "index-1796040000-120.m3u8x",
+            "index-1796040000.m3u8",
+            "index--120.m3u8",
+            "index-1796040000-.m3u8",
+            "index-1796040000-0.m3u8",
+            "index-1796040000-+120.m3u8",
+            "index-1796040000- 120.m3u8",
+            "index-1796040000-1e3.m3u8",
+            "index-17960400000-120.m3u8",
+            "index-0000000001-120.m3u8",
+            "index-1796040000-1234567.m3u8",
+            "index-1796040000-120-1.m3u8",
+            "archive-1796040000-now.m3u8",
+            "Index-1796040000-120.m3u8",
+            "timeshift_abs-now.m3u8",
+            "timeshift_abs-1796040000-60.m3u8",
+            "timeshift_rel--60.m3u8",
+            "timeshift_rel-1000000.m3u8",
+            "timeshift_rel-.m3u8",
+            "timeshift_rel-.ts",
+            "timeshift_rel--60.ts",
+            "timeshift_rel-1000000.ts",
+            "timeshift_abs-now.ts",
+            "timeshift_abs-0000000001.ts",
+            "timeshift_abs-1796040000-60.ts",
+            "timeshift_abs-.ts",
+            "archive-1796040000-now.ts",
+            "archive-1796040000-0.ts",
+            "archive-1796040000-.ts",
+            "archive-1796040000.ts",
+            "archive--60.ts",
+            "archive-1796040000-1234567.ts",
+            "archive-1796040000-60-1.ts",
+            "index-1796040000-60.ts",
+            "index-1796040000-now.ts",
+            "Archive-1796040000-60.ts",
+            "archive-1796040000-60.TS",
+            "archive-1796040000-60.ts/",
+            "recording_status.json/",
+            "recording_status.JSON",
+            "recording_status.jso",
+            "recording_status",
+            "key/1.ts",
+            "index.m3u8",
+            "playlist.m3u8",
+            "123.ts",
+            "17960400001234.ts",
+            "-1796040000123.ts",
+            "1796040000123.TS",
+            "1796040000123.ts/",
+            "key/abc.key",
+            "key/.key",
+            "key/1/2.key",
+            "key/123456789012345678901.key",
+            "keys/1.key",
+            "../key/1.key",
+            "",
+        ] {
+            assert_eq!(parse_file(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn paths_parse_under_dvr_and_the_flussonic_alias() {
+        let p = parse_path("/dvr/news/index-1796040000-120.m3u8", false).unwrap();
+        assert_eq!(p.stream, "news");
+        assert!(p.canonical);
+        let p = parse_path("/news/timeshift_rel-60.m3u8", true).unwrap();
+        assert_eq!(p.stream, "news");
+        assert!(!p.canonical);
+        assert_eq!(parse_path("/news/timeshift_rel-60.m3u8", false), None);
+        let p = parse_path("/dvr/news/key/3.key", false).unwrap();
+        assert_eq!(p.file, DvrFile::Key { period: 3 });
+        let p = parse_path("/news/key/3.key", true).unwrap();
+        assert!(!p.canonical);
+        // `/dvr/{stream}` with a DVR file name is the canonical form, never the alias of a
+        // stream named `dvr`.
+        let p = parse_path("/dvr/x/1796040000123.ts", true).unwrap();
+        assert!(p.canonical);
+        assert_eq!(p.stream, "x");
+    }
+
+    #[test]
+    fn no_dashboard_or_play_path_is_shadowed() {
+        for path in [
+            "/",
+            "/index.html",
+            "/assets/index-abc123.js",
+            "/assets/index-1796040000-120.css",
+            "/streams/news",
+            "/streams/news/dvr",
+            "/settings/access",
+            "/api/streams/news/dvr",
+            "/hls/news/index.m3u8",
+            "/hls/news/1796040000.ts",
+            "/dash/news/manifest.mpd",
+            "/play/news",
+            "/play/news.ts",
+            "/playlist.m3u8",
+            "/metrics",
+            "/epg/x.xml",
+            "/news/index.m3u8",
+            "/news/1796040000.ts",
+            "/news/preview.jpg",
+            "/status.json",
+            "/news/status.json",
+            "/news/recording_status.json.gz",
+            "/News/timeshift_rel-60.m3u8",
+            "/a/b/timeshift_rel-60.m3u8",
+            "/../timeshift_rel-60.m3u8",
+            "/.hidden/timeshift_rel-60.m3u8",
+            "/news//timeshift_rel-60.m3u8",
+            "//timeshift_rel-60.m3u8",
+        ] {
+            assert_eq!(parse_path(path, true), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn stream_ids_follow_the_config_rule() {
+        assert!(stream_id_ok("news-1_hd"));
+        assert!(stream_id_ok("1tv"));
+        assert!(!stream_id_ok("-x"));
+        assert!(!stream_id_ok("_x"));
+        assert!(!stream_id_ok("A"));
+        assert!(!stream_id_ok("a.b"));
+        assert!(!stream_id_ok(".."));
+        assert!(!stream_id_ok(""));
+        assert!(!stream_id_ok(&"a".repeat(65)));
+        assert!(stream_id_ok(&"a".repeat(64)));
+    }
+}

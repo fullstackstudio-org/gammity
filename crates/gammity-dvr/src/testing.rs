@@ -169,7 +169,9 @@ pub fn segment(len: usize, seed: u64, duration_ms: u64) -> SegmentData {
     s
 }
 
-/// Loads (and recovers) an archive directory into shared state, as the manager does.
+/// Loads (and recovers) an archive directory into shared state, as the manager does. Used by
+/// the crate's own tests only (unused when another crate enables `test-util`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_shared(dir: &Path, name: &str) -> Arc<ArchiveShared> {
     fs::create_dir_all(dir).expect("dir");
     let report = recover_archive(dir).expect("recover");

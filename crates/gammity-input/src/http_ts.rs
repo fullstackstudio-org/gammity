@@ -49,6 +49,7 @@ pub struct HttpFactory {
     url: Url,
     key: SourceKey,
     stats: Arc<HttpStats>,
+    t2mi: Option<(gammity_config::model::T2mi, Arc<gammity_core::T2miSlot>)>,
 }
 
 impl HttpFactory {
@@ -71,6 +72,7 @@ impl HttpFactory {
             url,
             input: input.clone(),
             stats: Arc::new(HttpStats::default()),
+            t2mi: input.t2mi.map(|t| (t, gammity_core::T2miSlot::new())),
         })
     }
 
@@ -103,6 +105,10 @@ fn key_of(url: &Url, input: &HttpInput) -> SourceKey {
     }
     if custom {
         key.push_str(&format!(" #{:016x}", hasher.finish()));
+    }
+    // After a space like the hash, so the display form keeps it.
+    if let Some(t2mi) = &input.t2mi {
+        key.push_str(&format!(" t2mi={}", t2mi.key()));
     }
     SourceKey::new(key)
 }
@@ -150,7 +156,15 @@ impl SourceFactory for HttpFactory {
             stats: Arc::clone(&self.stats),
             aligner: TsAligner::new(),
             aligner_sync: AlignerSync::default(),
+            t2mi: self
+                .t2mi
+                .as_ref()
+                .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
         }))
+    }
+
+    fn t2mi_slot(&self) -> Option<Arc<gammity_core::T2miSlot>> {
+        self.t2mi.as_ref().map(|(_, slot)| Arc::clone(slot))
     }
 }
 
@@ -161,6 +175,8 @@ struct HttpSource {
     stats: Arc<HttpStats>,
     aligner: TsAligner,
     aligner_sync: AlignerSync,
+    /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
+    t2mi: Option<gammity_core::T2miStage>,
 }
 
 /// How one connection ended.
@@ -231,6 +247,9 @@ impl HttpSource {
 
         self.stats.connections.inc();
         self.aligner.reset();
+        if let Some(stage) = &mut self.t2mi {
+            stage.reset();
+        }
         ctx.set_status(SourceStatus::Running);
         let mut got_data = false;
         loop {
@@ -253,7 +272,14 @@ impl HttpSource {
 
     fn feed(&mut self, bytes: &Bytes, ctx: &SourceCtx) {
         let now = std::time::Instant::now();
+        let t2mi = &mut self.t2mi;
         self.aligner.push(bytes, |run| {
+            if let Some(stage) = t2mi {
+                stage.push_chunks(run.packets(), |inner| {
+                    ctx.publish(TsChunk::new_unchecked(inner, now));
+                });
+                return;
+            }
             let data = match run {
                 Aligned::Input { offset, packets } => bytes.slice(offset..offset + packets.len()),
                 Aligned::Carried(carried) => Bytes::copy_from_slice(carried),

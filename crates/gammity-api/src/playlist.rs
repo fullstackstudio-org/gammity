@@ -265,6 +265,8 @@ pub(crate) async fn serve(
             request.query = pairs.clone();
             request.token.clone_from(&token);
             request.user.clone_from(&user);
+            // Filtering the playlist opens no session (no connection slot is taken).
+            request.probe = true;
             let decider = std::sync::Arc::clone(&decider);
             async move { decider.decide(&request).await.allow }
         }))

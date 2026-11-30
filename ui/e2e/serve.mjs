@@ -78,6 +78,8 @@ writeFileSync(join(run, 'dvb-scenario.json'), `${JSON.stringify(scenario, null, 
 const config = {
   version: 1,
   http: { listeners: [{ bind: `127.0.0.1:${port}` }], cors_origins: [`http://127.0.0.1:${port}`] },
+  // DVR: keep little free space on the (laptop) disk of the test run; one stream records.
+  settings: { dvr: { min_free_gb: 1 } },
   api_tokens: [mirrorEntry],
   ui: { servers: [{ name: 'mirror', url: `http://localhost:${port}`, token: mirrorToken }] },
   users: [
@@ -96,6 +98,7 @@ const config = {
     {
       id: 'second',
       name: 'Second channel',
+      dvr: { retention_h: 1, segment_s: 1 },
       inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'mpeg2_mp2_spts.ts') }],
       outputs: [{ type: 'http_ts', id: 'ts' }],
     },
