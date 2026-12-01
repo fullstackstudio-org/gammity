@@ -22,6 +22,17 @@ All notable changes to gammity are documented in this file. The format is based 
   and `remote_ranges`) merge the upstreams' ranges, and a relaying stream is offered on to the next server.
   `mirror` and `repair` validate and are refused as not available yet; `encryption` with `proxy` is refused.
 
+- API: test, probe and helper endpoints for the dashboard redesign (task 18.5, B1). "Save & test" for softcams,
+  EPG sources, access backends, link peers and upstreams and monitoring exporters
+  (`POST /softcams/test`, `/epg/sources/test`, `/auth/backends/test`, `/link/peers/test`, `/link/upstreams/test`,
+  `/monitoring/test`), a probe of an input (`POST /inputs/probe`: connect, bit rate, PIDs with codecs, scrambling; a DVB
+  input reports its adapter and is never tuned) and a connection test of push outputs (`POST /outputs/test`). They test the
+  entry of the request body, resolve a `***` to the stored secret of the entry with the same id, never persist anything,
+  and are admin-only and rate limited. Also `GET /streams/{id}/capture` (a `.ts` download of a stream or one of its
+  inputs: at most 60 s and 128 MiB, one per stream), `GET /streams/{id}/ecm` (the ECM and softcam view of a stream with
+  its latest descrambling events), `GET /suggest/multicast` (the next free multicast group) and `GET /system/interfaces`.
+  See [docs/api.md](docs/api.md#tests-and-probes).
+
 - Dashboard: Transcoders (task 13.11). A Transcoders page under Streams with the live list (state, hardware and
   device, decoder, software hops, fps, speed, restarts, last error, renditions with their readers), a page per
   transcoder (status, settings grouped as global, video, audio, overlays and advanced with the codec and hardware

@@ -120,6 +120,9 @@ struct ApiInner {
     transcode_probe: gammity_transcode::ProbeCache,
     cluster: Arc<std::sync::OnceLock<cluster::ClusterService>>,
     link: link::LinkPublisher,
+    sources: Option<gammity_core::SourceRegistry>,
+    probes: routes::testing::Limits,
+    captures: routes::capture::Captures,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -169,6 +172,9 @@ impl ApiState {
                 transcode_probe: gammity_transcode::ProbeCache::new(),
                 cluster: Arc::new(std::sync::OnceLock::new()),
                 link,
+                sources: None,
+                probes: routes::testing::Limits::default(),
+                captures: routes::capture::Captures::default(),
             }),
         };
         (state, rx)
@@ -202,8 +208,65 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
+    }
+
+    /// The same state with the source registry of the engine, so a capture can tap an input
+    /// that is running (`GET /streams/{id}/capture?side=input`).
+    #[must_use]
+    pub fn with_sources(&self, sources: gammity_core::SourceRegistry) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: inner.epg.clone(),
+                previews: inner.previews.clone(),
+                adapters: inner.adapters.clone(),
+                cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
+                auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
+                audit: inner.audit.clone(),
+                rtmp: inner.rtmp.clone(),
+                dvr: inner.dvr.clone(),
+                monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
+                link: inner.link.clone(),
+                sources: Some(sources),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
+            }),
+        }
+    }
+
+    /// The source registry of the engine, when the server gave it.
+    #[must_use]
+    pub fn sources(&self) -> Option<&gammity_core::SourceRegistry> {
+        self.inner.sources.as_ref()
+    }
+
+    /// The rate limit and concurrency cap shared by the test and probe endpoints.
+    #[must_use]
+    pub(crate) fn probes(&self) -> &routes::testing::Limits {
+        &self.inner.probes
+    }
+
+    /// The captures running right now (one per stream).
+    #[must_use]
+    pub(crate) fn captures(&self) -> &routes::capture::Captures {
+        &self.inner.captures
     }
 
     /// The same state with the EPG routes served from `epg`.
@@ -234,6 +297,9 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
     }
@@ -268,6 +334,9 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
     }
@@ -300,6 +369,9 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
     }
@@ -333,6 +405,9 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
     }
@@ -387,6 +462,9 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
     }
@@ -465,6 +543,9 @@ impl ApiState {
                 transcode_probe: inner.transcode_probe.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
+                sources: inner.sources.clone(),
+                probes: inner.probes.clone(),
+                captures: inner.captures.clone(),
             }),
         }
     }

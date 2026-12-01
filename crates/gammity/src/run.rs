@@ -174,6 +174,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_adapters(engine.adapters().clone())
         .with_cas(engine.cas().clone())
         .with_rtmp(engine.rtmp().clone())
+        .with_sources(engine.sources().clone())
         .with_dvr(engine.dvr().clone())
         .with_transcoders(engine.transcoders().clone());
     api.hub().set_pushes(engine.play().pushes().clone());

@@ -2530,6 +2530,44 @@ export interface MonitoringStatus {
   exporters: ExporterStatus[];
 }
 
+/** A group:port that the config already uses. */
+export interface MulticastClash {
+  /** The group address. */
+  address: string;
+  /** The input or output id. */
+  entry: string;
+  /** The port. */
+  port: number;
+  /** Who uses it: `input` or `output`. */
+  role: string;
+  /** The stream (or multiplex) that has it. */
+  stream: string;
+}
+
+/** A multicast address and port that is free in the config. */
+export interface MulticastFree {
+  /** The group address. */
+  address: string;
+  /** The port. */
+  port: number;
+}
+
+/** Answer of `GET /suggest/multicast`. */
+export interface MulticastSuggestion {
+  /** When `check` was asked: the uses of exactly that group:port. */
+  clashes: MulticastClash[];
+  /** Up to ten free group:ports in the range. */
+  free: MulticastFree[];
+  /** The first free group:port in the range, in order; `None` when the range is full. */
+  next?: MulticastFree | null;
+  /** The port the suggestion is for. */
+  port: number;
+  /** The range that was searched, as asked (`239.255.0.0/24`). */
+  range: string;
+  /** Every use of a group in the range (for the same or another port). */
+  used: MulticastClash[];
+}
+
 /** Counters of the multiplexer. */
 export interface MuxCounters {
   /** EIT sections that waited for the `eit.max_kbps` budget. */
@@ -2790,6 +2828,28 @@ export interface MuxesUpdate {
   removed: string[];
   /** Sequence number. */
   seq: number;
+}
+
+/** A network interface of this machine. */
+export interface NetInterfaceInfo {
+  /** IPv4 addresses. */
+  ipv4: string[];
+  /** IPv6 addresses. */
+  ipv6: string[];
+  /** Loopback. */
+  loopback: boolean;
+  /** Can carry multicast. */
+  multicast: boolean;
+  /** Name (`eth0`), what `interface` settings take. */
+  name: string;
+  /** Administratively up. */
+  up: boolean;
+}
+
+/** Answer of `GET /system/interfaces`. */
+export interface NetInterfaces {
+  /** The interfaces, by name. */
+  interfaces: NetInterfaceInfo[];
 }
 
 /** Network interface rates. */
@@ -3221,6 +3281,27 @@ export type PreviewMode = "disabled" | "on_demand" | "enabled";
 
 /** How the preview of a stream is doing. */
 export type PreviewState = "disabled" | "unavailable" | "waiting" | "ready" | "error";
+
+/** Answer of `POST /inputs/probe`: the test answer plus what the signal looked like. */
+export interface ProbeResponse {
+  /** The analysis of what arrived: bit rate, PIDs with types and codecs, scrambling, the
+   * PAT/PMT model. Absent when no transport stream data arrived. */
+  analyzer?: AnalyzerInfo | null;
+  /** Transport stream bytes received during the probe. */
+  bytes: number;
+  /** Facts behind the headline. */
+  details?: TestDetail[];
+  /** Seconds from the start to the first data (`None`: no data arrived). */
+  first_data_ms?: number | null;
+  /** The input type that was probed. */
+  kind: string;
+  /** How long the test took, in milliseconds. */
+  latency_ms: number;
+  /** The test passed. */
+  ok: boolean;
+  /** One sentence: what was found, or why it failed. Never holds a secret. */
+  summary: string;
+}
 
 /** One program of the PAT with its PMT (when received). */
 export interface ProgramRow {
@@ -4251,6 +4332,28 @@ export interface StreamDvrInfo {
   to_ms?: number | null;
 }
 
+/** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
+ * events only; control words, ECM content and credentials never appear. */
+export interface StreamEcm {
+  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
+   * `cam_down`, ...), oldest first, at most 50. */
+  events: StreamEventInfo[];
+  /** The inputs of the stream that descramble, in config order. */
+  inputs: StreamEcmInput[];
+  /** The softcams those inputs name, with their connection state and ECM numbers. */
+  softcams: SoftcamInfo[];
+  /** Stream id. */
+  stream: string;
+}
+
+/** One input of a stream in `GET /streams/{id}/ecm`. */
+export interface StreamEcmInput {
+  /** The descrambling of the input: counters, the ECM numbers, the softcam in charge. */
+  descramble: DescrambleInfo;
+  /** Input id. */
+  input: string;
+}
+
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
  * down or come back, all inputs failed, manual selections, SCTE-35 cues. */
 export interface StreamEventInfo {
@@ -4662,6 +4765,30 @@ export interface T2miPlp {
 
 /** Modulation of a terrestrial channel. */
 export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
+
+/** One fact a test found, for the result line of the dashboard. The labels of one answer are
+ * unique (the dashboard keys its list on them). */
+export interface TestDetail {
+  /** What it is ("Card", "Clock skew"). */
+  label: string;
+  /** The value, as text. */
+  value: string;
+}
+
+/** The answer of every `POST .../test` endpoint: `ok` says whether the thing works, `summary`
+ * is the headline. A test that ran and failed is an ordinary `200` with `ok: false`; the
+ * HTTP status is an error only when the request could not be run at all (malformed body,
+ * unknown stream, a secret placeholder without a stored value, rate limit). */
+export interface TestResponse {
+  /** Facts behind the headline. */
+  details?: TestDetail[];
+  /** How long the test took, in milliseconds. */
+  latency_ms: number;
+  /** The test passed. */
+  ok: boolean;
+  /** One sentence: what was found, or why it failed. Never holds a secret. */
+  summary: string;
+}
 
 /** The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`). */
 export interface TotInfo {

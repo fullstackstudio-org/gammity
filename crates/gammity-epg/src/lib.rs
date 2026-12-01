@@ -44,7 +44,7 @@ pub use export::{
 };
 pub use generator::{Clock, EitGenerator, EitTarget, SystemClock};
 pub use idmap::{IdTable, SourceIdMap, apply_tables};
-pub use manager::EpgManager;
+pub use manager::{EpgManager, SourceTest, test_source};
 pub use model::{Channel, ChannelSnapshot, DvbService, LangText, NowNext, Programme, SystemValue};
 pub use remote::{RemoteAnswer, RemoteBody, RemoteDocument, RemoteFetch, RemoteFetchers};
 pub use schedule::{EitBuild, EitSettings};

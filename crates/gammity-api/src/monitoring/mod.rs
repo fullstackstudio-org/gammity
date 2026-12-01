@@ -260,6 +260,19 @@ pub async fn test_exporter(api: &ApiState, id: &str) -> Result<TestOutcome, Test
         .iter()
         .find(|e| e.id() == id)
         .ok_or(TestError::Unknown)?;
+    test_exporter_entry(api, exporter).await
+}
+
+/// [`test_exporter`] for an exporter that is not (necessarily) in the running config: the
+/// candidate of a form that was not saved yet. Nothing is stored or queued.
+///
+/// # Errors
+///
+/// [`TestError`] when there is nothing to send a test message with.
+pub async fn test_exporter_entry(
+    api: &ApiState,
+    exporter: &Exporter,
+) -> Result<TestOutcome, TestError> {
     let timeout = exporter.alerts().map(|r| u64::from(r.timeout_s));
     let (_, delivery) = Alert::build(exporter, context(api))
         .map_err(TestError::Setup)?

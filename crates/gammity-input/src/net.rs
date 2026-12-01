@@ -373,6 +373,79 @@ impl Drop for IfAddrs {
     }
 }
 
+/// A network interface of this machine, for the dashboard's interface pickers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetInterface {
+    /// Interface name (`eth0`).
+    pub name: String,
+    /// The interface is administratively up.
+    pub up: bool,
+    /// It is a loopback interface.
+    pub loopback: bool,
+    /// It can carry multicast.
+    pub multicast: bool,
+    /// Its IPv4 addresses.
+    pub ipv4: Vec<Ipv4Addr>,
+    /// Its IPv6 addresses.
+    pub ipv6: Vec<std::net::Ipv6Addr>,
+}
+
+/// Lists the network interfaces with their addresses (sorted by name).
+pub fn list_interfaces() -> io::Result<Vec<NetInterface>> {
+    let list = IfAddrs::new()?;
+    let mut out: Vec<NetInterface> = Vec::new();
+    let mut cur = list.0;
+    while !cur.is_null() {
+        // SAFETY: `cur` is a non-null node of the list owned by `list`, which stays alive for
+        // the whole loop.
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() {
+            continue;
+        }
+        // SAFETY: `ifa_name` is a non-null NUL-terminated string owned by the list.
+        let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
+        let flags = ifa.ifa_flags;
+        let at = match out.iter().position(|i| i.name == name) {
+            Some(at) => at,
+            None => {
+                out.push(NetInterface {
+                    name,
+                    up: flags & (libc::IFF_UP as libc::c_uint) != 0,
+                    loopback: flags & (libc::IFF_LOOPBACK as libc::c_uint) != 0,
+                    multicast: flags & (libc::IFF_MULTICAST as libc::c_uint) != 0,
+                    ipv4: Vec::new(),
+                    ipv6: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        if ifa.ifa_addr.is_null() {
+            continue;
+        }
+        // SAFETY: `ifa_addr` is non-null and points at a sockaddr whose first field is the
+        // address family.
+        let family = i32::from(unsafe { (*ifa.ifa_addr).sa_family });
+        if family == libc::AF_INET {
+            // SAFETY: the family is `AF_INET`, so the address is a `sockaddr_in`.
+            let sin = unsafe { &*ifa.ifa_addr.cast::<libc::sockaddr_in>() };
+            out[at]
+                .ipv4
+                .push(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)));
+        } else if family == libc::AF_INET6 {
+            // SAFETY: the family is `AF_INET6`, so the address is a `sockaddr_in6`.
+            let sin6 = unsafe { &*ifa.ifa_addr.cast::<libc::sockaddr_in6>() };
+            out[at]
+                .ipv6
+                .push(std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr));
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 fn name_to_ipv4(name: &str) -> io::Result<Ipv4Addr> {
     IfAddrs::new()?.ipv4_of(name).ok_or_else(|| {
         io::Error::new(
