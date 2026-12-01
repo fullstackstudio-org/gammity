@@ -31,8 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch, LogLine, MuxPsi,
-    ServerMessage, StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
+    ClientMessage, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch,
+    LogLine, MuxPsi, ServerMessage, StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -55,6 +55,15 @@ const MAX_MUX_TOPICS: usize = 4;
 /// The update the `link` topic owes a client that last received `last`: the new overview when
 /// it differs (and remembered as sent), `None` when nothing changed.
 fn link_change(last: &mut Option<LinkOverview>, now: LinkOverview) -> Option<LinkOverview> {
+    if last.as_ref() == Some(&now) {
+        return None;
+    }
+    *last = Some(now.clone());
+    Some(now)
+}
+
+/// The update the `cluster` topic owes a client; same rule as [`link_change`].
+fn cluster_change(last: &mut Option<ClusterLive>, now: ClusterLive) -> Option<ClusterLive> {
     if last.as_ref() == Some(&now) {
         return None;
     }
@@ -135,6 +144,7 @@ struct Topics {
     history: bool,
     cas: bool,
     link: bool,
+    cluster: bool,
 }
 
 /// State of one connection.
@@ -171,6 +181,8 @@ struct Conn<'a> {
     cas_last: Option<(Vec<crate::dto::SoftcamInfo>, Vec<crate::dto::CasSystemInfo>)>,
     /// What the `link` topic last sent (`None` before the snapshot).
     link_last: Option<LinkOverview>,
+    /// What the `cluster` topic last sent (`None` before the snapshot).
+    cluster_last: Option<ClusterLive>,
 }
 
 impl Conn<'_> {
@@ -499,6 +511,18 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `cluster.update` when the cluster view changed since the last message. Latest
+    /// wins, like the link topic.
+    fn cluster_tick(&mut self) {
+        if !self.topics.cluster {
+            return;
+        }
+        let now = crate::routes::cluster::live(self.api);
+        if let Some(update) = cluster_change(&mut self.cluster_last, now) {
+            self.send(&ServerMessage::ClusterUpdate(Box::new(update)));
+        }
+    }
+
     fn adapters_tick(&mut self) {
         let Some(hub) = self.api.adapters().cloned() else {
             return;
@@ -541,6 +565,12 @@ impl Conn<'_> {
                     self.topics.link = true;
                     self.link_last = Some(overview.clone());
                     self.send(&ServerMessage::LinkSnapshot(Box::new(overview)));
+                }
+                "cluster" => {
+                    let live = crate::routes::cluster::live(self.api);
+                    self.topics.cluster = true;
+                    self.cluster_last = Some(live.clone());
+                    self.send(&ServerMessage::ClusterSnapshot(Box::new(live)));
                 }
                 "adapters" => {
                     if let Some(hub) = self.adapter_hub() {
@@ -607,6 +637,10 @@ impl Conn<'_> {
                 "link" => {
                     self.topics.link = false;
                     self.link_last = None;
+                }
+                "cluster" => {
+                    self.topics.cluster = false;
+                    self.cluster_last = None;
                 }
                 "streams" => self.topics.streams = false,
                 "multiplexes" => self.topics.multiplexes = false,
@@ -917,6 +951,7 @@ where
         mux_details: Vec::new(),
         cas_last: None,
         link_last: None,
+        cluster_last: None,
     };
     conn.hello();
 
@@ -1016,6 +1051,7 @@ where
                 conn.adapters_tick();
                 conn.cas_tick();
                 conn.link_tick();
+                conn.cluster_tick();
             }
             _ = check.tick() => {}
         }
@@ -1091,6 +1127,39 @@ mod tests {
         // Before a snapshot (after an unsubscribe) the first state is always sent.
         let mut none = None;
         assert_eq!(link_change(&mut none, overview(0)), Some(overview(0)));
+    }
+
+    #[test]
+    fn the_cluster_topic_sends_only_what_changed_and_the_latest_state() {
+        let state = |term: u64| {
+            let mut live = crate::routes::cluster::empty_live();
+            live.jobs.term = term;
+            live
+        };
+        let mut last = Some(state(1));
+        assert_eq!(cluster_change(&mut last, state(1)), None);
+        assert_eq!(cluster_change(&mut last, state(2)), Some(state(2)));
+        assert_eq!(cluster_change(&mut last, state(2)), None);
+        // Several changes between ticks collapse into the newest state (last wins).
+        assert_eq!(cluster_change(&mut last, state(3)), Some(state(3)));
+        assert_eq!(cluster_change(&mut last, state(4)), Some(state(4)));
+        // After an unsubscribe the first state is always sent.
+        let mut none = None;
+        assert_eq!(cluster_change(&mut none, state(0)), Some(state(0)));
+    }
+
+    #[test]
+    fn the_cluster_messages_are_named_like_the_other_topics() {
+        let live = crate::routes::cluster::empty_live();
+        let snapshot = serde_json::to_value(ServerMessage::ClusterSnapshot(Box::new(live.clone())))
+            .expect("serialises");
+        assert_eq!(snapshot["type"], "cluster.snapshot");
+        assert_eq!(snapshot["overview"]["enabled"], false);
+        assert_eq!(snapshot["jobs"]["enabled"], false);
+        assert_eq!(snapshot["dvr"]["enabled"], false);
+        let update =
+            serde_json::to_value(ServerMessage::ClusterUpdate(Box::new(live))).expect("serialises");
+        assert_eq!(update["type"], "cluster.update");
     }
 
     #[test]

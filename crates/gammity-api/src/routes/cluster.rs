@@ -35,6 +35,51 @@ pub(crate) async fn overview(State(api): State<ApiState>) -> Response {
     ok(&api, &overview)
 }
 
+/// What the `cluster` topic carries on a node without a `cluster` section.
+pub(crate) fn empty_live() -> crate::dto::ClusterLive {
+    crate::dto::ClusterLive {
+        overview: ClusterOverview {
+            enabled: false,
+            node: None,
+            protocol: PROTOCOL.to_owned(),
+            states: Vec::new(),
+            groups: Vec::new(),
+            nodes: Vec::new(),
+            controller: None,
+            standby: None,
+        },
+        jobs: ClusterJobs {
+            enabled: false,
+            controller: None,
+            is_controller: false,
+            term: 0,
+            generation: 0,
+            rebalance: "manual".to_owned(),
+            jobs: Vec::new(),
+            nodes: Vec::new(),
+        },
+        dvr: ClusterDvr {
+            enabled: false,
+            streams: Vec::new(),
+        },
+        balancer: None,
+    }
+}
+
+/// The state of the `cluster` WebSocket topic (task 15.14): overview, jobs, DVR and balancer
+/// answers of this node in one value.
+pub(crate) fn live(api: &ApiState) -> crate::dto::ClusterLive {
+    let Some(c) = api.cluster() else {
+        return empty_live();
+    };
+    crate::dto::ClusterLive {
+        overview: c.overview(),
+        jobs: assignments::jobs_view(c, &api.config().config()),
+        dvr: c.dvr_overview(),
+        balancer: Some(c.balancer_overview()),
+    }
+}
+
 /// `GET /cluster/standby`: the hot-standby pair as this node sees it (task 15.12).
 pub(crate) async fn standby(State(api): State<ApiState>) -> Response {
     match api.cluster().and_then(|c| c.standby()) {

@@ -18,6 +18,7 @@
   import EpgChannelField from '../../lib/components/EpgChannelField.svelte';
   import KeySettings from '../../lib/components/KeySettings.svelte';
   import Modal from '../../lib/components/Modal.svelte';
+  import PlacementForm from '../../lib/components/PlacementForm.svelte';
   import PictureControl from '../../lib/components/PictureControl.svelte';
   import PipelineView from '../../lib/components/PipelineView.svelte';
   import PreviewFrame from '../../lib/components/PreviewFrame.svelte';
@@ -33,7 +34,11 @@
   const dvrKey = 'dvr';
   /** The settings with their own block in Advanced; the rest of the top level follows as plain fields. */
   const OWN = [dvrKey, 'quality', 'epg', 'on_demand'];
-  const advancedKeys = $derived(Object.keys(s.props).filter((k) => placementOf(k).tab === 'overview' && placementOf(k).area === 'advanced'));
+  /** In a cluster the placement has a section of its own (group pickers and capacity hints). */
+  const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
+  const advancedKeys = $derived(
+    Object.keys(s.props).filter((k) => placementOf(k).tab === 'overview' && placementOf(k).area === 'advanced' && !(k === 'placement' && clustered)),
+  );
   const plainKeys = $derived(advancedKeys.filter((k) => !OWN.includes(k)));
   const advancedChanged = $derived(new Set(s.changes.map((p) => p.split(/[.[]/)[0]).filter((k) => advancedKeys.includes(k))).size);
   const advancedProblems = $derived([...advancedKeys, 'epg', 'on_demand'].some((k) => (s.ctx?.under(k) ?? 0) > 0));
@@ -176,6 +181,13 @@
       </div>
     </div>
   </KeySettings>
+  {#if clustered && s.props.placement}
+    <section class="grp placement" data-setting="placement" aria-label="Placement">
+      <h2 class="t-section">Placement</h2>
+      <p class="t-meta">Where the cluster runs this stream: the group that ingests it, the groups that serve viewers and, optionally, record it.</p>
+      <PlacementForm kind="stream" bind:value={s.draft.placement} disabled={!s.editable} />
+    </section>
+  {/if}
   {#if s.renamed}
     <p class="notice" role="note">
       Saving renames this stream to <strong class="mono">{s.mine.id}</strong>. Viewers on the old address are disconnected and its play URLs stop working;
@@ -340,6 +352,9 @@
     margin: 0;
     font-size: var(--t-body);
     font-weight: 600;
+  }
+  .placement h2 {
+    margin: 0;
   }
   .picture {
     margin-top: var(--s-2);

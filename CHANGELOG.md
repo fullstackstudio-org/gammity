@@ -14,6 +14,17 @@ All notable changes to gammity are documented in this file. The format is based 
   interrupting the adapter. Each is marked "in use by <adapter>" or free, and a free one can be turned into a new
   adapter (*Add adapter here*).
 
+- The Cluster page of the dashboard shows the whole cluster (AD-58): **Nodes** (state, roles, groups, version, load
+  bars per resource, GPUs, clock skew, config sync, the controller and its term, drain and undrain with a
+  confirmation), the **hot-standby pair** panel (both roles, the peer, the witnesses, the switch with a confirmation;
+  force only while the peer is down, with a warning), **Topology** (groups as columns in stage order, streams as flows
+  ingest to transcode to record and deliver with the bitrate of each hop and a state, filters by stream, group and
+  node, click-through to the stream on the node that runs it, summed per group pair when zoomed out or with many
+  flows; own SVG layout, no graph library), **Jobs** (pending ones with the reason, the share per node, move, drain and
+  rebalance each previewed before they are applied), **Archives** (replication lag per stream and node), **Balancer**
+  (status, weight and share per node, redirect counters, last decisions) and **Settings** (the `cluster` section as
+  a schema-driven form). A placement form with group pickers and capacity hints sits on the stream page and in the
+  transcoder settings. New WebSocket topic `cluster` (`cluster.snapshot`, `cluster.update`, latest wins).
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
   one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them

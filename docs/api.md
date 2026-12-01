@@ -1771,7 +1771,7 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
 `adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update`
-(topic `cas`, see [Conditional access](#conditional-access)), `link.snapshot` and `link.update` (topic `link`: the whole
+(topic `cas`, see [Conditional access](#conditional-access)), `cluster.snapshot` and `cluster.update` (topic `cluster`: `overview`, `jobs`, `dvr` and `balancer`, each as the matching `GET /cluster...` answers it; once per second while something changed, latest wins; see [the dashboard](cluster.md#the-dashboard)), `link.snapshot` and `link.update` (topic `link`: the whole
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic

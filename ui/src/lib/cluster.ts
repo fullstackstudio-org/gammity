@@ -1,0 +1,272 @@
+// Helpers of the cluster pages (task 15.14): the load bars of a node, GPU and sync summaries, the
+// words for jobs and moves, the capacity hint of a group in the placement form and the standby
+// switch rules. Pure functions of the API answers; the unit tests load this file on its own.
+
+import type {
+  ClusterJobView,
+  ClusterNodeView,
+  GpuReport,
+  NodeState,
+  SharedSync,
+  StandbyView,
+} from './api-types';
+
+/** `ok` below 70 %, `warn` up to the balancer's default 85 %, `bad` above. */
+export type Tone = 'ok' | 'warn' | 'bad';
+
+export function toneOf(fraction: number): Tone {
+  return fraction >= 0.85 ? 'bad' : fraction >= 0.7 ? 'warn' : 'ok';
+}
+
+/** One load bar: the fraction (null when the capacity is unknown) and the number printed next to it. */
+export interface LoadBar {
+  key: 'cpu' | 'bandwidth' | 'sessions';
+  label: string;
+  fraction: number | null;
+  text: string;
+  tone: Tone;
+}
+
+const mbps = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10_000 ? 0 : 1)} Gbit/s` : `${Math.round(v)} Mbit/s`);
+
+/** The bars of a node: CPU, outgoing bandwidth and viewer sessions. Without a status: none. */
+export function loadBars(node: Pick<ClusterNodeView, 'status'>): LoadBar[] {
+  const st = node.status;
+  if (!st) return [];
+  const load = st.load ?? {};
+  const cap = st.capacity ?? {};
+  const bars: LoadBar[] = [];
+  const cpu = load.cpu_percent;
+  bars.push(
+    cpu == null
+      ? { key: 'cpu', label: 'CPU', fraction: null, text: 'n/a', tone: 'ok' }
+      : { key: 'cpu', label: 'CPU', fraction: Math.min(1, cpu / 100), text: `${Math.round(cpu)} %`, tone: toneOf(cpu / 100) },
+  );
+  const out = load.mbps_out ?? 0;
+  const outCap = cap.mbps_out;
+  bars.push(
+    outCap != null && outCap > 0
+      ? { key: 'bandwidth', label: 'Bandwidth out', fraction: Math.min(1, out / outCap), text: `${mbps(out)} of ${mbps(outCap)}`, tone: toneOf(out / outCap) }
+      : { key: 'bandwidth', label: 'Bandwidth out', fraction: null, text: mbps(out), tone: 'ok' },
+  );
+  const sessions = load.sessions ?? 0;
+  const sCap = cap.sessions;
+  bars.push(
+    sCap != null && sCap > 0
+      ? { key: 'sessions', label: 'Sessions', fraction: Math.min(1, sessions / sCap), text: `${sessions} of ${sCap}`, tone: toneOf(sessions / sCap) }
+      : { key: 'sessions', label: 'Sessions', fraction: null, text: String(sessions), tone: 'ok' },
+  );
+  return bars;
+}
+
+/** One GPU of a node for the table: the sessions and memory it has in use and whether it is avoided. */
+export interface GpuLine {
+  id: string;
+  name: string;
+  sessions: string;
+  memory: string | null;
+  degraded: boolean;
+}
+
+export function gpuLines(gpus: GpuReport[] | undefined): GpuLine[] {
+  return (gpus ?? []).map((g, i) => ({
+    id: g.id ?? `gpu${g.index ?? i}`,
+    name: g.name ?? g.id ?? `GPU ${g.index ?? i}`,
+    sessions: g.max_sessions != null ? `${g.sessions ?? 0} of ${g.max_sessions}` : String(g.sessions ?? 0),
+    memory:
+      g.memory_max_mb != null ? `${Math.round((g.memory_used_mb ?? 0) / 1024 * 10) / 10} of ${Math.round(g.memory_max_mb / 1024 * 10) / 10} GiB` : g.memory_used_mb ? `${Math.round(g.memory_used_mb / 102.4) / 10} GiB` : null,
+    degraded: g.degraded === true,
+  }));
+}
+
+/** The words for the state of the node (the lamp's colour is not the only information). */
+export const NODE_STATE_TEXT: Record<NodeState, string> = {
+  up: 'Up',
+  suspect: 'Suspect',
+  down: 'Down',
+  draining: 'Draining',
+  incompatible: 'Incompatible',
+  unauthorized: 'Key refused',
+};
+
+/** The lamp state (see Lamp.svelte) of a node. */
+export function nodeLamp(state: NodeState): 'onair' | 'degraded' | 'starting' | 'error' | 'off' {
+  switch (state) {
+    case 'up':
+      return 'onair';
+    case 'suspect':
+    case 'draining':
+      return 'degraded';
+    case 'down':
+    case 'incompatible':
+    case 'unauthorized':
+      return 'error';
+    default:
+      return 'off';
+  }
+}
+
+/** The clock skew in words; a warning above 5 s is the server's `clock_warning`. */
+export function skewWord(ms: number | null | undefined): string {
+  if (ms == null) return '-';
+  const abs = Math.abs(ms);
+  if (abs < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** The config sync state of a node as a word and whether it needs attention. */
+export function syncWord(shared: SharedSync | undefined | null): { text: string; bad: boolean } {
+  if (!shared || !shared.enabled) return { text: 'Not shared', bad: false };
+  if (shared.out_of_sync) return { text: 'Out of sync', bad: true };
+  const a = shared.applied;
+  if (!a) return { text: 'Waiting', bad: false };
+  const c = shared.committed;
+  if (c && (c.term !== a.term || c.seq !== a.seq)) return { text: 'Catching up', bad: false };
+  return { text: 'In sync', bad: false };
+}
+
+/** Where the dashboard of another node is, for a click-through (null: no address known). */
+export function nodeUiBase(
+  nodeId: string,
+  selfId: string | null | undefined,
+  configNodes: { id: string; api_url?: string | null }[] | undefined,
+): string | null {
+  if (nodeId === selfId) return '';
+  const url = configNodes?.find((n) => n.id === nodeId)?.api_url;
+  return url ? url.replace(/\/+$/, '') : null;
+}
+
+/** The address of a stream on a node: this dashboard's route, or the other node's dashboard. */
+export function streamHrefOn(base: string | null, stream: string): string | null {
+  if (base === null) return null;
+  return `${base}${base === '' ? '' : '/'}#/streams/${encodeURIComponent(stream)}`;
+}
+
+// ---- jobs ------------------------------------------------------------------------------------
+
+export const JOB_KIND_TEXT: Record<string, string> = { ingest: 'Ingest', transcode: 'Transcode', dvr: 'Record' };
+
+/** Why a job waits, as a short phrase. */
+export function pendingText(job: ClusterJobView): string {
+  const p = job.pending;
+  if (!p) return '';
+  return p.message || p.code;
+}
+
+/** The state of a job as one word. */
+export function jobStateText(job: ClusterJobView): string {
+  if (job.state === 'pending') return 'Pending';
+  if (job.state === 'moving') return `Moving from ${job.handover_from ?? '?'}`;
+  if (job.reported === 'fenced') return 'Fenced';
+  if (job.reported === 'starting') return 'Starting';
+  if (job.reported === 'running') return 'Running';
+  return 'Assigned';
+}
+
+export const MOVE_CAUSE_TEXT: Record<string, string> = {
+  placed: 'Placed',
+  failover: 'Failover',
+  invalid: 'Re-placed (invalid)',
+  drain: 'Drain',
+  rebalance: 'Rebalance',
+  manual: 'Moved by hand',
+};
+
+// ---- groups and the placement form -----------------------------------------------------------
+
+/** What the placement form shows next to a group: how many nodes serve, and how much room they have. */
+export interface GroupHint {
+  nodes: number;
+  up: number;
+  /** Free CPU cores, bandwidth and sessions across the up nodes, where capacities are known. */
+  text: string;
+}
+
+export function groupHint(
+  group: { id: string; nodes: string[] } | undefined,
+  nodes: Pick<ClusterNodeView, 'id' | 'state' | 'status'>[],
+): GroupHint {
+  if (!group) return { nodes: 0, up: 0, text: 'unknown group' };
+  const members = nodes.filter((n) => group.nodes.includes(n.id));
+  const up = members.filter((n) => n.state === 'up');
+  let cores = 0;
+  let haveCores = false;
+  let outFree = 0;
+  let haveOut = false;
+  let gpus = 0;
+  for (const n of up) {
+    const cap = n.status?.capacity;
+    const use = n.status?.usage;
+    if (cap?.cpu != null) {
+      haveCores = true;
+      cores += Math.max(0, cap.cpu - (use?.cpu ?? 0));
+    }
+    if (cap?.mbps_out != null) {
+      haveOut = true;
+      outFree += Math.max(0, cap.mbps_out - (use?.mbps_out ?? 0));
+    }
+    gpus += (cap?.gpus ?? []).filter((g) => g.degraded !== true && g.enabled !== false).length;
+  }
+  const parts = [`${up.length} of ${members.length} node${members.length === 1 ? '' : 's'} up`];
+  if (haveCores) parts.push(`${Math.round(cores * 10) / 10} cores free`);
+  if (haveOut) parts.push(`${mbps(outFree)} out free`);
+  if (gpus > 0) parts.push(`${gpus} GPU${gpus === 1 ? '' : 's'}`);
+  return { nodes: members.length, up: up.length, text: parts.join(', ') };
+}
+
+/** The groups of the config that share `role`. */
+export function groupsWithRole(groups: { id: string; nodes: string[]; roles?: string[] }[], role: string) {
+  return groups.filter((g) => (g.roles ?? []).includes(role));
+}
+
+// ---- standby ---------------------------------------------------------------------------------
+
+/** What the switch button does, and whether `force` may be offered (only when the peer is down). */
+export interface SwitchPlan {
+  /** The node that is active after the switch. */
+  to: string;
+  /** The peer answers: the switch is a hand-over. */
+  graceful: boolean;
+  /** `force` is on offer (the peer does not answer). */
+  forceOffered: boolean;
+  /** Why the plain switch is refused, if it is. */
+  refused: string | null;
+}
+
+export function switchPlan(sb: StandbyView): SwitchPlan {
+  if (sb.role === 'active') {
+    // Handing over: the peer takes the active role.
+    return {
+      to: sb.peer.id,
+      graceful: sb.peer.up,
+      forceOffered: false,
+      refused: sb.peer.up ? null : 'The other node does not answer, so it cannot take over. Nothing to hand over to.',
+    };
+  }
+  // This node is passive or deciding: it takes the role.
+  if (sb.peer.up) return { to: sb.node, graceful: true, forceOffered: false, refused: null };
+  return { to: sb.node, graceful: false, forceOffered: true, refused: 'The other node does not answer. Promote this node by force only when you know the other node is not on air.' };
+}
+
+/** The witnesses in words: "2 of 3 reachable". */
+export function witnessText(sb: StandbyView): string {
+  if (sb.witnesses.length === 0) return 'none configured';
+  const reachable = sb.witnesses.filter((w) => w.reachable === true).length;
+  return `${reachable} of ${sb.witnesses.length} reachable`;
+}
+
+// ---- DVR -------------------------------------------------------------------------------------
+
+/** Replication lag in words. */
+export function lagWord(s: number | null | undefined): string {
+  if (s == null) return '-';
+  if (s < 1) return 'in step';
+  if (s < 90) return `${Math.round(s)} s`;
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  return `${(s / 3600).toFixed(1)} h`;
+}
+
+export function lagTone(s: number | null | undefined): Tone {
+  if (s == null) return 'ok';
+  return s > 300 ? 'bad' : s > 30 ? 'warn' : 'ok';
+}

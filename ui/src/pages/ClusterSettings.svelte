@@ -1,0 +1,25 @@
+<script lang="ts">
+  // Cluster, Settings: the cluster section of the config (nodes, groups, scheduler, balancer,
+  // standby) as the schema-driven settings form, reviewed and saved like every other setting.
+  // Mirror rules, peers and upstreams stay on the Link tab. Saved on the controller: the shared
+  // configuration reaches the other nodes from there.
+  import { settingsGuard } from '../lib/settingsguard.svelte';
+  import { CLUSTER_SECTION } from '../lib/settings';
+  import SettingsForm from './SettingsForm.svelte';
+  import './cluster/cluster.css';
+
+  // Leaving the tab with unsaved edits asks first, like the Settings pages do.
+  function leave(event: MouseEvent) {
+    if (!settingsGuard.leave()) event.preventDefault();
+  }
+</script>
+
+<svelte:window onclickcapture={(e) => {
+  const a = (e.target as Element | null)?.closest?.('a[href^="#/"]');
+  if (a && !a.getAttribute('href')?.startsWith('#/cluster/settings')) leave(e);
+}} />
+
+<div class="pg">
+  <p class="t-meta">Changes are reviewed before they are saved. Peers, upstreams and mirror rules are on the <a href="#/cluster/link">Link</a> tab.</p>
+  <SettingsForm section={CLUSTER_SECTION} />
+</div>
