@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use super::capacity::{self, Amount, Health, JobState, NodeFacts};
 use super::jobs::{Demand, Job};
-use super::table::{Entry, Pending, PendingCode, Table};
+use super::table::{Entry, Pending, PendingCode, Table, same_pending};
 
 /// Most jobs one rebalance moves.
 pub const MAX_REBALANCE_MOVES: usize = 32;
@@ -81,11 +81,28 @@ impl Settings {
     }
 }
 
-/// `lease_ms` plus the fencing margin: 1 s plus 10% (clock rates may differ by 1%, polls
-/// come once a second).
+/// How far a node's fence may end after the controller's "last heard" time through
+/// measurement alone: clock reads at whole milliseconds, the poll's send time taken just
+/// before the request leaves, the controller's age taken at its round (not at the answer).
+pub const FENCE_ESTIMATE_ERROR_MS: u64 = 500;
+
+/// The longest a node may take from the end of its fence (or from applying a table without
+/// the job) until the exclusive output has actually stopped sending. Stage derivation (task
+/// 15.7) must gate exclusive outputs within this.
+pub const FENCE_STOP_LATENCY_MS: u64 = 500;
+
+/// How long after the controller last heard from a node an exclusive job of that node may be
+/// placed elsewhere. The budget, explicitly:
+///
+/// - `lease_ms`: the node's fence ends at most `lease_ms` after the controller last heard
+///   from it (see `assignments::fence_until`);
+/// - [`FENCE_ESTIMATE_ERROR_MS`]: measurement error of that bound;
+/// - [`FENCE_STOP_LATENCY_MS`]: the node's time to actually stop sending;
+/// - 10% of `lease_ms`: clock rate drift between the two machines (rates may differ by up
+///   to 1%; 10% leaves room for a VM whose clock runs off).
 #[must_use]
 pub fn fence_ms(lease_ms: u64) -> u64 {
-    lease_ms + 1000 + lease_ms / 10
+    lease_ms + FENCE_ESTIMATE_ERROR_MS + FENCE_STOP_LATENCY_MS + lease_ms / 10
 }
 
 /// A manual move of one job.
@@ -239,6 +256,7 @@ pub fn adopt(nodes: &[NodeFacts], jobs: &[Job], term: u64, now_ms: u64) -> Table
                         handover_from: None,
                         exclusive: exclusive.contains(job.as_str()),
                         since_ms: now_ms,
+                        fenced_since_ms: None,
                     },
                 );
             }
@@ -308,6 +326,13 @@ struct Round<'a> {
     touched: BTreeSet<String>,
     /// Exclusive jobs that left a node in this round: that node may still run them.
     leaving: BTreeMap<String, String>,
+    /// Exclusive jobs whose node is no longer in the cluster: it may still run them until
+    /// the fence has passed.
+    missing: BTreeMap<String, String>,
+    /// Where a job should go back to when it is placed in this round.
+    hint: BTreeMap<String, String>,
+    /// A node a job must not be placed on in this round (it keeps it fenced).
+    avoid: BTreeMap<String, String>,
     previous: &'a Table,
 }
 
@@ -344,6 +369,9 @@ pub fn schedule(input: Input<'_>) -> Output {
         refused: Vec::new(),
         touched: BTreeSet::new(),
         leaving: BTreeMap::new(),
+        missing: BTreeMap::new(),
+        hint: BTreeMap::new(),
+        avoid: BTreeMap::new(),
         previous,
     };
     let order = round.order();
@@ -367,8 +395,9 @@ pub fn schedule(input: Input<'_>) -> Output {
         entries: round.entries,
         pending: round.pending,
     };
-    let changed =
-        term_changed || table.entries != previous.entries || table.pending != previous.pending;
+    let changed = term_changed
+        || table.entries != previous.entries
+        || !same_pending(&table.pending, &previous.pending);
     if changed {
         table.generation = round.next_gen;
     } else {
@@ -444,6 +473,10 @@ impl<'a> Round<'a> {
             return Keep::Place(None, MoveCause::Placed);
         };
         let Some(node) = self.nodes.get(prev.node.as_str()).copied() else {
+            // Removed from cluster.nodes: it may still run the job until it fenced itself.
+            if job.is_exclusive() {
+                self.missing.insert(job.id.clone(), prev.node.clone());
+            }
             return Keep::Place(Some(prev.node.clone()), MoveCause::Invalid);
         };
         if !Self::meets(job, node) {
@@ -452,14 +485,46 @@ impl<'a> Round<'a> {
             }
             return Keep::Place(Some(node.id.clone()), MoveCause::Invalid);
         }
+        let fence = self.input.settings.fence_ms;
+        if job.is_exclusive()
+            && let Some(old) = prev.handover_from.as_ref()
+        {
+            // It became exclusive during a make-before-break move: the new side stops, the
+            // job goes back to the old side (which still runs it) once the new one stopped.
+            self.leaving.insert(job.id.clone(), node.id.clone());
+            if let Some(old_node) = self.nodes.get(old.as_str())
+                && old_node.health == Health::Up
+                && Self::meets(job, old_node)
+            {
+                self.hint.insert(job.id.clone(), old.clone());
+            }
+            return Keep::Place(Some(node.id.clone()), MoveCause::Invalid);
+        }
         if !node.health.alive() {
-            let fenced_off = self.age(node) >= self.input.settings.fence_ms;
+            let fenced_off = self.age(node) >= fence;
             if !job.is_exclusive() || fenced_off {
                 return Keep::Place(Some(node.id.clone()), MoveCause::Failover);
             }
         }
         let mut entry = prev.clone();
         entry.exclusive = job.is_exclusive();
+        // A node that answers but keeps an exclusive job fenced (it does not hear the
+        // controller: a one-way partition, another protocol version) loses it after the fence.
+        let fenced = job.is_exclusive()
+            && node
+                .jobs
+                .get(&job.id)
+                .is_some_and(|r| r.state == JobState::Fenced);
+        if fenced {
+            let since = prev.fenced_since_ms.unwrap_or(self.input.now_ms);
+            if self.input.now_ms.saturating_sub(since) >= fence {
+                self.avoid.insert(job.id.clone(), node.id.clone());
+                return Keep::Place(Some(node.id.clone()), MoveCause::Failover);
+            }
+            entry.fenced_since_ms = Some(since);
+        } else {
+            entry.fenced_since_ms = None;
+        }
         if let Some(old) = entry.handover_from.clone() {
             let done = self.handover_done(job, &entry, &old);
             if done {
@@ -591,6 +656,18 @@ impl<'a> Round<'a> {
         {
             return Some((PendingCode::Stopping, node.clone(), self.next_gen));
         }
+        let fence = self.input.settings.fence_ms;
+        if let Some(node) = self.missing.get(&job.id) {
+            return Some((PendingCode::Fencing, node.clone(), 0));
+        }
+        if let Some(p) = self.previous.pending.get(&job.id)
+            && p.code == PendingCode::Fencing
+            && let Some(node) = &p.node
+            && !self.nodes.contains_key(node.as_str())
+            && self.input.now_ms.saturating_sub(p.since_ms) < fence
+        {
+            return Some((PendingCode::Fencing, node.clone(), 0));
+        }
         let prev_stop = self
             .previous
             .pending
@@ -601,11 +678,12 @@ impl<'a> Round<'a> {
                 continue;
             }
             // A node that has not reported in this term may run anything an earlier
-            // controller gave it, until it must have fenced itself.
-            let known = node
-                .seen_ms_ago
-                .is_some_and(|s| s <= self.input.term_age_ms);
-            if !known && self.age(node) < self.input.settings.fence_ms {
+            // controller gave it, until it must have fenced itself. In the first fence_ms of
+            // a term only a report made from a table of this term counts.
+            let term_age = self.input.term_age_ms;
+            let known = node.seen_ms_ago.is_some_and(|s| s <= term_age)
+                && (term_age >= fence || node.table.0 == self.input.term);
+            if !known && self.age(node) < fence {
                 return Some((PendingCode::Fencing, node.id.clone(), 0));
             }
             let reports = node
@@ -665,13 +743,15 @@ impl<'a> Round<'a> {
         let waited = self.previous.pending.get(&job.id);
         // A drain or manual move of an exclusive job: announced when it left its node.
         let announced = waited.is_some_and(|p| p.target.is_some());
-        let preferred = waited.and_then(|p| p.target.clone());
+        let preferred = waited
+            .and_then(|p| p.target.clone())
+            .or_else(|| self.hint.get(&job.id).cloned());
         // A job that waited for its old node to stop or fence it moves from that node.
         let (from, cause) = match (from, waited.and_then(|p| p.node.clone())) {
             (None, Some(node)) => (Some(node), MoveCause::Failover),
             (from, _) => (from, cause),
         };
-        let ranked = self.candidates(job, None);
+        let ranked = self.candidates(job, self.avoid.get(&job.id).map(String::as_str));
         let choice = match &ranked {
             Ok(list) => preferred
                 .as_deref()
@@ -687,6 +767,13 @@ impl<'a> Round<'a> {
                 }
                 _ => format!("exclusive: waits until {node} has fenced it (not seen)"),
             };
+            // Room for it is kept where it runs now and where it goes.
+            if let Some(t) = choice.as_deref().or(preferred.as_deref()) {
+                self.charge(job, t);
+            }
+            if self.nodes.contains_key(node.as_str()) && choice.as_deref() != Some(node.as_str()) {
+                self.charge(job, &node);
+            }
             self.wait(job, code, message, Some(node), after, preferred);
             return;
         }
@@ -718,6 +805,7 @@ impl<'a> Round<'a> {
                 handover_from,
                 exclusive: job.is_exclusive(),
                 since_ms: self.input.now_ms,
+                fenced_since_ms: None,
             },
         );
     }

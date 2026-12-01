@@ -398,7 +398,10 @@ pub fn render(api: &ApiState) -> String {
         render_cluster(&cluster.view(), &mut out);
         render_controller(&cluster.controller().view(), &mut out);
         render_shared(&cluster.shared().status(&api.config().config()), &mut out);
-        render_jobs(cluster.placement(), &mut out);
+        // Only the controller's table is the cluster's; the others hold a copy.
+        if cluster.controller().controller_term().is_some() {
+            render_jobs(cluster.placement(), &mut out);
+        }
     }
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
@@ -558,8 +561,8 @@ fn render_controller(view: &crate::dto::ControllerView, out: &mut String) {
     }
 }
 
-/// Placement families (task 15.6), from the assignment table this node has. Label `state`:
-/// `assigned`, `moving` and the pending reasons (bounded).
+/// Placement families (task 15.6), exported by the controller only, from its assignment
+/// table. Label `state`: `assigned`, `moving` and the pending reasons (bounded).
 fn render_jobs(placement: &crate::cluster::assignments::Placement, out: &mut String) {
     let table = placement.table();
     let mut jobs = gauge(

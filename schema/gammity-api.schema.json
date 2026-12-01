@@ -1346,7 +1346,7 @@
       "type": "object"
     },
     "AssignmentsRef": {
-      "description": "The assignment table a node has (task 15.6): `(term, generation)` orders tables, and on\nthe controller how long ago it last heard from each node (the nodes fence their exclusive\njobs with it, AD-49).",
+      "description": "An assignment table (task 15.6): `(term, generation)` orders tables; in\n`controller_table` also how long ago the controller last heard from each node (the nodes\nfence their exclusive jobs with it, AD-49).",
       "properties": {
         "generation": {
           "default": 0,
@@ -10259,7 +10259,7 @@
               "type": "null"
             }
           ],
-          "description": "The assignment table the node has (task 15.6)."
+          "description": "The assignment table the node's `jobs` were read from (task 15.6), from the same\nsnapshot."
         },
         "capacity": {
           "$ref": "#/$defs/NodeResources",
@@ -10287,6 +10287,17 @@
             "term": 0
           },
           "description": "The controller term and who the node believes is controller."
+        },
+        "controller_table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssignmentsRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On the controller: the table it holds at the moment it answers, with how long ago it\nlast heard from each node. A node extends the fence of its exclusive jobs only once it\nholds at least this table."
         },
         "draining": {
           "default": false,

@@ -9,7 +9,6 @@
 //! moving. A resource with unknown capacity is unlimited.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
 
 use gammity_config::model::Cluster;
 use serde::{Deserialize, Serialize};
@@ -242,13 +241,14 @@ fn health_of(state: NodeState) -> (Health, bool) {
 }
 
 /// The facts of every node of `cluster`: this node from `own` (its status document, built
-/// now), the others from `view` (their last status and state).
+/// now), the others from `view` (their last status and state). `now_ms` is the cluster
+/// clock ([`super::clock`]), the clock of the view's `last_ok_ms`.
 #[must_use]
 pub fn facts(
     cluster: &Cluster,
     view: &ClusterView,
     own: &NodeStatus,
-    now: Instant,
+    now_ms: u64,
 ) -> Vec<NodeFacts> {
     cluster
         .nodes
@@ -283,9 +283,9 @@ pub fn facts(
                 tuners: status
                     .map(|s| s.capacity.tuners.iter().cloned().collect())
                     .unwrap_or_default(),
-                seen_ms_ago: peer.and_then(|p| p.last_ok).map(|t| {
-                    u64::try_from(now.saturating_duration_since(t).as_millis()).unwrap_or(u64::MAX)
-                }),
+                seen_ms_ago: peer
+                    .and_then(|p| p.last_ok_ms)
+                    .map(|t| now_ms.saturating_sub(t)),
                 table: status
                     .and_then(|s| s.assignments.as_ref())
                     .map_or((0, 0), |a| (a.term, a.generation)),

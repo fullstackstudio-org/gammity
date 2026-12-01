@@ -85,7 +85,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Longest a status poll may take.
 const POLL_TIMEOUT: Duration = Duration::from_millis(900);
 /// Largest status document accepted.
-const STATUS_LIMIT: usize = 256 * 1024;
+/// Largest status document accepted. A node reports every job it runs (at most 5,000 in a
+/// cluster of the planned size, about 100 bytes each), so this leaves room for the largest.
+pub const STATUS_LIMIT: usize = 2 * 1024 * 1024;
 /// Interval of the catalogue/DVR fetch loop.
 const FETCH_INTERVAL: Duration = Duration::from_millis(500);
 /// Most catalogue (and, separately, DVR table) fetches per round.
@@ -268,7 +270,7 @@ impl ClusterService {
                 started_ms: now_ms(),
                 controller,
                 shared,
-                placement: assignments::Placement::default(),
+                placement: assignments::Placement::new(&data_dir),
                 link_keys,
                 link_ring,
                 changes: tokio::sync::watch::channel(0).0,
@@ -557,10 +559,19 @@ impl ClusterService {
             dvr_gen,
             revision: revision.short(),
         });
-        built.jobs = self
+        // jobs[] and the table version from one snapshot of the table.
+        let report = self
             .inner
             .placement
-            .report(&self.inner.own_id, &rows, Instant::now());
+            .report(&self.inner.own_id, &rows, clock::now_ms());
+        built.jobs = report.jobs;
+        built.assignments = report
+            .table
+            .map(|(term, generation)| crate::dto::AssignmentsRef {
+                term,
+                generation,
+                seen_ms_ago: std::collections::BTreeMap::new(),
+            });
         local.status = Arc::new(built);
     }
 
@@ -578,7 +589,7 @@ impl ClusterService {
         status.controller = self.inner.controller.info();
         status.shared = self.inner.shared.status(&self.inner.store.config());
         status.draining = self.inner.placement.draining();
-        status.assignments = self.inner.placement.assignments_ref(self);
+        status.controller_table = self.inner.placement.controller_table(self);
         if status.node.is_empty() {
             // Polled before the first tick: identity at least.
             status.node.clone_from(&self.inner.own_id);
@@ -613,18 +624,18 @@ impl ClusterService {
                 .client
                 .get_json::<NodeStatus>(&self.call(&n.id, &n.url, path, STATUS_LIMIT, POLL_TIMEOUT))
                 .await;
-            (n.id.clone(), result)
+            // Stamped per answer, not after the slowest poll of the round.
+            (n.id.clone(), result, Instant::now())
         });
         let results = join_all(polls).await;
         let dead_after = Duration::from_millis(u64::from(cluster.dead_after_ms));
-        let now = Instant::now();
         let mut transitions = 0usize;
         let mut view = self
             .inner
             .view
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        for (id, result) in results {
+        for (id, result, now) in results {
             let before = view.peer(&id).map(|p| p.state);
             match result {
                 Ok((status, _)) if status.node != id => view.record_failure(
@@ -635,6 +646,7 @@ impl ClusterService {
                 ),
                 Ok((status, fetched)) => {
                     view.record_ok(&id, status, fetched.rtt, fetched.local_mid_ms, now);
+                    view.record_clock(&id, fetched.sent_clock_ms, fetched.answered_clock_ms);
                 }
                 Err(e) => view.record_failure(&id, poll_failure(e), dead_after, now),
             }
@@ -972,7 +984,9 @@ async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
     let Ok(body) = serde_json::from_slice::<assignments::DrainBody>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid drain request");
     };
-    c.inner.placement.set_draining(body.draining);
+    if let Err(e) = c.inner.placement.set_draining(body.draining) {
+        tracing::warn!("{e}; the drain flag holds until a restart");
+    }
     json_answer(&serde_json::json!({ "ok": true, "draining": body.draining }))
 }
 
@@ -980,7 +994,9 @@ async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
 /// a signed `POST /cluster/v1/drain`. The error is a message for people.
 pub async fn drain_node(svc: &ClusterService, id: &str, draining: bool) -> Result<(), String> {
     if id == svc.inner.own_id {
-        svc.inner.placement.set_draining(draining);
+        if let Err(e) = svc.inner.placement.set_draining(draining) {
+            tracing::warn!("{e}; the drain flag holds until a restart");
+        }
         return Ok(());
     }
     let cluster = svc.current();
@@ -1196,6 +1212,26 @@ mod tests {
 
     fn env(value: &'static str) -> impl Fn(&str) -> Option<String> {
         move |name| (name == "CLUSTER_SECRET").then(|| value.to_owned())
+    }
+
+    #[test]
+    fn a_status_with_every_job_of_a_full_cluster_fits_the_limit() {
+        let stream = "s".repeat(64);
+        let jobs: Vec<crate::dto::JobReport> = (0..5000)
+            .map(|i| crate::dto::JobReport {
+                id: format!("dvr:{stream}{i}#8"),
+                generation: u64::MAX,
+                state: "starting".to_owned(),
+                handover: true,
+                mbps: Some(12_345.678),
+            })
+            .collect();
+        let status = NodeStatus {
+            jobs,
+            ..NodeStatus::default()
+        };
+        let size = serde_json::to_vec(&status).unwrap().len();
+        assert!(size < STATUS_LIMIT, "{size} bytes");
     }
 
     #[test]

@@ -859,7 +859,10 @@ fn a_fenced_exclusive_job_returns_to_its_node_once_no_unknown_node_can_run_it() 
     let mut c = NodeFacts::up("c");
     c.health = Health::Down;
     c.seen_ms_ago = None;
-    let nodes = [a, NodeFacts::up("b"), c];
+    // b already applied a table of this term: its report counts.
+    let mut b = NodeFacts::up("b");
+    b.table = (5, 5);
+    let nodes = [a, b, c];
     let jobs = [exclusive(job("tv", &["a", "b"]))];
     let adopted = adopt(&nodes, &jobs, 5, 0);
     assert!(adopted.entries.is_empty());
@@ -888,4 +891,167 @@ fn a_fenced_exclusive_job_returns_to_its_node_once_no_unknown_node_can_run_it() 
     assert_eq!(later.table.entries["tv"].node, "a");
     assert!(later.table.entries["tv"].generation > 4);
     assert!(later.moves.is_empty(), "back on its own node: not a move");
+}
+
+#[test]
+fn early_in_a_term_only_reports_from_a_table_of_this_term_count() {
+    // b reported during the term, but from a table of an earlier term: in the first
+    // fence_ms it could still be running what the old controller gave it.
+    let mut b = NodeFacts::up("b");
+    b.table = (4, 9);
+    let nodes = [NodeFacts::up("a"), b];
+    let jobs = [exclusive(job("tv", &["a"]))];
+    let s = settings();
+    let round = |age: u64| {
+        schedule(Input {
+            jobs: &jobs,
+            nodes: &nodes,
+            previous: &Table::default(),
+            term: 5,
+            now_ms: age,
+            term_age_ms: age,
+            settings: &s,
+            requests: &Requests::default(),
+            last_auto_ms: None,
+        })
+    };
+    let early = round(1000);
+    assert_eq!(early.table.pending["tv"].code, PendingCode::Fencing);
+    assert_eq!(early.table.pending["tv"].node.as_deref(), Some("b"));
+    let later = round(s.fence_ms);
+    assert_eq!(later.table.entries["tv"].node, "a");
+}
+
+#[test]
+fn a_node_removed_from_the_cluster_keeps_its_exclusive_job_fenced() {
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let jobs = [exclusive(job("tv", &["a", "b"]))];
+    let first = run(&jobs, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&first, "tv"), Some("a"));
+    nodes.remove(0);
+    let s = settings();
+    let second = run(&jobs, &nodes, &first.table, 1000);
+    let p = &second.table.pending["tv"];
+    assert_eq!(
+        (p.code, p.node.as_deref()),
+        (PendingCode::Fencing, Some("a"))
+    );
+    let third = run(&jobs, &nodes, &second.table, 1000 + s.fence_ms - 1);
+    assert!(third.table.entries.is_empty());
+    let fourth = run(&jobs, &nodes, &third.table, 1000 + s.fence_ms);
+    assert_eq!(node_of(&fourth, "tv"), Some("b"));
+}
+
+#[test]
+fn a_job_that_becomes_exclusive_mid_handover_stops_on_the_new_side() {
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let shared = [job("tv", &["a", "b"])];
+    let first = run(&shared, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&first, "tv"), Some("a"));
+    report(&mut nodes, &first.table);
+    nodes[0].draining = true;
+    let second = run(&shared, &nodes, &first.table, 1000);
+    assert_eq!(
+        second.table.entries["tv"].handover_from.as_deref(),
+        Some("a")
+    );
+    report(&mut nodes, &second.table);
+    nodes[0].draining = false;
+    let excl = [exclusive(job("tv", &["a", "b"]))];
+    let third = run(&excl, &nodes, &second.table, 2000);
+    assert!(third.table.entries.is_empty());
+    let p = &third.table.pending["tv"];
+    assert_eq!(
+        (p.code, p.node.as_deref(), p.target.as_deref()),
+        (PendingCode::Stopping, Some("b"), Some("a"))
+    );
+    // b applied the table and stopped it: back on a.
+    report(&mut nodes, &third.table);
+    let fourth = run(&excl, &nodes, &third.table, 3000);
+    assert_eq!(node_of(&fourth, "tv"), Some("a"));
+}
+
+#[test]
+fn an_answering_node_that_keeps_an_exclusive_job_fenced_loses_it() {
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let jobs = [exclusive(job("tv", &["a", "b"]))];
+    let first = run(&jobs, &nodes, &Table::default(), 0);
+    report(&mut nodes, &first.table);
+    // a answers the polls but does not hear the controller (one-way partition).
+    nodes[0].jobs.get_mut("tv").unwrap().state = JobState::Fenced;
+    let s = settings();
+    let second = run(&jobs, &nodes, &first.table, 1000);
+    assert_eq!(second.table.entries["tv"].fenced_since_ms, Some(1000));
+    let third = run(&jobs, &nodes, &second.table, 1000 + s.fence_ms - 1);
+    assert_eq!(node_of(&third, "tv"), Some("a"));
+    let fourth = run(&jobs, &nodes, &third.table, 1000 + s.fence_ms);
+    assert_eq!(node_of(&fourth, "tv"), Some("b"));
+    assert_eq!(fourth.moves[0].cause, MoveCause::Failover);
+}
+
+#[test]
+fn a_waiting_exclusive_job_keeps_its_room() {
+    // tv waits for a to stop it; b (its target) must not be filled meanwhile.
+    let mut nodes = vec![capped("a", 1.0), capped("b", 1.0)];
+    let tv = exclusive(job("tv", &["a", "b"]));
+    let first = run(std::slice::from_ref(&tv), &nodes, &Table::default(), 0);
+    report(&mut nodes, &first.table);
+    let tv_b = exclusive(job("tv", &["b"]));
+    let web = job("web", &["b"]);
+    let second = run(&[tv_b, web], &nodes, &first.table, 1000);
+    assert_eq!(second.table.pending["tv"].code, PendingCode::Stopping);
+    assert_eq!(second.table.pending["web"].code, PendingCode::NoCapacity);
+}
+
+#[test]
+fn a_new_pending_message_does_not_bump_the_generation() {
+    let mut a = capped("a", 1.0);
+    a.health = Health::Down;
+    let nodes = [a];
+    let jobs = [job("j", &["a"])];
+    let first = run(&jobs, &nodes, &Table::default(), 0);
+    let mut previous = first.table.clone();
+    previous.pending.get_mut("j").unwrap().message = "something else".to_owned();
+    let second = run(&jobs, &nodes, &previous, 1000);
+    assert_eq!(second.table.generation, first.table.generation);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn jobs_that_become_exclusive_mid_handover_never_run_twice(
+        world in arb_world(),
+        drained in 0..7_usize,
+        flip in prop::collection::btree_set(0..30_usize, 1..10),
+    ) {
+        let s = settings();
+        let mut nodes = world.nodes.clone();
+        let shared: Vec<Job> = world.jobs.iter().cloned().map(|mut j| { j.exclusive.clear(); j }).collect();
+        let first = run(&shared, &nodes, &Table::default(), 0);
+        report(&mut nodes, &first.table);
+        let d = drained % nodes.len();
+        nodes[d].draining = true;
+        let second = run(&shared, &nodes, &first.table, 1000);
+        report(&mut nodes, &second.table);
+        nodes[d].draining = false;
+        let flipped: Vec<Job> = shared.iter().enumerate().map(|(i, j)| {
+            let mut j = j.clone();
+            if flip.contains(&i) { j.exclusive = vec!["push".to_owned()]; }
+            j
+        }).collect();
+        let w = World { nodes: nodes.clone(), jobs: flipped.clone() };
+        let third = run(&flipped, &nodes, &second.table, 2000);
+        check_invariants(&w, &third, &s)?;
+        for (id, e) in &second.table.entries {
+            let Some(old) = &e.handover_from else { continue };
+            if !flipped.iter().any(|j| j.id == *id && j.is_exclusive()) { continue }
+            // The new side still runs it: nobody else may get it.
+            prop_assert!(!third.table.entries.contains_key(id), "{id} placed while {} runs it", e.node);
+            let p = &third.table.pending[id];
+            prop_assert_eq!(p.code, PendingCode::Stopping);
+            prop_assert_eq!(p.node.as_deref(), Some(e.node.as_str()));
+            let _ = old;
+        }
+    }
 }

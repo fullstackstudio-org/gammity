@@ -67,8 +67,12 @@ pub struct Entry {
     /// only while it hears from a controller that sees it (AD-49).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exclusive: bool,
-    /// When the job got this node (controller clock, Unix milliseconds).
+    /// When the job got this node (the controller's clock).
     pub since_ms: u64,
+    /// Since when the node reports this exclusive job as `fenced` (the controller's clock):
+    /// a node that answers but keeps it fenced for `fence_ms` loses it (AD-49).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fenced_since_ms: Option<u64>,
 }
 
 /// A job that is not assigned, and why.
@@ -89,8 +93,29 @@ pub struct Pending {
     /// that node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    /// Since when it waits for this reason (controller clock, Unix milliseconds).
+    /// Since when it waits for this reason (the controller's clock).
     pub since_ms: u64,
+}
+
+impl Pending {
+    /// Whether `other` waits for the same thing: code, node and target. The message and the
+    /// times are not compared, so they never bump the table's generation.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        self.code == other.code
+            && self.node == other.node
+            && self.target == other.target
+            && self.after_generation == other.after_generation
+    }
+}
+
+/// Whether two pending maps wait for the same things ([`Pending::same`]).
+#[must_use]
+pub fn same_pending(a: &BTreeMap<String, Pending>, b: &BTreeMap<String, Pending>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|((ka, pa), (kb, pb))| ka == kb && pa.same(pb))
 }
 
 #[allow(
@@ -183,6 +208,7 @@ mod tests {
             handover_from: None,
             exclusive: false,
             since_ms: 0,
+            fenced_since_ms: None,
         }
     }
 

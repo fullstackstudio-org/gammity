@@ -139,6 +139,7 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         },
         jobs: Vec::new(),
         assignments: None,
+        controller_table: None,
         config_revision: f.revision.to_owned(),
         catalogue_gen: f.catalogue_gen,
         dvr_gen: f.dvr_gen,

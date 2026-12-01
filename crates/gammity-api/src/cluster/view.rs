@@ -72,6 +72,12 @@ pub struct PeerView {
     pub catalogue_index: Arc<std::collections::HashMap<String, usize>>,
     /// The last DVR range table fetched.
     pub dvr: Option<Arc<DvrRanges>>,
+    /// The cluster clock ([`super::clock`], `CLOCK_BOOTTIME` on Linux) when the last
+    /// successful poll was sent: what its answer says was true at or after this moment.
+    pub sent_at_ms: Option<u64>,
+    /// The cluster clock when the last successful poll's answer arrived (stamped per answer,
+    /// not after the whole round). Placement measures "last heard from" with this.
+    pub last_ok_ms: Option<u64>,
 }
 
 impl PeerView {
@@ -88,6 +94,8 @@ impl PeerView {
             catalogue: None,
             catalogue_index: Arc::default(),
             dvr: None,
+            sent_at_ms: None,
+            last_ok_ms: None,
         }
     }
 
@@ -209,6 +217,15 @@ impl ClusterView {
         };
         peer.set_state(state, now);
         peer.status = Some(Arc::new(status));
+    }
+
+    /// Records the cluster clock of the poll of `id` that [`ClusterView::record_ok`] just
+    /// recorded: when it was sent and when its answer arrived.
+    pub fn record_clock(&mut self, id: &str, sent_at_ms: u64, answered_ms: u64) {
+        if let Some(peer) = self.peers.get_mut(id) {
+            peer.sent_at_ms = Some(sent_at_ms);
+            peer.last_ok_ms = Some(answered_ms);
+        }
     }
 
     /// Records a failed poll of `id`.

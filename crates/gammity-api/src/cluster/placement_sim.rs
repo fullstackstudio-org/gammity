@@ -1,28 +1,51 @@
 //! Deterministic simulation of placement with failing nodes (task 15.6): a cluster of three
 //! to five nodes, controllers that come and go by term, links that drop in one or both
-//! directions, nodes that crash and return. The controller runs the real [`schedule`] once a
-//! second on what its polls saw; every node fences its exclusive jobs with the rule of
-//! [`super::assignments::fence_until`] from its polls of the controller.
+//! directions, nodes that crash and return, and operators that drain, move and rebalance.
+//!
+//! The model follows the real code closely:
+//!
+//! - every message has its own latency, and a request and its answer are separate events
+//!   (the answer carries the state of the peer when the request arrived);
+//! - every node has its own clock, running up to 1% fast or slow;
+//! - the controller polls every node once a second and stamps "last heard" when the answer
+//!   arrives; it runs the real [`schedule`] once a second on what its polls saw;
+//! - every node polls the controller once a second; the answer carries the advertised table
+//!   version and how long ago the controller heard from the node; the node fetches the table
+//!   as a separate request (which may fail) and extends its fence ([`fence_until`]) only once
+//!   it holds the advertised table;
+//! - a node reports from a snapshot of its table and of what it still runs, taken once a
+//!   second (so reports are up to a second stale); an exclusive output stops up to 400 ms
+//!   after it lost its fence or its assignment (within the stop latency of the budget).
 //!
 //! Asserted at every step of every schedule: no exclusive job is produced by two nodes at
 //! the same time. And, after the network heals, every job runs again (so the safety is not
 //! bought by never running anything).
 
-#![allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gammity_config::model::RebalanceMode;
 
 use super::assignments::fence_until;
 use super::capacity::{Health, JobState, NodeFacts, Reported};
+use super::jobs::Job;
 use super::scheduler::tests::job;
-use super::scheduler::{Input, Requests, Settings, schedule};
+use super::scheduler::{Input, MoveRequest, Requests, Settings, schedule};
 use super::table::Table;
 
 const LEASE_MS: u64 = 3000;
 const DEAD_AFTER_MS: u64 = 4000;
-const STEP_MS: u64 = 100;
+const STEP_MS: u64 = 50;
+/// Longest one-way latency of a message.
+const MAX_LATENCY_MS: u64 = 300;
+/// Longest time an exclusive output takes to stop.
+const MAX_STOP_MS: u64 = 400;
 
 struct Rng(u64);
 
@@ -39,32 +62,95 @@ impl Rng {
         self.next() % n.max(1)
     }
 
-    fn chance(&mut self, percent: u64) -> bool {
-        self.below(100) < percent
+    fn chance(&mut self, per_mille: u64) -> bool {
+        self.below(1000) < per_mille
+    }
+
+    /// One step to [`MAX_LATENCY_MS`]: never zero, so an answer is never due in the step
+    /// that is being delivered.
+    fn latency(&mut self) -> u64 {
+        (1 + self.below(MAX_LATENCY_MS / STEP_MS)) * STEP_MS
     }
 }
 
-#[derive(Default, Clone)]
+/// What a node tells the controller.
+#[derive(Clone, Default)]
+struct Snapshot {
+    jobs: BTreeMap<String, Reported>,
+    table: (u64, u64),
+    draining: bool,
+}
+
+#[derive(Clone, Default)]
 struct Node {
     crashed: bool,
+    /// Clock: `local = offset + real * rate`.
+    rate: f64,
+    offset: u64,
     table: Table,
     /// Local time until which it may run its exclusive jobs.
     fence_until: u64,
-    /// The highest controller term it has seen.
     highest_term: u64,
-    /// Phase of its polls within a second.
+    draining: bool,
+    /// Per exclusive job: when its output stops (`None`: it sends).
+    on: BTreeMap<String, Option<u64>>,
+    /// The generation each running job runs with.
+    running_gen: BTreeMap<String, u64>,
+    snapshot: Snapshot,
     phase: u64,
 }
 
 impl Node {
-    fn report(&self, id: &str, now: u64) -> BTreeMap<String, Reported> {
-        if self.crashed {
-            return BTreeMap::new();
+    fn local(&self, real: u64) -> u64 {
+        self.offset + (real as f64 * self.rate) as u64
+    }
+
+    fn fenced_in(&self, real: u64) -> bool {
+        self.local(real) < self.fence_until
+    }
+
+    /// Whether the table and the fence let it run `job` now.
+    fn allowed(&self, id: &str, job: &str, real: u64) -> bool {
+        self.table.runs(id, job) && (!self.table.entries[job].exclusive || self.fenced_in(real))
+    }
+
+    /// Updates what it sends; `stop` is how long an output takes to stop.
+    fn advance(&mut self, id: &str, jobs: &[Job], real: u64, stop: u64) {
+        for j in jobs {
+            let allowed = !self.crashed && self.allowed(id, &j.id, real);
+            if allowed {
+                self.on.insert(j.id.clone(), None);
+                self.running_gen
+                    .insert(j.id.clone(), self.table.entries[&j.id].generation);
+            } else if let Some(state) = self.on.get_mut(&j.id) {
+                if self.crashed {
+                    self.on.remove(&j.id);
+                    continue;
+                }
+                match state {
+                    None => *state = Some(real + stop),
+                    Some(at) if real >= *at => {
+                        self.on.remove(&j.id);
+                        self.running_gen.remove(&j.id);
+                    }
+                    Some(_) => {}
+                }
+            }
         }
-        self.table
+    }
+
+    fn produces(&self, job: &str) -> bool {
+        !self.crashed && self.on.contains_key(job)
+    }
+
+    /// Takes the snapshot it reports: the jobs of its table and those it still sends.
+    fn refresh(&mut self, id: &str, real: u64) {
+        let fenced_in = self.fenced_in(real);
+        let mut jobs: BTreeMap<String, Reported> = self
+            .table
             .jobs_of(id)
             .map(|(job, e, handover)| {
-                let state = if e.exclusive && now >= self.fence_until {
+                let state = if e.exclusive && !fenced_in && !self.on.contains_key(job) {
                     JobState::Fenced
                 } else {
                     JobState::Running
@@ -79,19 +165,23 @@ impl Node {
                     },
                 )
             })
-            .collect()
-    }
-
-    /// Whether the node produces `job` now.
-    fn produces(&self, id: &str, job: &str, now: u64) -> bool {
-        !self.crashed
-            && self.table.runs(id, job)
-            && (!self.table.entries[job].exclusive || now < self.fence_until)
+            .collect();
+        // A job it still sends counts as running, table or not.
+        for (job, generation) in &self.running_gen {
+            jobs.entry(job.clone()).or_insert(Reported {
+                generation: *generation,
+                state: JobState::Running,
+                handover: false,
+                mbps: None,
+            });
+        }
+        self.snapshot = Snapshot {
+            jobs,
+            table: self.table.version(),
+            draining: self.draining,
+        };
     }
 }
-
-/// What a node reported: its jobs and the version of its table.
-type NodeReport = (BTreeMap<String, Reported>, (u64, u64));
 
 /// The controller of one term.
 struct Controller {
@@ -100,24 +190,62 @@ struct Controller {
     start: u64,
     end: u64,
     table: Table,
-    /// Last successful poll per node, in this term.
-    seen: BTreeMap<usize, u64>,
-    /// Last report per node.
-    reports: BTreeMap<usize, NodeReport>,
+    /// Last answer per node (controller's local time) and what it said.
+    seen: BTreeMap<usize, (u64, Snapshot)>,
+}
+
+enum Event {
+    /// A poll of node `node` by controller `ctl` arrives at the node.
+    CtlPollArrives { ctl: usize, node: usize },
+    /// Its answer arrives at the controller.
+    CtlPollAnswer {
+        ctl: usize,
+        node: usize,
+        snapshot: Snapshot,
+    },
+    /// A poll of controller `ctl` by `node`, sent at node-local `sent`, arrives there.
+    NodePollArrives { ctl: usize, node: usize, sent: u64 },
+    /// Its answer arrives at the node.
+    NodePollAnswer {
+        ctl: usize,
+        node: usize,
+        sent: u64,
+        term: u64,
+        advertised: (u64, u64),
+        seen: Option<u64>,
+    },
+    /// A table fetch arrives at the controller.
+    FetchArrives {
+        ctl: usize,
+        node: usize,
+        until: Option<u64>,
+        wanted: (u64, u64),
+    },
+    /// Its answer arrives at the node.
+    FetchAnswer {
+        node: usize,
+        table: Table,
+        until: Option<u64>,
+        wanted: (u64, u64),
+    },
 }
 
 struct Sim {
+    seed: u64,
     rng: Rng,
     nodes: Vec<Node>,
     /// `reach[a][b]`: traffic from a to b arrives.
     reach: Vec<Vec<bool>>,
     controllers: Vec<Controller>,
-    jobs: Vec<super::jobs::Job>,
+    jobs: Vec<Job>,
     settings: Settings,
+    events: BTreeMap<u64, Vec<Event>>,
     /// The last events, printed when an assertion fails.
-    log: std::collections::VecDeque<String>,
+    log: VecDeque<String>,
     /// Jobs moved between nodes over the whole run.
     moves: usize,
+    /// The chaos is over: no more failures and no more operator requests.
+    calm: bool,
 }
 
 impl Sim {
@@ -133,26 +261,32 @@ impl Sim {
             jobs.push(j);
         }
         jobs.push(job("web", &refs));
+        jobs.push(job("news", &refs));
         let nodes = (0..n)
             .map(|_| Node {
-                phase: rng.below(10) * STEP_MS,
+                rate: 0.99 + rng.below(2001) as f64 / 100_000.0,
+                offset: rng.below(1_000_000),
+                phase: rng.below(1000 / STEP_MS) * STEP_MS,
                 ..Node::default()
             })
             .collect();
         Self {
+            seed,
             rng,
             nodes,
             reach: vec![vec![true; n]; n],
             controllers: Vec::new(),
             jobs,
             settings: Settings::for_lease(LEASE_MS, RebalanceMode::Manual),
-            log: std::collections::VecDeque::new(),
+            events: BTreeMap::new(),
+            log: VecDeque::new(),
             moves: 0,
+            calm: false,
         }
     }
 
     fn note(&mut self, line: String) {
-        if self.log.len() >= 300 {
+        if self.log.len() >= 400 {
             self.log.pop_front();
         }
         self.log.push_back(line);
@@ -162,14 +296,24 @@ impl Sim {
         a == b || (!self.nodes[a].crashed && !self.nodes[b].crashed && self.reach[a][b])
     }
 
-    fn both(&self, a: usize, b: usize) -> bool {
-        self.link(a, b) && self.link(b, a)
+    fn send(&mut self, at: u64, from: usize, to: usize, event: Event) {
+        if self.link(from, to) {
+            let delay = self.rng.latency();
+            self.events.entry(at + delay).or_default().push(event);
+        }
     }
 
-    fn current(&self, now: u64) -> Option<usize> {
+    /// The controller in office at `real`, if its node runs.
+    fn current(&self, real: u64) -> Option<usize> {
         self.controllers
             .iter()
-            .position(|c| c.start <= now && now < c.end && !self.nodes[c.node].crashed)
+            .position(|c| c.start <= real && real < c.end && !self.nodes[c.node].crashed)
+    }
+
+    /// Whether controller `c` is in office at `real`.
+    fn in_office(&self, c: usize, real: u64) -> bool {
+        let ctl = &self.controllers[c];
+        ctl.start <= real && real < ctl.end && !self.nodes[ctl.node].crashed
     }
 
     /// Plans the controller terms: each lasts a while, the next starts on another (or the
@@ -188,7 +332,6 @@ impl Sim {
                 end: t + len,
                 table: Table::default(),
                 seen: BTreeMap::new(),
-                reports: BTreeMap::new(),
             });
             // A new term begins once the grants of the old one ran out: right after its
             // holder's lease ended, or later.
@@ -196,179 +339,317 @@ impl Sim {
         }
     }
 
-    fn chaos(&mut self, now: u64, calm_after: u64) {
+    fn chaos(&mut self, real: u64, calm_after: u64) {
         let n = self.nodes.len();
-        if now >= calm_after {
+        if real >= calm_after {
+            self.calm = true;
             for row in &mut self.reach {
                 row.fill(true);
             }
             for node in &mut self.nodes {
-                node.crashed = false;
+                if node.crashed {
+                    // Restart: an empty table, no fence, nothing sent.
+                    *node = Node {
+                        rate: node.rate,
+                        offset: node.offset,
+                        phase: node.phase,
+                        ..Node::default()
+                    };
+                }
+                node.draining = false;
             }
             return;
         }
-        if self.rng.chance(4) {
+        if self.rng.chance(8) {
             let a = self.rng.below(n as u64) as usize;
             let b = self.rng.below(n as u64) as usize;
             self.reach[a][b] = !self.reach[a][b];
-            if self.rng.chance(50) {
+            if self.rng.chance(500) {
                 self.reach[b][a] = self.reach[a][b];
             }
-            self.note(format!("{now}: reach {:?}", self.reach));
+            self.note(format!("{real}: reach {:?}", self.reach));
         }
-        if self.rng.chance(1) {
+        if self.rng.chance(2) {
             let a = self.rng.below(n as u64) as usize;
             let crashed = self.nodes[a].crashed;
-            self.note(format!("{now}: n{a} crash/restart (crashed was {crashed})"));
+            self.note(format!(
+                "{real}: n{a} crash/restart (crashed was {crashed})"
+            ));
             let node = &mut self.nodes[a];
             if node.crashed {
-                // Restart: an empty table, no fence.
+                // Restart: an empty table, no fence, nothing sent.
                 *node = Node {
+                    rate: node.rate,
+                    offset: node.offset,
                     phase: node.phase,
+                    draining: node.draining,
                     ..Node::default()
                 };
             } else {
                 node.crashed = true;
+                node.on.clear();
+                node.running_gen.clear();
                 // A crashed controller loses its term.
                 for c in &mut self.controllers {
-                    if c.node == a && c.start <= now && now < c.end {
-                        c.end = now;
+                    if c.node == a && c.start <= real && real < c.end {
+                        c.end = real;
                     }
                 }
             }
         }
+        if self.rng.chance(3) {
+            let a = self.rng.below(n as u64) as usize;
+            self.nodes[a].draining = !self.nodes[a].draining;
+            self.note(format!("{real}: n{a} draining {}", self.nodes[a].draining));
+        }
     }
 
-    fn controller_round(&mut self, c: usize, now: u64) {
+    fn controller_round(&mut self, c: usize, real: u64) {
         let n = self.nodes.len();
         let me = self.controllers[c].node;
-        for i in 0..n {
-            if i == me {
-                continue;
-            }
-            if self.both(me, i) {
-                let id = format!("n{i}");
-                let report = self.nodes[i].report(&id, now);
-                let version = self.nodes[i].table.version();
-                let ctl = &mut self.controllers[c];
-                ctl.seen.insert(i, now);
-                ctl.reports.insert(i, (report, version));
-            }
+        let now = self.nodes[me].local(real);
+        // Polls: answered later, see `deliver`.
+        for i in (0..n).filter(|&i| i != me) {
+            self.send(real, me, i, Event::CtlPollArrives { ctl: c, node: i });
         }
+        let own = self.nodes[me].snapshot.clone();
         let ctl = &self.controllers[c];
-        let own = &self.nodes[me];
+        let start_local = self.nodes[me].local(ctl.start);
         let facts: Vec<NodeFacts> = (0..n)
             .map(|i| {
                 let mut f = NodeFacts::up(&format!("n{i}"));
                 if i == me {
-                    f.jobs = own.report(&f.id, now);
-                    f.table = own.table.version();
+                    f.jobs = own.jobs.clone();
+                    f.table = own.table;
+                    f.draining = own.draining;
                     return f;
                 }
-                let age = ctl.seen.get(&i).map(|s| now - s);
+                let seen = ctl.seen.get(&i);
+                let age = seen.map(|(at, _)| now.saturating_sub(*at));
                 f.seen_ms_ago = age;
                 f.health = match age {
-                    Some(a) if a < 2500 => Health::Up,
+                    Some(a) if a < 2000 => Health::Up,
                     Some(a) if a < DEAD_AFTER_MS => Health::Suspect,
                     _ => Health::Down,
                 };
-                if let Some((jobs, version)) = ctl.reports.get(&i) {
-                    f.jobs.clone_from(jobs);
-                    f.table = *version;
+                if let Some((_, s)) = seen {
+                    f.jobs.clone_from(&s.jobs);
+                    f.table = s.table;
+                    f.draining = s.draining;
                 }
                 f
             })
             .collect();
+        let mut requests = Requests::default();
+        if !self.calm && self.rng.chance(50) {
+            let j = self.rng.below(self.jobs.len() as u64) as usize;
+            let to = self
+                .rng
+                .chance(500)
+                .then(|| format!("n{}", self.rng.below(n as u64)));
+            requests.moves.push(MoveRequest {
+                job: self.jobs[j].id.clone(),
+                to,
+            });
+        }
+        requests.rebalance = !self.calm && self.rng.chance(30);
+        let ctl = &self.controllers[c];
         let out = schedule(Input {
             jobs: &self.jobs,
             nodes: &facts,
             previous: &ctl.table,
             term: ctl.term,
             now_ms: now,
-            term_age_ms: now - ctl.start,
+            term_age_ms: now.saturating_sub(start_local),
             settings: &self.settings,
-            requests: &Requests::default(),
+            requests: &requests,
             last_auto_ms: None,
         });
         self.moves += out.moves.iter().filter(|m| m.from.is_some()).count();
         for m in &out.moves {
             self.note(format!(
-                "{now}: ctl n{me} t{} move {:?}",
-                self.controllers[c].term, m
+                "{real}: ctl n{me} t{} move {m:?}",
+                self.controllers[c].term
             ));
         }
-        for (j, p) in &out.table.pending {
-            self.note(format!(
-                "{now}: ctl n{me} pending {j} {:?} {:?} after {}",
-                p.code, p.node, p.after_generation
-            ));
-        }
-        self.note(format!(
-            "{now}: ctl n{me} facts {:?}",
-            facts
-                .iter()
-                .map(|f| (
-                    f.id.clone(),
-                    f.health,
-                    f.seen_ms_ago,
-                    f.table,
-                    f.jobs
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.state))
-                        .collect::<Vec<_>>()
-                ))
-                .collect::<Vec<_>>()
-        ));
         let entries: Vec<_> = out
             .table
             .entries
             .iter()
             .map(|(k, e)| (k.clone(), e.node.clone(), e.generation))
             .collect();
+        let pending: Vec<_> = out
+            .table
+            .pending
+            .iter()
+            .map(|(k, p)| (k.clone(), p.code, p.node.clone()))
+            .collect();
         self.note(format!(
-            "{now}: ctl table {:?} {entries:?}",
+            "{real}: ctl n{me} table {:?} {entries:?} pending {pending:?}",
             out.table.version()
         ));
-        let ctl = &mut self.controllers[c];
-        ctl.table = out.table;
-        // The controller applies its own table at once and sees itself.
+        let term = self.controllers[c].term;
+        self.controllers[c].table = out.table;
+        // The controller holds its own table at once and sees itself.
         let node = &mut self.nodes[me];
-        if ctl.table.version() > node.table.version() && ctl.term >= node.highest_term {
-            node.table = ctl.table.clone();
+        if term >= node.highest_term {
+            node.highest_term = term;
+            if self.controllers[c].table.version() > node.table.version() {
+                node.table = self.controllers[c].table.clone();
+            }
+            node.fence_until = node.fence_until.max(now + LEASE_MS);
         }
-        node.highest_term = node.highest_term.max(ctl.term);
-        node.fence_until = node.fence_until.max(now + LEASE_MS);
     }
 
-    fn node_poll(&mut self, i: usize, c: usize, now: u64) {
-        let ctl = &self.controllers[c];
-        if ctl.node == i || !self.both(i, ctl.node) {
-            return;
+    fn deliver(&mut self, real: u64, event: Event) {
+        match event {
+            Event::CtlPollArrives { ctl, node } => {
+                let me = self.controllers[ctl].node;
+                let snapshot = self.nodes[node].snapshot.clone();
+                self.send(
+                    real,
+                    node,
+                    me,
+                    Event::CtlPollAnswer {
+                        ctl,
+                        node,
+                        snapshot,
+                    },
+                );
+            }
+            Event::CtlPollAnswer {
+                ctl,
+                node,
+                snapshot,
+            } => {
+                // Stamped when the answer arrives (the real poller does the same).
+                if self.in_office(ctl, real) {
+                    let me = self.controllers[ctl].node;
+                    let at = self.nodes[me].local(real);
+                    self.controllers[ctl].seen.insert(node, (at, snapshot));
+                }
+            }
+            Event::NodePollArrives { ctl, node, sent } => {
+                // Only a controller in office claims to be one.
+                if !self.in_office(ctl, real) {
+                    return;
+                }
+                let c = &self.controllers[ctl];
+                let me = c.node;
+                let now = self.nodes[me].local(real);
+                let seen = c.seen.get(&node).map(|(at, _)| now.saturating_sub(*at));
+                // The table it holds when it answers (not a snapshot): a node must not extend
+                // its fence on a table the controller has moved past.
+                let (term, advertised) = (c.term, c.table.version());
+                self.send(
+                    real,
+                    me,
+                    node,
+                    Event::NodePollAnswer {
+                        ctl,
+                        node,
+                        sent,
+                        term,
+                        advertised,
+                        seen,
+                    },
+                );
+            }
+            Event::NodePollAnswer {
+                ctl,
+                node,
+                sent,
+                term,
+                advertised,
+                seen,
+            } => {
+                let v = self.nodes[node].table.version();
+                self.note(format!(
+                    "{real}: n{node} poll answer t{term} adv {advertised:?} has {v:?} seen {seen:?}"
+                ));
+                let n = &mut self.nodes[node];
+                if n.crashed || term < n.highest_term || advertised.0 != term {
+                    return;
+                }
+                n.highest_term = term;
+                let until = seen.map(|s| fence_until(sent, s, LEASE_MS));
+                if n.table.version() >= advertised {
+                    if let Some(u) = until {
+                        n.fence_until = n.fence_until.max(u);
+                    }
+                    return;
+                }
+                // Fetch first, then extend; a fetch may fail.
+                if self.rng.chance(150) {
+                    self.note(format!("{real}: n{node} fetch lost"));
+                    return;
+                }
+                let me = self.controllers[ctl].node;
+                self.send(
+                    real,
+                    node,
+                    me,
+                    Event::FetchArrives {
+                        ctl,
+                        node,
+                        until,
+                        wanted: advertised,
+                    },
+                );
+            }
+            Event::FetchArrives {
+                ctl,
+                node,
+                until,
+                wanted,
+            } => {
+                // The real route answers only while its node is controller of the term.
+                if !self.in_office(ctl, real) {
+                    return;
+                }
+                let me = self.controllers[ctl].node;
+                let table = self.controllers[ctl].table.clone();
+                self.send(
+                    real,
+                    me,
+                    node,
+                    Event::FetchAnswer {
+                        node,
+                        table,
+                        until,
+                        wanted,
+                    },
+                );
+            }
+            Event::FetchAnswer {
+                node,
+                table,
+                until,
+                wanted,
+            } => {
+                let n = &mut self.nodes[node];
+                if n.crashed || table.term < n.highest_term {
+                    return;
+                }
+                if table.version() > n.table.version() {
+                    n.table = table;
+                }
+                if n.table.version() >= wanted
+                    && let Some(u) = until
+                {
+                    n.fence_until = n.fence_until.max(u);
+                }
+                let v = n.table.version();
+                let f = n.fence_until;
+                self.note(format!("{real}: n{node} fetched table {v:?} fence {f}"));
+            }
         }
-        // The answer carries how long ago the controller last heard from this node.
-        let Some(seen) = ctl.seen.get(&i).map(|s| now - s) else {
-            return;
-        };
-        let node = &mut self.nodes[i];
-        if ctl.term < node.highest_term {
-            return;
-        }
-        node.highest_term = ctl.term;
-        node.fence_until = node.fence_until.max(fence_until(now, seen, LEASE_MS));
-        let fence = node.fence_until;
-        if ctl.table.version() > node.table.version() {
-            node.table = ctl.table.clone();
-        }
-        let v = node.table.version();
-        self.note(format!(
-            "{now}: n{i} polled ctl seen {seen} fence {fence} table {v:?}"
-        ));
     }
 
-    fn check(&self, now: u64, seed: u64) {
+    fn check(&self, real: u64) {
         for job in self.jobs.iter().filter(|j| j.is_exclusive()) {
             let producers: Vec<usize> = (0..self.nodes.len())
-                .filter(|&i| self.nodes[i].produces(&format!("n{i}"), &job.id, now))
+                .filter(|&i| self.nodes[i].produces(&job.id))
                 .collect();
             if producers.len() > 1 {
                 for l in &self.log {
@@ -377,7 +658,8 @@ impl Sim {
             }
             assert!(
                 producers.len() <= 1,
-                "seed {seed}: {} produced by {producers:?} at {now} ms",
+                "seed {}: {} produced by {producers:?} at {real} ms",
+                self.seed,
                 job.id
             );
         }
@@ -391,7 +673,7 @@ impl Sim {
         // After the chaos one controller stays for good, and the network is whole.
         let last_end = sim.controllers.last().map_or(0, |c| c.end);
         let start = last_end.max(calm_after) + LEASE_MS;
-        let end = start + 25_000;
+        let end = start + 30_000;
         sim.controllers.push(Controller {
             node: 0,
             term: sim.controllers.len() as u64 + 1,
@@ -399,52 +681,99 @@ impl Sim {
             end: u64::MAX,
             table: Table::default(),
             seen: BTreeMap::new(),
-            reports: BTreeMap::new(),
         });
-        let mut now = 0;
-        while now < end {
-            sim.chaos(now, calm_after);
-            if let Some(c) = sim.current(now) {
-                if (now - sim.controllers[c].start).is_multiple_of(1000) {
-                    sim.controller_round(c, now);
+        let jobs = sim.jobs.clone();
+        let mut real = 0;
+        while real < end {
+            sim.chaos(real, calm_after);
+            for event in sim.events.remove(&real).unwrap_or_default() {
+                sim.deliver(real, event);
+            }
+            if let Some(c) = sim.current(real) {
+                let since = real - sim.controllers[c].start;
+                if since.is_multiple_of(1000) {
+                    sim.controller_round(c, real);
                 }
-                for i in 0..sim.nodes.len() {
-                    if (now + 1000 - sim.nodes[i].phase).is_multiple_of(1000) {
-                        sim.node_poll(i, c, now);
+                let me = sim.controllers[c].node;
+                for i in (0..sim.nodes.len()).filter(|&i| i != me) {
+                    if (real + 1000 - sim.nodes[i].phase).is_multiple_of(1000) {
+                        let sent = sim.nodes[i].local(real);
+                        sim.send(
+                            real,
+                            i,
+                            me,
+                            Event::NodePollArrives {
+                                ctl: c,
+                                node: i,
+                                sent,
+                            },
+                        );
                     }
                 }
             }
-            sim.check(now, seed);
-            now += STEP_MS;
+            for i in 0..sim.nodes.len() {
+                let stop = sim.rng.below(MAX_STOP_MS / STEP_MS + 1) * STEP_MS;
+                let id = format!("n{i}");
+                sim.nodes[i].advance(&id, &jobs, real, stop);
+                if (real + 1000 - sim.nodes[i].phase + 250).is_multiple_of(1000) {
+                    sim.nodes[i].refresh(&id, real);
+                }
+            }
+            sim.check(real);
+            real += STEP_MS;
         }
-        // Liveness: once healed, every job runs on exactly one node.
-        for job in &sim.jobs {
+        // Liveness: once healed, every exclusive job runs on exactly one node, every other
+        // job on at least one.
+        for j in &sim.jobs {
             let producers = (0..sim.nodes.len())
-                .filter(|&i| sim.nodes[i].produces(&format!("n{i}"), &job.id, now))
+                .filter(|&i| sim.nodes[i].produces(&j.id))
                 .count();
-            assert_eq!(
-                producers, 1,
-                "seed {seed}: {} not running after the heal",
-                job.id
+            let ok = if j.is_exclusive() {
+                producers == 1
+            } else {
+                producers >= 1
+            };
+            if !ok {
+                for l in &sim.log {
+                    eprintln!("{l}");
+                }
+            }
+            assert!(
+                ok,
+                "seed {seed}: {} runs on {producers} nodes after the heal",
+                j.id
             );
         }
         sim.moves
     }
 }
 
-#[test]
-fn exclusive_jobs_never_run_twice_through_failures_and_controller_changes() {
+fn schedules(default: u64) {
     let schedules: u64 = std::env::var("GAMMITY_PLACEMENT_SIM_SCHEDULES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(300);
+        .unwrap_or(default);
     let mut moves = 0;
+    let mut seeds = BTreeSet::new();
     for seed in 1..=schedules {
-        moves += Sim::run(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        seeds.insert(seed);
+        moves += Sim::run(seed);
     }
-    // The schedules exercised failover, not only a quiet cluster.
+    // The schedules exercised failover, drains and moves, not only a quiet cluster.
     assert!(
-        moves >= schedules as usize,
+        moves >= seeds.len(),
         "only {moves} moves in {schedules} schedules"
     );
+}
+
+#[test]
+fn exclusive_jobs_never_run_twice_through_failures_and_controller_changes() {
+    schedules(300);
+}
+
+/// The same with 3,000 schedules (the slow set of `.config/nextest.toml`).
+#[test]
+fn exclusive_jobs_never_run_twice_in_3000_schedules() {
+    schedules(3000);
 }

@@ -411,9 +411,9 @@ export interface ApiUpdateInfo {
   run?: UpdateStatusFile | null;
 }
 
-/** The assignment table a node has (task 15.6): `(term, generation)` orders tables, and on
- * the controller how long ago it last heard from each node (the nodes fence their exclusive
- * jobs with it, AD-49). */
+/** An assignment table (task 15.6): `(term, generation)` orders tables; in
+ * `controller_table` also how long ago the controller last heard from each node (the nodes
+ * fence their exclusive jobs with it, AD-49). */
 export interface AssignmentsRef {
   /** The generation of the table. */
   generation?: number;
@@ -3233,7 +3233,8 @@ export type NodeState = "up" | "suspect" | "down" | "draining" | "incompatible" 
  * a second. Small by design: the catalogue and the DVR ranges are fetched separately and
  * only when their generation changed. */
 export interface NodeStatus {
-  /** The assignment table the node has (task 15.6). */
+  /** The assignment table the node's `jobs` were read from (task 15.6), from the same
+   * snapshot. */
   assignments?: AssignmentsRef | null;
   /** Capacity per resource: declared in the config or probed. */
   capacity?: NodeResources;
@@ -3243,6 +3244,10 @@ export interface NodeStatus {
   config_revision?: string;
   /** The controller term and who the node believes is controller. */
   controller?: ControllerInfo;
+  /** On the controller: the table it holds at the moment it answers, with how long ago it
+   * last heard from each node. A node extends the fence of its exclusive jobs only once it
+   * holds at least this table. */
+  controller_table?: AssignmentsRef | null;
   /** Whether the node is moving its work away. */
   draining?: boolean;
   /** Generation of the DVR range table. */

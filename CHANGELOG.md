@@ -20,7 +20,8 @@ All notable changes to gammity are documented in this file. The format is based 
   break-before-make for exclusive jobs), manual moves and guarded rebalancing; every job is assigned or pending with
   a reason. Nodes fetch the table when its generation moves, report the jobs they run in their status, and fence
   exclusive jobs: a node runs them only while it hears from a controller that sees it, and the controller re-places
-  them only after `lease_ms` plus a margin, so a partition never gives two senders. API: `GET /cluster/jobs`,
+  them only after `lease_ms` plus an explicit margin (`fence_ms`), so a partition never gives two senders; every controller
+  change takes exclusive outputs off air for roughly 8 to 10 s. Drain is kept in `<data_dir>/cluster/drain.json`. API: `GET /cluster/jobs`,
   `POST /cluster/nodes/{id}/drain|undrain`, `POST /cluster/rebalance?preview=1`, `POST /cluster/jobs/{id}/move`;
   metrics `gammity_cluster_jobs` and `gammity_cluster_job_moves_total`; alert events `cluster_job_unplaced`,
   `cluster_job_moved` and `cluster_node_down`. Until stage derivation (task 15.7) the assignments do not yet change

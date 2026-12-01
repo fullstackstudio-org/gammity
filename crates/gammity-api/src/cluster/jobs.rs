@@ -225,7 +225,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
             },
             adapters: Vec::new(),
             zone: p.zone.clone(),
-            exclusive: Vec::new(),
+            exclusive: rendition_reasons(config, &tc.id),
             spread: None,
         });
     }
@@ -272,6 +272,27 @@ fn exclusive_reasons(stream: &Stream) -> Vec<String> {
         reasons.push("simulcrypt".to_owned());
     }
     reasons
+}
+
+/// Why a transcode job is exclusive: its rendition streams (those with a `transcode` input
+/// of the transcoder and no placement of their own, which run where the transcoder runs)
+/// push or scramble.
+fn rendition_reasons(config: &Config, transcoder: &str) -> Vec<String> {
+    config
+        .streams
+        .iter()
+        .filter(|s| s.enabled && s.placement.is_none())
+        .filter(|s| {
+            s.inputs.iter().any(|i| {
+                i.enabled() && matches!(i, Input::Transcode(t) if t.transcoder == transcoder)
+            })
+        })
+        .flat_map(|s| {
+            exclusive_reasons(s)
+                .into_iter()
+                .map(move |r| format!("rendition stream {}: {r}", s.id))
+        })
+        .collect()
 }
 
 /// The archive space a recording of `stream` takes at `bitrate`, GB.
@@ -344,6 +365,8 @@ mod tests {
                 "outputs": [ { "type": "hls", "id": "h" } ],
                 "placement": { "ingest": "in" } },
               { "id": "local", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.2" } ] },
+              { "id": "web-hd", "inputs": [ { "id": "r", "type": "transcode", "transcoder": "ladder", "rendition": "hd" } ],
+                "outputs": [ { "type": "udp", "id": "mc", "address": "239.255.0.8", "port": 1234 } ] },
               { "id": "off", "enabled": false, "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.3" } ],
                 "placement": { "ingest": "in" } } ]"#,
             r#"[ { "id": "ladder", "source": "web", "placement": { "group": "in" },
@@ -381,6 +404,10 @@ mod tests {
         );
         let tc = jobs.iter().find(|j| j.id == "transcode:ladder").unwrap();
         assert!((tc.demand.cpu - 4.5).abs() < 1e-9, "{}", tc.demand.cpu);
+        assert_eq!(
+            tc.exclusive,
+            ["rendition stream web-hd: push output mc (udp)"]
+        );
         // Deterministic.
         assert_eq!(extract(&c), jobs);
     }

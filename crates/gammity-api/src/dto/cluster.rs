@@ -78,9 +78,15 @@ pub struct NodeStatus {
     pub usage: NodeResources,
     /// The jobs the node runs, with their generation.
     pub jobs: Vec<JobReport>,
-    /// The assignment table the node has (task 15.6).
+    /// The assignment table the node's `jobs` were read from (task 15.6), from the same
+    /// snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignments: Option<AssignmentsRef>,
+    /// On the controller: the table it holds at the moment it answers, with how long ago it
+    /// last heard from each node. A node extends the fence of its exclusive jobs only once it
+    /// holds at least this table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller_table: Option<AssignmentsRef>,
     /// Revision of the node's config.
     pub config_revision: String,
     /// Generation of the stream catalogue; it changes when the catalogue does.
@@ -229,9 +235,9 @@ pub struct JobReport {
     pub mbps: Option<f64>,
 }
 
-/// The assignment table a node has (task 15.6): `(term, generation)` orders tables, and on
-/// the controller how long ago it last heard from each node (the nodes fence their exclusive
-/// jobs with it, AD-49).
+/// An assignment table (task 15.6): `(term, generation)` orders tables; in
+/// `controller_table` also how long ago the controller last heard from each node (the nodes
+/// fence their exclusive jobs with it, AD-49).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct AssignmentsRef {

@@ -153,11 +153,14 @@ fn jobs_are_placed_and_every_node_has_the_same_table() {
         JOBS.iter()
             .all(|id| job(&v, id).is_some_and(|j| j["reported"].is_string()))
     });
-    let metrics = get(c.nodes[follower].api(), "/metrics", &[]).unwrap().body;
+    // Only the controller exports the job counts.
+    let metrics = get(c.nodes[ctl].api(), "/metrics", &[]).unwrap().body;
     assert!(
         metrics.contains("gammity_cluster_jobs{state=\"assigned\"} 3"),
         "{metrics}"
     );
+    let metrics = get(c.nodes[follower].api(), "/metrics", &[]).unwrap().body;
+    assert!(!metrics.contains("gammity_cluster_jobs{"), "{metrics}");
 }
 
 #[test]

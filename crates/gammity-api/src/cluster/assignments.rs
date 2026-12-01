@@ -10,32 +10,51 @@
 //!   table in memory only (it is rebuilt from the reports, never persisted). It raises
 //!   `cluster_job_unplaced`, `cluster_job_moved` and `cluster_node_down`.
 //! - **Every node.** The table travels in two steps: the controller's status (polled by every
-//!   node once a second anyway) carries `assignments { term, generation, seen_ms_ago }`, and
-//!   a node whose table is older fetches `GET /cluster/v1/assignments` from the controller.
-//!   Tables of a term lower than the highest this node has seen are refused (AD-44).
+//!   node once a second anyway) carries `controller_table { term, generation, seen_ms_ago }`
+//!   (the table it holds when it answers), and a node whose table is older fetches
+//!   `GET /cluster/v1/assignments` from the controller. Tables of a term lower than the
+//!   highest this node has seen are refused (AD-44). A node's `jobs[]` and its
+//!   `assignments` (the table they were read from) come from one snapshot of its table.
 //! - **Fencing.** A node may run an exclusive job only until [`fence_until`] of its last
 //!   poll of the controller: the time the poll was sent, minus how long ago the controller
-//!   had last heard from this node, plus `lease_ms`. The controller re-places an exclusive job
-//!   of a silent node only [`scheduler::fence_ms`] (more than `lease_ms`) after it last heard
-//!   from it, so the two never overlap, whatever the clocks say and in whichever direction a
-//!   link fails. Without a controller a node keeps running its non-exclusive jobs (fail
-//!   static) and reports its exclusive ones as `fenced`.
+//!   had last heard from this node, plus `lease_ms`, and only once it holds the table that
+//!   status advertised (fetch first, then extend). The controller re-places an exclusive job
+//!   of a silent node only [`scheduler::fence_ms`] after it last heard from it (`lease_ms`
+//!   plus an explicit margin), so the two never overlap, whatever the clocks say and in
+//!   whichever direction a link fails. Without a controller a node keeps running its
+//!   non-exclusive jobs (fail static) and reports its exclusive ones as `fenced`.
+//! - **Clock.** Fence, "last heard" and the controller's own times are on the cluster clock
+//!   ([`super::clock`]): `CLOCK_BOOTTIME` on Linux, so a suspend or a VM pause the guest sees
+//!   counts; on macOS `CLOCK_MONOTONIC` (which keeps running in sleep there); elsewhere
+//!   `CLOCK_MONOTONIC`, not supported for clusters.
 //!
 //! Draining is a flag of the node itself (`POST /api/v1/cluster/nodes/{id}/drain` on any node
 //! reaches it over `/cluster/v1/drain`): it is in the node's status, so a new controller sees
-//! it too. It is not persisted: a restarted node is not draining.
+//! it too, and it is kept in `<data_dir>/cluster/drain.json` across restarts.
+//!
+//! # What stage derivation (tasks 15.7, 15.12) must do with this
+//!
+//! - Report from the set of jobs actually running, not from the table: [`Placement::report`]
+//!   reads the table until 15.7 replaces it with the running set (a job that is still
+//!   stopping must still be reported, or the controller places it elsewhere too early).
+//! - Gate exclusive outputs on the fence at every flush, like the hot-standby `ActiveGate`:
+//!   [`Placement::fenced_in`] with the cluster clock, never a cached answer.
+//! - Arm a timer on [`Placement::fence_until`] so an exclusive output stops within
+//!   [`scheduler::FENCE_STOP_LATENCY_MS`] of the fence's end even when no packet flows.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gammity_core::{StreamEvent, StreamEventKind, StreamId};
 use serde::{Deserialize, Serialize};
 
 use super::capacity::{self, Health, JobState};
+use super::clock;
 use super::jobs::{self, Job, JobKind};
 use super::scheduler::{self, Output, Requests, Settings};
-use super::table::Table;
+use super::table::{self, Table};
 use super::{ClusterService, PREFIX};
 use crate::ApiState;
 use crate::dto::{
@@ -45,8 +64,11 @@ use crate::dto::{
 use crate::peer::auth::now_ms;
 
 /// Longest a new controller waits for a majority of the nodes to report before its first
-/// round (AD-49).
-pub const ADOPT_WAIT: Duration = Duration::from_secs(5);
+/// round (AD-49), milliseconds.
+pub const ADOPT_WAIT_MS: u64 = 5000;
+
+/// [`ADOPT_WAIT_MS`] as a duration.
+pub const ADOPT_WAIT: Duration = Duration::from_millis(ADOPT_WAIT_MS);
 
 /// Interval of the placement loop.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -57,7 +79,7 @@ const TABLE_LIMIT: usize = 16 * 1024 * 1024;
 /// Longest a table fetch may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The local time (milliseconds of any monotonic clock) until which a node may run its
+/// The local time (milliseconds of the cluster clock) until which a node may run its
 /// exclusive jobs, from one poll of the controller sent at `sent_at` whose answer said the
 /// controller last heard from this node `seen_ms_ago` before: `sent_at - seen_ms_ago +
 /// lease_ms`. The controller heard from the node at or after `sent_at - seen_ms_ago` (it
@@ -77,20 +99,30 @@ pub enum StepError {
     Adopting,
 }
 
+/// What this node reports of its table: the jobs and the table they come from, taken from
+/// one snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    /// The jobs of the status document.
+    pub jobs: Vec<JobReport>,
+    /// The version of the table they were read from (`None`: no table yet).
+    pub table: Option<(u64, u64)>,
+}
+
 #[derive(Debug, Default)]
 struct State {
     /// The newest table this node has: its own on the controller, else fetched.
     table: Arc<Table>,
     /// This node moves its jobs away.
     draining: bool,
-    /// The term this node is controller in, and since when.
-    term_start: Option<(u64, Instant)>,
+    /// The term this node is controller in, and since when (cluster clock).
+    term_start: Option<(u64, u64)>,
     /// Whether the first round of that term ran.
     adopted: bool,
-    /// When `auto` rebalancing last moved a job.
+    /// When `auto` rebalancing last moved a job (cluster clock).
     last_auto_ms: Option<u64>,
-    /// Until when this node may run its exclusive jobs.
-    fence_until: Option<Instant>,
+    /// Until when this node may run its exclusive jobs (cluster clock).
+    fence_until: Option<u64>,
     /// Jobs `cluster_job_unplaced` was raised for (cleared once placed).
     alerted: BTreeSet<String>,
     /// Nodes `cluster_node_down` was raised for (cleared once alive).
@@ -99,15 +131,52 @@ struct State {
     moves_total: u64,
     /// The jobs of the last round (controller) for the API.
     jobs: Arc<Vec<Job>>,
+    /// A local counter that grows whenever a job of this node's table moved (the assignment
+    /// generation of the provider resolver, task 15.4). Never goes back, unlike a table
+    /// generation after a term change.
+    moved: u64,
 }
 
 /// Placement on this node. Cheap to clone; clones share state.
 #[derive(Debug, Clone, Default)]
 pub struct Placement {
     state: Arc<Mutex<State>>,
+    /// `<data_dir>/cluster/drain.json` (none in tests).
+    drain_file: Option<PathBuf>,
+}
+
+/// The content of `drain.json`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct DrainRecord {
+    draining: bool,
 }
 
 impl Placement {
+    /// Placement with the drain flag kept in `<data_dir>/cluster/drain.json`; a draining
+    /// node stays draining across a restart.
+    #[must_use]
+    pub fn new(data_dir: &Path) -> Self {
+        let path = data_dir.join("cluster").join("drain.json");
+        let draining = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<DrainRecord>(&bytes)
+                .map(|r| r.draining)
+                .unwrap_or_else(|e| {
+                    tracing::warn!(path = %path.display(), "cannot read the drain file, not draining: {e}");
+                    false
+                }),
+            Err(_) => false,
+        };
+        if draining {
+            tracing::info!("this node drains (kept from before the restart)");
+        }
+        let p = Self {
+            state: Arc::default(),
+            drain_file: Some(path),
+        };
+        p.lock().draining = draining;
+        p
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -124,16 +193,25 @@ impl Placement {
         self.lock().draining
     }
 
-    /// Starts or ends draining this node.
-    pub fn set_draining(&self, draining: bool) {
-        let mut st = self.lock();
-        if st.draining != draining {
-            st.draining = draining;
-            if draining {
-                tracing::info!("this node drains: the controller moves its jobs away one by one");
-            } else {
-                tracing::info!("this node no longer drains");
+    /// Starts or ends draining this node and keeps the flag on disk. The error is a message
+    /// for people (the flag is changed in memory anyway).
+    pub fn set_draining(&self, draining: bool) -> Result<(), String> {
+        {
+            let mut st = self.lock();
+            if st.draining == draining {
+                return Ok(());
             }
+            st.draining = draining;
+        }
+        if draining {
+            tracing::info!("this node drains: the controller moves its jobs away one by one");
+        } else {
+            tracing::info!("this node no longer drains");
+        }
+        match &self.drain_file {
+            Some(path) => store_drain(path, draining)
+                .map_err(|e| format!("cannot write {}: {e}", path.display())),
+            None => Ok(()),
         }
     }
 
@@ -149,19 +227,26 @@ impl Placement {
         Arc::clone(&self.lock().jobs)
     }
 
-    /// Whether this node may run its exclusive jobs now (it hears from a controller that
-    /// sees it).
+    /// Until when (cluster clock, [`clock::now_ms`]) this node may run its exclusive jobs.
     #[must_use]
-    pub fn fenced_in(&self, now: Instant) -> bool {
-        self.lock().fence_until.is_some_and(|u| now < u)
+    pub fn fence_until(&self) -> Option<u64> {
+        self.lock().fence_until
+    }
+
+    /// Whether this node may run its exclusive jobs at `now_ms` (cluster clock): it holds
+    /// the table its controller advertised and that controller heard from it recently.
+    #[must_use]
+    pub fn fenced_in(&self, now_ms: u64) -> bool {
+        self.lock().fence_until.is_some_and(|u| now_ms < u)
     }
 
     /// The jobs this node runs by its table, with whether it only hands them over, leaving
-    /// out exclusive jobs it must not run now. What stage derivation (task 15.7) starts.
+    /// out exclusive jobs it must not run at `now_ms` (cluster clock). What stage derivation
+    /// (task 15.7) starts.
     #[must_use]
-    pub fn runnable(&self, own_id: &str, now: Instant) -> Vec<(String, bool)> {
+    pub fn runnable(&self, own_id: &str, now_ms: u64) -> Vec<(String, bool)> {
         let st = self.lock();
-        let fenced_in = st.fence_until.is_some_and(|u| now < u);
+        let fenced_in = st.fence_until.is_some_and(|u| now_ms < u);
         st.table
             .jobs_of(own_id)
             .filter(|(_, e, _)| !e.exclusive || fenced_in)
@@ -169,13 +254,15 @@ impl Placement {
             .collect()
     }
 
-    /// The jobs this node reports in its status: those of its table, with their state from
-    /// the stream rows (`running` on air, else `starting`) or `fenced`.
+    /// The jobs this node reports in its status and the table they come from, from one
+    /// snapshot: those of its table, with their state from the stream rows (`running` on
+    /// air, else `starting`) or `fenced`. `now_ms` is the cluster clock.
     #[must_use]
-    pub fn report(&self, own_id: &str, rows: &[StreamRow], now: Instant) -> Vec<JobReport> {
+    pub fn report(&self, own_id: &str, rows: &[StreamRow], now_ms: u64) -> Report {
         let st = self.lock();
-        let fenced_in = st.fence_until.is_some_and(|u| now < u);
-        st.table
+        let fenced_in = st.fence_until.is_some_and(|u| now_ms < u);
+        let jobs = st
+            .table
             .jobs_of(own_id)
             .map(|(id, e, handover)| {
                 let row = stream_of(id).and_then(|s| rows.iter().find(|r| r.id == s));
@@ -199,28 +286,29 @@ impl Placement {
                     mbps,
                 }
             })
-            .collect()
+            .collect();
+        Report {
+            jobs,
+            table: (st.table.term > 0).then(|| st.table.version()),
+        }
     }
 
-    /// The `assignments` part of this node's status: its table's version and, on the
-    /// controller, how long ago it last heard from each node.
+    /// The `controller_table` of this node's status: on the controller, the table it holds
+    /// right now and how long ago it last heard from each node (cluster clock); `None` on
+    /// other nodes.
     #[must_use]
-    pub fn assignments_ref(&self, svc: &ClusterService) -> Option<AssignmentsRef> {
+    pub fn controller_table(&self, svc: &ClusterService) -> Option<AssignmentsRef> {
         let table = self.table();
-        if table.term == 0 {
+        if table.term == 0 || svc.controller().controller_term() != Some(table.term) {
             return None;
         }
+        let view = svc.view();
+        let now = clock::now_ms();
         let mut seen = std::collections::BTreeMap::new();
-        if svc.controller().controller_term() == Some(table.term) {
-            let view = svc.view();
-            let now = Instant::now();
-            seen.insert(svc.id().to_owned(), 0);
-            for (id, peer) in view.peers() {
-                if let Some(t) = peer.last_ok {
-                    let ms = u64::try_from(now.saturating_duration_since(t).as_millis())
-                        .unwrap_or(u64::MAX);
-                    seen.insert(id.clone(), ms);
-                }
+        seen.insert(svc.id().to_owned(), 0);
+        for (id, peer) in view.peers() {
+            if let Some(t) = peer.last_ok_ms {
+                seen.insert(id.clone(), now.saturating_sub(t));
             }
         }
         Some(AssignmentsRef {
@@ -228,6 +316,15 @@ impl Placement {
             generation: table.generation,
             seen_ms_ago: seen,
         })
+    }
+
+    /// Bumps the local move counter and tells the provider resolver (task 15.4) when a job
+    /// of `old` moved in `new`.
+    fn announce(st: &mut State, svc: &ClusterService, old: &Table, new: &Table) {
+        if !table::moved(old, new).is_empty() {
+            st.moved += 1;
+            svc.set_assignment_generation(st.moved);
+        }
     }
 
     /// One controller round. With `commit` the new table is kept and served (and events
@@ -246,7 +343,7 @@ impl Placement {
             st.adopted = false;
             return Err(StepError::NotController);
         };
-        let now = Instant::now();
+        let now = clock::now_ms();
         let cluster = svc.current();
         let view = svc.view();
         // Built before the lock: the status reads this placement.
@@ -258,8 +355,9 @@ impl Placement {
             st.adopted = false;
         }
         let started = st.term_start.map_or(now, |(_, at)| at);
-        // While this node is controller it sees itself.
-        st.fence_until = Some(now + Duration::from_millis(u64::from(cluster.lease_ms)));
+        let term_age = now.saturating_sub(started);
+        // While this node is controller it sees itself and holds the newest table.
+        st.fence_until = Some(now + u64::from(cluster.lease_ms));
         if !st.adopted {
             let reporting = 1 + view
                 .peers()
@@ -268,7 +366,7 @@ impl Placement {
                 })
                 .count();
             let majority = cluster.nodes.len() / 2 + 1;
-            if reporting < majority && now.saturating_duration_since(started) < ADOPT_WAIT {
+            if reporting < majority && term_age < ADOPT_WAIT_MS {
                 return Err(StepError::Adopting);
             }
             if commit {
@@ -279,16 +377,14 @@ impl Placement {
         let facts = capacity::facts(&cluster, &view, &own, now);
         let settings =
             Settings::for_lease(u64::from(cluster.lease_ms), cluster.scheduler.rebalance);
-        let now_ms = now_ms();
         let previous = Arc::clone(&st.table);
         let out = scheduler::schedule(scheduler::Input {
             jobs: &jobs,
             nodes: &facts,
             previous: &previous,
             term,
-            now_ms,
-            term_age_ms: u64::try_from(now.saturating_duration_since(started).as_millis())
-                .unwrap_or(u64::MAX),
+            now_ms: now,
+            term_age_ms: term_age,
             settings: &settings,
             requests,
             last_auto_ms: st.last_auto_ms,
@@ -297,11 +393,11 @@ impl Placement {
             return Ok(out);
         }
         if out.auto_moved {
-            st.last_auto_ms = Some(now_ms);
+            st.last_auto_ms = Some(now);
         }
         self.raise(api, &mut st, &previous, &out, &jobs, &facts);
         if out.table != *previous {
-            if out.table.generation != previous.generation || out.table.term != previous.term {
+            if out.table.version() != previous.version() {
                 tracing::debug!(
                     term = out.table.term,
                     generation = out.table.generation,
@@ -310,6 +406,7 @@ impl Placement {
                     "new assignment table"
                 );
             }
+            Self::announce(&mut st, svc, &previous, &out.table);
             st.table = Arc::new(out.table.clone());
         }
         st.jobs = Arc::new(jobs);
@@ -390,11 +487,13 @@ impl Placement {
         }
     }
 
-    /// The fence and the table from the controller this node follows: called once a second
-    /// on every node that is not the controller.
+    /// The table and then the fence from the controller this node follows: called once a
+    /// second on every node that is not the controller. The fence is extended only once
+    /// this node holds the table the same status advertised (fetch first, then extend), so
+    /// a node never runs an exclusive job on a table the controller has moved past.
     pub async fn follow(&self, svc: &ClusterService) {
         let view = svc.view();
-        let lease = Duration::from_millis(u64::from(svc.current().lease_ms));
+        let lease = u64::from(svc.current().lease_ms);
         let highest = svc.controller().highest_term();
         let own = svc.id().to_owned();
         let found = view.peers().find_map(|(id, p)| {
@@ -407,37 +506,38 @@ impl Placement {
                 && status.controller.term >= highest
                 && matches!(p.state, NodeState::Up | NodeState::Draining);
             let a = status
-                .assignments
+                .controller_table
                 .as_ref()
                 .filter(|a| a.term == status.controller.term)?;
-            claims.then(|| (id.clone(), a.clone(), p.last_ok, p.rtt))
+            claims.then(|| (id.clone(), a.clone(), p.sent_at_ms))
         });
-        let Some((controller, advertised, last_ok, rtt)) = found else {
+        let Some((controller, advertised, sent_at)) = found else {
             return;
         };
-        if let (Some(at), Some(seen)) = (last_ok, advertised.seen_ms_ago.get(&own)) {
-            // The poll was sent one round trip before its answer arrived.
-            let sent = at.checked_sub(rtt.unwrap_or_default()).unwrap_or(at);
-            let until = sent
-                .checked_sub(Duration::from_millis(*seen))
-                .map(|t| t + lease);
+        let wanted = (advertised.term, advertised.generation);
+        if svc.controller().check_term(advertised.term).is_err() {
+            return;
+        }
+        if self.table().version() < wanted {
+            self.fetch(svc, &controller).await;
+        }
+        // The poll that carried this status was sent at `sent_at` (cluster clock).
+        if let (Some(sent), Some(seen)) = (sent_at, advertised.seen_ms_ago.get(&own)) {
+            let until = fence_until(sent, *seen, lease);
             let mut st = self.lock();
-            if let Some(until) = until
-                && st.fence_until.is_none_or(|u| u < until)
-            {
+            if st.table.version() >= wanted && st.fence_until.is_none_or(|u| u < until) {
                 st.fence_until = Some(until);
             }
         }
-        if (advertised.term, advertised.generation) <= self.table().version()
-            || svc.controller().check_term(advertised.term).is_err()
-        {
-            return;
-        }
-        let Some(url) = svc.current().node(&controller).map(|n| n.url.clone()) else {
+    }
+
+    /// Fetches the controller's table and applies it when it is newer.
+    async fn fetch(&self, svc: &ClusterService, controller: &str) {
+        let Some(url) = svc.current().node(controller).map(|n| n.url.clone()) else {
             return;
         };
         let path = format!("{PREFIX}/assignments");
-        let call = svc.call(&controller, &url, &path, TABLE_LIMIT, FETCH_TIMEOUT);
+        let call = svc.call(controller, &url, &path, TABLE_LIMIT, FETCH_TIMEOUT);
         match svc.client().get_json::<Table>(&call).await {
             Ok((table, _)) => {
                 if table.term < svc.controller().highest_term() {
@@ -451,11 +551,13 @@ impl Placement {
                         generation = table.generation,
                         "applied the assignment table"
                     );
+                    let old = Arc::clone(&st.table);
+                    Self::announce(&mut st, svc, &old, &table);
                     st.table = Arc::new(table);
                 }
             }
             Err(e) => {
-                tracing::debug!(controller = %controller, "assignment table fetch failed: {e:?}")
+                tracing::debug!(controller = %controller, "assignment table fetch failed: {e:?}");
             }
         }
     }
@@ -469,6 +571,30 @@ impl Placement {
     }
 }
 
+/// Writes `drain.json` durably (temporary file, sync, rename, sync of the directory).
+fn store_drain(path: &Path, draining: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    std::fs::create_dir_all(&dir)?;
+    let temp = dir.join(format!("drain.json.{}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec(&DrainRecord { draining })?;
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)?;
+        std::fs::File::open(&dir)?.sync_all()
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 /// `GET /api/v1/cluster/jobs`: the jobs of this node's config joined with its table.
 #[must_use]
 pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> ClusterJobs {
@@ -477,7 +603,10 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
     let table = placement.table();
     let view = svc.view();
     let own = svc.local_status();
-    let now = Instant::now();
+    let now = clock::now_ms();
+    // The controller's times are on its cluster clock; shown as Unix milliseconds.
+    let wall = now_ms();
+    let to_wall = |t: u64| wall.saturating_sub(now.saturating_sub(t));
     let facts = capacity::facts(&cluster, &view, &own, now);
     let jobs = jobs::extract(config);
     let mut ids: BTreeSet<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
@@ -513,7 +642,7 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
                 message: p.message.clone(),
                 node: p.node.clone(),
                 target: p.target.clone(),
-                since_ms: p.since_ms,
+                since_ms: to_wall(p.since_ms),
             });
             let state = match (entry, &pending) {
                 (Some(e), _) if e.handover_from.is_some() => "moving",
@@ -541,7 +670,7 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
                 node: entry.map(|e| e.node.clone()),
                 generation: entry.map(|e| e.generation),
                 handover_from: entry.and_then(|e| e.handover_from.clone()),
-                since_ms: entry.map(|e| e.since_ms),
+                since_ms: entry.map(|e| to_wall(e.since_ms)),
                 reported: entry.and_then(|e| reported(&e.node, id)),
                 pending: if entry.is_some() { None } else { pending },
             }
@@ -667,13 +796,15 @@ mod tests {
                     handover_from: None,
                     exclusive,
                     since_ms: 0,
+                    fenced_since_ms: None,
                 },
             );
         }
         p.lock().table = Arc::new(table);
-        let now = Instant::now();
+        let now = 50_000;
         let states = |p: &Placement| -> Vec<(String, String)> {
             p.report("a", &[], now)
+                .jobs
                 .into_iter()
                 .map(|r| (r.id, r.state))
                 .collect()
@@ -685,9 +816,27 @@ mod tests {
                 ("ingest:web".to_owned(), "starting".to_owned())
             ]
         );
+        // jobs[] and the table version come from one snapshot.
+        assert_eq!(p.report("a", &[], now).table, Some((1, 2)));
         assert_eq!(p.runnable("a", now), [("ingest:web".to_owned(), false)]);
-        p.lock().fence_until = Some(now + Duration::from_secs(3));
+        p.lock().fence_until = Some(now + 3000);
         assert_eq!(states(&p)[0].1, "starting");
         assert_eq!(p.runnable("a", now).len(), 2);
+        assert!(!p.fenced_in(now + 3000));
+    }
+
+    #[test]
+    fn the_drain_flag_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("gammity-drain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Placement::new(&dir);
+        assert!(!p.draining());
+        p.set_draining(true).unwrap();
+        assert!(Placement::new(&dir).draining());
+        p.set_draining(false).unwrap();
+        assert!(!Placement::new(&dir).draining());
+        std::fs::write(dir.join("cluster/drain.json"), "garbage").unwrap();
+        assert!(!Placement::new(&dir).draining());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
