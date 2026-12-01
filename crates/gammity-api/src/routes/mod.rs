@@ -26,6 +26,7 @@ pub(crate) mod optimize;
 pub(crate) mod preview;
 pub(crate) mod probe;
 pub(crate) mod rtmp;
+pub(crate) mod secrets;
 pub(crate) mod servers;
 pub(crate) mod sources;
 pub(crate) mod stats;

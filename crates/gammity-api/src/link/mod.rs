@@ -49,6 +49,7 @@ pub mod guard;
 pub mod mirror_epg;
 pub mod preview_relay;
 pub mod resolver;
+pub mod rotation;
 pub mod serve_dvr;
 pub mod serve_epg;
 pub mod serve_extents;
@@ -747,6 +748,7 @@ impl LinkPublisher {
                 sessions: u32::try_from(sessions.iter().filter(|s| s.peer() == p.id).count())
                     .unwrap_or(u32::MAX),
                 bytes_out: bytes.get(&p.id).copied().unwrap_or(0),
+                rotating: p.previous_key.is_some(),
             })
             .collect();
         LinkOverview {
@@ -841,6 +843,7 @@ pub fn peer_router_for(api: ApiState, listener: LinkListener) -> Router {
         .route("/catalogue", get(catalogue::catalogue))
         .route("/watch", get(watch::watch))
         .route("/epg.xml.gz", get(serve_epg::serve))
+        .route("/rotate", axum::routing::post(rotation::serve))
         .fallback(|| async { not_found() })
         .layer(middleware::from_fn_with_state(api.clone(), guard::limit))
         .layer(middleware::from_fn_with_state(api.clone(), guard::guard))
@@ -854,11 +857,27 @@ pub(crate) fn not_found() -> Response {
 }
 
 /// `GET /link/v1/hello`: protocol, version, the ids, the time and the peer's own share.
-async fn hello(State(api): State<ApiState>, Extension(sender): Extension<PeerSender>) -> Response {
+async fn hello(
+    State(api): State<ApiState>,
+    Extension(sender): Extension<PeerSender>,
+    slot: Option<Extension<crate::peer::PeerSlot>>,
+) -> Response {
     let config = api.config().config();
     let Some(peer) = grants::peer(&config, &sender.0) else {
         return not_found();
     };
+    let slot = slot.map(|Extension(s)| s.0);
+    // A peer that still signs with the key before a rotation is told to fetch the new one;
+    // one that signs with the new key finishes a rotation (task 18.6).
+    let rotate = !peer.cluster_node
+        && peer.previous_key.is_some()
+        && slot == Some(crate::peer::auth::KeySlot::Previous);
+    if !peer.cluster_node
+        && peer.previous_key.is_some()
+        && slot == Some(crate::peer::auth::KeySlot::Current)
+    {
+        rotation::retire_in_background(&api, &peer.id);
+    }
     let link = api.link();
     // A node is answered with the id it signs to: this node's id.
     let id = if peer.cluster_node {
@@ -877,6 +896,7 @@ async fn hello(State(api): State<ApiState>, Extension(sender): Extension<PeerSen
         "time_ms": now_ms(),
         "features": FEATURES,
         "share": peer.share.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        "rotate": rotate,
     }))
     .into_response()
 }

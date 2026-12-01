@@ -45,6 +45,7 @@ pub mod link_keys;
 #[cfg(test)]
 mod placement_sim;
 pub mod resolver;
+pub mod rotation;
 pub mod scheduler;
 pub mod shared_config;
 #[cfg(test)]
@@ -161,10 +162,17 @@ struct Inner {
     own_id: String,
     store: ConfigStore,
     boot: Cluster,
-    keys: Arc<SigningKeys>,
+    /// The keys of the cluster secrets, swapped as a whole when a rotation changes the
+    /// secrets in the running config (task 18.6).
+    keys: Arc<arc_swap::ArcSwap<SigningKeys>>,
     endpoint: PeerEndpoint,
-    sealer: Sealer,
+    sealer: arc_swap::ArcSwap<Sealer>,
+    /// The secrets the keys were derived from (raw config values), to see a change.
+    secrets_seen: std::sync::Mutex<SecretFields>,
     client: PeerClient,
+    /// The TLS client config of node-to-node requests without mutual TLS (pinned node
+    /// certificates or the system's trust).
+    pinning: Option<rustls::ClientConfig>,
     view: RwLock<ClusterView>,
     local: RwLock<Local>,
     started: Instant,
@@ -173,8 +181,10 @@ struct Inner {
     shared: shared_config::SharedConfig,
     placement: assignments::Placement,
     /// The link keys of the cluster (task 15.4), and the ring that answers for the nodes.
-    link_keys: Arc<SigningKeys>,
+    link_keys: Arc<arc_swap::ArcSwap<SigningKeys>>,
     link_ring: Arc<link_keys::NodeRing>,
+    /// The secret rotation this node runs (task 18.6).
+    rotation: rotation::Rotation,
     /// Moves when a node changed state or its catalogue changed (not on load changes).
     changes: tokio::sync::watch::Sender<u64>,
     /// The assignment generation of the scheduler.
@@ -204,7 +214,7 @@ pub struct ClusterService {
 /// The keys of the senders of `/cluster/v1/`: one key set for every node of the running
 /// config except this one.
 struct ClusterRing {
-    keys: Arc<SigningKeys>,
+    keys: Arc<arc_swap::ArcSwap<SigningKeys>>,
     store: ConfigStore,
     boot: Cluster,
 }
@@ -216,7 +226,7 @@ impl KeyRing for ClusterRing {
             Some(c) if c.id == self.boot.id => c,
             _ => &self.boot,
         };
-        (sender != cluster.id && cluster.node(sender).is_some()).then(|| Arc::clone(&self.keys))
+        (sender != cluster.id && cluster.node(sender).is_some()).then(|| self.keys.load_full())
     }
 }
 
@@ -265,28 +275,62 @@ fn route_policy(method: &Method, path: &str) -> RoutePolicy {
     RoutePolicy::by_method(method)
 }
 
+/// The secret fields of a cluster section as written (an `${env:NAME}` stays a reference).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SecretFields {
+    secret: Secret,
+    previous: Option<Secret>,
+    next: Option<Secret>,
+}
+
+impl SecretFields {
+    fn of(cluster: &Cluster) -> Self {
+        Self {
+            secret: cluster.secret.clone(),
+            previous: cluster.previous_secret.clone(),
+            next: cluster.next_secret.clone(),
+        }
+    }
+}
+
+/// Everything derived from the cluster secrets.
+struct DerivedKeys {
+    keys: SigningKeys,
+    link_keys: SigningKeys,
+    sealer: Sealer,
+}
+
+/// Resolves the secrets of `cluster` and derives the keys. The error never names a value.
+fn derive_keys(cluster: &Cluster) -> Result<DerivedKeys, String> {
+    let secret = resolve_secret("cluster.secret", &cluster.secret)?;
+    let previous = resolve_optional("cluster.previous_secret", cluster.previous_secret.as_ref())?;
+    let next = resolve_optional("cluster.next_secret", cluster.next_secret.as_ref())?;
+    let secrets = Secrets {
+        current: secret.as_bytes(),
+        previous: previous.as_ref().map(|p| p.as_bytes()),
+        next: next.as_ref().map(|n| n.as_bytes()),
+    };
+    Ok(DerivedKeys {
+        keys: SigningKeys::derive(CLUSTER, secrets),
+        link_keys: link_keys::derive(secrets),
+        sealer: Sealer::new(CLUSTER, secrets).map_err(|e| e.to_string())?,
+    })
+}
+
 impl ClusterService {
     /// Sets up the cluster of `cluster` (the boot config's section): resolves the secrets,
     /// derives the keys and builds the client. The error is a message for people that never
     /// contains a secret.
     pub fn new(store: &ConfigStore, cluster: &Cluster) -> Result<Self, String> {
-        let secret = resolve_secret("cluster.secret", &cluster.secret)?;
-        let previous =
-            resolve_optional("cluster.previous_secret", cluster.previous_secret.as_ref())?;
-        let next = resolve_optional("cluster.next_secret", cluster.next_secret.as_ref())?;
-        let secrets = Secrets {
-            current: secret.as_bytes(),
-            previous: previous.as_ref().map(|p| p.as_bytes()),
-            next: next.as_ref().map(|n| n.as_bytes()),
-        };
-        let keys = Arc::new(SigningKeys::derive(CLUSTER, secrets));
-        let link_keys = Arc::new(link_keys::derive(secrets));
+        let derived = derive_keys(cluster)?;
+        let keys = Arc::new(arc_swap::ArcSwap::from_pointee(derived.keys));
+        let link_keys = Arc::new(arc_swap::ArcSwap::from_pointee(derived.link_keys));
         let link_ring = Arc::new(link_keys::NodeRing::new(
             Arc::clone(&link_keys),
             store.clone(),
             cluster.clone(),
         ));
-        let sealer = Sealer::new(CLUSTER, secrets).map_err(|e| e.to_string())?;
+        let sealer = arc_swap::ArcSwap::from_pointee(derived.sealer);
         let tls = match &cluster.tls {
             Some(t) => Some(
                 crate::tls::TlsClientCert::load(&t.cert, &t.key, &t.ca)
@@ -294,7 +338,17 @@ impl ClusterService {
             ),
             None => None,
         };
-        let client = PeerClient::new(CLUSTER, &cluster.id, tls)?;
+        // Without mutual TLS, node certificates are trusted by the system or pinned by
+        // their node entry's fingerprint (task 18.6).
+        let pinning = if tls.is_none() {
+            Some(crate::pairing::pin::cluster_config(store)?)
+        } else {
+            None
+        };
+        let client = match &pinning {
+            Some(config) => PeerClient::with_tls_config(CLUSTER, &cluster.id, config.clone())?,
+            None => PeerClient::new(CLUSTER, &cluster.id, tls)?,
+        };
         let endpoint = PeerEndpoint::new(
             PREFIX,
             Verifier::new(CLUSTER, &cluster.id),
@@ -326,7 +380,9 @@ impl ClusterService {
                 keys,
                 endpoint,
                 sealer,
+                secrets_seen: std::sync::Mutex::new(SecretFields::of(cluster)),
                 client,
+                pinning,
                 view: RwLock::new(view),
                 local: RwLock::new(Local::default()),
                 started: now,
@@ -336,6 +392,7 @@ impl ClusterService {
                 placement: assignments::Placement::new(&data_dir),
                 link_keys,
                 link_ring,
+                rotation: rotation::Rotation::new(&data_dir),
                 changes: tokio::sync::watch::channel(0).0,
                 assignments: tokio::sync::watch::channel(0).0,
                 balancer: balancer::Stats::default(),
@@ -348,7 +405,81 @@ impl ClusterService {
     /// to each other with.
     #[must_use]
     pub fn link_keys(&self) -> Arc<SigningKeys> {
-        Arc::clone(&self.inner.link_keys)
+        self.inner.link_keys.load_full()
+    }
+
+    /// Derives the keys again when the secrets of the running cluster section changed (a step
+    /// of a secret rotation, task 18.6): from then on requests are signed and checked with
+    /// the new keys, without a restart. Returns whether the keys changed; a section whose
+    /// secrets do not resolve keeps the old keys (logged, without the value).
+    pub fn reload_keys(&self) -> bool {
+        let config = self.inner.store.config();
+        let Some(cluster) = config
+            .cluster
+            .as_ref()
+            .filter(|c| c.id == self.inner.own_id)
+        else {
+            return false;
+        };
+        let fields = SecretFields::of(cluster);
+        let mut seen = self
+            .inner
+            .secrets_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *seen == fields {
+            return false;
+        }
+        match derive_keys(cluster) {
+            Ok(derived) => {
+                self.inner.keys.store(Arc::new(derived.keys));
+                self.inner.link_keys.store(Arc::new(derived.link_keys));
+                self.inner.sealer.store(Arc::new(derived.sealer));
+                *seen = fields;
+                tracing::info!(
+                    next = cluster.next_secret.is_some(),
+                    previous = cluster.previous_secret.is_some(),
+                    "cluster secrets changed: the new keys are in use"
+                );
+                true
+            }
+            Err(e) => {
+                tracing::error!("the new cluster secrets cannot be used, the old keys stay: {e}");
+                false
+            }
+        }
+    }
+
+    /// The secret rotation of this node (task 18.6).
+    #[must_use]
+    pub fn rotation(&self) -> &rotation::Rotation {
+        &self.inner.rotation
+    }
+
+    /// Tells node `to` about the new member `node` (task 18.6).
+    pub(crate) async fn add_member_at(
+        &self,
+        to: &str,
+        node: &gammity_config::model::ClusterNode,
+    ) -> Result<(), String> {
+        let cluster = self.current();
+        let url = cluster
+            .node(to)
+            .map(|n| n.url.clone())
+            .ok_or("not in the cluster any more")?;
+        let path = format!("{PREFIX}/members/add");
+        let call = self.call(to, &url, &path, 4096, Duration::from_secs(5));
+        let body = crate::pairing::cluster::MemberAdd { node: node.clone() };
+        let (answer, _) = self
+            .client()
+            .post_json::<_, rotation::OpAnswer>(&call, &body)
+            .await
+            .map_err(|e| describe_fetch(&e))?;
+        if answer.ok {
+            Ok(())
+        } else {
+            Err(answer.error.unwrap_or_else(|| "refused".to_owned()))
+        }
     }
 
     /// The ring that finds the link keys of a node (every other node of the running cluster).
@@ -375,14 +506,14 @@ impl ClusterService {
 
     /// The signing keys (to sign requests of later cluster features).
     #[must_use]
-    pub fn keys(&self) -> &SigningKeys {
-        &self.inner.keys
+    pub fn keys(&self) -> Arc<SigningKeys> {
+        self.inner.keys.load_full()
     }
 
     /// The sealing keys.
     #[must_use]
-    pub fn sealer(&self) -> &Sealer {
-        &self.inner.sealer
+    pub fn sealer(&self) -> Arc<Sealer> {
+        self.inner.sealer.load_full()
     }
 
     /// The controller election of this node (task 15.2): whether this node is controller,
@@ -442,6 +573,12 @@ impl ClusterService {
         &self.inner.client
     }
 
+    /// The TLS client config of node-to-node requests without mutual TLS (task 18.6).
+    #[must_use]
+    pub fn pinning(&self) -> Option<&rustls::ClientConfig> {
+        self.inner.pinning.as_ref()
+    }
+
     /// A signed request of `path` to node `peer` at `base_url`.
     pub(crate) fn call<'a>(
         &'a self,
@@ -452,7 +589,7 @@ impl ClusterService {
         timeout: Duration,
     ) -> Call<'a> {
         Call {
-            keys: &self.inner.keys,
+            keys: self.inner.keys.load_full(),
             peer,
             base_url,
             path,
@@ -535,6 +672,16 @@ impl ClusterService {
         let token = cancel.clone();
         let heartbeat_api = api.clone();
         tokio::spawn(async move { this.heartbeat_loop(&heartbeat_api, token).await });
+        // A secret rotation this node runs goes on after a restart (task 18.6).
+        let this = self.clone();
+        let token = cancel.clone();
+        let rotation_api = api.clone();
+        tokio::spawn(async move {
+            this.inner
+                .rotation
+                .run(rotation_api, this.clone(), token)
+                .await;
+        });
         let this = self.clone();
         let token = cancel.clone();
         tokio::spawn(async move { this.fetch_loop(token).await });
@@ -1269,6 +1416,8 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/standby/heartbeat", post(standby_heartbeat))
         .route("/standby/demote", post(standby_demote))
         .route("/standby/promote", post(standby_promote))
+        .route("/members/add", post(members_add))
+        .route("/secret", post(secret_step))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -1337,6 +1486,48 @@ async fn peer_assignments(State(api): State<ApiState>) -> Response {
 
 /// `POST /cluster/v1/drain`: another node forwards an operator's drain or undrain of this
 /// node (task 15.6).
+/// `POST /cluster/v1/members/add` (task 18.6): another node tells this one about a node that
+/// joined with a join code.
+async fn members_add(
+    State(api): State<ApiState>,
+    Extension(sender): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    if api.cluster().is_none() {
+        return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
+    }
+    let Ok(add) = serde_json::from_slice::<crate::pairing::cluster::MemberAdd>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid member");
+    };
+    let result = crate::pairing::cluster::apply_member_add(&api, &sender.0, add).await;
+    json_answer(&rotation::OpAnswer::of(result))
+}
+
+/// `POST /cluster/v1/secret` (task 18.6): a step of a secret rotation run by another node.
+async fn secret_step(
+    State(api): State<ApiState>,
+    Extension(sender): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    let Some(c) = api.cluster().cloned() else {
+        return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
+    };
+    let Ok(op) = serde_json::from_slice::<rotation::SecretOp>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid rotation step");
+    };
+    json_answer(&rotation::serve(&api, &c, &sender.0, op).await)
+}
+
+/// A failed peer request for people (no secret is ever in it).
+pub(crate) fn describe_fetch(e: &FetchError) -> String {
+    match e {
+        FetchError::Refused(code) => format!("refused our signature ({code})"),
+        FetchError::BadSignature => "the answer is not signed by that node".to_owned(),
+        FetchError::Busy => "busy".to_owned(),
+        FetchError::Unreachable(why) => format!("unreachable: {why}"),
+    }
+}
+
 async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
     let Some(c) = api.cluster() else {
         return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");

@@ -1,0 +1,699 @@
+//! Joining a cluster with a join code (task 18.6).
+//!
+//! - `POST /api/v1/cluster/join-codes` (on a member, A): a code for a new node id with its
+//!   roles and zone, bound to the certificate of A's cluster listener.
+//! - `POST /pair/v1/cluster` (A's cluster listener, unauthenticated except for the code): A
+//!   adds the node to its `cluster.nodes`, tells the other nodes (`POST /cluster/v1/members/add`,
+//!   signed with the cluster keys, retried for a while for nodes that are down), and answers
+//!   with the cluster section of the new node: the secrets, nodes, groups and settings. The
+//!   connection is pinned to the certificate of the code, so the secret is only readable to
+//!   the joining node.
+//! - `POST /api/v1/cluster/join` (on the new node, B): reads the code, makes that request and
+//!   writes the answer as its `cluster` section. The node is a member after a restart.
+//!
+//! A cluster with mutual TLS (`cluster.tls`) is not joined this way: a new node needs its own
+//! certificate of the cluster CA before it can talk to anybody.
+
+#![allow(
+    clippy::result_large_err,
+    reason = "errors are ready HTTP responses handed straight back to axum, once per request"
+)]
+
+use std::time::Duration;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use gammity_config::MutationError;
+use gammity_config::model::{Cluster, ClusterNode, ClusterRole, Config, ListenerRole};
+use gammity_config::secret::Secret;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::code::CodeKind;
+use super::{
+    CodeCreated, PairProof, admit, call_a, describe_error, make_code, pending_targets, read_code,
+    write_config,
+};
+use crate::ApiState;
+use crate::router::{fail, ok};
+
+/// How long A keeps telling a node that was down about a new member.
+const DISTRIBUTE_FOR: Duration = Duration::from_secs(600);
+/// Pause between tries.
+const DISTRIBUTE_EVERY: Duration = Duration::from_secs(5);
+
+/// `POST /api/v1/cluster/join-codes`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    /// The id of the new node (default: `node-<n>`).
+    #[serde(default)]
+    node_id: Option<String>,
+    /// Its roles (default: `deliver`).
+    #[serde(default)]
+    roles: Option<Vec<ClusterRole>>,
+    /// Its zone.
+    #[serde(default)]
+    zone: Option<String>,
+    /// Lifetime of the code in seconds (60 to 86400, default 900).
+    #[serde(default)]
+    expires_in_s: Option<u64>,
+    /// Allow pairing over a plain HTTP cluster listener.
+    #[serde(default)]
+    allow_insecure: bool,
+}
+
+/// The URL `url` of a listener with `role` and TLS on this server: the SHA-256 of its
+/// certificate. `Ok(None)` for an `http://` URL.
+pub(crate) fn listener_fingerprint(
+    config: &Config,
+    url: &str,
+    role: ListenerRole,
+) -> Result<Option<[u8; 32]>, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    match parsed.scheme() {
+        "http" => return Ok(None),
+        "https" => {}
+        other => return Err(format!("{url}: unsupported scheme {other}")),
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let listener = config
+        .http
+        .listeners
+        .iter()
+        .filter(|l| l.roles.contains(&role) && l.tls.is_some())
+        .find(|l| l.bind.port() == port)
+        .ok_or_else(|| {
+            format!(
+                "no listener with the {} role and TLS on port {port} (the port of {url})",
+                role_name(role)
+            )
+        })?;
+    let tls = listener.tls.as_ref().ok_or("the listener has no TLS")?;
+    super::pin::file_fingerprint(std::path::Path::new(&tls.cert)).map(Some)
+}
+
+fn role_name(role: ListenerRole) -> &'static str {
+    match role {
+        ListenerRole::Cluster => "cluster",
+        ListenerRole::Link => "link",
+        ListenerRole::Api => "api",
+        ListenerRole::Ui => "ui",
+        ListenerRole::Play => "play",
+    }
+}
+
+/// `POST /api/v1/cluster/join-codes`: a join code for a new node of this cluster.
+pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body: CreateBody = match parse(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let config = api.config().config();
+    let (Some(_), Some(cluster)) = (api.cluster(), config.cluster.as_ref()) else {
+        return fail(
+            StatusCode::CONFLICT,
+            "no_cluster",
+            "this server is not a cluster member: start a cluster here first, or join one with a code from a member",
+            &[],
+        );
+    };
+    if cluster.tls.is_some() {
+        return fail(
+            StatusCode::CONFLICT,
+            "cluster_mtls",
+            "this cluster uses mutual TLS (cluster.tls): a new node needs its own certificate of the cluster CA, so it is added by hand",
+            &[],
+        );
+    }
+    let pending = pending_targets(&api, CodeKind::Cluster);
+    let taken: Vec<&str> = cluster
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .chain(pending.iter().map(String::as_str))
+        .collect();
+    let target = match body.node_id.filter(|s| !s.is_empty()) {
+        Some(id) => {
+            if !gammity_config::ids::is_valid_id(&id) {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "bad_id",
+                    "a node id has lowercase letters, digits, - and _ (at most 64)",
+                    &[],
+                );
+            }
+            if taken.contains(&id.as_str()) {
+                return fail(
+                    StatusCode::CONFLICT,
+                    "id_taken",
+                    &format!("node id '{id}' is taken (by a node or a pending join code)"),
+                    &[],
+                );
+            }
+            id
+        }
+        None => gammity_config::ids::numbered_id("node", taken.iter().copied()),
+    };
+    let roles = body.roles.unwrap_or_else(|| vec![ClusterRole::Deliver]);
+    if roles.contains(&ClusterRole::Controller) {
+        // Pending codes for controllers count too: each of them may be used.
+        let pending_controllers = api
+            .pairing()
+            .store(&api)
+            .list(super::now_ms())
+            .iter()
+            .filter(|c| {
+                c.kind == CodeKind::Cluster
+                    && c.state == super::store::CodeState::Pending
+                    && scope_has_controller(&c.scope)
+            })
+            .count();
+        let candidates = cluster
+            .nodes
+            .iter()
+            .filter(|n| n.has_role(ClusterRole::Controller))
+            .count()
+            + pending_controllers
+            + 1;
+        if !matches!(candidates, 1 | 3 | 5) {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "controller_count",
+                &format!(
+                    "with this node {candidates} nodes would have the controller role: a cluster needs 1, 3 or 5"
+                ),
+                &[],
+            );
+        }
+    }
+    let Some(own) = cluster.node(&cluster.id) else {
+        return fail(
+            StatusCode::CONFLICT,
+            "no_cluster",
+            "this node is not in its own node list",
+            &[],
+        );
+    };
+    let fingerprint = match listener_fingerprint(&config, &own.url, ListenerRole::Cluster) {
+        Ok(f) => f,
+        Err(e) => return fail(StatusCode::CONFLICT, "no_tls_listener", &e, &[]),
+    };
+    if fingerprint.is_none() && !body.allow_insecure {
+        return fail(
+            StatusCode::CONFLICT,
+            "plaintext_listener",
+            "this node's cluster listener speaks plain HTTP, so the new node cannot check whom it talks to: give the cluster listener TLS, or allow insecure pairing (trusted private network only)",
+            &[],
+        );
+    }
+    let scope = json!({ "roles": roles, "zone": body.zone });
+    match make_code(
+        &api,
+        CodeKind::Cluster,
+        &target,
+        &own.url,
+        fingerprint,
+        body.expires_in_s.unwrap_or(super::DEFAULT_EXPIRES_S),
+        body.allow_insecure,
+        scope,
+    )
+    .await
+    {
+        Ok((code, _)) => no_store(ok(&api, &CodeCreated::of(&code))),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, "code_failed", &e, &[]),
+    }
+}
+
+fn scope_has_controller(scope: &Value) -> bool {
+    scope["roles"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|v| v == "controller"))
+}
+
+/// Marks an answer that carries a code or a secret as not to be cached.
+pub(crate) fn no_store(mut r: Response) -> Response {
+    r.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    r
+}
+
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
+    let body: &[u8] = if body.iter().all(u8::is_ascii_whitespace) {
+        b"{}"
+    } else {
+        body
+    };
+    serde_json::from_slice(body)
+        .map_err(|e| fail(StatusCode::BAD_REQUEST, "bad_json", &e.to_string(), &[]))
+}
+
+/// What the joining node sends to A.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct JoinRequest {
+    #[serde(flatten)]
+    proof: PairProof,
+    /// The id of the code (must match).
+    node_id: String,
+    /// The joining node's cluster URL.
+    url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    play_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api_url: Option<String>,
+    /// The SHA-256 of the certificate of the joining node's cluster listener (`AA:BB:...`),
+    /// for an `https://` url: the member pins it (`cluster.nodes[].fingerprint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+    /// gammity version of the joining node.
+    #[serde(default)]
+    version: String,
+}
+
+/// A's answer.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct JoinAnswer {
+    /// The cluster section of the new node.
+    cluster: Value,
+}
+
+/// The cluster section `cluster` as node `id` needs it: its own id, the secrets as values
+/// (an `${env:NAME}` of A is resolved, B has no such variable), no TLS files, no standby pair.
+fn section_for(cluster: &Cluster, id: &str) -> Result<Value, String> {
+    let mut c = cluster.clone();
+    c.id = id.to_owned();
+    c.tls = None;
+    c.standby = None;
+    let literal = |path: &str, s: &Secret| -> Result<Secret, String> {
+        s.resolve()
+            .map(|v| Secret::new(v.into_owned()))
+            .map_err(|e| format!("{path}: {e}"))
+    };
+    c.secret = literal("cluster.secret", &c.secret)?;
+    c.previous_secret = c
+        .previous_secret
+        .as_ref()
+        .map(|s| literal("cluster.previous_secret", s))
+        .transpose()?;
+    c.next_secret = c
+        .next_secret
+        .as_ref()
+        .map(|s| literal("cluster.next_secret", s))
+        .transpose()?;
+    serde_json::to_value(&c).map_err(|e| e.to_string())
+}
+
+/// `POST /pair/v1/cluster` on A.
+pub(crate) async fn serve_join(api: ApiState, request: Request) -> Response {
+    let (entry, body, _ip) = match admit::<JoinRequest>(
+        &api,
+        request,
+        CodeKind::Cluster,
+        |b| &b.proof,
+        |b| format!("node {} at {}", b.node_id, b.url),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let refuse = |status: StatusCode, code: &str, message: &str| {
+        no_store(
+            (
+                status,
+                Json(json!({ "ok": false, "error": { "code": code, "message": message } })),
+            )
+                .into_response(),
+        )
+    };
+    if body.node_id != entry.target {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "wrong_node",
+            &format!("the code is for node '{}'", entry.target),
+        );
+    }
+    let Some(service) = api.cluster().cloned() else {
+        return refuse(
+            StatusCode::CONFLICT,
+            "no_cluster",
+            "this server left the cluster",
+        );
+    };
+    if scope_has_controller(&entry.scope) {
+        let candidates = service
+            .current()
+            .nodes
+            .iter()
+            .filter(|n| n.has_role(ClusterRole::Controller))
+            .count()
+            + 1;
+        if !matches!(candidates, 1 | 3 | 5) {
+            return refuse(
+                StatusCode::CONFLICT,
+                "controller_count",
+                &format!(
+                    "with this node {candidates} nodes would have the controller role: a cluster needs 1, 3 or 5"
+                ),
+            );
+        }
+    }
+    let mut node = json!({
+        "id": body.node_id,
+        "url": body.url.trim_end_matches('/'),
+        "roles": entry.scope.get("roles").cloned().unwrap_or_else(|| json!(["deliver"])),
+    });
+    for (key, value) in [
+        (
+            "zone",
+            entry.scope.get("zone").cloned().filter(|v| !v.is_null()),
+        ),
+        ("play_url", body.play_url.clone().map(Value::String)),
+        ("api_url", body.api_url.clone().map(Value::String)),
+        (
+            "fingerprint",
+            body.fingerprint
+                .as_deref()
+                .filter(|_| body.url.starts_with("https://"))
+                .and_then(super::pin::parse_fingerprint)
+                .map(|fp| Value::String(super::code::fingerprint_text(&fp))),
+        ),
+    ] {
+        if let Some(v) = value {
+            node[key] = v;
+        }
+    }
+    let node: ClusterNode = match serde_json::from_value(node) {
+        Ok(n) => n,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_node", &e.to_string()),
+    };
+    let added = node.clone();
+    let written = write_config(
+        &api,
+        "pairing",
+        "cluster.node_join",
+        json!({ "node": added.id, "url": added.url, "code_id": entry.id }),
+        move |c| {
+            let cluster = c
+                .cluster
+                .as_mut()
+                .ok_or_else(|| MutationError::rejected(409, "no_cluster", "no cluster section"))?;
+            if cluster.node(&added.id).is_some() {
+                return Err(MutationError::rejected(
+                    409,
+                    "node_exists",
+                    format!("node '{}' is already in the cluster", added.id),
+                ));
+            }
+            cluster.nodes.push(added.clone());
+            Ok(())
+        },
+    )
+    .await;
+    if let Err(e) = written {
+        return refuse(StatusCode::CONFLICT, "join_refused", &describe_error(&e));
+    }
+    tracing::info!(node = %node.id, url = %node.url, "a node joined the cluster with a join code");
+    let config = api.config().config();
+    let Some(cluster) = config.cluster.as_ref() else {
+        return refuse(StatusCode::CONFLICT, "no_cluster", "no cluster section");
+    };
+    distribute(&api, &service, cluster, &node);
+    match section_for(cluster, &node.id) {
+        Ok(section) => no_store(Json(JoinAnswer { cluster: section }).into_response()),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "secret", &e),
+    }
+}
+
+/// Tells every other node about the new member `node` (they each list every node in their
+/// own config). Nodes that do not answer are tried again for [`DISTRIBUTE_FOR`].
+fn distribute(
+    api: &ApiState,
+    service: &crate::cluster::ClusterService,
+    cluster: &Cluster,
+    node: &ClusterNode,
+) {
+    for other in cluster
+        .nodes
+        .iter()
+        .filter(|n| n.id != cluster.id && n.id != node.id)
+    {
+        let service = service.clone();
+        let api = api.clone();
+        let to = other.id.clone();
+        let node = node.clone();
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            loop {
+                match service.add_member_at(&to, &node).await {
+                    Ok(()) => {
+                        tracing::info!(node = %to, member = %node.id, "told a node about the new member");
+                        return;
+                    }
+                    Err(e) => {
+                        if started.elapsed() >= DISTRIBUTE_FOR {
+                            tracing::warn!(node = %to, member = %node.id, "could not tell a node about the new member: {e}; add it to that node's cluster.nodes by hand");
+                            api.audit().event(
+                                "cluster.member_distribute_failed",
+                                Some(&node.id),
+                                json!({ "node": to, "error": e }),
+                                true,
+                                None,
+                            );
+                            return;
+                        }
+                        tracing::debug!(node = %to, "member not distributed yet: {e}");
+                    }
+                }
+                tokio::time::sleep(DISTRIBUTE_EVERY).await;
+            }
+        });
+    }
+}
+
+/// `POST /cluster/v1/members/add` (signed by another node): add a node to this node's list.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MemberAdd {
+    /// The new member.
+    pub node: ClusterNode,
+}
+
+/// Applies a [`MemberAdd`] here; `Ok` also when the node is listed already.
+pub(crate) async fn apply_member_add(
+    api: &ApiState,
+    from: &str,
+    add: MemberAdd,
+) -> Result<(), String> {
+    let node = add.node;
+    let detail = json!({ "node": node.id, "url": node.url, "from": from });
+    let result = write_config(
+        api,
+        &format!("cluster:{from}"),
+        "cluster.member_add",
+        detail,
+        move |c| {
+            let Some(cluster) = c.cluster.as_mut() else {
+                return Err(MutationError::rejected(
+                    409,
+                    "no_cluster",
+                    "no cluster section",
+                ));
+            };
+            if cluster.node(&node.id).is_none() {
+                cluster.nodes.push(node.clone());
+            }
+            Ok(())
+        },
+    )
+    .await;
+    result.map_err(|e| describe_error(&e))
+}
+
+/// `POST /api/v1/cluster/join` (on the joining node B).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JoinBody {
+    /// The join code from A.
+    code: String,
+    /// The base URL of this node's cluster listener as the others reach it.
+    url: String,
+    #[serde(default)]
+    play_url: Option<String>,
+    #[serde(default)]
+    api_url: Option<String>,
+    /// Allow pairing over plain HTTP (both sides must allow it).
+    #[serde(default)]
+    allow_insecure: bool,
+}
+
+impl std::fmt::Debug for JoinBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinBody")
+            .field("code", &"***")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `POST /api/v1/cluster/join` answers.
+#[derive(Debug, Serialize)]
+pub struct Joined {
+    /// This node's id in the cluster.
+    pub node_id: String,
+    /// Nodes in the cluster, this one included.
+    pub nodes: usize,
+    /// The cluster starts after a restart of gammity.
+    pub restart_required: bool,
+}
+
+/// Whether `url` is a plain base URL (`http(s)://host[:port]`).
+pub(crate) fn base_url_ok_pub(url: &str) -> bool {
+    base_url_ok(url)
+}
+
+fn base_url_ok(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.host_str().is_some()
+            && u.username().is_empty()
+            && u.path().trim_end_matches('/').is_empty()
+            && u.query().is_none()
+    })
+}
+
+/// `POST /api/v1/cluster/join`.
+pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body: JoinBody = match parse(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let config = api.config().config();
+    if config.cluster.is_some() {
+        return fail(
+            StatusCode::CONFLICT,
+            "already_member",
+            "this server is in a cluster already",
+            &[],
+        );
+    }
+    if !config
+        .http
+        .listeners
+        .iter()
+        .any(|l| l.roles.contains(&ListenerRole::Cluster))
+    {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "no_cluster_listener",
+            "this server needs a listener with the cluster role first (Settings, HTTP): the other nodes reach it there",
+            &[],
+        );
+    }
+    if !base_url_ok(&body.url) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "bad_url",
+            "url is the base address of this server's cluster listener, for example https://10.0.0.12:8443",
+            &[],
+        );
+    }
+    let code = match read_code(&body.code, CodeKind::Cluster, body.allow_insecure) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    // This node's certificate, for the member to pin (so the nodes talk over TLS even with
+    // self-signed certificates).
+    let own_fingerprint = match listener_fingerprint(&config, &body.url, ListenerRole::Cluster) {
+        Ok(f) => f,
+        Err(e) => return fail(StatusCode::BAD_REQUEST, "no_tls_listener", &e, &[]),
+    };
+    let request = JoinRequest {
+        proof: PairProof {
+            code: code.id_hex(),
+            token: crate::secrets::base64url(&code.token),
+        },
+        node_id: code.target.clone(),
+        url: body.url.trim_end_matches('/').to_owned(),
+        play_url: body.play_url.filter(|s| !s.is_empty()),
+        api_url: body.api_url.filter(|s| !s.is_empty()),
+        fingerprint: own_fingerprint.as_ref().map(super::code::fingerprint_text),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    let answer: JoinAnswer = match call_a(&code, "cluster", &request).await {
+        Ok(a) => a,
+        Err(e) => return e.response(),
+    };
+    let mut cluster: Cluster = match serde_json::from_value(answer.cluster) {
+        Ok(c) => c,
+        Err(e) => {
+            return fail(
+                StatusCode::BAD_GATEWAY,
+                "bad_answer",
+                &format!("the other server's answer is not a cluster section: {e}"),
+                &[],
+            );
+        }
+    };
+    if cluster.id != code.target {
+        return fail(
+            StatusCode::BAD_GATEWAY,
+            "bad_answer",
+            "the other server answered for another node id",
+            &[],
+        );
+    }
+    // The member's certificate is the one of the code: pin it.
+    if let Some(fp) = code
+        .fingerprint
+        .filter(|_| code.url.starts_with("https://"))
+    {
+        for n in &mut cluster.nodes {
+            if n.url.trim_end_matches('/') == code.url && n.fingerprint.is_none() {
+                n.fingerprint = Some(super::code::fingerprint_text(&fp));
+            }
+        }
+    }
+    let nodes = cluster.nodes.len();
+    let node_id = cluster.id.clone();
+    let detail = json!({ "node": node_id, "via": code.url, "nodes": nodes });
+    let written = write_config(&api, "pairing", "cluster.join", detail, move |c| {
+        if c.cluster.is_some() {
+            return Err(MutationError::rejected(
+                409,
+                "already_member",
+                "this server is in a cluster already",
+            ));
+        }
+        c.cluster = Some(cluster.clone());
+        Ok(())
+    })
+    .await;
+    match written {
+        Ok(()) => {
+            tracing::info!(node = %node_id, nodes, "joined a cluster with a join code; it starts after a restart");
+            ok(
+                &api,
+                &Joined {
+                    node_id,
+                    nodes,
+                    restart_required: true,
+                },
+            )
+        }
+        Err(e) => fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "join_not_written",
+            &format!(
+                "the other server added this node, but its cluster section cannot be written here: {}. Fix that and join again with a new code (remove node '{}' on the other server first)",
+                describe_error(&e),
+                code.target
+            ),
+            &[],
+        ),
+    }
+}

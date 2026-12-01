@@ -1070,6 +1070,72 @@ for 5 s, at most 4 s of waiting each), merged and filtered by the search words. 
 | `kind` | string (query) | no | `gammity`; another value is `400 unknown_kind`. |
 | `q` | string (query) | no | Search words: stream id, name, category, provider id, codecs. At most 200 characters (`400 query_too_long`). |
 
+### Secret, token and pairing endpoints
+
+Admin routes (task 18.6): nobody types or copies a shared secret. Answers that carry a secret or a join code have
+`Cache-Control: no-store`, show it once, and never log it.
+
+`POST /api/v1/secrets/generate`
+
+Admin. A new random secret for a form field; nothing is stored or audit-logged. Body `{ "format"? }`: `token`
+(default: 32 random bytes, unpadded URL-safe base64, 43 characters), `hex16` (an AES-128 key), `hex8` or `hex6` (a
+BISS session word). Answer `{ "secret" }`.
+
+`POST /api/v1/tokens`
+
+Admin, with a revision. A new API token made by the server: body `{ "name"?, "role" }` (the name defaults to
+`token-1`, `token-2`, ...); `api_tokens` gets the entry with only the SHA-256 of the token, and the answer
+`{ "name", "role", "token" }` is the only place the token is ever shown. `409 token_exists` for a taken name.
+
+`PUT /api/v1/config` (and the plan) generate the shared secrets a *new* entry leaves out (absent, `null` or empty):
+the `key` of a link peer that is not in the running config, the `secret` of a cluster section when the running config
+has none. The answer lists them once: `data.generated: [{ "path", "secret" }]`.
+
+`POST /api/v1/cluster/join-codes`, `POST /api/v1/link/join-codes`
+
+Admin. A one-time join code ([cluster.md](cluster.md#adding-a-node-with-a-join-code),
+[link.md](link.md#pairing-with-a-join-code)). Cluster body: `node_id`, `roles` (default `["deliver"]`), `zone`,
+`expires_in_s` (60 to 86400, default 900), `allow_insecure`. Link body: `url` (required: this server's link listener as
+the other server reaches it), `peer_id`, `streams`, `share`, `expires_in_s`, `allow_insecure`. Answer `{ "code", "id",
+"kind", "target", "expires_ms", "url", "fingerprint" }` (`fingerprint` is `AA:BB:...`, `null` for a plain HTTP
+listener). Errors: `409 no_cluster`, `cluster_mtls`, `no_tls_listener`, `plaintext_listener`, `no_link_listener`,
+`id_taken`; `400 bad_id`, `controller_count`, `bad_url`, `bad_grant`.
+
+`GET /api/v1/pairing/codes`, `DELETE /api/v1/pairing/codes/{id}`
+
+Admin. The join codes of this node, newest first, without tokens: `id`, `kind`, `target`, `state` (`pending`,
+`used`, `revoked`, `expired`), `created_ms`, `expires_ms`, `created_by`, `closed_ms`, `note` (who used it, or why it was
+revoked), `insecure`; kept 24 hours after they closed. `DELETE` revokes a pending code (`404` otherwise).
+
+`POST /api/v1/cluster/join`
+
+Admin, on a server without a `cluster` section that has a listener with the `cluster` role. Body `{ "code", "url"
+(this node's cluster address), "play_url"?, "api_url"?, "allow_insecure"? }`. Answer `{ "node_id", "nodes",
+"restart_required": true }`. Errors: `409 already_member`, `400 no_cluster_listener`, `bad_url`, `bad_code`,
+`wrong_kind`, `expired`, `insecure_refused`, `502 fingerprint_mismatch`, `unreachable`, `403 invalid_code` (refused by
+the other server), `422 join_not_written`.
+
+`POST /api/v1/link/join`
+
+Admin. Body `{ "code", "upstream_id"?, "allow_insecure"? }`. Answer `{ "upstream_id", "peer_id", "publisher",
+"pinned" }`; errors as for the cluster join.
+
+`GET /api/v1/cluster/secret/rotation`, `POST /api/v1/cluster/secret/rotate`, `POST /api/v1/cluster/secret/rotation/force`, `DELETE /api/v1/cluster/secret/rotation`
+
+Admin. The rotation of the cluster secret run by this node ([cluster.md](cluster.md#rotating-the-secret)). The view:
+`rotation` (`null`, or `id`, `hash`, `phase` = `accept` / `sign` / `retire` / `abort` / `done` / `aborted`,
+`started_ms`, `phase_started_ms`, `finished_ms`, `started_by`, `nodes` = per node `{ state, error, at_ms, attempts }`,
+`skipped`), `can_start`, `blocked`, `can_force`, `can_abort`, `local` (`single`, `accepting`, `retiring`). Every
+route answers the view; refusals are `409 rotation_refused` with the reason. The view also has `can_reset` and
+`controller`: a rotation starts only on the controller, and `POST /api/v1/cluster/secret/rotation/reset` drops a leftover
+`next_secret`/`previous_secret` of this node (a lost rotation). A rotation is hygiene, not leak recovery
+([cluster.md](cluster.md#rotating-the-secret)).
+
+`POST /api/v1/link/peers/{id}/rotate`, `POST /api/v1/link/upstreams/{id}/rotate`
+
+Admin. Rotates a link key from the publisher's or the subscriber's side ([link.md](link.md#rotating-a-peers-key));
+`GET /api/v1/link` shows `rotating` on the peer and the upstream until both sides finished. `409 rotation_refused`.
+
 ### Cluster endpoints
 
 All cluster routes are relative to `/api/v1`; see [cluster.md](cluster.md). Without a `cluster` section most answer
@@ -1429,8 +1495,13 @@ signed requests of the other cluster nodes only (keys from the cluster secret; a
 node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`,
 `streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode, every file form of
 [dvr.md](dvr.md#catch-up-over-hls) including the DASH, HLS-fMP4 and MP4 ones, never encrypted), `catalogue`, `watch`,
-`epg.xml.gz`. See
-[link.md](link.md).
+`epg.xml.gz`, `rotate` (key rotation). See [link.md](link.md).
+
+`/pair/v1/...` is pairing with a join code, without a signature (the code is the credential): `POST /pair/v1/cluster`
+on listeners with the `cluster` role, `POST /pair/v1/link` on listeners with the `link` role, `GET /pair/v1/hello`.
+Wrong codes are answered `403 invalid_code` and count towards a lockout of the address (`429 locked_out` with
+`Retry-After`; the address is the real client, after `http.trusted_proxies`). Requests naming no pending code share a
+global rate limit (`429 rate_limited`); a request naming a pending code is never limited globally.
 
 The test and probe routes (`POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`,
 `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`,

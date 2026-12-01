@@ -7447,6 +7447,24 @@
       ],
       "type": "object"
     },
+    "GeneratedSecret": {
+      "description": "A secret the server generated for a write.",
+      "properties": {
+        "path": {
+          "description": "Config path, for example `link.peers[2].key`.",
+          "type": "string"
+        },
+        "secret": {
+          "description": "The value.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "secret"
+      ],
+      "type": "object"
+    },
     "GpuDevice": {
       "description": "A GPU the probe found.",
       "properties": {
@@ -9171,6 +9189,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "rotating": {
+          "default": false,
+          "description": "A key rotation is under way: the peer's key before it is still accepted until the\npeer signs with the new one (task 18.6).",
+          "type": "boolean"
+        },
         "sessions": {
           "description": "Its running pulls.",
           "format": "uint32",
@@ -9846,9 +9869,19 @@
           "description": "The id this server has at the upstream.",
           "type": "string"
         },
+        "pinned": {
+          "default": false,
+          "description": "The upstream's certificate is pinned by its fingerprint (paired with a join code).",
+          "type": "boolean"
+        },
         "publisher": {
           "description": "The link id requests are signed to.",
           "type": "string"
+        },
+        "rotating": {
+          "default": false,
+          "description": "A key rotation is under way: the key before it is kept until the upstream confirmed\nthe new one (task 18.6).",
+          "type": "boolean"
         },
         "share": {
           "description": "What the upstream lets this server read.",
@@ -19922,6 +19955,13 @@
     "WriteResult": {
       "description": "Data of a successful `PUT /config`.",
       "properties": {
+        "generated": {
+          "description": "Secrets the server generated because the body left them out (a new link peer\nwithout `key`, a new cluster section without `secret`; task 18.6): shown in this\nanswer only, never again by a GET.",
+          "items": {
+            "$ref": "#/$defs/GeneratedSecret"
+          },
+          "type": "array"
+        },
         "revision": {
           "description": "The new short revision.",
           "type": "string"

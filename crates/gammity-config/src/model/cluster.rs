@@ -61,16 +61,17 @@ pub struct Cluster {
     /// The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
     /// signed with keys derived from it; it never travels over the network. Whoever holds it
     /// has full access to the cluster, so treat it like a root credential. At least 32
-    /// characters. Changing it needs a restart.
+    /// characters. A change applies at once (the keys are derived again).
     pub secret: Secret,
     /// The secret before a rotation: requests signed with it are still accepted (and are
     /// answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
-    /// secret becomes `secret`, the old one moves here. Changing it needs a restart.
+    /// secret becomes `secret`, the old one moves here. A change applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_secret: Option<Secret>,
     /// The secret of a coming rotation: requests signed with it are already accepted (and are
     /// answered with it), while this node still signs with `secret`. Step 1 of a rotation, on
-    /// every node before any node signs with the new secret. Changing it needs a restart.
+    /// every node before any node signs with the new secret. A change applies at once.
+    /// `POST /api/v1/cluster/secret/rotate` runs all three steps on every node by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_secret: Option<Secret>,
     /// Mutual TLS for the cluster listeners and the cluster client: listeners with the
@@ -687,15 +688,11 @@ impl Cluster {
     }
 
     /// The parts that only take effect after a restart of gammity: the node's identity, the
-    /// secrets, the TLS material and the hot-standby pair.
+    /// TLS material and the hot-standby pair. The secrets take effect at once (a running
+    /// node derives its keys again, task 18.6).
     #[must_use]
     pub fn identity_eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.secret == other.secret
-            && self.previous_secret == other.previous_secret
-            && self.next_secret == other.next_secret
-            && self.tls == other.tls
-            && self.standby == other.standby
+        self.id == other.id && self.tls == other.tls && self.standby == other.standby
     }
 }
 
@@ -776,6 +773,13 @@ pub struct ClusterNode {
     /// controller's `api_url`, so the dashboard can send the operator there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
+    /// The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
+    /// hex digits, `:` between the bytes allowed). Filled in by joining with a join code
+    /// (task 18.6): the cluster client accepts that certificate from any node even when the
+    /// system does not trust it (a self-signed one); a certificate the system trusts is
+    /// accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 impl ClusterNode {

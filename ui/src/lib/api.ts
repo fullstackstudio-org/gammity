@@ -1,6 +1,7 @@
 // Small REST client for /api/v1. Every response has the envelope { ok, data, revision } or
 // { ok: false, error }; callers get `data` or an ApiFailure.
 
+import { generated, generatedOf } from './generated.svelte';
 import type { ApiError } from './api-types';
 import { target } from './target.svelte';
 
@@ -123,8 +124,12 @@ export const api = {
    * A change of the config: `revision` goes in `If-Match`. Returns the data and the new revision;
    * a 409 throws an ApiFailure with the running revision in `revision`.
    */
-  change: <T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, revision: string, body?: unknown) =>
-    request<T>(method, path, body, revision),
+  change: async <T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, revision: string, body?: unknown) => {
+    const reply = await request<T>(method, path, body, revision);
+    // Secrets the server generated for this write are shown once (task 18.6).
+    if (method === 'PUT' && path === '/config') generated.show(generatedOf(reply.data));
+    return reply;
+  },
   /** A POST whose body is raw data (an imported configuration), not JSON. */
   raw: async <T>(path: string, data: Blob, type: string) =>
     (await request<T>('POST', path, undefined, undefined, { data, type })).data,

@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Security
 
+- No shared secret is typed or copied by hand any more. New cluster nodes and link peers join with a one-time join
+  code (random token, address, certificate fingerprint, expiry; kept hashed, single use, revocable, audit-logged,
+  never logged). The joining server accepts only the certificate named in the code, so the cluster secret or the new
+  link key travels over a connection that a server without that certificate cannot read or answer; plain HTTP pairing
+  is refused unless both sides allow it. The unauthenticated pairing routes lock out an address after 5 wrong codes
+  in 10 minutes, rate-limit requests with unknown codes globally (never a pending one), and revoke a code after 3
+  wrong tokens. Pairing, link-key rotation and server-made tokens go through the shared-config gate (`not_controller`
+  for a shared part off the controller); cluster
+  nodes pin each other's certificates from the join (`cluster.nodes[].fingerprint`), so self-signed TLS works; secret
+  rotations start only on the controller after asking every node. A rotation is hygiene, not leak recovery: after a
+  leak remove the node or peer on both sides and pair again (docs/cluster.md).
+
 - Transcoding: `encoder_options` keys are now checked against the way ffmpeg reads them. Every key takes exactly
   one value, so options of the ffmpeg program itself (which ffmpeg reads with their own meaning), container
   options and options that read or write files are refused, values can no longer name a file or a protocol, and
@@ -18,6 +30,22 @@ All notable changes to gammity are documented in this file. The format is based 
   the keys again. Present since `encoder_options` was added.
 
 ### Added
+
+- Pairing with join codes (task 18.6). Cluster page: **Add node** makes a code for a new node id with its roles;
+  **Join a cluster** on the new server joins with it (the member adds the node, tells the other nodes and hands over
+  the cluster section; the new node starts as a member after a restart). Link page: **Add peer** makes a code with the
+  peer's grant, **Join with code** adds the upstream with a key the publisher generated, pinning a self-signed
+  certificate (`link.upstreams[].fingerprint`). API: `POST /cluster/join-codes`, `POST /cluster/join`,
+  `POST /link/join-codes`, `POST /link/join`, `GET /pairing/codes`, `DELETE /pairing/codes/{id}`.
+- Rotating the cluster secret by itself: **Rotate secret** (`POST /cluster/secret/rotate`) generates a new secret and
+  walks every node through accept, sign and retire, with status per node, skipping unconfirmed nodes after an
+  administrator's decision and abort during the first phase; it goes on after restarts. Cluster secrets now apply
+  without a restart.
+- Rotating a link key from either side (**Rotate key**, `POST /link/peers/{id}/rotate`,
+  `POST /link/upstreams/{id}/rotate`), over the signed link, with the new key sealed.
+- Generated secrets: **Generate** on every secret field (`POST /secrets/generate`), a generated key for a new link
+  peer and a generated secret for a new cluster section saved without one (listed once in the answer), and API
+  tokens created on the server and shown once (Settings, `POST /tokens`).
 
 - Generated ids everywhere. A new entry in any dashboard form starts with a readable, free id you can type over: the
   slug of its name once it has one (`NPO 1` becomes `npo-1`, until the id is edited by hand), else its type

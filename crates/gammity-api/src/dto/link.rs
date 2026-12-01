@@ -89,6 +89,10 @@ pub struct LinkPeerView {
     pub sessions: u32,
     /// Bytes sent to it since the start.
     pub bytes_out: u64,
+    /// A key rotation is under way: the peer's key before it is still accepted until the
+    /// peer signs with the new one (task 18.6).
+    #[serde(default)]
+    pub rotating: bool,
 }
 
 /// One running pull of a peer.
@@ -176,6 +180,13 @@ pub struct LinkUpstreamView {
     /// cluster secret; task 15.4).
     #[serde(default)]
     pub cluster_node: bool,
+    /// A key rotation is under way: the key before it is kept until the upstream confirmed
+    /// the new one (task 18.6).
+    #[serde(default)]
+    pub rotating: bool,
+    /// The upstream's certificate is pinned by its fingerprint (paired with a join code).
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// One stream pulled from an upstream, as the cached descriptor shows it.

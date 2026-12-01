@@ -528,6 +528,8 @@ impl Upstream {
             descriptor_fetches: self.fetches.load(Ordering::Relaxed),
             streams,
             cluster_node: self.node,
+            rotating: self.spec.previous_key.is_some(),
+            pinned: self.spec.fingerprint.is_some(),
         }
     }
 }
@@ -636,6 +638,7 @@ pub fn node_upstreams(config: &Config) -> BTreeMap<String, LinkUpstream> {
                     srt_latency_ms: None,
                     allow_plaintext: cluster.allow_plaintext,
                     ca: None,
+                    fingerprint: None,
                     enabled: true,
                 },
             )
@@ -711,6 +714,23 @@ pub struct LinkState {
 }
 
 impl LinkState {
+    /// The configured upstreams whose last `hello` said the publisher rotated our key
+    /// (task 18.6).
+    #[must_use]
+    pub(crate) fn rotation_hints(&self) -> Vec<String> {
+        lock(&self.inner.upstreams)
+            .values()
+            .filter(|u| !u.node)
+            .filter(|u| {
+                lock(&u.shared)
+                    .hello
+                    .as_ref()
+                    .is_some_and(|h| h.hello.rotate)
+            })
+            .map(|u| u.id.clone())
+            .collect()
+    }
+
     /// The state of the config in `store`, with real connections to the upstreams.
     pub(crate) fn new(store: ConfigStore, instance: Arc<super::InstanceCell>) -> Self {
         Self::with_connector(store, instance, Arc::new(HttpConnector))
@@ -1993,6 +2013,7 @@ pub(crate) mod testing {
                 time_ms: 0,
                 features: vec!["ts_http".to_owned()],
                 share: vec!["ts".to_owned()],
+                rotate: false,
             },
             skew_ms,
         })

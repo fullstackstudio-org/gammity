@@ -70,6 +70,10 @@ pub struct Hello {
     pub features: Vec<String>,
     /// What this peer may read.
     pub share: Vec<String>,
+    /// The publisher rotated this peer's key and the request was still signed with the old
+    /// one: fetch the new key (`POST /link/v1/rotate`, task 18.6).
+    #[serde(default)]
+    pub rotate: bool,
 }
 
 /// A `hello` and what the exchange showed of the clocks.
@@ -351,6 +355,7 @@ pub trait Connector: Send + Sync + fmt::Debug {
             upstream,
             cluster.link_keys(),
             cluster.client().tls().cloned(),
+            cluster.pinning().cloned(),
         )?))
     }
 }
@@ -427,7 +432,14 @@ impl HttpUpstreamApi {
                 std::fs::read(path).map_err(|e| format!("cannot read the CA file {path:?}: {e}"))
             })
             .transpose()?;
-        let client = PeerClient::with_server_ca(LINK, &upstream.peer, None, ca.as_deref())?;
+        let client = match upstream.fingerprint.as_deref() {
+            Some(text) => {
+                let fp = crate::pairing::pin::parse_fingerprint(text)
+                    .ok_or("fingerprint is not a SHA-256 fingerprint")?;
+                PeerClient::pinned(LINK, &upstream.peer, fp)?
+            }
+            None => PeerClient::with_server_ca(LINK, &upstream.peer, None, ca.as_deref())?,
+        };
         Ok(Self {
             client,
             base_url: upstream.url.trim_end_matches('/').to_owned(),
@@ -447,8 +459,14 @@ impl HttpUpstreamApi {
         upstream: &LinkUpstream,
         keys: Arc<SigningKeys>,
         tls: Option<crate::tls::TlsClientCert>,
+        pinning: Option<rustls::ClientConfig>,
     ) -> Result<Self, String> {
-        let client = PeerClient::new(LINK, &upstream.peer, tls)?;
+        let client = match pinning {
+            Some(config) if tls.is_none() => {
+                PeerClient::with_tls_config(LINK, &upstream.peer, config)?
+            }
+            _ => PeerClient::new(LINK, &upstream.peer, tls)?,
+        };
         Ok(Self {
             client,
             base_url: upstream.url.trim_end_matches('/').to_owned(),
@@ -460,11 +478,38 @@ impl HttpUpstreamApi {
         })
     }
 
-    fn keys(&self) -> &SigningKeys {
+    fn keys(&self) -> Arc<SigningKeys> {
         match &self.previous {
-            Some(previous) if self.use_previous.load(Ordering::Relaxed) => previous,
-            _ => &self.keys,
+            Some(previous) if self.use_previous.load(Ordering::Relaxed) => Arc::clone(previous),
+            _ => Arc::clone(&self.keys),
         }
+    }
+
+    /// `POST /link/v1/rotate` (task 18.6), signed with the current key, or with the key
+    /// before a rotation when `with_previous`.
+    pub async fn rotate(
+        &self,
+        body: &super::rotation::RotateBody,
+        with_previous: bool,
+    ) -> Result<super::rotation::RotateAnswer, String> {
+        let keys = match (&self.previous, with_previous) {
+            (Some(p), true) => Arc::clone(p),
+            _ => Arc::clone(&self.keys),
+        };
+        let path = format!("{PREFIX}/rotate");
+        let call = Call {
+            keys,
+            peer: &self.audience,
+            base_url: &self.base_url,
+            path: &path,
+            limit: 16 * 1024,
+            timeout: SMALL_TIMEOUT,
+        };
+        self.client
+            .post_json(&call, body)
+            .await
+            .map(|(a, _)| a)
+            .map_err(|e| crate::cluster::describe_fetch(&e))
     }
 
     fn call<'a>(&'a self, path: &'a str, limit: usize, timeout: Duration) -> Call<'a> {
@@ -616,7 +661,7 @@ impl UpstreamApi for HttpUpstreamApi {
         let nonce = new_nonce()
             .ok_or_else(|| FetchError::Unreachable("no randomness for a nonce".to_owned()))?;
         let stream_id = serve_srt::SrtStreamId::signed(
-            keys,
+            &keys,
             KeySlot::Current,
             &self.audience,
             stream,

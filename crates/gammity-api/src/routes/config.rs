@@ -21,7 +21,8 @@ use serde_json::Value;
 use super::mutate::{self, edit_json_renamed};
 use crate::ApiState;
 use crate::dto::{
-    ChangedDefaultView, ChangedDefaultsView, ConfigIssue, ValidationResult, WriteResult,
+    ChangedDefaultView, ChangedDefaultsView, ConfigIssue, GeneratedSecret, ValidationResult,
+    WriteResult,
 };
 use crate::router::{fail, ok};
 
@@ -63,11 +64,15 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         Ok(r) => r,
         Err(r) => return r,
     };
-    let incoming = config_of(body);
+    let mut incoming = config_of(body);
     if let Err(r) = require_object(&incoming) {
         return r;
     }
-    mutate::run(
+    let generated = match fill_secrets(&api, &mut incoming, &renames) {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -78,9 +83,74 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         },
         |revision| WriteResult {
             revision: revision.short().to_owned(),
+            generated,
         },
     )
-    .await
+    .await;
+    crate::pairing::cluster::no_store(response)
+}
+
+/// Generates the shared secrets a new entry of `incoming` leaves out (absent, `null` or
+/// empty; task 18.6): the `key` of a link peer that is not in the running config, and the
+/// `secret` of a cluster section when the running config has none. Anything else that is
+/// missing stays an error of the validation.
+fn fill_secrets(
+    api: &ApiState,
+    incoming: &mut Value,
+    renames: &[gammity_config::IdRename],
+) -> Result<Vec<GeneratedSecret>, Response> {
+    let running = api.config().config();
+    let mut out = Vec::new();
+    let mut make = |path: String| -> Result<String, Response> {
+        let secret = crate::secrets::generate().ok_or_else(|| {
+            fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no_randomness",
+                "no random bytes available",
+                &[],
+            )
+        })?;
+        out.push(GeneratedSecret {
+            path,
+            secret: secret.to_string(),
+        });
+        Ok(secret.to_string())
+    };
+    let missing = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.is_empty(),
+        _ => false,
+    };
+    if let Some(peers) = incoming
+        .get_mut("link")
+        .and_then(|l| l.get_mut("peers"))
+        .and_then(Value::as_array_mut)
+    {
+        for (i, peer) in peers.iter_mut().enumerate() {
+            let Some(obj) = peer.as_object_mut() else {
+                continue;
+            };
+            let id = obj.get("id").and_then(Value::as_str).unwrap_or_default();
+            // A renamed peer is the stored one under its new id: its key is restored, not made.
+            let renamed = renames.iter().any(|r| {
+                r.kind == gammity_config::IdKind::LinkPeer
+                    && r.new == id
+                    && running.link.peer(&r.old).is_some()
+            });
+            if running.link.peer(id).is_none() && !renamed && missing(obj.get("key")) {
+                let key = make(format!("link.peers[{i}].key"))?;
+                obj.insert("key".to_owned(), Value::String(key));
+            }
+        }
+    }
+    if running.cluster.is_none()
+        && let Some(cluster) = incoming.get_mut("cluster").and_then(Value::as_object_mut)
+        && missing(cluster.get("secret"))
+    {
+        let secret = make("cluster.secret".to_owned())?;
+        cluster.insert("secret".to_owned(), Value::String(secret));
+    }
+    Ok(out)
 }
 
 /// `POST /config/plan`: the [`crate::dto::ChangePlan`] of replacing the config with the body
@@ -96,8 +166,12 @@ pub(crate) async fn plan(State(api): State<ApiState>, headers: HeaderMap, body: 
         Ok(r) => r,
         Err(r) => return r,
     };
-    let incoming = config_of(body);
+    let mut incoming = config_of(body);
     if let Err(r) = require_object(&incoming) {
+        return r;
+    }
+    // A plan sees the entries with the secrets a write would generate (values not shown).
+    if let Err(r) = fill_secrets(&api, &mut incoming, &renames) {
         return r;
     }
     mutate::plan(&api, revision, move |config| {

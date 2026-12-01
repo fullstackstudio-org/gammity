@@ -2359,6 +2359,14 @@ export interface FrameSize {
   width: number;
 }
 
+/** A secret the server generated for a write. */
+export interface GeneratedSecret {
+  /** Config path, for example `link.peers[2].key`. */
+  path: string;
+  /** The value. */
+  secret: string;
+}
+
 /** A GPU the probe found. */
 export interface GpuDevice {
   /** Kernel driver or driver version. */
@@ -2903,6 +2911,9 @@ export interface LinkPeerView {
   id: string;
   /** Most concurrent TS pulls. */
   max_streams: number;
+  /** A key rotation is under way: the peer's key before it is still accepted until the
+   * peer signs with the new one (task 18.6). */
+  rotating?: boolean;
   /** Its running pulls. */
   sessions: number;
   /** What it may read of a granted stream. */
@@ -3137,8 +3148,13 @@ export interface LinkUpstreamView {
   instance?: string | null;
   /** The id this server has at the upstream. */
   peer: string;
+  /** The upstream's certificate is pinned by its fingerprint (paired with a join code). */
+  pinned?: boolean;
   /** The link id requests are signed to. */
   publisher: string;
+  /** A key rotation is under way: the key before it is kept until the upstream confirmed
+   * the new one (task 18.6). */
+  rotating?: boolean;
   /** What the upstream lets this server read. */
   share: string[];
   /** Since when the state holds, Unix milliseconds. */
@@ -6190,6 +6206,10 @@ export interface VideoFormat {
 
 /** Data of a successful `PUT /config`. */
 export interface WriteResult {
+  /** Secrets the server generated because the body left them out (a new link peer
+   * without `key`, a new cluster section without `secret`; task 18.6): shown in this
+   * answer only, never again by a GET. */
+  generated?: GeneratedSecret[];
   /** The new short revision. */
   revision: string;
 }

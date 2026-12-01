@@ -90,10 +90,10 @@ pub struct Fetched {
 }
 
 /// What one request asks for.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Call<'a> {
     /// The keys to sign with (and to check the answer with).
-    pub keys: &'a SigningKeys,
+    pub keys: std::sync::Arc<SigningKeys>,
     /// The id of the peer: the audience of the request and the expected signer of the answer.
     pub peer: &'a str,
     /// The peer's base URL.
@@ -265,6 +265,40 @@ impl PeerClient {
             #[cfg(feature = "test-faults")]
             faults: std::sync::Arc::new(Faults::from_env()),
         })
+    }
+
+    /// A client that accepts only the server certificate with the SHA-256 `fingerprint`
+    /// (a link upstream paired with a join code, task 18.6).
+    pub fn pinned(domain: Domain, own_id: &str, fingerprint: [u8; 32]) -> Result<Self, String> {
+        Self::with_tls_config(
+            domain,
+            own_id,
+            crate::pairing::pin::pinned_config(fingerprint)?,
+        )
+    }
+
+    /// A client with its own TLS client config (the pinning cluster client, task 18.6).
+    pub fn with_tls_config(
+        domain: Domain,
+        own_id: &str,
+        tls: rustls::ClientConfig,
+    ) -> Result<Self, String> {
+        let mut client = Self::with_server_ca(domain, own_id, None, None)?;
+        let agent = format!(
+            "gammity-{}/{}",
+            domain.label().split('/').nth(1).unwrap_or("peer"),
+            env!("CARGO_PKG_VERSION")
+        );
+        client.http = reqwest::Client::builder()
+            .user_agent(agent)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_idle_timeout(Duration::from_secs(30))
+            .http1_only()
+            .tls_backend_preconfigured(tls)
+            .build()
+            .map_err(|e| format!("cannot build the peer HTTP client: {}", e.without_url()))?;
+        Ok(client)
     }
 
     /// The mutual-TLS client certificate, to follow renewals with

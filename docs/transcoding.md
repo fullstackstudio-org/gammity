@@ -103,7 +103,7 @@ row is accepted and validated now.
   `extra_args`. Values use `A-Z a-z 0-9 _ . : + , -`, at most 64 characters, and never start with `.` or a protocol
   (`name:`). The options are passed as separate arguments scoped to one output stream.
 - `extra_args` are separate ffmpeg arguments with their own rules: see
-  [What `extra_args` refuses](#what-extra_args-refuses-and-why).
+  [Why keyframe and timestamp options are not allowed](#why-keyframe-and-timestamp-options-are-not-allowed).
 - A transcoder whose renditions all copy both the video and the audio gets a warning: nothing is transcoded.
 - Audio: `copy` takes no other field; G.711 is 8 kHz mono at a fixed bitrate; `bitrate_kbps` has a range per
   codec; `channels` and `layout`, and `volume_db` and `volume`, exclude each other.

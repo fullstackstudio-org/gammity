@@ -230,7 +230,7 @@ impl Rig {
         let k = keys(key_of(peer));
         let r = Self::client(peer)
             .get(&Call {
-                keys: &k,
+                keys: std::sync::Arc::new(k),
                 peer: "origin",
                 base_url: &self.base,
                 path,
@@ -537,7 +537,7 @@ async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
     // Conditional fetch: the same generation and share is a 304, a changed one is not.
     let k = keys(EDGE_KEY);
     let call = Call {
-        keys: &k,
+        keys: std::sync::Arc::new(k),
         peer: "origin",
         base_url: &rig.base,
         path: "/link/v1/streams/ch1",
@@ -624,7 +624,7 @@ async fn the_watch_tells_a_peer_what_changed_and_only_what_it_may_see() {
             let started = Instant::now();
             let (v, _) = Rig::client(EDGE)
                 .get_json::<Value>(&Call {
-                    keys: &k,
+                    keys: std::sync::Arc::new(k),
                     peer: "origin",
                     base_url: &base,
                     path: &path,
@@ -719,7 +719,7 @@ async fn a_peer_has_at_most_four_waits_and_they_cost_no_request_slot() {
             let path = format!("/link/v1/watch?cursor={cursor}&wait=4");
             Rig::client(EDGE)
                 .get(&Call {
-                    keys: &k,
+                    keys: std::sync::Arc::new(k),
                     peer: "origin",
                     base_url: &base,
                     path: &path,

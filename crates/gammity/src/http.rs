@@ -159,6 +159,16 @@ impl Listeners {
                     if (link_role || cluster_role)
                         && let Some(api) = &self.api
                     {
+                        // Pairing with a join code (task 18.6): unauthenticated except for
+                        // the code, cluster joins on cluster listeners, link peering on link
+                        // listeners.
+                        router = router.merge(gammity_api::pairing::peer_router(
+                            api.clone(),
+                            gammity_api::pairing::PairListener {
+                                cluster: cluster_role,
+                                link: link_role,
+                            },
+                        ));
                         // The gammity link: on a `link` listener only signatures of
                         // `link.peers` (404 while no peer is configured), on a `cluster`
                         // listener only those of the other cluster nodes (task 15.4).

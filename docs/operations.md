@@ -740,7 +740,7 @@ The page only reads. It looks at `/proc`, `/sys`, `/dev` and, for the NIC ring s
 root). It never changes a setting and never runs the commands it shows: they are for you to run, usually as root. Every
 dashboard role sees the report, which is cached for five seconds; *Refresh* (operators and administrators) reads the
 host again and also runs the ffmpeg and GPU probe again, like *Transcoders*. The same report is served at
-`GET /api/v1/system/optimize` and `POST /api/v1/system/optimize/refresh` ([API](api.md#get-apiv1systemoptimize)).
+`GET /api/v1/system/optimize` and `POST /api/v1/system/optimize/refresh` ([API](api.md#server-session-and-statistics-endpoints)).
 
 What it looks at:
 
@@ -915,6 +915,26 @@ The Zabbix sender protocol is spoken to the trapper port (10051 when omitted). T
 
 Items the server does not know are counted as failed by Zabbix (visible in its answer, which gammity logs at
 debug level); they do not stop the push. Encrypted (PSK or certificate) trapper connections are not supported.
+
+## Secrets nobody types
+
+gammity makes its shared secrets itself (CSPRNG, 256 bits) and moves them between servers itself:
+
+- Secret fields in the dashboard have **Generate** (with copy); a new link peer or cluster section saved without its
+  secret gets one generated, listed once in the answer. API tokens are created in Settings (or `POST /api/v1/tokens`)
+  and shown once; only their hash is stored.
+- New cluster nodes and link peers are added with a one-time **join code** made on the existing server and pasted on
+  the new one ([cluster.md](cluster.md#adding-a-node-with-a-join-code), [link.md](link.md#pairing-with-a-join-code)).
+  The new server checks the existing one's certificate against the fingerprint in the code before it sends anything.
+  Give the cluster and link listeners TLS: over plain HTTP pairing is refused unless both sides allow it, and then the
+  code and the secret cross the network readable.
+- The cluster secret and link keys are rotated from the dashboard (**Rotate secret**, **Rotate key**); every node
+  takes each step through its own config write path, with a config version and an audit record, and an interrupted
+  rotation goes on after a restart.
+
+Codes, secrets and keys never appear in logs, in `GET` answers (`***`) or in the audit log. The join codes are kept
+hashed in `<data_dir>/pairing/codes.json`, the state of a running cluster rotation (no secret) in
+`<data_dir>/cluster/rotation.json`.
 
 ## Audit log
 

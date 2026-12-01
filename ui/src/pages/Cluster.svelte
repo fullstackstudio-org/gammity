@@ -26,7 +26,7 @@
   });
 
   const ALL = [
-    { key: 'nodes', label: 'Nodes', cluster: true },
+    { key: 'nodes', label: 'Nodes', cluster: false },
     { key: 'topology', label: 'Topology', cluster: true },
     { key: 'jobs', label: 'Jobs', cluster: true },
     { key: 'dvr', label: 'Archives', cluster: true },

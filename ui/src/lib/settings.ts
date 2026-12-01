@@ -34,7 +34,7 @@ export interface Group {
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'cas-live' | 'host' | 'link' | 'updates' | 'drm';
+export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'updates' | 'drm';
 
 export interface Section {
   key: SectionKey;
@@ -144,10 +144,10 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Access',
         context: 'Who may sign in, watch and publish.',
         kind: 'form',
-        blocks: ['users'],
+        blocks: ['users', 'tokens'],
         owns: ['users'],
         groups: [
-          { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards; only a hash of each token is kept. Create one on the server with gammity token create --name ci --role operator: it prints the token once, with the entry to add here.', only: ['api_tokens'] },
+          { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards; only a hash of each token is kept. Use Create token above to make one: it is shown once and added here for you.', only: ['api_tokens'] },
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
           { path: 'auth', title: 'Keep me signed in', intro: 'How many days a browser where someone ticked Keep me signed in comes back without the password, counted from its last visit; also after a restart. 0 turns the option off. A new password, another role or a removed user ends it at once.', only: ['remember_days'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
@@ -180,7 +180,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         kind: 'form',
         // Peers, upstreams and mirror rules are managed in the block above the form (state next to each
         // setting); the form below keeps the link id, and every setting of those lists under Advanced.
-        blocks: ['link'],
+        blocks: ['link', 'cluster'],
         groups: [
           { path: 'link', title: 'Link', only: ['id', 'srt_port'] },
           { path: 'link', title: 'Every setting of peers, upstreams and mirror rules', only: ['peers', 'upstreams', 'mirrors'], advanced: true },

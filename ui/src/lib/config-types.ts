@@ -461,13 +461,14 @@ export interface Cluster {
   lease_ms?: number;
   /** The secret of a coming rotation: requests signed with it are already accepted (and are
    * answered with it), while this node still signs with `secret`. Step 1 of a rotation, on
-   * every node before any node signs with the new secret. Changing it needs a restart. */
+   * every node before any node signs with the new secret. A change applies at once.
+   * `POST /api/v1/cluster/secret/rotate` runs all three steps on every node by itself. */
   next_secret?: Secret | null;
   /** Every node of the cluster, this one included (at most 64). */
   nodes: ClusterNode[];
   /** The secret before a rotation: requests signed with it are still accepted (and are
    * answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
-   * secret becomes `secret`, the old one moves here. Changing it needs a restart. */
+   * secret becomes `secret`, the old one moves here. A change applies at once. */
   previous_secret?: Secret | null;
   /** The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and
    * transcoders are moved between nodes. */
@@ -475,7 +476,7 @@ export interface Cluster {
   /** The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
    * signed with keys derived from it; it never travels over the network. Whoever holds it
    * has full access to the cluster, so treat it like a root credential. At least 32
-   * characters. Changing it needs a restart. */
+   * characters. A change applies at once (the keys are derived again). */
   secret: Secret;
   /** SRT latency in milliseconds for hops over SRT that have none of their own; the pull
    * uses the larger of this and what the providing node offers. Default: what the
@@ -531,6 +532,12 @@ export interface ClusterNode {
   api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
+  /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
+   * hex digits, `:` between the bytes allowed). Filled in by joining with a join code
+   * (task 18.6): the cluster client accepts that certificate from any node even when the
+   * system does not trust it (a self-signed one); a certificate the system trusts is
+   * accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`. */
+  fingerprint?: string | null;
   /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
   id: string;
   /** Base URL viewers use to reach the node (redirects of the balancer and of catch-up);
@@ -2155,6 +2162,12 @@ export interface LinkUpstream {
   ca?: string | null;
   /** A disabled upstream is not contacted. */
   enabled?: boolean;
+  /** The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between
+   * the bytes allowed): only that certificate is accepted, whoever issued it. Set by
+   * pairing with a join code when the other server's certificate is not trusted by the
+   * system (a self-signed one). A renewed certificate has another fingerprint: pair again,
+   * or remove the pin once the certificate is signed by a trusted CA. Wins over `ca`. */
+  fingerprint?: string | null;
   /** Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name
    * it in `from`. */
   id: string;
