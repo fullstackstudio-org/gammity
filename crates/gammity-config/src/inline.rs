@@ -27,6 +27,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+pub mod convert;
+
+pub use convert::{
+    Blocker, BlockerCode, Change, Content, Conversion, ConvertError, ConvertOptions, Note,
+    NoteCode, Target, to_inline, to_inline_with, to_standalone, to_standalone_with, url_map,
+};
+
 use crate::ids::is_valid_id;
 use crate::model::{
     Config, Input, Output, Processing, Stream, StreamCluster, StreamTranscode, TranscodeInput,

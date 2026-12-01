@@ -418,6 +418,15 @@ mod tests {
         assert_eq!(required(&Method::POST, "/streams/a/rename"), Level::Admin);
         assert_eq!(required(&Method::POST, "/multiplexes/m/plan"), Level::Admin);
         assert_eq!(required(&Method::POST, "/adapters/a1/plan"), Level::Admin);
+        // The converter between the two models of transcoding proposes a config change.
+        assert_eq!(
+            required(&Method::POST, "/transcoders/t/convert/inline"),
+            Level::Admin
+        );
+        assert_eq!(
+            required(&Method::POST, "/streams/a/transcode/convert/standalone"),
+            Level::Admin
+        );
         // Unknown mutations default to admin, unknown reads to read.
         assert_eq!(required(&Method::PUT, "/streams/a"), Level::Admin);
         assert_eq!(

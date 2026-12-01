@@ -354,6 +354,14 @@ pub fn router_with_api(
                 .route("/transcoders", get(routes::transcoders::list))
                 .route("/transcoders/{id}", get(routes::transcoders::get))
                 .route(
+                    "/transcoders/{id}/convert/inline",
+                    post(routes::transcoders::convert_inline),
+                )
+                .route(
+                    "/streams/{id}/transcode/convert/standalone",
+                    post(routes::streams::convert_standalone),
+                )
+                .route(
                     "/transcoders/{id}/restart",
                     post(routes::transcoders::restart),
                 )

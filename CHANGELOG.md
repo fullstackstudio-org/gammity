@@ -32,6 +32,13 @@ All notable changes to gammity are documented in this file. The format is based 
   transcoding on or off continues the same archive; its EIT is collected from the input in front of the transcoder
   and generated on every rendition; DRM content ids and key server URLs of every rendition use the stream id, so the
   whole ladder asks for the keys of the stream. `GET /transcoders/{id}` of such a transcoder names its `stream`.
+- Convert between the two ways of transcoding without breaking a viewer. `POST /api/v1/transcoders/{id}/convert/inline`
+  proposes transcoding of the transcoder's source stream itself (the rendition streams and the transcoder go away),
+  `POST /api/v1/streams/{id}/transcode/convert/standalone` the reverse, with readable ids. Every URL, RTMP play name
+  and push destination keeps working: outputs that move get an explicit `path` (or `name`) equal to their old
+  address. The answer is the proposed config for the review dialog plus `changes`, `blockers` (what cannot be
+  converted without losing something, for example a ladder that is not every rendition, or a DVR archive on a
+  rendition stream; some can be confirmed) and `notes`. Nothing is written until you save the reviewed change.
 
 ### Fixed
 

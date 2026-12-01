@@ -15,10 +15,18 @@
 //! a restart and `GET /transcoders/{id}/burn` lists them; `GET /transcoding/overlays`,
 //! `PUT` and `DELETE /transcoding/overlays/{name}` manage the logo files below
 //! `<data_dir>/overlays/`.
+//!
+//! The converter between the two ways of transcoding (task 13.13b.8):
+//! `POST /transcoders/{id}/convert/inline` and `POST /streams/{id}/transcode/convert/standalone`
+//! answer the proposed config (as the body of the next plan or write), what changes, what blocks
+//! the conversion and what to know. They write nothing; the operator reviews the result and
+//! saves it through the normal config write, which audits it once.
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use gammity_config::inline::{ConvertError, ConvertOptions, to_inline_with, to_standalone_with};
 use gammity_transcode::{ProbeOptions, TranscoderManager};
 use serde_json::json;
 
@@ -317,4 +325,136 @@ pub(crate) async fn delete_overlay(
             )
         }
     }
+}
+
+// ---- The converter (task 13.13b.8) -------------------------------------------------------
+
+/// What a conversion starts from.
+pub(crate) enum ConvertFrom {
+    /// A standalone transcoder: `POST /transcoders/{id}/convert/inline`.
+    Transcoder(String),
+    /// An inline stream: `POST /streams/{id}/transcode/convert/standalone`.
+    Stream(String),
+}
+
+/// `POST /transcoders/{id}/convert/inline` (admin): transcoding of the transcoder's source
+/// stream itself instead of separate rendition streams. Writes nothing; see [`run_conversion`].
+pub(crate) async fn convert_inline(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    run_conversion(&api, &body, ConvertFrom::Transcoder(id)).await
+}
+
+/// The options of a conversion body: an empty body confirms nothing.
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is a ready HTTP response handed straight back to axum, once per request"
+)]
+fn convert_options(body: &Bytes) -> Result<ConvertOptions, Response> {
+    if body.iter().all(u8::is_ascii_whitespace) || body.trim_ascii() == b"null" {
+        return Ok(ConvertOptions::default());
+    }
+    serde_json::from_slice(body).map_err(|e| {
+        fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            &format!("expected {{ \"confirm\": [...] }} or an empty body: {e}"),
+            &[],
+        )
+    })
+}
+
+/// Runs a conversion on the running config and answers with
+///
+/// ```json
+/// { "kind": "inline" | "standalone", "stream": "tv1", "transcoder": "t",
+///   "applicable": true, "config": { ... }, "changes": [], "blockers": [], "notes": [] }
+/// ```
+///
+/// `config` is the running config document with the conversion applied (secrets redacted, the
+/// rest of the file as the operator wrote it): the body for `POST /config/plan` and
+/// `PUT /config`. `applicable` is false while `blockers` is not empty; a blocker with
+/// `confirmable` goes away when its code is sent in `confirm`. Nothing is written.
+pub(crate) async fn run_conversion(api: &ApiState, body: &Bytes, from: ConvertFrom) -> Response {
+    let options = match convert_options(body) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    let snapshot = api.config().snapshot();
+    let config = std::sync::Arc::clone(&snapshot.config);
+    let (kind, id) = match &from {
+        ConvertFrom::Transcoder(id) => ("inline", id.clone()),
+        ConvertFrom::Stream(id) => ("standalone", id.clone()),
+    };
+    let job_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        if kind == "inline" {
+            to_inline_with(&config, &job_id, &options)
+        } else {
+            to_standalone_with(&config, &job_id, &options)
+        }
+    })
+    .await;
+    let conversion = match result {
+        Ok(Ok(c)) => c,
+        Ok(Err(ConvertError::UnknownTranscoder(id))) => return not_found(&id),
+        Ok(Err(ConvertError::UnknownStream(id))) => {
+            return fail(
+                StatusCode::NOT_FOUND,
+                "stream_not_found",
+                &format!("stream '{id}' does not exist"),
+                &[],
+            );
+        }
+        Ok(Err(e @ ConvertError::Internal(_))) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "convert_failed",
+                &e.to_string(),
+                &[],
+            );
+        }
+        Err(_) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the conversion could not be made",
+                &[],
+            );
+        }
+    };
+    // The proposal as a change of the document the operator wrote: what the conversion leaves
+    // alone keeps its raw form.
+    let mut document = (*snapshot.document).clone();
+    gammity_config::document::rebase(
+        &mut document,
+        &gammity_config::document::canonical(&snapshot.config),
+        &gammity_config::document::canonical(&conversion.config),
+    );
+    let _ = gammity_config::url_options::expand(&mut document);
+    gammity_config::redact::redact(&mut document);
+    let stream = if kind == "inline" {
+        snapshot
+            .config
+            .transcoder(&id)
+            .map(|t| t.source.clone())
+            .unwrap_or_default()
+    } else {
+        id.clone()
+    };
+    ok(
+        api,
+        &json!({
+            "kind": kind,
+            "stream": stream,
+            "transcoder": id,
+            "applicable": conversion.applicable(),
+            "config": document,
+            "changes": conversion.changes,
+            "blockers": conversion.blockers,
+            "notes": conversion.notes,
+        }),
+    )
 }

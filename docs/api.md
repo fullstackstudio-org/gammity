@@ -150,7 +150,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable`, `GET /auth/devices`, `DELETE /auth/devices`, `DELETE /auth/devices/{id}` (own account, dashboard sessions only) | yes | yes | yes | no |
 | `GET /streams/{id}/capture`, `GET /system/interfaces`, `GET /stats/sessions`, `GET /stats/export.csv` | yes | yes | no | no |
 | `POST /system/optimize/refresh`, `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `GET /audit`, `GET /config/history` and its sub-routes, `GET /cluster/shared`, `GET /monitoring`, `GET /drm/providers`, `GET /capture/devices`, `POST /drm/providers/{id}/test`, `POST /monitoring/exporters/{id}/test`, `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `DELETE /users/{name}/devices`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `GET /users`, `GET /audit`, `GET /config/history` and its sub-routes, `GET /cluster/shared`, `GET /monitoring`, `GET /drm/providers`, `GET /capture/devices`, `POST /drm/providers/{id}/test`, `POST /monitoring/exporters/{id}/test`, `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /transcoders/{id}/convert/inline`, `POST /streams/{id}/transcode/convert/standalone`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `DELETE /users/{name}/devices`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 `POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
 off and close sessions in bulk, everything else is an administrator's (see [Bulk actions](#bulk-actions)).
@@ -949,6 +949,45 @@ memory) and `log` (the last 50 ffmpeg messages: `at_ms`, `text`); `404 transcode
 
 Admin (no operator entry in the role matrix). Restarts the worker now, also out of `backoff`, `failed` or
 `unavailable` (writes nothing); `404 transcoder_not_found`.
+
+`POST /api/v1/transcoders/{id}/convert/inline`
+
+Admin; writes nothing. Proposes to transcode the stream itself instead of with separate rendition streams: the source
+stream of transcoder `{id}` gets a `transcode` section with the transcoder's settings, the outputs of the rendition
+streams move onto it with `rendition` set, a ladder (`variants`) becomes one output, references to the rendition
+streams are rewritten (a rendition other than the first is `<stream>~<rendition>`), and the transcoder and the
+rendition streams are removed. **Every URL keeps working**: an output that moves keeps its address through an explicit
+`path` (an RTMP listener through `name`), and the converter checks that every HTTP path, RTMP play name and push
+destination of the running config still exists afterwards (`url_lost` otherwise). A ladder member's own URL stays as a
+single-rendition output next to the generated ladder (the `kept_member_url` note says which; remove it when nothing
+uses it).
+
+Answers `{ "kind", "stream", "transcoder", "applicable", "config", "changes", "blockers", "notes" }`. `config` is the
+running config document with the conversion applied (secrets as `***`, the rest of the file as written): the body for
+`POST /config/plan` and `PUT /config`, which saves it as one audited change. `applicable` is false while `blockers` is
+not empty; a client must not write a proposal that has blockers. A blocker has a `code`, a `path`, a `message` and
+`confirmable`; the codes are `no_renditions`, `rendition_id`, `source_missing`, `source_transcoded`,
+`transcoder_disabled`, `rendition_shared`, `rendition_stream_inputs`, `rendition_stream_settings` (a rendition stream
+with processing, backup inputs, EPG, access policy, placement, ... of its own: the separate streams are what such a
+setup is for), `rendition_dvr` (confirmable: the archive would no longer be served), `ladder_subset`,
+`ladder_elsewhere`, `reference_to_rendition`, `reference_to_source`, `invalid` (the result does not validate) and
+`url_lost`. `notes` have a `code`, a `path` and a `message` (`ids_change`, `kept_member_url`, `processing_moves`,
+`scramble_moves`, `placement_default`, `shoutcast_alias`, `link_stream_id`, `drm_content_id`, `metadata_dropped`,
+`unused_rendition`, `dvr_dropped`, `reference_kept`, ...). `404 transcoder_not_found`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `confirm` | array | no | Codes of confirmable blockers the operator accepts (`rendition_dvr`); each becomes a note. An empty body confirms nothing. |
+
+`POST /api/v1/streams/{id}/transcode/convert/standalone`
+
+Admin; writes nothing. The reverse: the lowering of stream `{id}` (which has a `transcode` section) written out as a
+transcoder `{id}` whose source stream is `{id}` (untranscoded) and whose renditions are the streams
+`{id}-<rendition>`, with the same guarantees and the same answer as `convert/inline` (`kind: "standalone"`). The
+outputs keep their addresses through explicit `path`s, references to the stream and its rendition addresses follow the
+content (`tv1` was the first rendition and becomes `tv1-hd`), and an archive of the output (`record: "output"`) is the
+confirmable blocker `archive_renamed` (set `record: "source"` to keep it). `id_clash` when a readable id is taken,
+`not_transcoded` when the stream has no enabled `transcode` section. `404 stream_not_found`.
 
 `GET /api/v1/transcoders/{id}/burn`
 
