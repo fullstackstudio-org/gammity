@@ -86,7 +86,7 @@ Vulnerability Vmscape:                   Mitigation; IBPB before exit to userspa
 ## Anomalies checked (and what they are)
 
 - **Flussonic delivers about 75 % of the source bitrate on UDP (about 85 % on HTTP), from 1 stream up, with zero continuity errors.** Not a harness error. The test source is x264 with `nal-hrd=cbr`, so the video carries CBR filler data (NAL type 12): taking the filler out of the same source with ffmpeg (`filter_units=remove_types=12`) lowers its video from 4.72 to 3.92 Mbit/s. Flussonic re-muxes the stream (new PIDs, own PSI, video PID renumbered) and does not pass the filler on. In a capture of its UDP output the video payload ran at 3.06 Mbit/s over a 20 s capture, which is lower than the filler-free source; the audio PID is complete (about 111 kbit/s against 140). The remaining gap was not traced further, so the 75 % is reported as measured and Flussonic is judged against its own bitrate at 1 stream. Its UDP output is also bursty (PCR jitter p99 about 85 ms, longest gap about 150 ms), like ffmpeg's.
-- **Astra at 500 streams: 100.0 % CPU, 54 % delivered, 40 298 continuity errors.** A single-core limit of Astra, not of the harness: Astra runs 2 threads and its CPU is pinned at exactly one core, while in the same run the feeder used 103 % and the receiver 77 % of a core, as they did for gammity at 500 streams (127 % and 129 %), and the `direct` run (feeder to receiver, no tool) delivers 100.08 % at 500 streams. Up to 200 streams Astra delivers everything.
+- **Astra at 500 streams: 100.0 % CPU, 54 % delivered, 40 298 continuity errors.** A single-core limit of Astra running as one process, not of the harness (a multi-process deployment, below, delivers all 500 cleanly): Astra runs 2 threads and its CPU is pinned at exactly one core, while in the same run the feeder used 103 % and the receiver 77 % of a core, as they did for gammity at 500 streams (127 % and 129 %), and the `direct` run (feeder to receiver, no tool) delivers 100.08 % at 500 streams. Up to 200 streams Astra delivers everything.
 - **Flussonic at 200 and 500 streams** uses 14 cores and falls behind at 500 (27.6 % delivered, 1 603 continuity errors). The Erlang VM spins its scheduler threads, which shows as CPU even when idle (about 12 % of a core at 1 stream).
 - **gammity new build, PCR jitter.** The 10 ms UDP read window lowers CPU by about 35 % at 100 to 500 streams but the PCR jitter p99 at the receiver goes from about 4 ms to about 6 ms. That is the price of batching reads. TSDuck and Astra stay at 1.4 ms.
 - **Start-up.** Flussonic is started as a systemd service, so its 6 s includes booting the Erlang VM; the others are single processes. ffmpeg's 1.4 to 1.9 s is its input analysis (5.3 s with default options).
@@ -99,11 +99,22 @@ Vulnerability Vmscape:                   Mitigation; IBPB before exit to userspa
 
 ## What the numbers show, and what they do not
 
-- UDP relay and HTTP fan-out: Astra uses less CPU and memory than every other tool up to 200 streams and for 1 to 1000 HTTP clients on CPU. gammity is behind Astra there, in both builds, and ahead of TSDuck, ffmpeg and Flussonic on CPU and memory from about 10 streams. From 500 streams gammity is the only tool that delivers everything. Astra holds less memory for UDP relay (about 41 MiB at 200 streams against 216 to 273 MiB for gammity), but for HTTP fan-out its memory grows with the clients (4.2 GiB at 1000 clients against about 175 to 195 MiB for gammity).
+- UDP relay and HTTP fan-out: Astra uses less CPU and memory than every other tool up to 200 streams and for 1 to 1000 HTTP clients on CPU. gammity is behind Astra there, in both builds, and ahead of TSDuck, ffmpeg and Flussonic on CPU and memory from about 10 streams. At 500 streams single-process Astra falls behind, so gammity is the only single-process tool that delivers everything; Astra split over 8 processes delivers all 500 cleanly and with less CPU (216 % against 418 % for the new gammity build) and memory than gammity (see the multi-process section at the end). Astra holds less memory for UDP relay (about 41 MiB at 200 streams against 216 to 273 MiB for gammity), but for HTTP fan-out its memory grows with the clients (4.2 GiB at 1000 clients against about 175 to 195 MiB for gammity).
 - gammity needs a first HLS segment about 4 s later than ffmpeg (10 s against 6 s: it waits for a keyframe and lists two segments at once). At 10 and 50 streams its CPU and memory for HLS packaging are lower than ffmpeg's; at 1 stream ffmpeg is lower.
 - PCR jitter at the receiver: TSDuck and Astra stay at the floor of the test setup (about 1.4 ms); gammity is at 4 to 6 ms; ffmpeg about 70 ms and Flussonic about 85 ms.
 - gammity and Astra analyse every stream (PSI, bitrate, continuity) and serve a web UI; ffmpeg and tsp as invoked only move packets. TSDuck and ffmpeg run one process per stream, so their memory is summed over processes (RSS counts shared libraries per process; PSS counts them once).
 - Not measured: SRT, multicast, PID/PSI rewriting, failover, HLS from Astra and Flussonic (Flussonic's segment length was not set to 4 s, so it would not be on equal footing), the newer gammity build for start-up and HLS.
+
+## Astra deployed on several cores (multi-process, added later the same day)
+
+The single-process Astra rows above hit one core at 500 streams. An operator with a multi-core machine does not run one Astra for all channels, so the UDP relay was measured again with several Astra processes.
+
+- **What the documentation says.** Astra's documentation (astra.cesbo.com, quick start and settings pages) has no worker or thread-count option and no multi-instance guide. It documents one thread-related setting, "Use multithreading for UDP receiving and transmitting" (on by default, so already in effect in the single-process rows; the process shows 2 threads). The command line documents `-c` (config), `-p` (web port), `--log` and `--pid`, which is what separate instances need. The hardware page says core use also depends on the NIC's Rx/Tx queues (not relevant on loopback). No documented CPU-pinning feature was used; the kernel scheduler places the processes.
+- **Deployment measured.** N independent Astra processes, each `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log ... --pid ...` with its own config holding its share of the streams (stream i goes to process i mod N, so shares differ by at most one; with fewer streams than processes, one process per stream). N = 8 (physical cores) and N = 16 (hardware threads). Same feeder, receiver, ports, source, warm-up (6 s) and window (20 s) as the other UDP rows. CPU is summed over all processes, memory is the sum of RSS and of PSS over the processes, the receiver counts continuity errors and PCR jitter over all streams together.
+- **Result.** Astra delivers all 500 streams cleanly with either N (100.07 % and 100.08 % of the source bitrate, zero continuity errors, all 500 streams with data). 8 processes is the better of the two on every row: less CPU and less memory than 16. The cost of splitting is memory (a base footprint per process, about 12 to 18 MiB PSS each) and, at small stream counts, more CPU than one process, because every process has its own idle overhead.
+- **HTTP-TS fan-out was not run multi-process.** One stream served to M clients cannot be split over processes by the streams, and Astra's documentation describes no way to share one HTTP port or one stream's clients between instances (a front proxy or one copy of the stream per instance would be a different setup). The single-process HTTP rows stand.
+- **gammity is not limited the same way.** It is one process with 20 threads (see `raw.threads` of every gammity row) and used 4.2 cores at 500 streams (new build) without errors, 6.3 cores for the old build.
+- Run in its own label directory (`raw/2026-12-01-buildserver-astra-multi/`); `bench.py report` merges it. Tool ids `astra-multi8` and `astra-multi16`. Nothing else was running (idle level before each run in the UDP table, 0.0 to 0.16 busy cores; the same md RAID resync as before may have been running). `astra.service` stayed stopped and disabled.
 
 ## Who wins, scenario by scenario (computed from the tables below)
 
@@ -113,12 +124,12 @@ Note: Flussonic (75 %) delivers less than the source bitrate already at the smal
 
 gammity / Astra / Flussonic / TSDuck:
 
-- 1 streams: CPU lowest **Astra** (Astra 2.6, gammity (new build) 3.2, TSDuck 4.8, gammity (old build) 6.2, Flussonic 12.6); memory (PSS) lowest **Astra** (Astra 17.6, TSDuck 37.5, gammity (new build) 48.7, gammity (old build) 61.3, Flussonic 150.0), (RSS: Astra 17.6, TSDuck 44.8, gammity (new build) 52.1, gammity (old build) 62.7, Flussonic 173.6); PCR jitter p99 lowest **TSDuck** (ms: TSDuck 1.3, Astra 1.4, gammity (old build) 3.9, gammity (new build) 6.2, Flussonic 85.3)
-- 10 streams: CPU lowest **Astra** (Astra 7.6, gammity (new build) 18.7, gammity (old build) 30.0, TSDuck 32.8, Flussonic 135.7); memory (PSS) lowest **Astra** (Astra 18.7, gammity (new build) 96.2, gammity (old build) 99.2, TSDuck 247.6, Flussonic 344.0), (RSS: Astra 18.7, gammity (new build) 96.1, gammity (old build) 101.2, Flussonic 349.5, TSDuck 446.7); PCR jitter p99 lowest **Astra** (ms: Astra 1.4, TSDuck 1.4, gammity (old build) 4.0, gammity (new build) 6.1, Flussonic 86.5)
-- 50 streams: CPU lowest **Astra** (Astra 27.2, gammity (new build) 58.2, gammity (old build) 95.0, TSDuck 132.9, Flussonic 1009.6); memory (PSS) lowest **Astra** (Astra 23.5, gammity (new build) 157.6, gammity (old build) 160.5, TSDuck 1168.4, Flussonic 1210.2), (RSS: Astra 23.5, gammity (new build) 150.3, gammity (old build) 161.7, Flussonic 1068.3, TSDuck 2237.2); PCR jitter p99 lowest **TSDuck** (ms: TSDuck 1.3, Astra 1.4, gammity (old build) 3.9, gammity (new build) 6.1, Flussonic 84.5)
-- 100 streams: CPU lowest **Astra** (Astra 45.9, gammity (new build) 103.9, gammity (old build) 161.4, TSDuck 227.9, Flussonic 1357.7); memory (PSS) lowest **Astra** (Astra 29.8, gammity (new build) 185.6, gammity (old build) 214.3, Flussonic 2127.5, TSDuck 2317.2), (RSS: Astra 29.7, gammity (new build) 187.8, gammity (old build) 216.8, Flussonic 1861.3, TSDuck 4474.8); PCR jitter p99 lowest **TSDuck** (ms: TSDuck 1.4, Astra 1.4, gammity (old build) 4.0, gammity (new build) 6.0, Flussonic 86.3)
-- 200 streams: CPU lowest **Astra** (Astra 77.1, gammity (new build) 180.2, gammity (old build) 267.4, TSDuck 469.6, Flussonic 1409.6); memory (PSS) lowest **Astra** (Astra 41.5, gammity (new build) 204.6, gammity (old build) 269.9, Flussonic 4054.9, TSDuck 4613.7), (RSS: Astra 41.5, gammity (new build) 216.2, gammity (old build) 273.4, Flussonic 3552.8, TSDuck 8950.9); PCR jitter p99 lowest **TSDuck** (ms: TSDuck 1.4, gammity (old build) 4.4, gammity (new build) 6.0, Astra 13.8, Flussonic 84.3)
-- 500 streams: CPU lowest **gammity (new build)** (gammity (new build) 418.1, gammity (old build) 627.2, TSDuck 1059.5); memory (PSS) lowest **gammity (new build)** (gammity (new build) 353.7, gammity (old build) 416.8, TSDuck 11502.4), (RSS: gammity (new build) 355.8, gammity (old build) 424.1, TSDuck 22380.2); PCR jitter p99 lowest **gammity (old build)** (ms: gammity (old build) 3.9, gammity (new build) 6.1, TSDuck 10.6); not clean (excluded above): Astra (500/500 streams with data, 40298 CC errors, 54.44 % of source), Flussonic (500/500 streams with data, 1603 CC errors, 27.57 % of source)
+- 1 streams: CPU lowest **Astra** (Astra 2.6, gammity (new build) 3.2, Astra (8 processes) 4.4, Astra (16 processes) 4.4, TSDuck 4.8, gammity (old build) 6.2, Flussonic 12.6); memory (PSS) lowest **Astra** (Astra 17.6, Astra (8 processes) 17.6, Astra (16 processes) 17.6, TSDuck 37.5, gammity (new build) 48.7, gammity (old build) 61.3, Flussonic 150.0), (RSS: Astra 17.6, Astra (8 processes) 17.6, Astra (16 processes) 17.6, TSDuck 44.8, gammity (new build) 52.1, gammity (old build) 62.7, Flussonic 173.6); PCR jitter p99 lowest **Astra (8 processes)** (ms: Astra (8 processes) 1.3, TSDuck 1.3, Astra 1.4, Astra (16 processes) 1.4, gammity (old build) 3.9, gammity (new build) 6.2, Flussonic 85.3)
+- 10 streams: CPU lowest **Astra** (Astra 7.6, gammity (new build) 18.7, Astra (8 processes) 22.1, Astra (16 processes) 29.6, gammity (old build) 30.0, TSDuck 32.8, Flussonic 135.7); memory (PSS) lowest **Astra** (Astra 18.7, Astra (8 processes) 93.2, gammity (new build) 96.2, gammity (old build) 99.2, Astra (16 processes) 115.1, TSDuck 247.6, Flussonic 344.0), (RSS: Astra 18.7, gammity (new build) 96.1, gammity (old build) 101.2, Astra (8 processes) 141.8, Astra (16 processes) 177.3, Flussonic 349.5, TSDuck 446.7); PCR jitter p99 lowest **Astra** (ms: Astra 1.4, TSDuck 1.4, Astra (16 processes) 1.4, Astra (8 processes) 1.4, gammity (old build) 4.0, gammity (new build) 6.1, Flussonic 86.5)
+- 50 streams: CPU lowest **Astra** (Astra 27.2, Astra (8 processes) 37.9, Astra (16 processes) 46.4, gammity (new build) 58.2, gammity (old build) 95.0, TSDuck 132.9, Flussonic 1009.6); memory (PSS) lowest **Astra** (Astra 23.5, Astra (8 processes) 97.5, gammity (new build) 157.6, gammity (old build) 160.5, Astra (16 processes) 182.8, TSDuck 1168.4, Flussonic 1210.2), (RSS: Astra 23.5, Astra (8 processes) 146.3, gammity (new build) 150.3, gammity (old build) 161.7, Astra (16 processes) 287.1, Flussonic 1068.3, TSDuck 2237.2); PCR jitter p99 lowest **TSDuck** (ms: TSDuck 1.3, Astra (8 processes) 1.4, Astra (16 processes) 1.4, Astra 1.4, gammity (old build) 3.9, gammity (new build) 6.1, Flussonic 84.5)
+- 100 streams: CPU lowest **Astra** (Astra 45.9, Astra (8 processes) 55.6, Astra (16 processes) 64.9, gammity (new build) 103.9, gammity (old build) 161.4, TSDuck 227.9, Flussonic 1357.7); memory (PSS) lowest **Astra** (Astra 29.8, Astra (8 processes) 103.7, gammity (new build) 185.6, Astra (16 processes) 188.7, gammity (old build) 214.3, Flussonic 2127.5, TSDuck 2317.2), (RSS: Astra 29.7, Astra (8 processes) 152.2, gammity (new build) 187.8, gammity (old build) 216.8, Astra (16 processes) 292.9, Flussonic 1861.3, TSDuck 4474.8); PCR jitter p99 lowest **Astra (8 processes)** (ms: Astra (8 processes) 1.4, TSDuck 1.4, Astra 1.4, Astra (16 processes) 1.4, gammity (old build) 4.0, gammity (new build) 6.0, Flussonic 86.3)
+- 200 streams: CPU lowest **Astra** (Astra 77.1, Astra (8 processes) 85.6, Astra (16 processes) 98.7, gammity (new build) 180.2, gammity (old build) 267.4, TSDuck 469.6, Flussonic 1409.6); memory (PSS) lowest **Astra** (Astra 41.5, Astra (8 processes) 114.8, Astra (16 processes) 200.2, gammity (new build) 204.6, gammity (old build) 269.9, Flussonic 4054.9, TSDuck 4613.7), (RSS: Astra 41.5, Astra (8 processes) 163.7, gammity (new build) 216.2, gammity (old build) 273.4, Astra (16 processes) 304.4, Flussonic 3552.8, TSDuck 8950.9); PCR jitter p99 lowest **Astra (8 processes)** (ms: Astra (8 processes) 1.3, Astra (16 processes) 1.4, TSDuck 1.4, gammity (old build) 4.4, gammity (new build) 6.0, Astra 13.8, Flussonic 84.3)
+- 500 streams: CPU lowest **Astra (8 processes)** (Astra (8 processes) 216.0, Astra (16 processes) 239.1, gammity (new build) 418.1, gammity (old build) 627.2, TSDuck 1059.5); memory (PSS) lowest **Astra (8 processes)** (Astra (8 processes) 151.4, Astra (16 processes) 235.5, gammity (new build) 353.7, gammity (old build) 416.8, TSDuck 11502.4), (RSS: Astra (8 processes) 200.2, Astra (16 processes) 340.0, gammity (new build) 355.8, gammity (old build) 424.1, TSDuck 22380.2); PCR jitter p99 lowest **Astra (8 processes)** (ms: Astra (8 processes) 1.4, Astra (16 processes) 1.4, gammity (old build) 3.9, gammity (new build) 6.1, TSDuck 10.6); not clean (excluded above): Astra (500/500 streams with data, 40298 CC errors, 54.44 % of source), Flussonic (500/500 streams with data, 1603 CC errors, 27.57 % of source)
 
 gammity / ffmpeg:
 
@@ -163,6 +174,8 @@ CPU is the sum over all processes of the tool, as a percentage of one core. RSS 
 | 1 | gammity | 6.2 | 62.7 | 61.3 | 0 | 3.91 | 100.18 | 6.1 | 1/1 | 0.13 |
 | 1 | gammity-new | 3.2 | 52.1 | 48.7 | 0 | 6.20 | 100.16 | 12.1 | 1/1 | 0.00 |
 | 1 | astra | 2.6 | 17.6 | 17.6 | 0 | 1.41 | 100.04 | 3.7 | 1/1 | 0.19 |
+| 1 | astra-multi8 | 4.4 | 17.6 | 17.6 | 0 | 1.30 | 100.04 | 3.7 | 1/1 | 0.01 |
+| 1 | astra-multi16 | 4.4 | 17.6 | 17.6 | 0 | 1.41 | 100.05 | 3.7 | 1/1 | 0.01 |
 | 1 | flussonic | 12.6 | 173.6 | 150.0 | 0 | 85.32 | 74.71 | 152.0 | 1/1 | 0.12 |
 | 1 | tsduck | 4.8 | 44.8 | 37.5 | 0 | 1.33 | 100.06 | 3.7 | 1/1 | 0.12 |
 | 1 | ffmpeg | 3.2 | 66.1 | 62.1 | 0 | 70.54 | 99.58 | 161.6 | 1/1 | 0.05 |
@@ -170,6 +183,8 @@ CPU is the sum over all processes of the tool, as a percentage of one core. RSS 
 | 10 | gammity | 30.0 | 101.2 | 99.2 | 0 | 4.03 | 100.15 | 6.1 | 10/10 | 0.08 |
 | 10 | gammity-new | 18.7 | 96.1 | 96.2 | 0 | 6.12 | 100.13 | 12.3 | 10/10 | 0.01 |
 | 10 | astra | 7.6 | 18.7 | 18.7 | 0 | 1.37 | 100.05 | 3.7 | 10/10 | 0.19 |
+| 10 | astra-multi8 | 22.1 | 141.8 | 93.2 | 0 | 1.38 | 100.05 | 3.7 | 10/10 | 0.00 |
+| 10 | astra-multi16 | 29.6 | 177.3 | 115.1 | 0 | 1.38 | 100.05 | 3.7 | 10/10 | 0.01 |
 | 10 | flussonic | 135.7 | 349.5 | 344.0 | 0 | 86.46 | 74.69 | 165.9 | 10/10 | 0.17 |
 | 10 | tsduck | 32.8 | 446.7 | 247.6 | 0 | 1.37 | 100.06 | 3.7 | 10/10 | 0.16 |
 | 10 | ffmpeg | 26.1 | 653.9 | 339.6 | 0 | 70.58 | 99.48 | 161.8 | 10/10 | 0.06 |
@@ -177,6 +192,8 @@ CPU is the sum over all processes of the tool, as a percentage of one core. RSS 
 | 50 | gammity | 95.0 | 161.7 | 160.5 | 0 | 3.87 | 100.14 | 6.2 | 50/50 | 0.12 |
 | 50 | gammity-new | 58.2 | 150.3 | 157.6 | 0 | 6.11 | 100.14 | 12.1 | 50/50 | 0.01 |
 | 50 | astra | 27.2 | 23.5 | 23.5 | 0 | 1.37 | 100.05 | 3.7 | 50/50 | 0.20 |
+| 50 | astra-multi8 | 37.9 | 146.3 | 97.5 | 0 | 1.35 | 100.05 | 3.7 | 50/50 | 0.06 |
+| 50 | astra-multi16 | 46.4 | 287.1 | 182.8 | 0 | 1.35 | 100.05 | 3.7 | 50/50 | 0.06 |
 | 50 | flussonic | 1009.6 | 1068.3 | 1210.2 | 0 | 84.48 | 73.85 | 163.1 | 50/50 | 0.14 |
 | 50 | tsduck | 132.9 | 2237.2 | 1168.4 | 0 | 1.34 | 100.05 | 3.9 | 50/50 | 0.12 |
 | 50 | ffmpeg | 112.6 | 3293.5 | 1556.0 | 0 | 70.54 | 100.15 | 161.7 | 50/50 | 0.06 |
@@ -184,6 +201,8 @@ CPU is the sum over all processes of the tool, as a percentage of one core. RSS 
 | 100 | gammity | 161.4 | 216.8 | 214.3 | 0 | 4.01 | 100.16 | 6.2 | 100/100 | 0.08 |
 | 100 | gammity-new | 103.9 | 187.8 | 185.6 | 0 | 6.03 | 100.13 | 12.4 | 100/100 | 0.00 |
 | 100 | astra | 45.9 | 29.7 | 29.8 | 0 | 1.37 | 100.05 | 3.8 | 100/100 | 0.20 |
+| 100 | astra-multi8 | 55.6 | 152.2 | 103.7 | 0 | 1.35 | 100.05 | 3.8 | 100/100 | 0.01 |
+| 100 | astra-multi16 | 64.9 | 292.9 | 188.7 | 0 | 1.38 | 100.05 | 3.7 | 100/100 | 0.01 |
 | 100 | flussonic | 1357.7 | 1861.3 | 2127.5 | 0 | 86.32 | 75.03 | 178.1 | 100/100 | 0.16 |
 | 100 | tsduck | 227.9 | 4474.8 | 2317.2 | 0 | 1.36 | 100.06 | 3.8 | 100/100 | 0.15 |
 | 100 | ffmpeg | 194.0 | 6574.1 | 3057.8 | 0 | 70.51 | 99.87 | 161.9 | 100/100 | 0.11 |
@@ -191,6 +210,8 @@ CPU is the sum over all processes of the tool, as a percentage of one core. RSS 
 | 200 | gammity | 267.4 | 273.4 | 269.9 | 0 | 4.40 | 100.17 | 6.7 | 200/200 | 0.10 |
 | 200 | gammity-new | 180.2 | 216.2 | 204.6 | 0 | 6.02 | 100.15 | 12.5 | 200/200 | 0.01 |
 | 200 | astra | 77.1 | 41.5 | 41.5 | 0 | 13.85 | 100.06 | 5.8 | 200/200 | 0.04 |
+| 200 | astra-multi8 | 85.6 | 163.7 | 114.8 | 0 | 1.34 | 100.06 | 3.8 | 200/200 | 0.16 |
+| 200 | astra-multi16 | 98.7 | 304.4 | 200.2 | 0 | 1.35 | 100.06 | 3.7 | 200/200 | 0.01 |
 | 200 | flussonic | 1409.6 | 3552.8 | 4054.9 | 0 | 84.29 | 73.81 | 189.2 | 200/200 | 0.12 |
 | 200 | tsduck | 469.6 | 8950.9 | 4613.7 | 0 | 1.37 | 100.06 | 5.5 | 200/200 | 0.14 |
 | 200 | ffmpeg | 367.8 | 13096.2 | 6037.4 | 0 | 70.75 | 99.35 | 162.5 | 200/200 | 0.15 |
@@ -198,6 +219,8 @@ CPU is the sum over all processes of the tool, as a percentage of one core. RSS 
 | 500 | gammity | 627.2 | 424.1 | 416.8 | 0 | 3.88 | 100.19 | 9.8 | 500/500 | 0.15 |
 | 500 | gammity-new | 418.1 | 355.8 | 353.7 | 0 | 6.09 | 100.18 | 14.1 | 500/500 | 0.00 |
 | 500 | astra | 100.0 | 77.7 | 77.6 | 40298 | 223.08 | 54.44 | 10.0 | 500/500 | 0.14 |
+| 500 | astra-multi8 | 216.0 | 200.2 | 151.4 | 0 | 1.36 | 100.07 | 5.2 | 500/500 | 0.05 |
+| 500 | astra-multi16 | 239.1 | 340.0 | 235.5 | 0 | 1.39 | 100.08 | 10.8 | 500/500 | 0.01 |
 | 500 | flussonic | 1336.8 | 9408.1 | 12437.7 | 1603 | 2326.07 | 27.57 | 14574.1 | 500/500 | 0.15 |
 | 500 | tsduck | 1059.5 | 22380.2 | 11502.4 | 0 | 10.58 | 100.12 | 31.7 | 500/500 | 0.19 |
 | 500 | ffmpeg | 981.1 | 33706.1 | 16128.0 | 0 | 77.67 | 100.04 | 200.8 | 500/500 | 0.14 |
@@ -381,6 +404,8 @@ A channel counts as in real time when, over the whole window, every transcoder k
 - udp-passthrough / ffmpeg: `ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream)`
 - udp-passthrough / direct: `tsbench feed -> tsbench sink (no tool)`
 - udp-passthrough / gammity-new: `gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)`
+- udp-passthrough / astra-multi8: `8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)`
+- udp-passthrough / astra-multi16: `16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)`
 - http-fanout / gammity: `gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)`
 - http-fanout / astra: `astra -c bench-astra.conf -p 29090 --no-stdout --log /tmp/gammity-bench-work/logs/astra.log  (config: make_stream s0 type spts, input udp://127.0.0.1:21000; settings.http_play_stream true, http_play_port 27300; clients GET /play/s0)`
 - http-fanout / flussonic: `systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)`

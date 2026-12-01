@@ -55,6 +55,8 @@ ASTRA_HTTP_PORT = 27300   # Astra's HTTP play port (http_play_port)
 ASTRA_WEB_PORT = 29090    # Astra's web UI (-p); the real service uses 9090, which is left alone
 METRICS_PORT = 27001      # gammity play-only listener with public /metrics (transcode capacity runs)
 ASTRA_CONF = os.path.join(WORK, "bench-astra.conf")
+ASTRA_MULTI_WEB_BASE = 29100   # web UI port of process k of the multi-process Astra run is 29100+k
+ASTRA_MULTI_MAX = 16
 # Flussonic is a systemd service (flussonic.service); its config file is swapped for the duration of a run and put back
 # byte for byte afterwards. Its HTTP port comes from the config (`http 8888;`).
 FLUSSONIC_UNIT = "flussonic.service"
@@ -406,6 +408,47 @@ def start_astra(kind, n):
     return [Proc(astra_argv(), "astra", cwd=d)]
 
 
+def astra_multi_procs(label):
+    """`astra-multi8` / `astra-multi16` -> number of processes (8 = physical cores, 16 = hardware threads)."""
+    return int(label.replace("astra-multi", ""))
+
+
+def astra_multi_split(n, procs):
+    """Streams are dealt round-robin over the processes (stream i goes to process i % procs) so every process gets
+    n/procs streams (+-1). With fewer streams than processes only n processes are started (one stream each)."""
+    k = min(procs, n)
+    return [[i for i in range(n) if i % k == j] for j in range(k)]
+
+
+def astra_multi_cfg(path, ids):
+    streams = [{"id": f"s{i}", "name": f"s{i}", "type": "spts", "enable": True,
+                "input": [f"udp://127.0.0.1:{IN_PORT + i}"], "output": [f"udp://127.0.0.1:{OUT_PORT + i}"]}
+               for i in ids]
+    with open(path, "w") as f:
+        json.dump({"make_stream": streams}, f)
+
+
+def astra_multi_argv(j, cfg=None, log=None, pid=None):
+    """One Astra process of the multi-process deployment: own config, own web port (-p), own log and pidfile
+    (--pid), all documented command-line options. No CPU pinning: the kernel scheduler places the processes."""
+    d = os.path.join(WORK, "astra-multi")
+    return [ASTRA, "-c", cfg or os.path.join(d, f"astra-{j}.conf"), "-p", str(ASTRA_MULTI_WEB_BASE + j), "--no-stdout",
+            "--log", log or os.path.join(d, f"astra-{j}.log"), "--pid", pid or os.path.join(d, f"astra-{j}.pid")]
+
+
+def start_astra_multi(label, n):
+    d = os.path.join(WORK, "astra-multi")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    procs = []
+    for j, ids in enumerate(astra_multi_split(n, astra_multi_procs(label))):
+        astra_multi_cfg(os.path.join(d, f"astra-{j}.conf"), ids)
+        wd = os.path.join(d, f"run-{j}")
+        os.makedirs(wd)
+        procs.append(Proc(astra_multi_argv(j), f"astra-multi-{j}", cwd=wd))
+    return procs
+
+
 class SvcProc:
     """A process of a systemd service the harness started (Flussonic): stop() stops the whole unit and puts the
     original config back."""
@@ -474,6 +517,8 @@ def start_udp_tool(tool, n, ffmpeg_tuned=True):
         return start_flussonic("udp", n)
     if tool == "astra":
         return start_astra("udp", n)
+    if tool.startswith("astra-multi"):
+        return start_astra_multi(tool, n)
     if tool == "ffmpeg":
         return [Proc(ffmpeg_udp_argv(i, ffmpeg_tuned), f"ffmpeg-{i}") for i in range(n)]
     if tool == "tsduck":
@@ -519,6 +564,8 @@ def command_text(tool, scenario):
                 "ffmpeg": q(ffmpeg_udp_argv(0)) + "  (one process per stream)",
                 "tsduck": q(tsp_udp_argv(0)) + "  (one process per stream)",
                 "astra": q(astra_argv("bench-astra.conf")) + "  (one process; config: make_stream[] per stream, type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i)",
+                "astra-multi8": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+                "astra-multi16": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
                 "flussonic": "systemctl restart flussonic  (one service; config: per stream `stream s<i> { url udp://127.0.0.1:21000+i; push udp://127.0.0.1:23000+i; }`)"}[tool]
     if scenario == "hls-segmenting":
         return {"gammity": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
@@ -596,7 +643,8 @@ def save_raw(scenario, rec):
 def check_ports_free():
     check_isolation()
     r = subprocess.run(["ss", "-H", "-lntu"], capture_output=True, text=True).stdout
-    for p in (IN_PORT, OUT_PORT, HTTP_PORT, FF_HTTP_PORT, TSP_HTTP_PORT, ASTRA_HTTP_PORT, ASTRA_WEB_PORT, METRICS_PORT, FLUSSONIC_PORT):
+    for p in (IN_PORT, OUT_PORT, HTTP_PORT, FF_HTTP_PORT, TSP_HTTP_PORT, ASTRA_HTTP_PORT, ASTRA_WEB_PORT, METRICS_PORT, FLUSSONIC_PORT,
+              *range(ASTRA_MULTI_WEB_BASE, ASTRA_MULTI_WEB_BASE + ASTRA_MULTI_MAX)):
         if re.search(rf":{p}\b", r):
             sys.exit(f"port {p} is in use; stop whatever uses it")
 

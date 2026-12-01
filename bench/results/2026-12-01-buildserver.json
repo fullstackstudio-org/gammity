@@ -16,7 +16,15 @@
     },
     {
       "id": "astra",
-      "name": "Astra (Cesbo)"
+      "name": "Astra (Cesbo), one process"
+    },
+    {
+      "id": "astra-multi8",
+      "name": "Astra (8 processes)"
+    },
+    {
+      "id": "astra-multi16",
+      "name": "Astra (16 processes)"
     },
     {
       "id": "flussonic",
@@ -45,6 +53,8 @@
         "gammity",
         "gammity-new",
         "astra",
+        "astra-multi8",
+        "astra-multi16",
         "flussonic",
         "tsduck",
         "ffmpeg"
@@ -257,6 +267,8 @@
         "gammity",
         "gammity-new",
         "astra",
+        "astra-multi8",
+        "astra-multi16",
         "flussonic",
         "tsduck"
       ],
@@ -296,6 +308,18 @@
         "udp-passthrough/gammity-new/100",
         "udp-passthrough/gammity-new/200",
         "udp-passthrough/gammity-new/500",
+        "udp-passthrough/astra-multi8/1",
+        "udp-passthrough/astra-multi16/1",
+        "udp-passthrough/astra-multi8/10",
+        "udp-passthrough/astra-multi16/10",
+        "udp-passthrough/astra-multi8/50",
+        "udp-passthrough/astra-multi16/50",
+        "udp-passthrough/astra-multi8/100",
+        "udp-passthrough/astra-multi16/100",
+        "udp-passthrough/astra-multi8/200",
+        "udp-passthrough/astra-multi16/200",
+        "udp-passthrough/astra-multi8/500",
+        "udp-passthrough/astra-multi16/500",
         "http-fanout/gammity/1",
         "http-fanout/gammity/10",
         "http-fanout/gammity/100",
@@ -2585,6 +2609,582 @@
             "astra.service"
           ],
           "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi8/1",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi8",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:07:30Z",
+      "command": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 4.4,
+        "rss": 17.6,
+        "pss": 17.6,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1296911.856,
+        "rx_vs_source": 100.04,
+        "max_gap": 3.685
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 65240,
+        "window_s": 20.004,
+        "streams_with_data": 1,
+        "pcr_p99_abs_ns_worst_stream": 1296911.856,
+        "pcr_drift_ppm_median": 4.59,
+        "processes": 1,
+        "threads": 2,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 3.5,
+        "sink_cpu_pct": 1.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.15",
+          "0.04",
+          "0.23"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi16/1",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:08:02Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 4.4,
+        "rss": 17.6,
+        "pss": 17.6,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1414489.8,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.694
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 65247,
+        "window_s": 20.004,
+        "streams_with_data": 1,
+        "pcr_p99_abs_ns_worst_stream": 1414489.8,
+        "pcr_drift_ppm_median": 5.997,
+        "processes": 1,
+        "threads": 2,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 3.5,
+        "sink_cpu_pct": 1.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.24",
+          "0.07",
+          "0.24"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi8/10",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi8",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:08:34Z",
+      "command": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 22.1,
+        "rss": 141.8,
+        "pss": 93.2,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1377687.916,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.733
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 652561,
+        "window_s": 20.007,
+        "streams_with_data": 10,
+        "pcr_p99_abs_ns_worst_stream": 1397084.891,
+        "pcr_drift_ppm_median": 5.009,
+        "processes": 8,
+        "threads": 16,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 6.1,
+        "sink_cpu_pct": 6.8,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.19",
+          "0.08",
+          "0.23"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi16/10",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:09:06Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 29.6,
+        "rss": 177.3,
+        "pss": 115.1,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1375735.589,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.73
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 652596,
+        "window_s": 20.008,
+        "streams_with_data": 10,
+        "pcr_p99_abs_ns_worst_stream": 1400154.661,
+        "pcr_drift_ppm_median": 5.003,
+        "processes": 10,
+        "threads": 20,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 6.5,
+        "sink_cpu_pct": 6.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.18",
+          "0.09",
+          "0.23"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi8/50",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi8",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:09:38Z",
+      "command": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 37.9,
+        "rss": 146.3,
+        "pss": 97.5,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1353079.428,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.712
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 3262882,
+        "window_s": 20.007,
+        "streams_with_data": 50,
+        "pcr_p99_abs_ns_worst_stream": 1388739.866,
+        "pcr_drift_ppm_median": 5.136,
+        "processes": 8,
+        "threads": 16,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 27.0,
+        "sink_cpu_pct": 21.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.11",
+          "0.08",
+          "0.22"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.06,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi16/50",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:10:10Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 46.4,
+        "rss": 287.1,
+        "pss": 182.8,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1353806.493,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.693
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 3263498,
+        "window_s": 20.011,
+        "streams_with_data": 50,
+        "pcr_p99_abs_ns_worst_stream": 1432318.653,
+        "pcr_drift_ppm_median": 5.736,
+        "processes": 16,
+        "threads": 32,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 26.6,
+        "sink_cpu_pct": 18.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "1.23",
+          "0.33",
+          "0.30"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.06,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi8/100",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi8",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 100,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:10:42Z",
+      "command": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 55.6,
+        "rss": 152.2,
+        "pss": 103.7,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1351437.854,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.777
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 6526142,
+        "window_s": 20.008,
+        "streams_with_data": 100,
+        "pcr_p99_abs_ns_worst_stream": 1415446.436,
+        "pcr_drift_ppm_median": 5.171,
+        "processes": 8,
+        "threads": 16,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 30.1,
+        "sink_cpu_pct": 33.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.74",
+          "0.30",
+          "0.28"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi16/100",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 100,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:11:14Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 64.9,
+        "rss": 292.9,
+        "pss": 188.7,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1377082.666,
+        "rx_vs_source": 100.05,
+        "max_gap": 3.695
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 6527479,
+        "window_s": 20.012,
+        "streams_with_data": 100,
+        "pcr_p99_abs_ns_worst_stream": 1427026.833,
+        "pcr_drift_ppm_median": 5.922,
+        "processes": 16,
+        "threads": 32,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 29.6,
+        "sink_cpu_pct": 31.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.78",
+          "0.36",
+          "0.30"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi8/200",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi8",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 200,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:11:46Z",
+      "command": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 85.6,
+        "rss": 163.7,
+        "pss": 114.8,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1344473.255,
+        "rx_vs_source": 100.06,
+        "max_gap": 3.75
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 13053614,
+        "window_s": 20.009,
+        "streams_with_data": 200,
+        "pcr_p99_abs_ns_worst_stream": 1420184.134,
+        "pcr_drift_ppm_median": 5.344,
+        "processes": 8,
+        "threads": 16,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 44.9,
+        "sink_cpu_pct": 53.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "1.43",
+          "0.57",
+          "0.38"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.16,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi16/200",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 200,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:12:18Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 98.7,
+        "rss": 304.4,
+        "pss": 200.2,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1350959.942,
+        "rx_vs_source": 100.06,
+        "max_gap": 3.654
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 13056393,
+        "window_s": 20.013,
+        "streams_with_data": 200,
+        "pcr_p99_abs_ns_worst_stream": 1401782.1,
+        "pcr_drift_ppm_median": 5.832,
+        "processes": 16,
+        "threads": 32,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 46.5,
+        "sink_cpu_pct": 53.6,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "1.52",
+          "0.68",
+          "0.42"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi8/500",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi8",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 500,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:12:50Z",
+      "command": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 216.0,
+        "rss": 200.2,
+        "pss": 151.4,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1362313.174,
+        "rx_vs_source": 100.07,
+        "max_gap": 5.208
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 32645809,
+        "window_s": 20.013,
+        "streams_with_data": 500,
+        "pcr_p99_abs_ns_worst_stream": 1483009.253,
+        "pcr_drift_ppm_median": 5.719,
+        "processes": 8,
+        "threads": 16,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 111.6,
+        "sink_cpu_pct": 144.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "2.24",
+          "0.96",
+          "0.53"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.05,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "udp-passthrough/astra-multi16/500",
+      "scenario": "udp-passthrough",
+      "tool": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 500,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T19:13:22Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "cpu": 239.1,
+        "rss": 340.0,
+        "pss": 235.5,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1387951.721,
+        "rx_vs_source": 100.08,
+        "max_gap": 10.782
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 32662966,
+        "window_s": 20.022,
+        "streams_with_data": 500,
+        "pcr_p99_abs_ns_worst_stream": 2720094.576,
+        "pcr_drift_ppm_median": 5.875,
+        "processes": 16,
+        "threads": 32,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 118.1,
+        "sink_cpu_pct": 147.6,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "3.24",
+          "1.33",
+          "0.66"
+        ],
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
           "md_raid_resync_running": false
         }
       }

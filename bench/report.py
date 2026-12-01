@@ -14,13 +14,15 @@ import statistics
 TOOLS = [
     {"id": "gammity", "name": "gammity"},
     {"id": "gammity-new", "name": "gammity (newer build, see tool_versions)"},
-    {"id": "astra", "name": "Astra (Cesbo)"},
+    {"id": "astra", "name": "Astra (Cesbo), one process"},
+    {"id": "astra-multi8", "name": "Astra (8 processes)"},
+    {"id": "astra-multi16", "name": "Astra (16 processes)"},
     {"id": "flussonic", "name": "Flussonic"},
     {"id": "tsduck", "name": "TSDuck"},
     {"id": "ffmpeg", "name": "ffmpeg"},
     {"id": "direct", "name": "No tool (feeder straight to the receiver)", "baseline": True},
 ]
-NAMES = {"gammity": "gammity (old build)", "gammity-new": "gammity (new build)", "astra": "Astra", "flussonic": "Flussonic", "tsduck": "TSDuck", "ffmpeg": "ffmpeg", "direct": "direct"}
+NAMES = {"gammity": "gammity (old build)", "gammity-new": "gammity (new build)", "astra": "Astra", "astra-multi8": "Astra (8 processes)", "astra-multi16": "Astra (16 processes)", "flussonic": "Flussonic", "tsduck": "TSDuck", "ffmpeg": "ffmpeg", "direct": "direct"}
 
 M_CPU = {"id": "cpu", "label": "CPU use", "unit": "% of one core", "better": "lower"}
 M_RSS = {"id": "rss", "label": "Resident memory (sum of RSS over the tool's processes)", "unit": "MiB", "better": "lower"}
@@ -33,7 +35,7 @@ SCENARIOS = [
         "id": "udp-passthrough",
         "title": "UDP in, UDP out",
         "description": "N constant-bitrate H.264+AAC MPEG-TS channels (about 4.9 Mbit/s each) received on UDP and sent on unchanged (remux, no transcode). A separate receiver counts what arrives. Unicast over loopback.",
-        "tools": ["gammity", "gammity-new", "astra", "flussonic", "tsduck", "ffmpeg"],
+        "tools": ["gammity", "gammity-new", "astra", "astra-multi8", "astra-multi16", "flussonic", "tsduck", "ffmpeg"],
         "metrics": [M_CPU, M_RSS, M_PSS, M_CC, M_PCR,
                     {"id": "rx_vs_source", "label": "Bitrate at the receiver relative to the source", "unit": "%", "better": "closer to 100"},
                     {"id": "max_gap", "label": "Longest gap between two datagrams (worst stream)", "unit": "ms", "better": "lower"}],
@@ -81,7 +83,7 @@ COMPARISONS = [
     {"id": "gammity-vs-astra-vs-flussonic-vs-tsduck",
      "title": "gammity vs Astra vs Flussonic vs TSDuck",
      "description": "The same scenarios on the same machine: UDP relay per stream count, HTTP-TS fan-out and start-up. TSDuck (tsp) serves one HTTP client at a time and is run per stream. Astra and Flussonic run under the owner's licences.",
-     "tools": ["gammity", "gammity-new", "astra", "flussonic", "tsduck"], "scenarios": ["udp-passthrough", "http-fanout", "startup"]},
+     "tools": ["gammity", "gammity-new", "astra", "astra-multi8", "astra-multi16", "flussonic", "tsduck"], "scenarios": ["udp-passthrough", "http-fanout", "startup"]},
     {"id": "gammity-vs-ffmpeg",
      "title": "gammity vs ffmpeg (relay and remux)",
      "description": "A separate comparison with ffmpeg, which is a general media tool, not a restreamer: UDP relay and HLS packaging by remux (-c copy). No transcoding is compared.",
@@ -99,7 +101,7 @@ def med(v):
 
 
 def version_of(versions, tool):
-    key = {"direct": None}.get(tool, tool)
+    key = {"direct": None, "astra-multi8": "astra", "astra-multi16": "astra"}.get(tool, tool)
     return versions.get(key) if key else None
 
 
@@ -277,7 +279,7 @@ def verdicts(results):
     # ---- UDP
     ns = sorted({r["params"]["streams"] for r in results if r["scenario"] == "udp-passthrough"})
     base_rx = {}
-    for t in ("gammity", "gammity-new", "astra", "flussonic", "tsduck", "ffmpeg"):
+    for t in ("gammity", "gammity-new", "astra", "astra-multi8", "astra-multi16", "flussonic", "tsduck", "ffmpeg"):
         r0 = idx.get(("udp-passthrough", t, ns[0])) if ns else None
         if r0:
             base_rx[t] = r0["metrics"]["rx_vs_source"]
@@ -288,7 +290,7 @@ def verdicts(results):
                    "so its stream is not bit-for-bit the input (see the notes). It counts as clean when it delivers what it delivered at the "
                    "smallest stream count, without continuity errors.\n")
     out.append("**UDP relay** (lower is better; CPU in % of one core, memory in MiB, PSS counts shared pages once)\n")
-    for group, tools in (("gammity / Astra / Flussonic / TSDuck", ["gammity", "gammity-new", "astra", "flussonic", "tsduck"]), ("gammity / ffmpeg", ["gammity", "gammity-new", "ffmpeg"])):
+    for group, tools in (("gammity / Astra / Flussonic / TSDuck", ["gammity", "gammity-new", "astra", "astra-multi8", "astra-multi16", "flussonic", "tsduck"]), ("gammity / ffmpeg", ["gammity", "gammity-new", "ffmpeg"])):
         out.append(f"{group}:\n")
         for n in ns:
             rs = {t: idx.get(("udp-passthrough", t, n)) for t in tools}
@@ -490,6 +492,11 @@ def build(out_prefix, load_raw, machine_info_path=None, raw_dir=None):
         rows = base_load(name)
         if name in ("udp", "http"):
             p = RAW_DIR[0] + "-gammity-new" + os.sep + f"{name}.jsonl"
+            if os.path.exists(p):
+                rows += [json.loads(l) for l in open(p) if l.strip()]
+        if name == "udp":
+            # Multi-process Astra (UDP relay only), measured on its own in a sibling label directory.
+            p = RAW_DIR[0] + "-astra-multi" + os.sep + "udp.jsonl"
             if os.path.exists(p):
                 rows += [json.loads(l) for l in open(p) if l.strip()]
         return rows
