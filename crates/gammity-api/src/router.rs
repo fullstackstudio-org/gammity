@@ -242,6 +242,21 @@ pub fn router_with_api(
                 .route("/adapters/{id}/restart", post(routes::adapters::restart))
                 .route("/softcams", get(routes::cas::list))
                 .route("/softcams/{id}/reconnect", post(routes::cas::reconnect))
+                .route("/softcams/test", post(routes::testing::softcam))
+                .route("/epg/sources/test", post(routes::testing::epg_source))
+                .route("/auth/backends/test", post(routes::testing::auth_backend))
+                .route("/link/peers/test", post(routes::testing::link_peer))
+                .route("/link/upstreams/test", post(routes::testing::link_upstream))
+                .route("/monitoring/test", post(routes::testing::exporter))
+                .route("/inputs/probe", post(routes::probe::input))
+                .route("/outputs/test", post(routes::probe::output))
+                .route("/streams/{id}/capture", get(routes::capture::get))
+                .route("/streams/{id}/ecm", get(routes::helpers::ecm))
+                .route(
+                    "/suggest/multicast",
+                    get(routes::helpers::suggest_multicast),
+                )
+                .route("/system/interfaces", get(routes::helpers::interfaces))
                 .route("/cas", get(routes::cas::systems))
                 .route("/cas/{id}", get(routes::cas::system))
                 .route("/monitoring", get(routes::monitoring::get))

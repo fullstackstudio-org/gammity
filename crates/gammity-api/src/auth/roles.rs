@@ -130,6 +130,21 @@ const MATRIX: &[(On, &str, Level)] = &[
     // sends a message to an outside system; both are for admins, like the exporters' config.
     (On::Get, "/monitoring", Level::Admin),
     (On::Post, "/monitoring/exporters/*/test", Level::Admin),
+    // "Save & test" and probes (task 18.5): they take secrets and open connections to the
+    // addresses of the body, so they are for admins (the POST default; listed to say so). They
+    // change nothing and share one rate limit.
+    (On::Post, "/softcams/test", Level::Admin),
+    (On::Post, "/epg/sources/test", Level::Admin),
+    (On::Post, "/auth/backends/test", Level::Admin),
+    (On::Post, "/link/peers/test", Level::Admin),
+    (On::Post, "/link/upstreams/test", Level::Admin),
+    (On::Post, "/monitoring/test", Level::Admin),
+    (On::Post, "/inputs/probe", Level::Admin),
+    (On::Post, "/outputs/test", Level::Admin),
+    // A piece of the stream as a file: stream content, so operators and admins only.
+    (On::Get, "/streams/*/capture", Level::Operate),
+    // The addresses of this machine's network interfaces.
+    (On::Get, "/system/interfaces", Level::Operate),
     // Config and users. Validation is admin-only as well: only admins edit the config.
     // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
     // the default for mutating methods. So are the dry runs of those writes
@@ -222,6 +237,24 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/monitoring"), Level::Admin);
+        // Tests and probes are admin; the capture is stream content (operator); the helpers
+        // that only read the config are for every dashboard role.
+        for path in [
+            "/softcams/test",
+            "/epg/sources/test",
+            "/auth/backends/test",
+            "/link/peers/test",
+            "/link/upstreams/test",
+            "/monitoring/test",
+            "/inputs/probe",
+            "/outputs/test",
+        ] {
+            assert_eq!(required(&Method::POST, path), Level::Admin, "{path}");
+        }
+        assert_eq!(required(&Method::GET, "/streams/a/capture"), Level::Operate);
+        assert_eq!(required(&Method::GET, "/streams/a/ecm"), Level::Read);
+        assert_eq!(required(&Method::GET, "/suggest/multicast"), Level::Read);
+        assert_eq!(required(&Method::GET, "/system/interfaces"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/monitoring/exporters/chat/test"),
             Level::Admin

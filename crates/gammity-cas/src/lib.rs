@@ -37,7 +37,7 @@ pub mod status;
 #[cfg(feature = "test-util")]
 pub mod testing;
 
-pub use cam::{CamInputSpec, CamOptions, CamProvider, CamService};
+pub use cam::{CamInputSpec, CamOptions, CamProvider, CamService, LoginTest, test_login};
 
 pub use descramble::{BuiltDescramble, DescrambleFactory, DescrambleStage, InputDescramble};
 pub use key::{FixedKey, KeyProvider, KeyRouting, KeySlot, KeyState};
