@@ -9,17 +9,27 @@
 //!
 //! - *filling*: nothing is played until the buffer holds `delay` of media;
 //! - *playing*: packets are released when their time comes;
-//! - *holding*: the buffer ran dry (an underrun). Nothing is played until it holds `resume`
-//!   (half the delay) again; then playout continues with a new anchor. The media itself stays
-//!   continuous: a stall shows up as a pause, not as lost content.
+//! - *holding*: the buffer ran dry (an underrun). Nothing is played until it holds the refill
+//!   level (half the delay, or the whole delay with [`Refill::Full`]) again; then playout
+//!   continues with a new anchor. The media itself stays continuous: a stall shows up as a
+//!   pause, not as lost content.
+//!
+//! When the byte cap does not leave room for the delay (the source's bit rate is above the
+//! stable mode's cap), the buffer starts playing once it is full and reports itself
+//! [`DelayBuffer::capped`]: the delay is then whatever fits.
 //!
 //! Catch-up: the buffer never plays faster than the source clock. After an outage the extra
 //! delay is kept (nothing visible to decoders) until the buffer holds more than `max_delay` or
 //! more than `max_bytes`; then whole units (GOPs) that were not started yet are dropped from
 //! the front until it is back at `delay`, and the unit after the drop is marked as a jump.
 //!
-//! Memory: at most `max_bytes` (the stable mode's `max_delay_s` times its bit-rate cap) plus
-//! the unit being played.
+//! Memory: the buffer, together with the bytes the caller holds elsewhere for the same source
+//! ([`DelayBuffer::set_external`]: the open GOPs of the cutters and the merge queue), stays
+//! within `max_bytes` (the stable mode's `max_delay_s` times its bit-rate cap), plus the unit
+//! being played.
+//!
+//! Jumps: a run of played packets is split at every packet where the source does not continue
+//! ([`Unit::jumps`]), so the caller sees a jump [`Boundary`] exactly there.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -42,6 +52,16 @@ pub struct Boundary {
     /// The run starts a unit that does not continue the one before (content was skipped,
     /// or the source clock jumped).
     pub jump: bool,
+}
+
+/// How far the buffer refills after it ran dry before playout continues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Refill {
+    /// Half the delay: a short pause, less protection against the next stall.
+    #[default]
+    Half,
+    /// The whole delay: a longer pause, full protection again.
+    Full,
 }
 
 /// Playout state.
@@ -72,6 +92,22 @@ struct Queued {
     pos: usize,
     /// The unit does not continue the unit before it.
     jump: bool,
+}
+
+impl Queued {
+    /// The first jump position after `from` and before `to`.
+    fn jump_in(&self, from: usize, to: usize) -> Option<usize> {
+        self.unit
+            .jumps
+            .iter()
+            .copied()
+            .find(|&j| j > from && j < to)
+    }
+
+    /// Whether a run starting at `from` starts at a jump.
+    fn jump_at(&self, from: usize) -> bool {
+        (from == 0 && self.jump) || self.unit.jumps.contains(&from)
+    }
 }
 
 impl Queued {
@@ -120,6 +156,10 @@ pub struct DelayBuffer {
     last_source: Option<usize>,
     /// The next pushed unit follows a skip.
     jump_next: bool,
+    /// Bytes held elsewhere for the same source (counted against `max_bytes`).
+    external: usize,
+    /// The byte cap was reached before the delay.
+    capped: bool,
     counters: BufferCounters,
 }
 
@@ -140,8 +180,35 @@ impl DelayBuffer {
             state: State::Filling,
             last_source: None,
             jump_next: false,
+            external: 0,
+            capped: false,
             counters: BufferCounters::default(),
         }
+    }
+
+    /// Refill level after an underrun (default [`Refill::Half`]).
+    #[must_use]
+    pub fn with_refill(mut self, refill: Refill) -> Self {
+        self.resume = match refill {
+            Refill::Half => (self.delay / 2).max(1),
+            Refill::Full => self.delay.max(1),
+        };
+        self
+    }
+
+    /// Bytes the caller holds elsewhere for the same source; they count against the cap.
+    pub fn set_external(&mut self, bytes: usize) {
+        self.external = bytes;
+    }
+
+    /// The byte cap did not leave room for the delay: the buffer plays with what fits.
+    #[must_use]
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+
+    fn over_bytes(&self) -> bool {
+        self.bytes + self.external > self.max_bytes
     }
 
     /// The playout state.
@@ -187,7 +254,7 @@ impl DelayBuffer {
         if unit.data.is_empty() {
             return;
         }
-        let jump = jump || unit.jump || std::mem::take(&mut self.jump_next);
+        let jump = jump || std::mem::take(&mut self.jump_next);
         let q = Queued {
             start: self.cursor,
             pos: 0,
@@ -202,8 +269,15 @@ impl DelayBuffer {
 
     /// Drops whole units that were not started yet while the buffer is over its limits.
     fn trim(&mut self) {
-        if self.fill_ticks() <= self.max_delay && self.bytes <= self.max_bytes {
+        if self.fill_ticks() <= self.max_delay && !self.over_bytes() {
             return;
+        }
+        if self.over_bytes() && self.fill_ticks() < self.delay {
+            // The cap leaves no room for the delay: play with what fits (see `capped`).
+            self.capped = true;
+            if self.state == State::Filling {
+                return;
+            }
         }
         // The unit being played stays; units after it may go.
         let first_droppable = usize::from(self.units.front().is_some_and(|q| q.pos > 0));
@@ -211,7 +285,7 @@ impl DelayBuffer {
         // Down to the target, then on to the next unit start (a keyframe).
         while self.units.len() > first_droppable + 1
             && (self.fill_ticks() > self.delay
-                || self.bytes > self.max_bytes
+                || self.over_bytes()
                 || (dropped_ticks > 0
                     && !self
                         .units
@@ -257,7 +331,7 @@ impl DelayBuffer {
     pub fn play(&mut self, now: Instant, mut emit: impl FnMut(Boundary, &[u8])) {
         match self.state {
             State::Filling => {
-                if self.fill_ticks() < self.delay || self.units.is_empty() {
+                if (self.fill_ticks() < self.delay && !self.capped) || self.units.is_empty() {
                     return;
                 }
                 self.state = State::Playing {
@@ -266,7 +340,8 @@ impl DelayBuffer {
                 };
             }
             State::Holding { since } => {
-                if self.fill_ticks() < self.resume || self.units.is_empty() {
+                let full = self.capped && self.over_bytes();
+                if (self.fill_ticks() < self.resume && !full) || self.units.is_empty() {
                     return;
                 }
                 self.counters.stalled += now.saturating_duration_since(since);
@@ -294,28 +369,26 @@ impl DelayBuffer {
                 return;
             };
             let total = q.unit.packets();
-            let from = q.pos;
-            let mut to = from;
+            let mut to = q.pos;
             while to < total && due(anchor, at, q.time_of(to)) <= now {
                 to += 1;
             }
-            if to > from {
-                let boundary = if from == 0 {
-                    Boundary {
-                        switch: self.last_source.is_some_and(|s| s != q.unit.source),
-                        jump: q.jump,
-                    }
-                } else {
-                    Boundary::default()
+            // Runs end at every jump, so the boundary lands on the packet itself.
+            while q.pos < to {
+                let from = q.pos;
+                let end = q.jump_in(from, to).unwrap_or(to);
+                let boundary = Boundary {
+                    switch: from == 0 && self.last_source.is_some_and(|s| s != q.unit.source),
+                    jump: q.jump_at(from),
                 };
                 if from == 0 {
                     self.last_source = Some(q.unit.source);
                 }
                 emit(
                     boundary,
-                    &q.unit.data[from * TS_PACKET_SIZE..to * TS_PACKET_SIZE],
+                    &q.unit.data[from * TS_PACKET_SIZE..end * TS_PACKET_SIZE],
                 );
-                q.pos = to;
+                q.pos = end;
             }
             if q.pos < total {
                 return;

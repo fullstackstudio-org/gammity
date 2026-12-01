@@ -22,6 +22,9 @@
 //! Alignment: a source whose keys never match those of the others for a while is *unaligned*
 //! (another encoder, other timestamps). It is then only used for hot-standby switches; the
 //! report and the log say so.
+//!
+//! Memory: the waiting units are bounded by a byte budget ([`Merger::with_budget`]); over it,
+//! the oldest units of unaligned sources go first, then the oldest units of any source.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -148,6 +151,9 @@ pub struct Merger {
     counters: MergeCounters,
     /// Alignment changes not reported yet (source, new state).
     changes: Vec<(usize, Alignment)>,
+    budget: usize,
+    /// Units dropped for the byte budget.
+    evicted: u64,
 }
 
 impl Merger {
@@ -164,6 +170,44 @@ impl Merger {
             keep: keep.max(wait),
             counters: MergeCounters::default(),
             changes: Vec::new(),
+            budget: usize::MAX,
+            evicted: 0,
+        }
+    }
+
+    /// Holds at most `bytes` of waiting units.
+    #[must_use]
+    pub fn with_budget(mut self, bytes: usize) -> Self {
+        self.budget = bytes.max(1);
+        self
+    }
+
+    /// Units dropped for the byte budget so far.
+    #[must_use]
+    pub fn evicted(&self) -> u64 {
+        self.evicted
+    }
+
+    /// Drops the oldest waiting units while over the budget: unaligned sources first.
+    fn enforce_budget(&mut self) {
+        let mut held = self.held_bytes();
+        while held > self.budget {
+            let pick = |unaligned: bool| {
+                self.members
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| !unaligned || m.alignment == Alignment::Unaligned)
+                    .filter_map(|(i, m)| m.queue.front().map(|u| (i, u.arrived)))
+                    .min_by_key(|&(_, a)| a)
+                    .map(|(i, _)| i)
+            };
+            let Some(i) = pick(true).or_else(|| pick(false)) else {
+                return;
+            };
+            if let Some(u) = self.members[i].queue.pop_front() {
+                held -= u.data.len();
+                self.evicted += 1;
+            }
         }
     }
 
@@ -233,6 +277,7 @@ impl Merger {
         if m.queue.len() > MAX_QUEUED {
             m.queue.pop_front();
         }
+        self.enforce_budget();
     }
 
     /// A key arrived: sources whose recent keys contain it line up.

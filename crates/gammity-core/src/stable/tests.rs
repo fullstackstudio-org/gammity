@@ -33,7 +33,7 @@ fn units_start_at_keyframes_with_their_pts_as_key() {
     );
     for (k, u) in units.iter().enumerate() {
         assert!(u.clean);
-        assert!(!u.jump);
+        assert!(!u.jump());
         assert!(u.unit_start && u.tail_known);
         assert_eq!(u.key, Some(ts.pts_of(k as u64 * GOP)));
         assert_eq!(u.next_key, Some(ts.pts_of((k as u64 + 1) * GOP)));
@@ -208,12 +208,17 @@ async fn memory_stays_within_the_byte_cap() {
     for u in units(&mut ts, 30, 0, Instant::now()) {
         max_unit = max_unit.max(u.data.len());
         buffer.push(u, false);
+        // The cap does not leave room for 10 s at this rate: it plays with what fits instead
+        // of waiting for ever.
+        buffer.play(Instant::now(), |_, _| {});
         assert!(
-            buffer.bytes() <= cap + max_unit,
+            buffer.bytes() <= cap + 2 * max_unit,
             "{} > {cap}",
             buffer.bytes()
         );
     }
+    assert!(buffer.capped());
+    assert!(matches!(buffer.state(), State::Playing { .. }));
     assert!(buffer.counters().skips > 0);
 }
 

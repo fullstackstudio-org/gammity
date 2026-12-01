@@ -19,9 +19,11 @@
 //! The figures go to a [`StableReport`] (buffer, merge) next to the [`FetchReport`] of the
 //! input driver (segments, retries, mirrors), both shown by the API and the metrics.
 //!
-//! Memory per stable source: the delay buffer holds at most `max_bytes` (`max_delay` times the
-//! bit-rate cap), plus one unit per source in the cutters and the units waiting in the merger
-//! (bounded by its `keep` window).
+//! Memory per stable source: the delay buffer, the open GOPs of the cutters and the units
+//! waiting in the merger together stay within `max_bytes` (`max_delay` times the bit-rate
+//! cap), plus the GOP being played. The merger has a budget of a quarter of it and every
+//! cutter cuts a GOP at a quarter of it at the latest, so neither can crowd out the buffer for
+//! long; the buffer gives way by dropping its oldest GOPs.
 
 pub mod buffer;
 pub mod continuity;
@@ -47,6 +49,7 @@ use crate::chunk::TsChunk;
 use crate::source::{Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
 use crate::stats::{Counter, SourceStats};
 
+pub use self::buffer::Refill;
 use self::buffer::{DelayBuffer, State};
 use self::continuity::Continuity;
 use self::cutter::{Cutter, Unit};
@@ -59,7 +62,7 @@ const PACE_QUANTUM: Duration = Duration::from_millis(4);
 /// Housekeeping interval (merge deadlines, report, status).
 const TICK: Duration = Duration::from_millis(200);
 /// Chunks a private bus of an inner source holds.
-const INNER_BUS_CAPACITY: usize = 8192;
+const INNER_BUS_CAPACITY: usize = 2048;
 /// Restart backoff of an inner source.
 const INNER_BACKOFF_MIN: Duration = Duration::from_millis(250);
 const INNER_BACKOFF_MAX: Duration = Duration::from_secs(10);
@@ -75,8 +78,10 @@ pub struct StableSettings {
     pub max_delay: Duration,
     /// How long the output may hold (buffer dry) before the source reports a failure.
     pub hold: Duration,
-    /// Memory bound of the delay buffer.
+    /// Memory bound of the stable source (buffer, open GOPs, merge queue).
     pub max_bytes: usize,
+    /// How far the buffer refills after it ran dry.
+    pub refill: Refill,
 }
 
 impl StableSettings {
@@ -91,7 +96,27 @@ impl StableSettings {
             max_delay,
             hold,
             max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),
+            refill: Refill::Half,
         }
+    }
+
+    /// The settings with another refill level.
+    #[must_use]
+    pub fn with_refill(mut self, refill: Refill) -> Self {
+        self.refill = refill;
+        self
+    }
+
+    /// Byte budget of the merge queue.
+    #[must_use]
+    pub fn merge_budget(&self) -> usize {
+        (self.max_bytes / 4).max(1 << 20)
+    }
+
+    /// Byte cap of the GOP a cutter collects.
+    #[must_use]
+    pub fn cutter_cap(&self) -> usize {
+        (self.max_bytes / 4).clamp(1 << 20, cutter::MAX_UNIT_BYTES)
     }
 
     /// How long the merger waits for a unit that is missing everywhere.
@@ -135,12 +160,8 @@ pub struct FetchReport {
     pub reconnects: Counter,
     /// Variant changes of the adaptive choice (`abr`).
     pub variant_switches: Counter,
-    /// Seconds without any delivery, summed (stalls).
-    pub stall_ms: Counter,
     /// Times a mirror went down (event `mirror_down`).
     pub mirror_down_events: Counter,
-    /// Times the input stalled (event `input_stalled`).
-    pub stall_events: Counter,
     mirrors: Mutex<Vec<MirrorState>>,
 }
 
@@ -240,6 +261,11 @@ pub struct StableReport {
     pub standby_switches: Counter,
     /// Index of the source of the unit played last.
     pub chosen: Counter,
+    /// Packets timed by the estimated bit rate because the source sent no usable PCR.
+    pub rate_timed: Counter,
+    /// Units dropped from the merge queue for its byte budget.
+    pub evicted: Counter,
+    capped: AtomicBool,
     state: AtomicU8,
     /// The sources, the input itself first.
     pub members: Vec<MemberReport>,
@@ -261,6 +287,9 @@ impl StableReport {
             gaps: Counter::default(),
             standby_switches: Counter::default(),
             chosen: Counter::default(),
+            rate_timed: Counter::default(),
+            evicted: Counter::default(),
+            capped: AtomicBool::new(false),
             state: AtomicU8::new(0),
             members: members
                 .iter()
@@ -275,6 +304,12 @@ impl StableReport {
                 })
                 .collect(),
         }
+    }
+
+    /// The bit-rate cap does not leave room for the delay: the buffer plays with what fits.
+    #[must_use]
+    pub fn capped(&self) -> bool {
+        self.capped.load(Ordering::Relaxed)
     }
 
     /// The playout state.
@@ -411,15 +446,16 @@ impl Source for StableSource {
         let multi = members.len() > 1;
         let mut cutters: Vec<Cutter> = (0..members.len())
             .map(|i| {
-                if multi {
-                    Cutter::new(i)
-                } else {
-                    Cutter::new(i).streaming()
-                }
+                let c = Cutter::new(i).with_cap(settings.cutter_cap());
+                if multi { c } else { c.streaming() }
             })
             .collect();
-        let mut merger = Merger::new(members.len(), settings.merge_wait(), settings.max_delay);
-        let mut buffer = DelayBuffer::new(settings.delay, settings.max_delay, settings.max_bytes);
+        let mut merger = Merger::new(members.len(), settings.merge_wait(), settings.max_delay)
+            .with_budget(settings.merge_budget());
+        let mut buffer = DelayBuffer::new(settings.delay, settings.max_delay, settings.max_bytes)
+            .with_refill(settings.refill);
+        let mut seen = Seen::default();
+        let mut capped_warned = false;
         let mut continuity = Continuity::new();
         let mut units: Vec<Unit> = Vec::new();
         let mut decided = Vec::new();
@@ -443,13 +479,14 @@ impl Source for StableSource {
                         let now = Instant::now();
                         if let Some(c) = cutters.get_mut(i) {
                             c.push(chunk.data(), now, &mut units);
-                            report.members[i].cc_errors.set(c.cc_errors());
                         }
+                        buffer.set_external(external(&merger, &cutters));
                         for unit in units.drain(..) {
                             report.members[unit.source].units.inc();
                             if multi {
                                 merger.push(unit);
                             } else {
+                                report.members[unit.source].won.inc();
                                 buffer.push(unit, false);
                             }
                         }
@@ -474,6 +511,7 @@ impl Source for StableSource {
                     _ => buffer.fill(),
                 };
                 merger.poll(now, fill, &mut decided);
+                buffer.set_external(external(&merger, &cutters));
                 for d in decided.drain(..) {
                     buffer.push(d.unit, d.jump);
                 }
@@ -519,7 +557,15 @@ impl Source for StableSource {
                 }
                 State::Filling => {}
             }
-            update_report(&report, &buffer, &merger, &cutters, multi, state);
+            if buffer.capped() && !capped_warned {
+                capped_warned = true;
+                tracing::warn!(
+                    source = %ctx.key,
+                    "stable: the bit rate is above max_bitrate_mbps; the buffer holds less than \
+                     delay_s"
+                );
+            }
+            seen.update(&report, &buffer, &merger, &cutters, multi, state);
         };
         inner_cancel.cancel();
         while tasks.join_next().await.is_some() {}
@@ -577,47 +623,94 @@ fn play(
     }
 }
 
-fn update_report(
-    report: &StableReport,
-    buffer: &DelayBuffer,
-    merger: &Merger,
-    cutters: &[Cutter],
-    multi: bool,
-    state: State,
-) {
-    report
-        .buffer_ms
-        .set(u64::try_from(buffer.fill().as_millis()).unwrap_or(u64::MAX));
-    let held = buffer.bytes()
-        + merger.held_bytes()
-        + cutters.iter().map(Cutter::held_bytes).sum::<usize>();
-    report.buffer_bytes.set(held as u64);
-    let c = buffer.counters();
-    report
-        .stall_ms
-        .set(u64::try_from(c.stalled.as_millis()).unwrap_or(u64::MAX));
-    report.skips.set(c.skips);
-    report.state.store(
-        match state {
-            State::Filling => 0,
-            State::Playing { .. } => 1,
-            State::Holding { .. } => 2,
-        },
-        Ordering::Relaxed,
-    );
-    if let Some(source) = buffer.last_source() {
-        report.chosen.set(source as u64);
+/// Bytes held for the source outside the buffer: the open GOPs and the merge queue.
+fn external(merger: &Merger, cutters: &[Cutter]) -> usize {
+    merger.held_bytes() + cutters.iter().map(Cutter::held_bytes).sum::<usize>()
+}
+
+/// The values of this run that were reported last: the shared report only gets the
+/// increases, so it keeps counting over restarts of the source.
+#[derive(Debug, Default)]
+struct Seen {
+    stall_ms: u64,
+    skips: u64,
+    damaged: u64,
+    gaps: u64,
+    standby: u64,
+    evicted: u64,
+    won: Vec<u64>,
+    cc: Vec<u64>,
+    rate_timed: Vec<u64>,
+}
+
+fn delta(counter: &Counter, last: &mut u64, now: u64) {
+    if now > *last {
+        counter.add(now - *last);
     }
-    if multi {
-        let m = merger.counters();
-        report.damaged_units.set(m.damaged);
-        report.gaps.set(m.gaps);
-        report.standby_switches.set(m.standby_switches);
-        for (i, r) in report.members.iter().enumerate() {
-            r.won.set(merger.member(i).won);
+    *last = now;
+}
+
+impl Seen {
+    fn update(
+        &mut self,
+        report: &StableReport,
+        buffer: &DelayBuffer,
+        merger: &Merger,
+        cutters: &[Cutter],
+        multi: bool,
+        state: State,
+    ) {
+        report
+            .buffer_ms
+            .set(u64::try_from(buffer.fill().as_millis()).unwrap_or(u64::MAX));
+        report
+            .buffer_bytes
+            .set((buffer.bytes() + external(merger, cutters)) as u64);
+        report.capped.store(buffer.capped(), Ordering::Relaxed);
+        let c = buffer.counters();
+        delta(
+            &report.stall_ms,
+            &mut self.stall_ms,
+            u64::try_from(c.stalled.as_millis()).unwrap_or(u64::MAX),
+        );
+        delta(&report.skips, &mut self.skips, c.skips);
+        report.state.store(
+            match state {
+                State::Filling => 0,
+                State::Playing { .. } => 1,
+                State::Holding { .. } => 2,
+            },
+            Ordering::Relaxed,
+        );
+        if let Some(source) = buffer.last_source() {
+            report.chosen.set(source as u64);
         }
-    } else if let Some(r) = report.members.first() {
-        r.won.set(r.units.get());
+        let n = report.members.len();
+        self.won.resize(n, 0);
+        self.cc.resize(n, 0);
+        self.rate_timed.resize(n, 0);
+        let mut timed = 0;
+        for (i, (r, cutter)) in report.members.iter().zip(cutters).enumerate() {
+            delta(&r.cc_errors, &mut self.cc[i], cutter.cc_errors());
+            let before = self.rate_timed[i];
+            self.rate_timed[i] = cutter.rate_timed();
+            timed += self.rate_timed[i].saturating_sub(before);
+        }
+        report.rate_timed.add(timed);
+        if multi {
+            let m = merger.counters();
+            delta(&report.damaged_units, &mut self.damaged, m.damaged);
+            delta(&report.gaps, &mut self.gaps, m.gaps);
+            delta(
+                &report.standby_switches,
+                &mut self.standby,
+                m.standby_switches,
+            );
+            delta(&report.evicted, &mut self.evicted, merger.evicted());
+            for (i, r) in report.members.iter().enumerate() {
+                delta(&r.won, &mut self.won[i], merger.member(i).won);
+            }
+        }
     }
 }
 
@@ -703,3 +796,5 @@ fn spawn_member(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_edge;

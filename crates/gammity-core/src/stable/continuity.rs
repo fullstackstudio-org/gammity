@@ -1,13 +1,16 @@
 //! Keeps the played-out stream continuous across source switches, skips and clock jumps.
 //!
-//! - Continuity counters: after a [`Boundary`] (another source, or a jump) every PID continues
-//!   counting where the output left off: a per-PID offset is fixed at the first packet of the
-//!   PID after the boundary and added to the counters from then on (packets without payload
-//!   repeat the last counter, as the standard requires).
-//! - Timestamps: on a jump the first PCR of every PCR PID after the boundary is flagged with
-//!   the `discontinuity_indicator`, and [`TimelineRewriter`] folds the jump so PCR, PTS and DTS
-//!   continue without a step (it also clears the flag again). A switch between two sources
-//!   whose timestamps line up needs no rewrite and gets none. PCR never steps backwards.
+//! - Continuity counters: the output counter of every PID always continues. Whenever the
+//!   counter of the incoming packets breaks (another source, a skipped GOP, a reconnect, a lost
+//!   segment), the offset of that PID is chosen anew so the output goes on where it left off
+//!   (packets without payload repeat the last counter, as the standard requires). This does not
+//!   depend on where exactly the break is: the PAT, PMT and audio of a new segment may come
+//!   before the packet where the clock jump was noticed.
+//! - Timestamps: at a jump [`Boundary`] (the exact packet where the source does not continue)
+//!   the next PCR of every PCR PID is flagged with the `discontinuity_indicator`, and
+//!   [`TimelineRewriter`] folds the jump so PCR, PTS and DTS continue without a step (it also
+//!   clears the flag again). A switch between sources whose timestamps line up needs no rewrite
+//!   and gets none. PCR never steps backwards.
 
 use gammity_ts::TimelineRewriter;
 use gammity_ts::packet::{
@@ -22,15 +25,16 @@ const UNSET: u8 = 0xFF;
 /// See the module documentation.
 #[derive(Debug)]
 pub struct Continuity {
-    /// Counter the next payload packet of each PID must carry.
-    next: Box<[u8; PID_COUNT]>,
-    /// Counter offset of each PID since the last boundary.
+    /// Last counter of each PID as it came in.
+    last_in: Box<[u8; PID_COUNT]>,
+    /// Last counter of each PID as it went out.
+    last_out: Box<[u8; PID_COUNT]>,
+    /// Counter offset of each PID.
     offset: Box<[u8; PID_COUNT]>,
     /// PIDs whose PCR still has to be flagged after a jump.
     flag: Box<[bool; PID_COUNT]>,
-    /// Whether any boundary was seen (before the first one nothing is rewritten).
-    rewriting: bool,
     flag_pending: bool,
+    repairs: u64,
     timeline: TimelineRewriter,
 }
 
@@ -41,15 +45,16 @@ impl Default for Continuity {
 }
 
 impl Continuity {
-    /// A stage that passes everything unchanged until the first boundary.
+    /// A stage that passes a continuous stream unchanged.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            next: Box::new([UNSET; PID_COUNT]),
+            last_in: Box::new([UNSET; PID_COUNT]),
+            last_out: Box::new([UNSET; PID_COUNT]),
             offset: Box::new([0; PID_COUNT]),
             flag: Box::new([false; PID_COUNT]),
-            rewriting: false,
             flag_pending: false,
+            repairs: 0,
             timeline: TimelineRewriter::new(),
         }
     }
@@ -60,12 +65,14 @@ impl Continuity {
         self.timeline.jumps()
     }
 
-    /// The packets after this point start a new unit.
+    /// Counter breaks of the incoming packets that were renumbered.
+    #[must_use]
+    pub fn repairs(&self) -> u64 {
+        self.repairs
+    }
+
+    /// The packets after this point start a new unit (or follow a jump).
     pub fn boundary(&mut self, b: Boundary) {
-        if b.switch || b.jump {
-            self.rewriting = true;
-            self.offset.fill(UNSET);
-        }
         if b.jump {
             self.flag.fill(true);
             self.flag_pending = true;
@@ -102,24 +109,28 @@ impl Continuity {
         if afc == AdaptationFieldControl::Reserved {
             return;
         }
-        let mut out = cc;
-        if self.rewriting {
-            if self.offset[pid] == UNSET {
-                let expected = match self.next[pid] {
-                    UNSET => cc,
-                    n if has_payload => n,
-                    n => (n + 15) & 0x0F,
+        let last_in = std::mem::replace(&mut self.last_in[pid], cc);
+        let last_out = self.last_out[pid];
+        if last_in != UNSET && last_out != UNSET {
+            let continues = if has_payload {
+                cc == (last_in + 1) & 0x0F || cc == last_in
+            } else {
+                cc == last_in
+            };
+            if !continues {
+                let want = if has_payload {
+                    (last_out + 1) & 0x0F
+                } else {
+                    last_out
                 };
-                self.offset[pid] = expected.wrapping_sub(cc) & 0x0F;
-            }
-            let offset = self.offset[pid];
-            if offset != 0 {
-                out = (cc + offset) & 0x0F;
-                let _ = set_cc(packet, out);
+                self.offset[pid] = want.wrapping_sub(cc) & 0x0F;
+                self.repairs += 1;
             }
         }
-        // A packet without payload repeats the counter of the last payload packet, so the
-        // next payload packet continues from it either way.
-        self.next[pid] = (out + 1) & 0x0F;
+        let out = (cc + self.offset[pid]) & 0x0F;
+        if out != cc {
+            let _ = set_cc(packet, out);
+        }
+        self.last_out[pid] = out;
     }
 }

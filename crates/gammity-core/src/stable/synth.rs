@@ -5,6 +5,10 @@
 //! PTS; a keyframe starts with SPS, PPS and an IDR slice) followed by one audio PES packet.
 //! The payload bytes after the slice header carry the frame number, so tests can check what
 //! arrived. PAT and PMT precede every keyframe.
+//!
+//! Knobs for the awkward cases: where the PCR goes ([`PcrMode`]), a PCR only every n frames, a
+//! `discontinuity_indicator` on the next PCR, other PIDs (a changed PMT), and the timestamp
+//! base (wraps).
 
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::{Pat, PatEntry, Pmt, PmtStream, SectionPacketizer, TsPacket};
@@ -19,6 +23,20 @@ pub const PMT_PID: u16 = 0x1000;
 pub const FRAME_90K: u64 = 3600;
 /// PCR runs this far (90 kHz ticks) ahead of the PTS of a frame.
 const PCR_LEAD_90K: u64 = 9000;
+/// 33-bit mask.
+const MASK33: u64 = (1 << 33) - 1;
+
+/// Where the PCR goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PcrMode {
+    /// On the video PID, as the PMT says.
+    #[default]
+    Video,
+    /// On the audio PID, while the PMT names the video PID (a misplaced PCR).
+    Audio,
+    /// Nowhere.
+    None,
+}
 
 /// Generator state; see the module documentation.
 #[derive(Debug, Clone)]
@@ -27,6 +45,13 @@ pub struct SynthTs {
     packets_per_frame: usize,
     pts_base: u64,
     frame: u64,
+    pcr_mode: PcrMode,
+    pcr_every: u64,
+    flag_next: bool,
+    video_pid: u16,
+    audio_pid: u16,
+    pmt_pid: u16,
+    pmt_version: u8,
     cc_pat: u8,
     cc_pmt: u8,
     cc_video: u8,
@@ -43,6 +68,13 @@ impl SynthTs {
             packets_per_frame: packets_per_frame.max(1),
             pts_base: 900_000,
             frame: 0,
+            pcr_mode: PcrMode::Video,
+            pcr_every: 1,
+            flag_next: false,
+            video_pid: VIDEO_PID,
+            audio_pid: AUDIO_PID,
+            pmt_pid: PMT_PID,
+            pmt_version: 0,
             cc_pat: 0,
             cc_pmt: 0,
             cc_video: 0,
@@ -55,6 +87,41 @@ impl SynthTs {
     pub fn with_pts_base(mut self, base: u64) -> Self {
         self.pts_base = base;
         self
+    }
+
+    /// Where the PCR goes.
+    #[must_use]
+    pub fn with_pcr(mut self, mode: PcrMode) -> Self {
+        self.pcr_mode = mode;
+        self
+    }
+
+    /// A PCR only every `n` frames.
+    #[must_use]
+    pub fn with_pcr_every(mut self, n: u64) -> Self {
+        self.pcr_every = n.max(1);
+        self
+    }
+
+    /// The next PCR carries the `discontinuity_indicator`.
+    pub fn flag_next_pcr(&mut self) {
+        self.flag_next = true;
+    }
+
+    /// Other PIDs from now on (a new PMT version), as after an encoder restart.
+    pub fn change_pids(&mut self, video: u16, audio: u16, pmt: u16) {
+        self.video_pid = video;
+        self.audio_pid = audio;
+        self.pmt_pid = pmt;
+        self.pmt_version = (self.pmt_version + 1) & 0x1F;
+        self.cc_video = 0;
+        self.cc_audio = 0;
+    }
+
+    /// The video PID in use.
+    #[must_use]
+    pub fn video_pid(&self) -> u16 {
+        self.video_pid
     }
 
     /// The number of the next frame.
@@ -71,7 +138,7 @@ impl SynthTs {
     /// PTS of frame `n`.
     #[must_use]
     pub fn pts_of(&self, n: u64) -> u64 {
-        (self.pts_base + n * FRAME_90K) & ((1 << 33) - 1)
+        (self.pts_base + n * FRAME_90K) & MASK33
     }
 
     /// The next `n` frames.
@@ -91,25 +158,27 @@ impl SynthTs {
             self.psi(out);
         }
         let pts = self.pts_of(n);
-        let pcr = pts.wrapping_sub(PCR_LEAD_90K) & ((1 << 33) - 1);
+        let pcr = pts.wrapping_sub(PCR_LEAD_90K) & MASK33;
+        let with_pcr = n.is_multiple_of(self.pcr_every);
         let fill = 2 + (n % 200) as u8;
-        // First video packet: adaptation field with PCR, PES header, NAL units.
+        let flag = if self.flag_next && with_pcr && self.pcr_mode != PcrMode::None {
+            self.flag_next = false;
+            0x80
+        } else {
+            0
+        };
+        // First video packet: adaptation field (PCR), PES header, NAL units.
         let mut p = [0xFFu8; TS_PACKET_SIZE];
-        p[0] = 0x47;
-        p[1] = 0x40 | (VIDEO_PID >> 8) as u8;
-        p[2] = VIDEO_PID as u8;
-        p[3] = 0x30 | self.cc_video;
-        self.cc_video = (self.cc_video + 1) & 0x0F;
-        p[4] = 7;
-        p[5] = 0x10 | if key { 0x40 } else { 0 };
-        let base = pcr;
-        p[6] = (base >> 25) as u8;
-        p[7] = (base >> 17) as u8;
-        p[8] = (base >> 9) as u8;
-        p[9] = (base >> 1) as u8;
-        p[10] = ((base & 1) << 7) as u8 | 0x7E;
-        p[11] = 0;
-        let mut at = 12;
+        let video_pcr = with_pcr && self.pcr_mode == PcrMode::Video;
+        let mut at = header(&mut p, self.video_pid, true, &mut self.cc_video);
+        if video_pcr || key {
+            at = adaptation(
+                &mut p,
+                video_pcr.then_some(pcr),
+                key,
+                if video_pcr { flag } else { 0 },
+            );
+        }
         let pes = pes_header(0xE0, pts);
         p[at..at + pes.len()].copy_from_slice(&pes);
         at += pes.len();
@@ -126,22 +195,17 @@ impl SynthTs {
         out.extend_from_slice(&p);
         for _ in 1..self.packets_per_frame {
             let mut q = [fill; TS_PACKET_SIZE];
-            q[0] = 0x47;
-            q[1] = (VIDEO_PID >> 8) as u8;
-            q[2] = VIDEO_PID as u8;
-            q[3] = 0x10 | self.cc_video;
-            self.cc_video = (self.cc_video + 1) & 0x0F;
+            header(&mut q, self.video_pid, false, &mut self.cc_video);
             out.extend_from_slice(&q);
         }
         // One audio packet.
         let mut a = [fill; TS_PACKET_SIZE];
-        a[0] = 0x47;
-        a[1] = 0x40 | (AUDIO_PID >> 8) as u8;
-        a[2] = AUDIO_PID as u8;
-        a[3] = 0x10 | self.cc_audio;
-        self.cc_audio = (self.cc_audio + 1) & 0x0F;
+        let mut at = header(&mut a, self.audio_pid, true, &mut self.cc_audio);
+        if with_pcr && self.pcr_mode == PcrMode::Audio {
+            at = adaptation(&mut a, Some(pcr), false, flag);
+        }
         let pes = pes_header(0xC0, pts);
-        a[4..4 + pes.len()].copy_from_slice(&pes);
+        a[at..at + pes.len()].copy_from_slice(&pes);
         out.extend_from_slice(&a);
     }
 
@@ -151,7 +215,7 @@ impl SynthTs {
             0,
             vec![PatEntry {
                 program_number: 1,
-                pid: PMT_PID,
+                pid: self.pmt_pid,
             }],
         );
         if let (Ok(section), Ok(packetizer)) = (pat.to_section(), SectionPacketizer::new(0)) {
@@ -159,27 +223,65 @@ impl SynthTs {
         }
         let pmt = Pmt {
             program_number: 1,
-            version: 0,
+            version: self.pmt_version,
             current_next: true,
             section_number: 0,
             last_section_number: 0,
-            pcr_pid: VIDEO_PID,
+            pcr_pid: self.video_pid,
             program_descriptors: Vec::new(),
             streams: vec![
                 PmtStream {
                     stream_type: 0x1B,
-                    pid: VIDEO_PID,
+                    pid: self.video_pid,
                     descriptors: Vec::new(),
                 },
                 PmtStream {
                     stream_type: 0x03,
-                    pid: AUDIO_PID,
+                    pid: self.audio_pid,
                     descriptors: Vec::new(),
                 },
             ],
         };
-        if let (Ok(section), Ok(packetizer)) = (pmt.to_section(), SectionPacketizer::new(PMT_PID)) {
+        if let (Ok(section), Ok(packetizer)) =
+            (pmt.to_section(), SectionPacketizer::new(self.pmt_pid))
+        {
             self.cc_pmt = packetizer.packetize(&section, self.cc_pmt, out);
+        }
+    }
+}
+
+/// Writes a payload packet header; returns where the payload starts.
+fn header(p: &mut [u8; TS_PACKET_SIZE], pid: u16, pusi: bool, cc: &mut u8) -> usize {
+    p[0] = 0x47;
+    p[1] = (if pusi { 0x40 } else { 0 }) | (pid >> 8) as u8;
+    p[2] = pid as u8;
+    p[3] = 0x10 | *cc;
+    *cc = (*cc + 1) & 0x0F;
+    4
+}
+
+/// Adds an adaptation field (with an optional PCR) to a packet written by [`header`]; returns
+/// where the payload starts.
+fn adaptation(p: &mut [u8; TS_PACKET_SIZE], pcr: Option<u64>, rai: bool, flags: u8) -> usize {
+    p[3] |= 0x20;
+    let mut f = flags | if rai { 0x40 } else { 0 };
+    match pcr {
+        Some(base) => {
+            f |= 0x10;
+            p[4] = 7;
+            p[5] = f;
+            p[6] = (base >> 25) as u8;
+            p[7] = (base >> 17) as u8;
+            p[8] = (base >> 9) as u8;
+            p[9] = (base >> 1) as u8;
+            p[10] = ((base & 1) << 7) as u8 | 0x7E;
+            p[11] = 0;
+            12
+        }
+        None => {
+            p[4] = 1;
+            p[5] = f;
+            6
         }
     }
 }
@@ -207,8 +309,14 @@ fn pes_header(stream_id: u8, pts: u64) -> [u8; 14] {
 /// `None` for other packets.
 #[must_use]
 pub fn frame_tag(packet: &[u8]) -> Option<u8> {
+    frame_tag_on(packet, VIDEO_PID)
+}
+
+/// Like [`frame_tag`], for the video PID `pid`.
+#[must_use]
+pub fn frame_tag_on(packet: &[u8], pid: u16) -> Option<u8> {
     let view = TsPacket::from_slice(packet)?;
-    (view.pid() == VIDEO_PID).then(|| packet[TS_PACKET_SIZE - 1].wrapping_sub(2))
+    (view.pid() == pid).then(|| packet[TS_PACKET_SIZE - 1].wrapping_sub(2))
 }
 
 /// Continuity errors in `data`: payload packets of a PID whose counter neither continues nor

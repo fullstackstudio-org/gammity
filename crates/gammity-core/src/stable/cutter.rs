@@ -8,8 +8,15 @@
 //! and the packets between two PCRs are spread evenly over the interval. A PCR step that is not
 //! a real interval (zero or negative, longer than one second, or a PCR with the
 //! `discontinuity_indicator`) is a *jump*: the step is estimated from the bit rate instead, so
-//! the clock stays continuous, and the unit is marked [`Unit::jump`]. Packets get their time
-//! when the next PCR arrives.
+//! the clock stays continuous, and the position of the jump is kept in [`Unit::jumps`].
+//! Packets get their time when the next PCR arrives.
+//!
+//! The clock never waits for a PCR without bounds:
+//!
+//! - when the PCR PID of the PMT carries no PCR for about a second while another PID does, the
+//!   cutter follows that other PID (and goes back when the PMT's PID carries PCR again);
+//! - when more than [`MAX_UNTIMED_BYTES`] wait for their time (no PCR at all), they are timed
+//!   by the estimated bit rate, and the next real PCR counts as a jump.
 //!
 //! # Units
 //!
@@ -19,13 +26,18 @@
 //! pictures and get the same keys, which is what [`super::merge`] lines them up by. PAT and PMT
 //! packets right before the keyframe belong to the unit of the keyframe. Without a video
 //! stream (radio), a unit is cut every half second at a PCR packet and keyed by the PCR. A
-//! unit that grows past ten seconds or [`MAX_UNIT_BYTES`] is cut without a key.
+//! unit that grows past ten seconds or the byte cap ([`Cutter::with_cap`]) is cut without a
+//! key. A changed PMT (other PIDs after an encoder restart) is followed.
 //!
 //! A unit is *clean* when no packet in it showed a transport error, a lost chunk on the way in
 //! ([`Cutter::gap`]) or a continuity counter error against an earlier packet of the same unit.
 //! A counter error across the start of a unit only says that data was lost somewhere around
 //! the cut: a whole lost GOP looks exactly like a lost tail of the unit before. That unit keeps
 //! its content but gets [`Unit::tail_known`] false: its `next_key` cannot be trusted.
+//!
+//! A driver that knows where its data does not continue (an HLS segment after a skipped one, a
+//! discontinuity tag) puts a [`discontinuity_marker`] packet in front of the new data: the
+//! cutter drops the marker, marks a jump right there and treats what follows as after a loss.
 //!
 //! In *streaming* mode (a single source, no merge) the cutter does not wait for a unit to be
 //! complete: it hands out pieces as soon as their packets have their time (one PCR interval
@@ -48,19 +60,39 @@ const MAX_PCR_STEP: u64 = CLOCK_HZ;
 const AUDIO_UNIT: u64 = CLOCK_HZ / 2;
 /// A unit longer than this is cut without a key.
 const MAX_UNIT_TICKS: u64 = 10 * CLOCK_HZ;
-/// A unit larger than this is cut without a key.
+/// Default byte cap of a unit (and of the data a cutter holds).
 pub const MAX_UNIT_BYTES: usize = 32 << 20;
-/// Bit rate assumed for the step of a jump before one was measured.
+/// Data waiting for a PCR beyond this is timed by the estimated bit rate.
+pub const MAX_UNTIMED_BYTES: usize = 4 << 20;
+/// Bit rate assumed before one was measured.
 const DEFAULT_RATE_BPS: u64 = 4_000_000;
 /// Bounds of the estimated step of a jump.
 const MIN_JUMP_STEP: u64 = CLOCK_HZ / 1000;
 const MAX_JUMP_STEP: u64 = CLOCK_HZ / 10;
+/// Packets without a PCR on the PCR PID (at least) before another PCR PID is followed.
+const MIN_PCR_FALLBACK_PACKETS: u64 = 1000;
 /// Sentinel for "no counter seen yet".
 const UNSET: u8 = 0xFF;
 /// Number of PIDs.
 const PID_COUNT: usize = 8192;
 /// Sentinel for "no packet seen yet".
 const NO_INDEX: u64 = u64::MAX;
+/// Payload start of a [`discontinuity_marker`].
+const MARKER_MAGIC: &[u8; 16] = b"gammity:disc\0\0\0\x01";
+
+/// A null packet that tells the cutter that the data after it does not continue the data before
+/// it (see the module documentation). Only the stable source sees it; it never reaches a stream.
+#[must_use]
+pub fn discontinuity_marker() -> [u8; TS_PACKET_SIZE] {
+    let mut p = [0xFFu8; TS_PACKET_SIZE];
+    p[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    p[4..20].copy_from_slice(MARKER_MAGIC);
+    p
+}
+
+fn is_marker(p: &[u8; TS_PACKET_SIZE]) -> bool {
+    p[1] & 0x1F == 0x1F && p[2] == 0xFF && &p[4..20] == MARKER_MAGIC
+}
 
 /// A GOP (or a stretch of a source without video) with the source time of every packet.
 #[derive(Debug, Clone)]
@@ -85,8 +117,9 @@ pub struct Unit {
     pub tail_known: bool,
     /// The data starts a unit (a keyframe, or a cut of a source without video).
     pub unit_start: bool,
-    /// The source clock jumped inside the unit.
-    pub jump: bool,
+    /// Packets (index into the unit) where the source does not continue: a clock jump or a
+    /// discontinuity of the driver.
+    pub jumps: Vec<usize>,
     /// When the unit was handed out.
     pub arrived: Instant,
 }
@@ -104,6 +137,12 @@ impl Unit {
         self.times
             .first()
             .map_or(0, |&first| self.end.saturating_sub(first))
+    }
+
+    /// Whether the source does not continue somewhere inside the unit.
+    #[must_use]
+    pub fn jump(&self) -> bool {
+        !self.jumps.is_empty()
     }
 }
 
@@ -129,9 +168,12 @@ struct CcError {
 pub struct Cutter {
     source: usize,
     streaming: bool,
+    cap: usize,
     // PSI
     pat: SectionAssembler,
     pmt_pids: HashMap<u16, SectionAssembler>,
+    /// The PMT PID the program is taken from.
+    pmt_pid: Option<u16>,
     video: Option<(u16, KeyframeScanner)>,
     /// PES starts on the video PID: scanner index, global index.
     video_starts: VecDeque<(u64, u64)>,
@@ -139,6 +181,10 @@ pub struct Cutter {
     pcr_pid: Option<u16>,
     /// First PCR PID seen (used until the PMT names one).
     first_pcr_pid: Option<u16>,
+    /// A PCR PID followed instead of the PMT's, which carries none.
+    pcr_override: Option<u16>,
+    /// Packets since the last PCR of the followed PID.
+    since_pcr: u64,
     /// The PMT has been seen (a source without video cuts on the PCR from then on).
     psi_known: bool,
     // Time
@@ -147,6 +193,8 @@ pub struct Cutter {
     rate_bps: u64,
     /// Global index of the packet with the last PCR.
     last_pcr_index: Option<u64>,
+    /// The next PCR is a jump whatever its step (another clock, or a marked discontinuity).
+    force_jump: bool,
     /// Clock of the last cut of a source without video.
     last_audio_cut: Option<u64>,
     // Open data
@@ -164,14 +212,17 @@ pub struct Cutter {
     dirty: VecDeque<u64>,
     /// Continuity counter errors (sorted by `at`).
     cc_errs: VecDeque<CcError>,
-    /// Global indices of packets where the clock jumped (sorted).
+    /// Global indices of packets where the source does not continue (sorted).
     jumps: VecDeque<u64>,
-    /// Next packet of the next chunk is after a loss.
+    /// Next packet is after a loss.
     gap: bool,
+    /// Next packet is after a marked discontinuity.
+    disc: bool,
     cc: Box<[u8; PID_COUNT]>,
     /// Global index of the last packet of every PID.
     last_index: Box<[u64; PID_COUNT]>,
     cc_errors: u64,
+    rate_timed: u64,
 }
 
 impl Cutter {
@@ -181,17 +232,22 @@ impl Cutter {
         Self {
             source,
             streaming: false,
+            cap: MAX_UNIT_BYTES,
             pat: SectionAssembler::new(),
             pmt_pids: HashMap::new(),
+            pmt_pid: None,
             video: None,
             video_starts: VecDeque::new(),
             pcr_pid: None,
             first_pcr_pid: None,
+            pcr_override: None,
+            since_pcr: 0,
             psi_known: false,
             last_pcr: None,
             clock: 0,
             rate_bps: DEFAULT_RATE_BPS,
             last_pcr_index: None,
+            force_jump: false,
             last_audio_cut: None,
             data: Vec::new(),
             times: Vec::new(),
@@ -204,9 +260,11 @@ impl Cutter {
             cc_errs: VecDeque::new(),
             jumps: VecDeque::new(),
             gap: false,
+            disc: false,
             cc: Box::new([UNSET; PID_COUNT]),
             last_index: Box::new([NO_INDEX; PID_COUNT]),
             cc_errors: 0,
+            rate_timed: 0,
         }
     }
 
@@ -217,10 +275,23 @@ impl Cutter {
         self
     }
 
+    /// Cuts a unit at `cap` bytes at the latest (so the cutter holds about that much at most).
+    #[must_use]
+    pub fn with_cap(mut self, cap: usize) -> Self {
+        self.cap = cap.max(TS_PACKET_SIZE * 64);
+        self
+    }
+
     /// Continuity counter errors seen so far.
     #[must_use]
     pub fn cc_errors(&self) -> u64 {
         self.cc_errors
+    }
+
+    /// Packets that were timed by the estimated bit rate because no PCR came.
+    #[must_use]
+    pub fn rate_timed(&self) -> u64 {
+        self.rate_timed
     }
 
     /// Bytes held (data not handed out yet).
@@ -237,8 +308,13 @@ impl Cutter {
     /// Feeds aligned packets; complete units (or pieces, in streaming mode) go to `out`.
     pub fn push(&mut self, packets: &[u8], now: Instant, out: &mut Vec<Unit>) {
         for packet in packets.as_chunks::<TS_PACKET_SIZE>().0 {
+            if is_marker(packet) {
+                self.disc = true;
+                continue;
+            }
             self.packet(packet);
         }
+        self.time_by_rate();
         self.force_cut();
         self.emit(now, out);
     }
@@ -247,11 +323,21 @@ impl Cutter {
         self.first + (self.data.len() / TS_PACKET_SIZE) as u64
     }
 
+    fn pending(&self) -> usize {
+        self.times.len() - self.timed
+    }
+
     fn packet(&mut self, bytes: &[u8; TS_PACKET_SIZE]) {
         let index = self.index_of_next();
         self.data.extend_from_slice(bytes);
         self.times.push(0);
+        self.since_pcr += 1;
         let packet = TsPacket::new(bytes);
+        if std::mem::take(&mut self.disc) {
+            self.jumps.push_back(index);
+            self.force_jump = true;
+            self.gap = true;
+        }
         if self.gap {
             self.gap = false;
             self.mark_dirty(index);
@@ -295,21 +381,42 @@ impl Cutter {
             }
         }
         if let Some(pcr) = packet.pcr() {
-            if self.first_pcr_pid.is_none() {
-                self.first_pcr_pid = Some(pid);
+            self.pcr_packet(pid, pcr.to_27mhz(), packet.discontinuity(), index);
+        }
+    }
+
+    /// The PCR PID followed right now.
+    fn active_pcr_pid(&self) -> Option<u16> {
+        self.pcr_override.or(self.pcr_pid).or(self.first_pcr_pid)
+    }
+
+    fn pcr_packet(&mut self, pid: u16, raw: u64, flagged: bool, index: u64) {
+        if self.first_pcr_pid.is_none() {
+            self.first_pcr_pid = Some(pid);
+        }
+        if self.pcr_override.is_some() && self.pcr_pid == Some(pid) {
+            // The PMT's PCR PID carries PCR again: back to it.
+            self.pcr_override = None;
+            self.force_jump = true;
+        }
+        if self.active_pcr_pid() != Some(pid) {
+            let quiet = (self.rate_bps / 8 / TS_PACKET_SIZE as u64).max(MIN_PCR_FALLBACK_PACKETS);
+            if self.since_pcr < quiet {
+                return;
             }
-            if self.pcr_pid.or(self.first_pcr_pid) == Some(pid) {
-                let raw = pcr.to_27mhz();
-                self.pcr(raw, packet.discontinuity(), index);
-                if self.psi_known && self.video.is_none() {
-                    let due = self
-                        .last_audio_cut
-                        .is_none_or(|last| self.clock.saturating_sub(last) >= AUDIO_UNIT);
-                    if due {
-                        self.last_audio_cut = Some(self.clock);
-                        self.cut(index, index, Some((raw / 300) & PTS_MASK));
-                    }
-                }
+            // The followed PID has carried no PCR for about a second; this one does.
+            self.pcr_override = Some(pid);
+            self.force_jump = true;
+        }
+        self.since_pcr = 0;
+        self.pcr(raw, flagged, index);
+        if self.psi_known && self.video.is_none() {
+            let due = self
+                .last_audio_cut
+                .is_none_or(|last| self.clock.saturating_sub(last) >= AUDIO_UNIT);
+            if due {
+                self.last_audio_cut = Some(self.clock);
+                self.cut(index, index, Some((raw / 300) & PTS_MASK));
             }
         }
     }
@@ -353,8 +460,11 @@ impl Cutter {
         });
         if !pmts.is_empty() {
             self.pmt_pids.retain(|pid, _| pmts.contains(pid));
-            for pid in pmts {
-                self.pmt_pids.entry(pid).or_default();
+            for pid in &pmts {
+                self.pmt_pids.entry(*pid).or_default();
+            }
+            if self.pmt_pid.is_some_and(|p| !pmts.contains(&p)) {
+                self.pmt_pid = None;
             }
         }
     }
@@ -372,31 +482,49 @@ impl Cutter {
         let Some(pmt) = found else {
             return;
         };
-        // The first program with a video stream decides (or the first program at all).
-        if self.psi_known && self.video.is_some() {
-            return;
-        }
         let video = pmt.streams.iter().find_map(|s| {
             (s.kind() == StreamKind::Video)
                 .then(|| VideoCodec::from_codec(s.codec()).map(|c| (s.pid, c)))
                 .flatten()
         });
-        if !self.psi_known || video.is_some() {
-            self.psi_known = true;
-            if pmt.pcr_pid != PID_NULL {
-                self.pcr_pid = Some(pmt.pcr_pid);
+        // The program: the first PMT seen, or one with video when the current one has none.
+        // Its PMT is followed when it changes (other PIDs after an encoder restart).
+        let take = match self.pmt_pid {
+            None => true,
+            Some(p) if p == pid => true,
+            Some(_) => self.video.is_none() && video.is_some(),
+        };
+        if !take {
+            return;
+        }
+        self.pmt_pid = Some(pid);
+        self.psi_known = true;
+        let pcr_pid = (pmt.pcr_pid != PID_NULL).then_some(pmt.pcr_pid);
+        if pcr_pid != self.pcr_pid {
+            self.pcr_pid = pcr_pid;
+            self.pcr_override = None;
+            self.force_jump = true;
+        }
+        match video {
+            Some((vpid, codec)) => {
+                let same = self
+                    .video
+                    .as_ref()
+                    .is_some_and(|(p, s)| *p == vpid && s.codec() == codec);
+                if !same {
+                    self.video = Some((vpid, KeyframeScanner::new(codec)));
+                    self.video_starts.clear();
+                }
             }
-            if let Some((vpid, codec)) = video {
-                self.video = Some((vpid, KeyframeScanner::new(codec)));
-                self.video_starts.clear();
-            }
+            None => self.video = None,
         }
     }
 
-    /// A PCR of the pacing PID at packet `index`.
+    /// A PCR of the followed PID at packet `index`.
     fn pcr(&mut self, raw: u64, flagged: bool, index: u64) {
         let pending_from = self.first + self.timed as u64;
         let count = (index + 1).saturating_sub(pending_from);
+        let force = std::mem::take(&mut self.force_jump);
         let step = match self.last_pcr {
             None => 0,
             Some(last) => {
@@ -406,33 +534,57 @@ impl Cutter {
                     .last_pcr_index
                     .map_or(count, |l| index.saturating_sub(l))
                     * TS_PACKET_SIZE as u64;
-                if flagged || delta <= 0 || delta.unsigned_abs() > MAX_PCR_STEP {
-                    self.jumps.push_back(index);
-                    (bytes * 8 * CLOCK_HZ / self.rate_bps.max(1))
-                        .clamp(MIN_JUMP_STEP, MAX_JUMP_STEP)
+                if force || flagged || delta <= 0 || delta.unsigned_abs() > MAX_PCR_STEP {
+                    if self.jumps.back().is_none_or(|&j| j < pending_from) {
+                        self.jumps.push_back(index);
+                    }
+                    self.estimate(count * TS_PACKET_SIZE as u64)
                 } else {
                     let delta = delta.unsigned_abs();
                     let rate = bytes * 8 * CLOCK_HZ / delta;
-                    // Smoothed; it only sizes the step of a jump.
-                    self.rate_bps = (self.rate_bps * 7 + rate) / 8;
+                    // Smoothed; it only sizes the steps that are estimated.
+                    self.rate_bps = ((self.rate_bps * 7 + rate) / 8).max(1);
                     delta
                 }
             }
         };
         self.last_pcr = Some(raw);
         self.last_pcr_index = Some(index);
+        self.assign(count as usize, step);
+    }
+
+    /// The step for `bytes` at the estimated bit rate (bounded like the step of a jump).
+    fn estimate(&self, bytes: u64) -> u64 {
+        (bytes * 8 * CLOCK_HZ / self.rate_bps.max(1)).clamp(MIN_JUMP_STEP, MAX_JUMP_STEP)
+    }
+
+    /// Gives the next `count` pending packets their time, spread over `step`.
+    fn assign(&mut self, count: usize, step: u64) {
         if count == 0 {
             return;
         }
         let start = self.clock;
         let from = self.timed;
-        for k in 0..count as usize {
+        for k in 0..count {
             if let Some(t) = self.times.get_mut(from + k) {
-                *t = start + step * (k as u64 + 1) / count;
+                *t = start + step * (k as u64 + 1) / count as u64;
             }
         }
         self.clock = start + step;
-        self.timed = from + count as usize;
+        self.timed = from + count;
+    }
+
+    /// Too much data waits for a PCR: time it by the estimated bit rate.
+    fn time_by_rate(&mut self) {
+        let pending = self.pending();
+        if pending * TS_PACKET_SIZE <= MAX_UNTIMED_BYTES {
+            return;
+        }
+        let ticks = (pending * TS_PACKET_SIZE) as u64 * 8 * CLOCK_HZ / self.rate_bps.max(1);
+        self.rate_timed += pending as u64;
+        self.assign(pending, ticks);
+        // The next real PCR re-anchors the clock.
+        self.force_jump = true;
     }
 
     /// The first of the PAT/PMT packets right before packet `at` (or `at` itself); never
@@ -491,7 +643,7 @@ impl Cutter {
         }
         let span = self.times[self.timed - 1].saturating_sub(self.times[local]);
         let bytes = (self.timed - local) * TS_PACKET_SIZE;
-        if span > MAX_UNIT_TICKS || bytes > MAX_UNIT_BYTES {
+        if span > MAX_UNIT_TICKS || bytes > self.cap {
             let at = self.first + self.timed as u64 - 1;
             self.cut(at, at, None);
         }
@@ -523,7 +675,7 @@ impl Cutter {
             let end_index = start + len as u64;
             self.first = end_index;
 
-            let mut clean = !take_range(&mut self.dirty, start, end_index);
+            let mut clean = take_range(&mut self.dirty, start, end_index).is_empty();
             while let Some(e) = self.cc_errs.front().copied() {
                 if e.at >= end_index {
                     break;
@@ -542,7 +694,10 @@ impl Cutter {
                     .take_while(|e| e.at <= c.decided_at)
                     .any(|e| e.prev < end_index)
             });
-            let jump = take_range(&mut self.jumps, start, end_index);
+            let jumps = take_range(&mut self.jumps, start, end_index)
+                .into_iter()
+                .map(|i| (i - start) as usize)
+                .collect();
             let unit_start = self.first_starts;
             let key = if unit_start { self.first_key } else { None };
             match cut {
@@ -566,21 +721,23 @@ impl Cutter {
                 clean,
                 tail_known,
                 unit_start,
-                jump,
+                jumps,
                 arrived: now,
             });
         }
     }
 }
 
-/// Removes the entries below `end` from a sorted queue; true when one was at or after `start`.
-fn take_range(queue: &mut VecDeque<u64>, start: u64, end: u64) -> bool {
-    let mut hit = false;
+/// Removes the entries below `end` from a sorted queue; returns those at or after `start`.
+fn take_range(queue: &mut VecDeque<u64>, start: u64, end: u64) -> Vec<u64> {
+    let mut hit = Vec::new();
     while let Some(&i) = queue.front() {
         if i >= end {
             break;
         }
-        hit |= i >= start;
+        if i >= start {
+            hit.push(i);
+        }
         queue.pop_front();
     }
     hit
