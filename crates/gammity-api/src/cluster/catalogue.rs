@@ -72,6 +72,8 @@ fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
 pub struct CatalogueState {
     fingerprint: Option<u64>,
     current: Arc<Catalogue>,
+    /// The position of every stream id in `current`.
+    index: Arc<std::collections::HashMap<String, usize>>,
 }
 
 impl CatalogueState {
@@ -85,11 +87,24 @@ impl CatalogueState {
             self.current.generation + 1
         };
         self.fingerprint = Some(print);
+        self.index = Arc::new(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.id.clone(), i))
+                .collect(),
+        );
         self.current = Arc::new(Catalogue {
             generation,
             streams: entries,
         });
         generation
+    }
+
+    /// The entry of stream `id`, when the catalogue lists it (O(1)).
+    #[must_use]
+    pub fn entry(&self, id: &str) -> Option<&CatalogueEntry> {
+        self.current.streams.get(*self.index.get(id)?)
     }
 
     /// The catalogue to serve.

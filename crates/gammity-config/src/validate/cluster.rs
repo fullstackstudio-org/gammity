@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Cluster, ClusterRole, ClusterTransport, Config, DvrFallback, ListenerRole, MAX_CLUSTER_NODES,
-    MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES,
+    Cluster, ClusterRole, ClusterTransport, Config, DvrFallback, ListenerRole, MAX_BALANCER_ZONES,
+    MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES,
     MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, ZONE_SELECTOR,
 };
 use crate::secret::Secret;
@@ -66,6 +66,7 @@ impl Validator {
         self.cluster_transport(c, cluster);
         self.transport_rules(c, cluster);
         self.dvr_fallback(c, cluster);
+        self.balancer(c, cluster);
         self.range(
             "cluster.dead_after_ms",
             cluster.dead_after_ms.into(),
@@ -761,6 +762,89 @@ impl Validator {
         }
     }
 
+    /// `cluster.balancer` (task 15.9, AD-52): the load mark, the client zones, and the nodes the
+    /// balancer redirects to (they need a `play_url`; the zones need nodes that carry them).
+    fn balancer(&mut self, c: &Config, cluster: &Cluster) {
+        let settings = &cluster.balancer;
+        if !(0.05..=1.0).contains(&settings.max_load) {
+            self.error(
+                "cluster.balancer.max_load",
+                "must be between 0.05 and 1 (a share of the scarcest resource of a node)",
+            );
+        }
+        if settings.zones.len() > MAX_BALANCER_ZONES {
+            self.error(
+                "cluster.balancer.zones",
+                format!("at most {MAX_BALANCER_ZONES} entries"),
+            );
+        }
+        for (i, z) in settings.zones.iter().enumerate() {
+            let path = format!("cluster.balancer.zones[{i}]");
+            if z.zone.trim().is_empty() {
+                self.error(&format!("{path}.zone"), "must not be empty");
+            } else if !cluster
+                .nodes
+                .iter()
+                .any(|n| n.zone.as_deref() == Some(z.zone.as_str()))
+            {
+                self.warn(
+                    &format!("{path}.zone"),
+                    format!(
+                        "no node has the zone {:?} (cluster.nodes[].zone): clients of this network are not tied to a zone",
+                        z.zone
+                    ),
+                );
+            }
+        }
+        let balancers = cluster
+            .nodes
+            .iter()
+            .any(|n| n.has_role(ClusterRole::Balancer));
+        // On a balancer node `/lb/` belongs to the balancer: a play path below it is never served.
+        if cluster
+            .own()
+            .is_some_and(|n| n.has_role(ClusterRole::Balancer))
+        {
+            for (i, s) in c.streams.iter().enumerate() {
+                for (j, o) in s.outputs.iter().enumerate() {
+                    if o.http_path(&s.id)
+                        .is_some_and(|p| p == "/lb" || p.starts_with("/lb/"))
+                    {
+                        self.warn(
+                            &format!("streams[{i}].outputs[{j}].path"),
+                            "this node has the balancer role: /lb/ is answered by the balancer, so this output is not reachable on it; use another path",
+                        );
+                    }
+                }
+            }
+        }
+        if balancers {
+            for (i, n) in cluster.nodes.iter().enumerate() {
+                if n.has_role(ClusterRole::Deliver) && n.play_url.is_none() {
+                    self.warn(
+                        &format!("cluster.nodes[{i}].play_url"),
+                        "the balancer redirects viewers only to nodes with a play_url: this node is chosen only for requests that reach it directly",
+                    );
+                }
+            }
+            if !cluster
+                .nodes
+                .iter()
+                .any(|n| n.has_role(ClusterRole::Deliver))
+            {
+                self.warn(
+                    "cluster.nodes",
+                    "a node has the balancer role but no node has the deliver role: /lb/ has nowhere to send viewers",
+                );
+            }
+        } else if settings != &crate::model::BalancerSettings::default() {
+            self.warn(
+                "cluster.balancer",
+                "no node has the balancer role: the settings have no effect",
+            );
+        }
+    }
+
     fn cluster_transport(&mut self, c: &Config, cluster: &Cluster) {
         if let Some(tls) = &cluster.tls {
             for (name, value) in [("ca", &tls.ca), ("cert", &tls.cert), ("key", &tls.key)] {
@@ -1014,6 +1098,91 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_balancer_settings_are_checked_and_warn_where_they_cannot_work() {
+        let warnings = |list: &[Issue]| -> String {
+            list.iter()
+                .filter(|i| !i.is_error())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let default: crate::Config =
+            serde_json::from_str(&format!(r#"{{ "version": 1, "cluster": {} }}"#, three("")))
+                .unwrap();
+        assert_eq!(
+            default.cluster.as_ref().unwrap().balancer,
+            crate::model::BalancerSettings::default()
+        );
+        assert!((default.cluster.as_ref().unwrap().balancer.max_load - 0.85).abs() < 1e-9);
+        // Out of range and an empty zone are errors.
+        for bad in [0.0, 0.01, 1.5, -1.0] {
+            let e = errors(&placed(
+                &format!(r#""balancer": {{ "max_load": {bad} }},"#),
+                "[]",
+                "[]",
+            ))
+            .join("\n");
+            assert!(e.contains("cluster.balancer.max_load"), "{bad}: {e}");
+        }
+        let e = errors(&placed(
+            r#""balancer": { "zones": [ { "cidr": "10.0.0.0/8", "zone": " " } ] },"#,
+            "[]",
+            "[]",
+        ))
+        .join("\n");
+        assert!(e.contains("cluster.balancer.zones[0].zone"), "{e}");
+        // Settings without a balancer node have no effect.
+        let w = warnings(&placed(r#""balancer": { "max_load": 0.5 },"#, "[]", "[]"));
+        assert!(
+            w.contains("cluster.balancer") && w.contains("balancer role"),
+            "{w}"
+        );
+        // With a balancer: a delivery node without play_url and a zone no node has are warned.
+        let nodes = r#""nodes": [
+              { "id": "a", "url": "http://127.0.0.1:18001", "roles": ["controller", "balancer"] },
+              { "id": "b", "url": "http://127.0.0.1:18011", "roles": ["controller"] },
+              { "id": "c", "url": "http://127.0.0.1:18021", "roles": ["controller", "deliver"],
+                "zone": "west" } ]"#;
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "balancer": {{ "zones": [ {{ "cidr": "10.0.0.0/8", "zone": "west" }},
+                                            {{ "cidr": "172.16.0.0/12", "zone": "moon" }} ] }},
+                  {nodes} }} }}"#
+        );
+        let config: crate::Config = serde_json::from_str(&text).unwrap();
+        let issues = crate::validate(&config);
+        assert!(errors(&issues).is_empty(), "{issues:?}");
+        let w = warnings(&issues);
+        assert!(w.contains("cluster.nodes[2].play_url"), "{w}");
+        assert!(w.contains("zones[1].zone") && w.contains("moon"), "{w}");
+        assert!(!w.contains("zones[0]"), "{w}");
+        // On the balancer node itself an output below /lb/ cannot be reached.
+        let with_stream = text.replace(
+            r#""cluster":"#,
+            r#""streams": [ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                  "outputs": [ { "type": "http_ts", "id": "t", "path": "/lb/s1.ts" } ] } ],
+                "cluster":"#,
+        );
+        let config: crate::Config = serde_json::from_str(&with_stream).unwrap();
+        let w = warnings(&crate::validate(&config));
+        assert!(
+            w.contains("streams[0].outputs[0].path") && w.contains("/lb/"),
+            "{w}"
+        );
+        // Not on a node without the balancer role.
+        let other = with_stream.replace(r#""id": "a", "secret""#, r#""id": "b", "secret""#);
+        let config: crate::Config = serde_json::from_str(&other).unwrap();
+        let w = warnings(&crate::validate(&config));
+        assert!(!w.contains("outputs[0].path"), "{w}");
+        // A balancer without any delivery node.
+        let text = text.replace(r#", "deliver""#, "");
+        let config: crate::Config = serde_json::from_str(&text).unwrap();
+        let w = warnings(&crate::validate(&config));
+        assert!(w.contains("no node has the deliver role"), "{w}");
     }
 
     #[test]

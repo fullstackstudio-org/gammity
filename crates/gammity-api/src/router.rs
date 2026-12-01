@@ -245,6 +245,7 @@ pub fn router_with_api(
                     post(routes::cluster::undrain),
                 )
                 .route("/cluster/dvr", get(routes::cluster::dvr))
+                .route("/cluster/balancer", get(routes::cluster::balancer))
                 .route("/cluster/jobs", get(routes::cluster::jobs))
                 .route("/cluster/streams/{id}", get(routes::cluster::stream))
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
@@ -1291,6 +1292,36 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
                 (StatusCode::NOT_FOUND, "playlists are not enabled\n").into_response()
             };
         }
+    }
+    // The balancer (task 15.9, AD-52): `/lb/<play path>` on a node with the `balancer` role
+    // redirects to a delivery node, or serves the play path here.
+    let mut lb_uri = None;
+    let mut lb_fallback = false;
+    if state.play.is_some()
+        && let Some(api) = &state.shared
+        && (path == crate::cluster::balancer::PREFIX || path.starts_with("/lb/"))
+        && crate::cluster::balancer::is_balancer(api)
+    {
+        match crate::cluster::balancer::answer(api, &parts.method, &parts.uri, client) {
+            crate::cluster::balancer::Answer::Respond(response) => return response,
+            crate::cluster::balancer::Answer::Local { uri, fallback } => {
+                lb_uri = Some(uri);
+                lb_fallback = fallback;
+            }
+        }
+    }
+    if let (Some(play), Some(uri)) = (&state.play, &lb_uri) {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0);
+        return match play::serve(play, &parts.method, uri, &parts.headers, peer).await {
+            Some(response) if !(lb_fallback && response.status() == StatusCode::NOT_FOUND) => {
+                response
+            }
+            _ if lb_fallback => crate::cluster::balancer::unavailable(),
+            _ => (StatusCode::NOT_FOUND, "no such play path\n").into_response(),
+        };
     }
     if let Some(play) = &state.play {
         let peer = parts

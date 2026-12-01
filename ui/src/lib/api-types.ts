@@ -849,6 +849,69 @@ export type ClientMessage = {
   type: "ping";
 };
 
+/** `GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the
+ * delivery nodes now, its counters and the last decisions. */
+export interface ClusterBalancer {
+  /** Redirects counted per target node (`none` when nothing could serve) and reason. */
+  counters: ClusterBalancerSample[];
+  /** The last decisions, newest first. Neither client addresses nor paths are kept. */
+  decisions: ClusterBalancerDecision[];
+  /** Whether this node has the `balancer` role (answers `/lb/`). */
+  enabled: boolean;
+  /** `cluster.balancer.max_load`. */
+  max_load: number;
+  /** Every node of the cluster with the weight it has for a request that names no stream. */
+  nodes: ClusterBalancerNode[];
+}
+
+/** One decision of the balancer. */
+export interface ClusterBalancerDecision {
+  /** When (Unix milliseconds). */
+  at_ms: number;
+  /** The zone of the client's network, when it matched one. */
+  client_zone?: string | null;
+  /** The play path family. */
+  family: string;
+  /** The node chosen, or none when nothing could serve. */
+  node?: string | null;
+  /** Why. */
+  reason: string;
+  /** The stream, when the path named one. */
+  stream?: string | null;
+}
+
+/** One node as the balancer sees it. */
+export interface ClusterBalancerNode {
+  /** Node id. */
+  id: string;
+  /** Whether this is the node that answers. */
+  is_self: boolean;
+  /** Used share of its scarcest resource. */
+  load: number;
+  /** Its share of the viewers among the nodes of the best tier (0 when not in it). */
+  share: number;
+  /** The node's state in the view. */
+  state: NodeState;
+  /** `available`, `overloaded` (chosen only when no node has room), `draining` (last
+   * resort), or why it is excluded: `not_deliver`, `unavailable`, `no_stream`,
+   * `no_play_url`. */
+  status: string;
+  /** Its weight (size times headroom below `max_load`); 0 for a node that cannot be chosen. */
+  weight: number;
+  /** The node's zone. */
+  zone?: string | null;
+}
+
+/** Redirects of one node for one reason. */
+export interface ClusterBalancerSample {
+  /** How many requests. */
+  count: number;
+  /** The target node, or `none`. */
+  node: string;
+  /** `weighted`, `zone`, `dvr_range`, `overloaded`, `draining` or `no_candidate`. */
+  reason: string;
+}
+
 /** A group of the cluster. */
 export interface ClusterGroupView {
   /** Group id. */

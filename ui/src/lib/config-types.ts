@@ -292,6 +292,27 @@ export interface Backup {
 /** How the active input is chosen. */
 export type BackupMode = "active" | "passive" | "disabled";
 
+/** How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes
+ * with the `balancer` role, and the settings are read per request, so a change applies live. */
+export interface BalancerSettings {
+  /** A node whose scarcest resource (CPU, outgoing bandwidth or viewer sessions, as far as
+   * it reports a capacity) is used above this share counts as full: it is only chosen
+   * when no other delivery node is available. Default: 0.85. */
+  max_load?: number;
+  /** Client networks and the zone they belong to (at most 64): a client in `cidr` is sent
+   * to a node of that `zone` (`cluster.nodes[].zone`) while one of them is available. The
+   * first matching entry wins; a client that matches none is not tied to a zone. */
+  zones?: BalancerZone[];
+}
+
+/** A client network and its zone (`cluster.balancer.zones[]`). */
+export interface BalancerZone {
+  /** The client network, for example `10.1.0.0/16`. */
+  cidr: Cidr;
+  /** The zone of the nodes these clients prefer. */
+  zone: string;
+}
+
 /** How the checksum bytes of a BISS session word are treated. */
 export type BissChecksum = "auto" | "none";
 
@@ -415,6 +436,8 @@ export interface Cluster {
   /** Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the
    * network (requests stay signed): only for a private network. */
   allow_plaintext?: boolean;
+  /** The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`. */
+  balancer?: BalancerSettings;
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
   /** What a node does with a catch-up (DVR) request for a range its own archive lacks when

@@ -19,6 +19,16 @@ All notable changes to gammity are documented in this file. The format is based 
   (an unknown provider, FairPlay without cbcs, ClearKey with a key server, HLS without fMP4 or with AES-128). An
   output that stopped because it has no key shows "No DRM key (fail closed)" with the reason. The key providers
   moved from Settings, Access (Advanced) to their own section.
+- The balancer for clusters: a node with the `balancer` role answers any play path under `/lb/`
+  (`/lb/hls/ch1/index.m3u8?token=...`, `/lb/play/ch1`, `/lb/dvr/ch1/...`, `/lb/live/u/p/1.ts`, WHEP, embed) with a
+  `302` (`307` for a WHEP `POST`) to the same path and query on the `play_url` of a delivery node. It picks among the
+  `deliver` nodes that are up, have the stream and are below `cluster.balancer.max_load` (default 0.85), prefers the
+  zone of the client's network (`cluster.balancer.zones`) and, for archive requests, the nodes whose DVR ranges
+  cover the time, and chooses by capacity-weighted rendezvous hashing so a viewer keeps landing on the same node. A
+  node that is down, draining or over the mark is only used when no other node can serve; with none, this node
+  serves the path or answers `503`. Redirect targets come only from configured `play_url`s. New
+  `GET /api/v1/cluster/balancer` (weights, shares, counters, last decisions) and the metric
+  `gammity_cluster_balancer_redirects_total{node,reason}`; see [docs/cluster.md](docs/cluster.md#the-balancer).
 
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
   `auth.remember_days` (new, default 30, `0` turns it off; Settings, Access) after its last visit, also across a

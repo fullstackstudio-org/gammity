@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::defaults::is_false;
+use super::net::Cidr;
 use crate::secret::Secret;
 
 /// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
@@ -33,6 +34,7 @@ macro_rules! default_value {
 
 default_value!(dead_after_ms: u32 = 4000);
 default_value!(lease_ms: u32 = 3000);
+default_value!(balancer_max_load: f64 = 0.85);
 
 /// Shortest allowed `cluster.lease_ms`.
 pub const MIN_LEASE_MS: u32 = 1000;
@@ -135,6 +137,53 @@ pub struct Cluster {
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     #[schemars(transform = super::defaults::default_schema::<DvrFallback>)]
     pub dvr_fallback: DvrFallback,
+    /// The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    pub balancer: BalancerSettings,
+}
+
+/// Most `cluster.balancer.zones`.
+pub const MAX_BALANCER_ZONES: usize = 64;
+
+/// How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes
+/// with the `balancer` role, and the settings are read per request, so a change applies live.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BalancerSettings {
+    /// A node whose scarcest resource (CPU, outgoing bandwidth or viewer sessions, as far as
+    /// it reports a capacity) is used above this share counts as full: it is only chosen
+    /// when no other delivery node is available. Default: 0.85.
+    #[serde(
+        default = "balancer_max_load::get",
+        skip_serializing_if = "balancer_max_load::is"
+    )]
+    #[schemars(transform = balancer_max_load::schema)]
+    #[schemars(range(min = 0.05, max = 1.0))]
+    pub max_load: f64,
+    /// Client networks and the zone they belong to (at most 64): a client in `cidr` is sent
+    /// to a node of that `zone` (`cluster.nodes[].zone`) while one of them is available. The
+    /// first matching entry wins; a client that matches none is not tied to a zone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<BalancerZone>,
+}
+
+impl Default for BalancerSettings {
+    fn default() -> Self {
+        Self {
+            max_load: balancer_max_load::get(),
+            zones: Vec::new(),
+        }
+    }
+}
+
+/// A client network and its zone (`cluster.balancer.zones[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BalancerZone {
+    /// The client network, for example `10.1.0.0/16`.
+    pub cidr: Cidr,
+    /// The zone of the nodes these clients prefer.
+    pub zone: String,
 }
 
 /// What a node does with a catch-up request for a range only another node has

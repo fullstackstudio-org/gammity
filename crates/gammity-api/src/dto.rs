@@ -3695,6 +3695,7 @@ struct ApiTypes {
     capture_devices: gammity_transcode::capture::discovery::CaptureDevices,
     cluster: ClusterOverview,
     cluster_jobs: ClusterJobs,
+    cluster_balancer: ClusterBalancer,
     cluster_moves: ClusterMoves,
     link: LinkOverview,
     link_descriptor: LinkDescriptor,

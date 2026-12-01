@@ -670,3 +670,74 @@ pub struct ClusterNodeView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<NodeStatus>,
 }
+
+/// `GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the
+/// delivery nodes now, its counters and the last decisions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterBalancer {
+    /// Whether this node has the `balancer` role (answers `/lb/`).
+    pub enabled: bool,
+    /// `cluster.balancer.max_load`.
+    pub max_load: f64,
+    /// Every node of the cluster with the weight it has for a request that names no stream.
+    pub nodes: Vec<ClusterBalancerNode>,
+    /// Redirects counted per target node (`none` when nothing could serve) and reason.
+    pub counters: Vec<ClusterBalancerSample>,
+    /// The last decisions, newest first. Neither client addresses nor paths are kept.
+    pub decisions: Vec<ClusterBalancerDecision>,
+}
+
+/// One node as the balancer sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterBalancerNode {
+    /// Node id.
+    pub id: String,
+    /// Whether this is the node that answers.
+    pub is_self: bool,
+    /// The node's zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// The node's state in the view.
+    pub state: NodeState,
+    /// Used share of its scarcest resource.
+    pub load: f64,
+    /// Its weight (size times headroom below `max_load`); 0 for a node that cannot be chosen.
+    pub weight: f64,
+    /// Its share of the viewers among the nodes of the best tier (0 when not in it).
+    pub share: f64,
+    /// `available`, `overloaded` (chosen only when no node has room), `draining` (last
+    /// resort), or why it is excluded: `not_deliver`, `unavailable`, `no_stream`,
+    /// `no_play_url`.
+    pub status: String,
+}
+
+/// Redirects of one node for one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterBalancerSample {
+    /// The target node, or `none`.
+    pub node: String,
+    /// `weighted`, `zone`, `dvr_range`, `overloaded`, `draining` or `no_candidate`.
+    pub reason: String,
+    /// How many requests.
+    pub count: u64,
+}
+
+/// One decision of the balancer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterBalancerDecision {
+    /// When (Unix milliseconds).
+    pub at_ms: u64,
+    /// The play path family.
+    pub family: String,
+    /// The stream, when the path named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// The zone of the client's network, when it matched one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_zone: Option<String>,
+    /// The node chosen, or none when nothing could serve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Why.
+    pub reason: String,
+}
