@@ -145,7 +145,9 @@ pub struct DvrSyncInfo {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
     /// For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,
-    /// `unavailable` or `error`).
+    /// `unavailable`, `paused`, `provider_incompatible` or `error`). For `repair`: what the
+    /// repair does (`starting`, `repairing`, `complete`, `pending`, `not_shared`,
+    /// `unavailable`, `paused` or `error`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub state: Option<String>,
     /// For `mirror`: how far the copy is behind the upstream's newest data, in seconds.
@@ -154,13 +156,26 @@ pub struct DvrSyncInfo {
     /// For `mirror`: bytes still to copy.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub bytes_behind: Option<u64>,
-    /// For `mirror`: the last problem of the copy.
+    /// For `mirror` and `repair`: the last problem.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
     /// For `mirror`: sealed byte-identical copies whose checksum differs from the
     /// upstream's (kept, never rewritten; should stay 0).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub diverged: Option<u64>,
+    /// For `repair`: holes of the local archive after the last pass (gaps between two
+    /// recorded periods, including ones no upstream covers).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub holes: Option<u64>,
+    /// For `repair`: of those, the holes an upstream covers that are not filled yet.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pending: Option<u64>,
+    /// For `repair`: holes filled completely since the repair started.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub repaired: Option<u64>,
+    /// For `repair`: segments imported since the repair started.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub segments: Option<u64>,
 }
 
 /// One archive in `GET /dvr`.

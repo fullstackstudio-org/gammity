@@ -1,5 +1,7 @@
-//! Archive replication (AD-53, task 15L.9): `dvr.sync.mode: "mirror"`, a byte-identical,
-//! crash-safe copy of an upstream's archive that this server serves catch-up from.
+//! Archive replication (AD-53): `dvr.sync.mode: "mirror"` (task 15L.9), a byte-identical,
+//! crash-safe copy of an upstream's archive that this server serves catch-up from, and
+//! `dvr.sync.mode: "repair"` (task 15L.10), a recorded archive whose holes are filled from an
+//! upstream.
 //!
 //! - [`protocol`]: what a publisher offers (the extent list and ranged reads of committed
 //!   bytes) and the [`ExtentSource`] trait a mirror copies through. No HTTP here: the API
@@ -8,13 +10,17 @@
 //!   tail in the recorder's write order).
 //! - [`worker`]: [`MirrorWorker`], the copy loop of one stream (provider choice, the plan of
 //!   missing extents, resumable downloads, the live tail, status).
-//! - [`throttle`]: the bandwidth cap and the transfer limit per upstream.
+//! - [`repair`]: [`RepairWorker`] and [`Importer`], the gap repair of a recorded archive
+//!   (holes, clipping, sequence numbers from the block the recorder skipped, imports placed
+//!   like the mirror's downloads).
+//! - [`throttle`]: the bandwidth cap and the transfer limit per upstream (shared by both).
 //!
 //! The pure planning functions ([`plan`], [`tail_start`]) decide what is missing by comparing
 //! the local extent table with the upstream's list; they are what the tests drive.
 
 pub mod mirror;
 pub mod protocol;
+pub mod repair;
 pub mod throttle;
 pub mod worker;
 
@@ -22,6 +28,7 @@ use std::fmt;
 
 pub use mirror::{Expected, MirrorWriter, PartPaths, TailPosition};
 pub use protocol::{ExtentFile, ExtentList, ExtentSource, RemoteExtent, SourceError};
+pub use repair::{Importer, RepairOptions, RepairState, RepairStatus, RepairWorker};
 pub use throttle::Throttle;
 pub use worker::{MirrorOptions, MirrorWorker, ProviderSource, Providers};
 

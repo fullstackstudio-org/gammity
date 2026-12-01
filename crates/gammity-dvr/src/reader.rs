@@ -20,7 +20,9 @@ use tracing::warn;
 
 use crate::extent::{MAX_SEGMENT_LEN, extent_paths};
 use crate::format::{HEADER_LEN, RECORD_LEN, Record, extent_name, flags};
-use crate::index::{ArchiveShared, ExtentDiscontinuities, ExtentInfo, invalid, lock, read};
+use crate::index::{
+    ArchiveShared, ExtentDiscontinuities, ExtentInfo, gap_flag, invalid, lock, read,
+};
 use crate::sync::protocol::{ExtentFile, ExtentList, MAX_LIST, MAX_READ, RemoteExtent};
 
 /// Default chunk size of [`RangeReader`].
@@ -96,6 +98,12 @@ impl ArchiveReader {
         self.shared.name()
     }
 
+    /// Neighbouring segments further apart than this are separate ranges (a gap).
+    #[must_use]
+    pub fn gap_tolerance_ms(&self) -> i64 {
+        self.gap_tolerance_ms
+    }
+
     pub(crate) fn shared(&self) -> &Arc<ArchiveShared> {
         &self.shared
     }
@@ -120,18 +128,20 @@ impl ArchiveReader {
                 end_ms: end,
             }),
         };
+        let mut prev_imported = false;
         for e in self.extents() {
+            let after_import = std::mem::replace(&mut prev_imported, e.imported());
             if !e.has_gaps() {
                 push(e.start_ms, e.end_ms, false);
                 continue;
             }
             match self.shared.records(&e) {
                 Ok(Some(recs)) => {
-                    for r in recs.iter() {
+                    for (i, r) in recs.iter().enumerate() {
                         push(
                             r.start_unix_ms,
                             r.end_unix_ms(),
-                            r.flags & flags::GAP_BEFORE != 0,
+                            gap_flag(r, i == 0 && after_import),
                         );
                     }
                 }
@@ -154,23 +164,23 @@ impl ArchiveReader {
         let extents = self.extents();
         // Extents are ordered and do not overlap in time (the time base is increasing).
         let first = extents.partition_point(|e| e.end_ms <= from_ms);
-        let mut prev: Option<(i64, u64)> = first
-            .checked_sub(1)
-            .and_then(|i| extents.get(i))
-            .map(|e| (e.end_ms, e.last_seq));
+        let before = first.checked_sub(1).and_then(|i| extents.get(i));
+        let mut prev: Option<(i64, u64)> = before.map(|e| (e.end_ms, e.last_seq));
+        let mut prev_imported = before.is_some_and(ExtentInfo::imported);
         let mut force_gap = false;
         let mut out = Vec::new();
         for e in &extents[first..] {
             if e.start_ms > to_ms {
                 break;
             }
+            let after_import = std::mem::replace(&mut prev_imported, e.imported());
             let Some(recs) = self.shared.records(e)? else {
                 // Removed meanwhile: a gap.
                 force_gap = true;
                 prev = None;
                 continue;
             };
-            for r in recs.iter() {
+            for (i, r) in recs.iter().enumerate() {
                 let end = r.end_unix_ms().max(r.start_unix_ms + 1);
                 let selected = if point {
                     r.start_unix_ms <= from_ms && from_ms < end
@@ -178,7 +188,8 @@ impl ArchiveReader {
                     end > from_ms && r.start_unix_ms < to_ms
                 };
                 if selected {
-                    out.push(self.meta(e.name_secs, r, prev, force_gap));
+                    let gap = force_gap || gap_flag(r, i == 0 && after_import);
+                    out.push(self.meta(e.name_secs, r, prev, gap));
                     force_gap = false;
                 }
                 prev = Some((r.end_unix_ms(), r.sequence));
@@ -203,6 +214,7 @@ impl ArchiveReader {
         let extents = self.extents();
         let tol = self.gap_tolerance_ms;
         let mut prev: Option<(i64, u64)> = None;
+        let mut prev_imported = false;
         let mut force_gap = false;
         let mut count = 0u64;
         let boundary = |prev: Option<(i64, u64)>, start: i64, seq: u64| {
@@ -212,12 +224,14 @@ impl ArchiveReader {
             if e.start_ms >= start_ms {
                 break;
             }
+            let after_import = std::mem::replace(&mut prev_imported, e.imported());
             // Every record of the extent starts before its end.
             let whole = e.sealed() && e.end_ms <= start_ms;
             if whole {
                 let cached = lock(&self.shared.disc_counts).get(&e.name_secs).copied();
                 if let Some(c) = cached {
-                    if c.first_flagged || force_gap || boundary(prev, e.start_ms, e.first_seq) {
+                    let first = c.first_disc || (c.first_gap && !after_import);
+                    if first || force_gap || boundary(prev, e.start_ms, e.first_seq) {
                         count += 1;
                     }
                     count += c.internal;
@@ -232,19 +246,22 @@ impl ArchiveReader {
                 prev = None;
                 continue;
             };
-            let mut first_flagged = false;
+            let (mut first_disc, mut first_gap) = (false, false);
             let mut internal = 0u64;
             for (i, r) in recs.iter().enumerate() {
                 if r.start_unix_ms >= start_ms {
                     break;
                 }
-                let flagged = r.flags & (flags::DISCONTINUITY | flags::GAP_BEFORE) != 0;
+                let disc = r.flags & flags::DISCONTINUITY != 0;
                 if i == 0 {
-                    first_flagged = flagged;
+                    first_disc = disc;
+                    first_gap = r.flags & flags::GAP_BEFORE != 0;
+                    let flagged = disc || gap_flag(r, after_import);
                     if flagged || force_gap || boundary(prev, r.start_unix_ms, r.sequence) {
                         count += 1;
                     }
-                } else if flagged || boundary(prev, r.start_unix_ms, r.sequence) {
+                } else if disc || gap_flag(r, false) || boundary(prev, r.start_unix_ms, r.sequence)
+                {
                     internal += 1;
                     count += 1;
                 }
@@ -261,7 +278,8 @@ impl ArchiveReader {
                 cache.insert(
                     e.name_secs,
                     ExtentDiscontinuities {
-                        first_flagged,
+                        first_disc,
+                        first_gap,
                         internal,
                     },
                 );
@@ -553,10 +571,9 @@ impl ArchiveReader {
         extent: i64,
         r: &Record,
         prev: Option<(i64, u64)>,
-        force_gap: bool,
+        flagged_gap: bool,
     ) -> SegmentMeta {
-        let gap = force_gap
-            || r.flags & flags::GAP_BEFORE != 0
+        let gap = flagged_gap
             || prev.is_some_and(|(end, _)| r.start_unix_ms - end > self.gap_tolerance_ms);
         let disc = r.flags & flags::DISCONTINUITY != 0
             || prev.is_some_and(|(_, seq)| r.sequence != seq.wrapping_add(1));

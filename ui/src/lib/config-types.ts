@@ -734,7 +734,10 @@ export interface DvrSync {
   /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
    * of the upstream's archive and serve catch-up from it (needs `enabled: true` and the
    * upstream's `dvr_mirror` share; this server does not record the stream itself);
-   * `repair`: record locally and fill holes from the upstream (not available yet). */
+   * `repair`: record locally and fill the holes of the archive (outages of this server)
+   * from the upstream's archive, at the start and then every minute (needs
+   * `enabled: true` and the upstream's `dvr_mirror` share; until a hole is filled, catch-up
+   * of it is relayed from the upstream when it shares `dvr`). */
   mode: DvrSyncMode;
 }
 

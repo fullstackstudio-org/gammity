@@ -53,6 +53,21 @@ All notable changes to gammity are documented in this file. The format is based 
   event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
   listed in `GET /streams/{id}/ecm`.
 
+- DVR gap repair over the gammity link (task 15L.10). `streams[].dvr.sync.mode: "repair"` (no longer refused as "not
+  available yet") records the stream and fills the holes of the archive from an upstream that shares `dvr_mirror`:
+  shortly after the start and then every minute, the gaps of more than 2 s between two local extents (inside the
+  retention, above the delete floor) are compared with the upstream's extents, and the upstream's whole segments that
+  fit into a hole (at most 1 s of overlap on either side) are imported as new local extents flagged imported, under
+  sequence numbers from the top of the block the recorder skipped at its restart (one left free before the data after
+  the hole, so both joins are discontinuities). Imports reuse the mirror's verified, crash-safe placement (a crash
+  leaves nothing or the whole extent; a half-filled hole is finished at the next pass, never duplicated), never touch
+  a sealed local extent, share the bandwidth cap and the two transfers per upstream, retry a failed upstream soon and
+  back off per hole after a refusal (1 min doubling to 1 h), and respect pause, disk pressure and removal. Until a
+  hole is filled its catch-up is relayed from the upstream (the range fallback now also works in `repair` mode).
+  `GET /streams/{id}/dvr` shows `sync.state`, `holes`, `pending`, `repaired` and `segments`; metric
+  `gammity_dvr_repair_holes`. Readers ignore the gap flag of the first segment after an imported extent (the hole it
+  marked is filled), so a repaired archive is one range again. A placement whose directory sync fails after its index
+  is in place now enters the extent table (nothing can be placed beside it).
 - DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
   crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
   thumbnails and the programme list included), also while the upstream is down; no recorder runs for such a stream.

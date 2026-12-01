@@ -1340,16 +1340,27 @@ export interface DvrSyncInfo {
   /** For `mirror`: sealed byte-identical copies whose checksum differs from the
    * upstream's (kept, never rewritten; should stay 0). */
   diverged?: number | null;
-  /** For `mirror`: the last problem of the copy. */
+  /** For `mirror` and `repair`: the last problem. */
   error?: string | null;
+  /** For `repair`: holes of the local archive after the last pass (gaps between two
+   * recorded periods, including ones no upstream covers). */
+  holes?: number | null;
   /** For `mirror`: how far the copy is behind the upstream's newest data, in seconds. */
   lag_s?: number | null;
   /** `proxy`, `mirror` or `repair`. */
   mode: string;
+  /** For `repair`: of those, the holes an upstream covers that are not filled yet. */
+  pending?: number | null;
   /** The upstream catch-up comes from now, when one offers it. */
   provider?: string | null;
+  /** For `repair`: holes filled completely since the repair started. */
+  repaired?: number | null;
+  /** For `repair`: segments imported since the repair started. */
+  segments?: number | null;
   /** For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,
-   * `unavailable` or `error`). */
+   * `unavailable`, `paused`, `provider_incompatible` or `error`). For `repair`: what the
+   * repair does (`starting`, `repairing`, `complete`, `pending`, `not_shared`,
+   * `unavailable`, `paused` or `error`). */
   state?: string | null;
 }
 

@@ -161,6 +161,10 @@ pub fn add_remote(
         bytes_behind: None,
         error: None,
         diverged: None,
+        holes: None,
+        pending: None,
+        repaired: None,
+        segments: None,
     });
     if !dvr.proxies() {
         return;
@@ -208,6 +212,26 @@ pub fn add_mirror(info: &mut StreamDvrInfo, status: Option<&gammity_dvr::sync::M
     sync.bytes_behind = Some(s.bytes_behind);
     sync.error = s.last_error.clone();
     sync.diverged = Some(s.diverged);
+}
+
+/// Adds the status of the gap repair of a stream with `dvr.sync.mode: "repair"` (task 15L.10)
+/// to its `sync` block: state, the provider of the last import, holes found, pending and
+/// repaired, segments imported.
+pub fn add_repair(info: &mut StreamDvrInfo, status: Option<&gammity_dvr::sync::RepairStatus>) {
+    let Some(sync) = info.sync.as_mut() else {
+        return;
+    };
+    let Some(s) = status else {
+        sync.state = Some("starting".to_owned());
+        return;
+    };
+    sync.state = Some(s.state.as_str().to_owned());
+    sync.provider = s.provider.clone().or(sync.provider.take());
+    sync.error = s.last_error.clone();
+    sync.holes = Some(s.holes);
+    sync.pending = Some(s.pending);
+    sync.repaired = Some(s.repaired);
+    sync.segments = Some(s.segments);
 }
 
 /// The answer of `GET /dvr`.

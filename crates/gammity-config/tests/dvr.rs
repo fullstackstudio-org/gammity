@@ -267,10 +267,21 @@ fn sync_parses_with_defaults_that_stay_out_of_the_file() {
 }
 
 #[test]
-fn repair_is_not_available_yet() {
+fn a_repair_records_and_may_encrypt() {
     let mut c = pulled();
-    c["streams"][0]["dvr"] = json!({ "retention_h": 24, "sync": { "mode": "repair" } });
-    assert_error(&c, "streams[0].dvr.sync.mode", "not available yet");
+    c["streams"][0]["dvr"] = json!({ "retention_h": 24, "sync": { "mode": "repair" },
+        "encryption": { "method": "aes-128" } });
+    let config = load_str(&c.to_string()).unwrap().config;
+    let dvr = config.streams[0].dvr.as_ref().unwrap();
+    assert!(dvr.repairs() && dvr.records() && dvr.falls_back());
+    assert!(!dvr.mirrors() && !dvr.proxies());
+    // A repair fills the holes of a recorded archive: it must record.
+    c["streams"][0]["dvr"] = json!({ "enabled": false, "retention_h": 24,
+        "sync": { "mode": "repair" } });
+    assert_error(&c, "streams[0].dvr.enabled", "enabled to true");
+    // Like a recorded archive it needs a limit.
+    c["streams"][0]["dvr"] = json!({ "sync": { "mode": "repair" } });
+    assert_error(&c, "streams[0].dvr", "retention_h");
 }
 
 #[test]

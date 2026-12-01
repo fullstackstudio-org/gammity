@@ -650,7 +650,7 @@ most every 10 s).
 | Field | Default | Meaning |
 |---|---|---|
 | `sync.from` | `"input"` | `"input"`: the upstreams of the stream's `gammity` inputs (the one each pulls from now first, then the others in order); or a list of upstream ids (`link.upstreams`). Only upstreams whose descriptor has a `dvr` block are asked; when one cannot be reached the next one is. |
-| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror`: keep a byte-identical copy of the upstream's archive here (below). `repair` is refused as "not available yet". |
+| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror`: keep a byte-identical copy of the upstream's archive here (below). `repair`: record here and fill the holes of the archive from the upstream's (below). |
 
 For every stream with a `gammity` input whose `mirror.dvr` is `proxy` (the default), whose upstream descriptor has a
 `dvr` block and that has **no `dvr` section of its own**, the effective config gets exactly the section above
@@ -791,6 +791,71 @@ retention and level with the upstream's open extent), `not_shared`, `unavailable
 whose checksum differs from the upstream's. `lag_s` is how far the copy's newest data are behind the upstream's.
 Metrics: `gammity_dvr_sync_lag_seconds{stream}` and `gammity_dvr_sync_bytes_total{stream}`. A copy more than 60 s
 behind sends the event `dvr_sync_lag` (at most once a minute per stream).
+
+### Repair: fill the holes of a recorded archive
+
+With `sync.mode: "repair"` your server records the stream itself and uses the upstream only to fill the **holes** of
+its own archive: the time it was down (a restart, a crash, an update). Two servers that record the same source and
+name each other this way keep each other complete, without a `cluster` section:
+
+```json
+"link": { "id": "b",
+  "peers": [{ "id": "a", "key": "...", "share": ["ts", "meta", "dvr", "dvr_mirror"] }],
+  "upstreams": [{ "id": "a", "url": "https://a.example:8443", "peer": "b", "key": "..." }] },
+"streams": [{ "id": "news", "inputs": [ ... ], "outputs": [{ "type": "link", "id": "link" }],
+  "dvr": { "retention_h": 168, "sync": { "from": ["a"], "mode": "repair" } } }]
+```
+
+and the same on `a` with the names swapped. `enabled` must stay `true` (a repair needs a recording) and the upstream
+must share the raw archive (`dvr_mirror`); without it nothing is imported and the state is `not_shared`.
+`dvr.encryption` is allowed (the data are here).
+
+**What a hole is.** A gap of more than 2 s between two extents of your archive (an outage of the recorder always ends
+an extent and starts a new one when it comes back), inside your retention (with a minute of margin) and above the
+floor of a `DELETE ?before=`. The time before your oldest extent and after your newest one is not a hole: there is
+nothing on one side to fit into (a server that starts recording later does not copy the past; relay it with
+`proxy`, or the range fallback below). Gaps inside an extent (segments dropped on a full queue) are not filled either.
+
+**What is copied.** Shortly after the start (5 s, so the recorder has written its first segment after the outage) and
+then every minute, the repair lists the upstream's extents around the holes (the extents API of the mirror), reads
+their indexes and takes, per hole, the upstream's whole segments that fit into it: each may overlap your data on
+either side by at most 1 s, must start after your last segment before the hole and end no more than 1 s into your
+first one after it, and the segment starts of your archive keep increasing. When several upstreams are named, the
+one that fills most of the hole is used. A hole that holds no whole upstream segment stays (it is counted in
+`holes`, not in `pending`).
+
+**How it is stored.** The segments of one upstream extent become one new local extent with the *imported* flag in its
+header: the data range is downloaded into a resumable part file in `<archive>/.mirror/` (paying the bandwidth cap and
+using one of the two transfer slots per upstream, shared with mirrors), the index is built here and both are
+verified and moved into place exactly like a mirrored extent: data, checksum, index last. A crash leaves either
+nothing (recovery removes data without an index) or the whole extent; a half-filled hole is a smaller hole at the next
+pass, finished but never imported twice. Sealed local extents are never touched, and an import that would overlap
+local data is refused.
+
+**Sequence numbers.** The recorder jumps its counter by the downtime in seconds at every start, so the numbers just
+below the first one after an outage were never used. Imported segments get local numbers from the top of that free
+block, strictly increasing in time; one number always stays free before your data after the hole, so playlists show
+a discontinuity at both joins (the first imported segment carries the discontinuity flag too). A hole in which the
+recorder did not restart has no free numbers and is not filled (`pending`, with the reason in `sync.error`). Times,
+durations and data are the upstream's.
+
+**Catch-up while a hole is open.** A range the archive does not hold yet is relayed from the upstream as with
+`proxy` (the range fallback above; it needs the upstream's `dvr` share, and never for a stream with
+`dvr.encryption`). An import counts only once its extent is in place, so a range is relayed until then and served
+from your disk afterwards. `GET /api/v1/streams/{id}/dvr` shows your own ranges only.
+
+**When things go wrong.** An upstream that cannot be reached, or fails during a pass, is asked again soon (5 s,
+doubling up to a minute); a busy one is asked again within the pass. An import that is refused (its checksum, its
+place) or whose data vanished upstream waits 1 minute for that hole, doubling up to 1 hour. An archive that takes no
+writes (paused, disk pressure, disabled) is not written to; a removed one is never created again.
+
+**Status.** `GET /api/v1/streams/{id}/dvr` has `sync { mode: "repair", provider, state, holes, pending, repaired,
+segments, error }`; `state` is `starting`, `repairing` (a pass is importing), `complete` (no hole an upstream could
+fill), `pending` (holes an upstream covers remain: a refused import waits, numbers ran out, an upstream failed),
+`not_shared`, `unavailable`, `paused` or `error` (writing an import failed; retried). `holes` are the holes after the
+last pass, `pending` those an upstream covers, `repaired` the holes filled since the start, `segments` the segments
+imported. Metrics: `gammity_dvr_repair_holes{stream,state}` (`open`, `pending`) and
+`gammity_dvr_sync_bytes_total{stream}`.
 
 ## Mirror rules: whole servers without per-stream config
 

@@ -181,7 +181,7 @@ async fn on_writer<T: Send + 'static>(
 }
 
 /// Runs `f` on the blocking pool.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     tokio::task::spawn_blocking(f)
@@ -1179,7 +1179,7 @@ enum Started {
 }
 
 /// Removes the files in `dir` whose name `remove` picks.
-fn remove_parts(dir: &Path, remove: impl Fn(&str) -> bool) {
+pub(super) fn remove_parts(dir: &Path, remove: impl Fn(&str) -> bool) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1199,7 +1199,7 @@ fn job_name(job: &Job) -> i64 {
 }
 
 /// Opens (or creates) a part file of `want` bytes; one that is longer is started over.
-fn open_part(path: &Path, want: u64) -> io::Result<File> {
+pub(super) fn open_part(path: &Path, want: u64) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .write(true)

@@ -408,9 +408,10 @@ impl DvrPlay {
         let _ = self.relay.set(relay);
     }
 
-    /// The relay for a stream whose archive relays from a link upstream.
+    /// The relay for a stream whose archive relays from a link upstream what it lacks: in
+    /// `proxy` mode, and in `repair` mode until the repair filled a range.
     fn relay_for(&self, dvr: &StreamDvr) -> Option<&Arc<crate::link::dvr_proxy::DvrProxy>> {
-        self.relay.get().filter(|_| dvr.proxies())
+        self.relay.get().filter(|_| dvr.falls_back())
     }
 
     /// The client sessions of the archive of `stream`, created on first use.

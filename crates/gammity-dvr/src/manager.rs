@@ -428,7 +428,41 @@ impl DvrManager {
         Ok(MirrorArchive {
             archive: a,
             inner: Arc::clone(&self.inner),
+            exclusive: true,
         })
+    }
+
+    /// A hold on archive `name` for the gap repair (`dvr.sync.mode: "repair"`, task 15L.10),
+    /// loading (and recovering) the archive first. Unlike [`DvrManager::open_mirror`] it is not
+    /// exclusive: the recorder keeps writing the archive, and the repair only places whole
+    /// sealed extents into holes of the past ([`crate::sync::repair`]). Blocking.
+    pub fn open_importer(
+        &self,
+        name: &str,
+        retention: RetentionConfig,
+    ) -> Result<MirrorArchive, DvrError> {
+        if self.inner.closing.load(Ordering::Acquire) {
+            return Err(DvrError::ShuttingDown);
+        }
+        let a = self.load(name, Some(retention))?;
+        Ok(MirrorArchive {
+            archive: a,
+            inner: Arc::clone(&self.inner),
+            exclusive: false,
+        })
+    }
+
+    /// [`DvrManager::open_importer`] on the blocking pool.
+    pub async fn open_importer_async(
+        self: &Arc<Self>,
+        name: &str,
+        retention: RetentionConfig,
+    ) -> Result<MirrorArchive, DvrError> {
+        let m = Arc::clone(self);
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || m.open_importer(&name, retention))
+            .await
+            .map_err(|e| DvrError::Io(io::Error::other(e.to_string())))?
     }
 
     /// [`DvrManager::open_mirror`] on the blocking pool.
@@ -804,9 +838,13 @@ impl Drop for ArchiveHandle {
 
 /// The mirror's hold on an archive ([`DvrManager::open_mirror`]): the mirror writes the
 /// archive itself (see [`crate::sync::mirror`]). Dropping it lets a recorder attach again.
+/// The gap repair's hold ([`DvrManager::open_importer`]) is the same type without the
+/// exclusive claim: it only places sealed extents beside a running recorder.
 pub struct MirrorArchive {
     archive: Arc<Archive>,
     inner: Arc<Inner>,
+    /// Holds the archive instead of a recorder (a mirror), not beside one (the repair).
+    exclusive: bool,
 }
 
 impl std::fmt::Debug for MirrorArchive {
@@ -842,6 +880,12 @@ impl MirrorArchive {
         &self.archive.shared
     }
 
+    /// Whether this hold is exclusive (a mirror) rather than beside a recorder (the repair).
+    #[must_use]
+    pub fn exclusive(&self) -> bool {
+        self.exclusive
+    }
+
     /// The archive was removed, or the manager is shutting down: stop writing.
     #[must_use]
     pub fn closed(&self) -> bool {
@@ -873,7 +917,9 @@ impl MirrorArchive {
 
 impl Drop for MirrorArchive {
     fn drop(&mut self) {
-        lock(&self.archive.status).attached = false;
+        if self.exclusive {
+            lock(&self.archive.status).attached = false;
+        }
     }
 }
 

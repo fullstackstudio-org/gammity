@@ -25,15 +25,15 @@ use crate::testing::{TempDir, load_shared, segment};
 use crate::writer::{ArchiveWriter, WriterConfig};
 use crate::{DvrConfig, DvrManager, RetentionConfig, SystemClock};
 
-const T0: i64 = 1_796_000_000_000;
-const SEG_MS: i64 = 2000;
+pub(super) const T0: i64 = 1_796_000_000_000;
+pub(super) const SEG_MS: i64 = 2000;
 /// The long poll of the fake (the real one waits up to two seconds).
 const FAKE_WAIT: Duration = Duration::from_millis(300);
 
 // ---- the upstream ----------------------------------------------------------------------------
 
 /// An archive written by a real [`ArchiveWriter`], as a recorder upstream would.
-struct Upstream {
+pub(super) struct Upstream {
     dir: PathBuf,
     shared: Mutex<Arc<ArchiveShared>>,
     writer: Mutex<Option<ArchiveWriter>>,
@@ -43,12 +43,12 @@ struct Upstream {
 }
 
 impl Upstream {
-    fn new(tmp: &TempDir, seg_len: usize) -> Arc<Self> {
+    pub(super) fn new(tmp: &TempDir, seg_len: usize) -> Arc<Self> {
         Self::new_at(tmp, seg_len, "up", T0)
     }
 
     /// An upstream archive in `tmp/<dir>` whose wall clock starts at `wall0`.
-    fn new_at(tmp: &TempDir, seg_len: usize, dir: &str, wall0: i64) -> Arc<Self> {
+    pub(super) fn new_at(tmp: &TempDir, seg_len: usize, dir: &str, wall0: i64) -> Arc<Self> {
         let dir = tmp.path().join(dir);
         let shared = load_shared(&dir, "up");
         let w =
@@ -63,11 +63,11 @@ impl Upstream {
         })
     }
 
-    fn reader(&self) -> ArchiveReader {
+    pub(super) fn reader(&self) -> ArchiveReader {
         ArchiveReader::new(Arc::clone(&self.shared.lock().expect("lock")), 2000)
     }
 
-    fn write(&self, count: usize) {
+    pub(super) fn write(&self, count: usize) {
         let mut guard = self.writer.lock().expect("lock");
         let w = guard.as_mut().expect("writer");
         for _ in 0..count {
@@ -79,7 +79,7 @@ impl Upstream {
         }
     }
 
-    fn roll(&self) {
+    pub(super) fn roll(&self) {
         let mut guard = self.writer.lock().expect("lock");
         guard
             .as_mut()
@@ -90,7 +90,7 @@ impl Upstream {
 
     /// The process dies (the extent stays unsealed); `lost` records of it never reached the
     /// disk; recovery runs and a new writer starts `down_ms` later.
-    fn crash_and_restart(&self, lost: usize, down_ms: i64) {
+    pub(super) fn crash_and_restart(&self, lost: usize, down_ms: i64) {
         drop(self.writer.lock().expect("lock").take());
         if lost > 0 {
             let newest = self.reader().extents().last().copied().expect("extent");
@@ -119,28 +119,28 @@ impl Upstream {
         *self.writer.lock().expect("lock") = Some(w);
     }
 
-    fn delete(&self, name: i64) {
+    pub(super) fn delete(&self, name: i64) {
         delete_extent(&self.shared.lock().expect("lock"), name).expect("delete");
     }
 }
 
-type Hook = Box<dyn FnMut(i64, ExtentFile) -> Option<SourceError> + Send>;
-type ListHook = Box<dyn FnMut(&mut Vec<RemoteExtent>) + Send>;
+pub(super) type Hook = Box<dyn FnMut(i64, ExtentFile) -> Option<SourceError> + Send>;
+pub(super) type ListHook = Box<dyn FnMut(&mut Vec<RemoteExtent>) + Send>;
 
 /// An [`ExtentSource`] over an [`Upstream`], with knobs.
-struct FakeSource {
-    up: Arc<Upstream>,
-    id: String,
-    delay: Duration,
-    not_shared: AtomicBool,
-    hook: Mutex<Option<Hook>>,
-    list_hook: Mutex<Option<ListHook>>,
-    reads: AtomicU64,
+pub(super) struct FakeSource {
+    pub(super) up: Arc<Upstream>,
+    pub(super) id: String,
+    pub(super) delay: Duration,
+    pub(super) not_shared: AtomicBool,
+    pub(super) hook: Mutex<Option<Hook>>,
+    pub(super) list_hook: Mutex<Option<ListHook>>,
+    pub(super) reads: AtomicU64,
     /// The next this many long polls fail (with `wait_error`).
-    wait_fail: AtomicU64,
-    wait_error: Mutex<SourceError>,
+    pub(super) wait_fail: AtomicU64,
+    pub(super) wait_error: Mutex<SourceError>,
     /// Every request fails (the upstream is gone).
-    down: AtomicBool,
+    pub(super) down: AtomicBool,
 }
 
 impl std::fmt::Debug for FakeSource {
@@ -150,11 +150,11 @@ impl std::fmt::Debug for FakeSource {
 }
 
 impl FakeSource {
-    fn new(up: &Arc<Upstream>, id: &str) -> Arc<Self> {
+    pub(super) fn new(up: &Arc<Upstream>, id: &str) -> Arc<Self> {
         Self::slow(up, id, Duration::ZERO)
     }
 
-    fn slow(up: &Arc<Upstream>, id: &str, delay: Duration) -> Arc<Self> {
+    pub(super) fn slow(up: &Arc<Upstream>, id: &str, delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             up: Arc::clone(up),
             id: id.to_owned(),
@@ -169,7 +169,7 @@ impl FakeSource {
         })
     }
 
-    fn check(&self) -> Result<(), SourceError> {
+    pub(super) fn check(&self) -> Result<(), SourceError> {
         if self.down.load(Ordering::SeqCst) {
             return Err(SourceError::Unavailable("connection refused".into()));
         }
@@ -265,7 +265,7 @@ impl ExtentSource for FakeSource {
     }
 }
 
-struct Fixed(Vec<Arc<FakeSource>>);
+pub(super) struct Fixed(pub(super) Vec<Arc<FakeSource>>);
 
 impl ProviderSource for Fixed {
     fn providers(&self) -> Providers {
@@ -295,7 +295,7 @@ fn opts() -> MirrorOptions {
     }
 }
 
-fn manager(root: &Path) -> Arc<DvrManager> {
+pub(super) fn manager(root: &Path) -> Arc<DvrManager> {
     let mut cfg = DvrConfig::new(root);
     cfg.background = false;
     cfg.io_threads = 1;
@@ -355,7 +355,7 @@ async fn start(
     }
 }
 
-async fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
+pub(super) async fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < deadline {
         if f() {
@@ -367,7 +367,7 @@ async fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
 }
 
 /// Every segment of an archive: (sequence, start, data).
-fn segments_of(r: &ArchiveReader) -> Vec<(u64, i64, Bytes)> {
+pub(super) fn segments_of(r: &ArchiveReader) -> Vec<(u64, i64, Bytes)> {
     r.segments(0, i64::MAX / 2)
         .expect("segments")
         .iter()

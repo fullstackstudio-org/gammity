@@ -4270,9 +4270,18 @@
           ]
         },
         "error": {
-          "description": "For `mirror`: the last problem of the copy.",
+          "description": "For `mirror` and `repair`: the last problem.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "holes": {
+          "description": "For `repair`: holes of the local archive after the last pass (gaps between two\nrecorded periods, including ones no upstream covers).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -4288,6 +4297,15 @@
           "description": "`proxy`, `mirror` or `repair`.",
           "type": "string"
         },
+        "pending": {
+          "description": "For `repair`: of those, the holes an upstream covers that are not filled yet.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "provider": {
           "description": "The upstream catch-up comes from now, when one offers it.",
           "type": [
@@ -4295,8 +4313,26 @@
             "null"
           ]
         },
+        "repaired": {
+          "description": "For `repair`: holes filled completely since the repair started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "segments": {
+          "description": "For `repair`: segments imported since the repair started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "state": {
-          "description": "For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,\n`unavailable` or `error`).",
+          "description": "For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,\n`unavailable`, `paused`, `provider_incompatible` or `error`). For `repair`: what the\nrepair does (`starting`, `repairing`, `complete`, `pending`, `not_shared`,\n`unavailable`, `paused` or `error`).",
           "type": [
             "string",
             "null"

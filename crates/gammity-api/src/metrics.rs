@@ -408,19 +408,31 @@ pub fn render(api: &ApiState) -> String {
         let config = api.config().effective();
         render_dvr(&manager, &config.streams, &mut out);
     }
-    render_dvr_sync(&api.link().dvr_mirrors().all(), &mut out);
+    render_dvr_sync(
+        &api.link().dvr_mirrors().all(),
+        &api.link().dvr_mirrors().repairs(),
+        &mut out,
+    );
     out
 }
 
 /// Archive mirror families (task 15L.9), one sample per mirrored stream (label `stream`).
-fn render_dvr_sync(mirrors: &[(String, gammity_dvr::sync::MirrorStatus)], out: &mut String) {
+fn render_dvr_sync(
+    mirrors: &[(String, gammity_dvr::sync::MirrorStatus)],
+    repairs: &[(String, gammity_dvr::sync::RepairStatus)],
+    out: &mut String,
+) {
     let mut lag = gauge(
         "gammity_dvr_sync_lag_seconds",
         "How far the mirrored archive is behind its upstream's newest data, in seconds.",
     );
     let mut bytes = counter(
         "gammity_dvr_sync_bytes_total",
-        "Archive bytes copied from the upstream since the mirror started.",
+        "Archive bytes copied from the upstream since the mirror or the repair started.",
+    );
+    let mut holes = gauge(
+        "gammity_dvr_repair_holes",
+        "Holes of a repaired archive after the last pass; state pending: the ones an upstream covers that are not filled yet.",
     );
     for (stream, s) in mirrors {
         let l = [("stream", stream.as_str())];
@@ -429,7 +441,15 @@ fn render_dvr_sync(mirrors: &[(String, gammity_dvr::sync::MirrorStatus)], out: &
         }
         bytes.add(&l, s.bytes_total);
     }
-    for family in [&lag, &bytes] {
+    for (stream, s) in repairs {
+        bytes.add(&[("stream", stream.as_str())], s.bytes_total);
+        holes.add(&[("stream", stream.as_str()), ("state", "open")], s.holes);
+        holes.add(
+            &[("stream", stream.as_str()), ("state", "pending")],
+            s.pending,
+        );
+    }
+    for family in [&lag, &bytes, &holes] {
         family.render(out);
     }
 }
