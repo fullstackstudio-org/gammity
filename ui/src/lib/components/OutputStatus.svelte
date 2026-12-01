@@ -3,6 +3,7 @@
   // what was sent and missed, and how many viewers it has. Works for the outputs of a stream and
   // of a multiplex.
   import type { OutputInfo } from '../api-types';
+  import { FAIL_CLOSED, failedClosed } from '../drm';
   import { bitrate, bytes, int } from '../format';
 
   let {
@@ -35,7 +36,7 @@
 {:else}
   <div class="strip" data-output={output.id}>
     <span class="state" class:ok={output.state === 'running'} class:bad={output.state === 'failed'} class:muted={output.state !== 'running' && output.state !== 'failed'}>
-      {text[output.state]}
+      {failedClosed(output) ? FAIL_CLOSED : text[output.state]}
     </span>
     {#if output.target}<span class="mono addr" title={output.target}>{output.target}</span>{/if}
     <span class="fact num"><span class="k">Bit rate</span> {output.state === 'running' && rate !== undefined ? bitrate(rate) : '-'}</span>
@@ -77,7 +78,12 @@
         <span class="k">Low latency</span> parts {int(output.low_latency.part_target_ms)} ms, about {(output.low_latency.latency_ms / 1000).toFixed(1)} s behind live
       </span>
     {/if}
-    {#if output.reason}<span class="bad reason" title={output.reason}>{output.reason}</span>{/if}
+    {#if output.reason}
+      <span class="bad reason" class:closed={failedClosed(output)} title={output.reason}>{output.reason}</span>
+      {#if failedClosed(output)}
+        <span class="closed-note t-small">Nothing is published until the key provider answers: segments are dropped, never sent in the clear. Check it under <a href="#/settings/drm">Settings, DRM</a>.</span>
+      {/if}
+    {/if}
   </div>
 {/if}
 
@@ -116,6 +122,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12.5px;
+  }
+  .closed-note {
+    flex-basis: 100%;
+    color: var(--ink-2);
+  }
+  .reason.closed {
+    max-width: none;
+    white-space: normal;
+    font-weight: 500;
   }
   .reason {
     max-width: 26rem;

@@ -11,6 +11,7 @@
   import EpgSourceField from './EpgSourceField.svelte';
   import GammityStreamField from './GammityStreamField.svelte';
   import CaptureDeviceField from './CaptureDeviceField.svelte';
+  import DrmOutputField from './DrmOutputField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
   import SubtitlesInput from './SubtitlesInput.svelte';
@@ -18,7 +19,7 @@
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
-  import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem, refusedTypes, retag } from './layout';
+  import { OFFERED, PRIMARY, SINGULAR, newItem, refusedTypes, retag, typeLabel } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
   import { plain as wordsOf } from '../plainhint';
   import { IdFollower, numberedId, slugId } from '../ids';
@@ -42,6 +43,7 @@
     captionless = false,
     catalogue,
     capture,
+    parent,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -76,6 +78,8 @@
     catalogue?: string[];
     /** The `video_device` or `audio_device` of a `capture` input: the devices of this server to pick from. */
     capture?: 'video' | 'audio';
+    /** The `drm` of an output: the output it belongs to (its type and container decide what DRM may do). */
+    parent?: Record<string, unknown>;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -303,7 +307,15 @@
   function addItem() {
     const list = [...((value as Record<string, unknown>[] | undefined) ?? [])];
     const taken = list.map((x) => String(x?.id ?? ''));
-    if (itemShape?.kind === 'union') list.push(newItem(ctx.model, shape.item as Node, adding, taken));
+    if (itemShape?.kind === 'union') {
+      const made = newItem(ctx.model, shape.item as Node, adding, taken);
+      // A key server starts as BuyDRM, the service most setups use first (its url is the preset's own).
+      if (itemShape.ref === 'DrmProvider' && adding === 'cpix') {
+        made.preset = 'buydrm';
+        made.id = numberedId('buydrm', taken);
+      }
+      list.push(made);
+    }
     else list.push(newObject(taken));
     value = list;
   }
@@ -728,14 +740,14 @@
         <header>
           <span class="idx num" aria-hidden="true">{i + 1}</span>
           {#if plain}
-            <strong class="ctitle">{TYPE_LABEL[item?.type] ?? item?.type}{item?.id ? ` ${item.id}` : ''}</strong>
+            <strong class="ctitle">{typeLabel(itemShape?.ref, item?.type) ?? item?.type}{item?.id ? ` ${item.id}` : ''}</strong>
             {#if item?.enabled === false}<span class="tag">Off</span>{/if}
           {:else}
           <div class="typesel">
             <SearchableSelect
               id="{uid}-t{i}"
               label="Type of {singular} {i + 1}"
-              options={(itemShape.variants ?? []).filter((v) => offered.includes(v.tag) || v.tag === item?.type).map((v) => ({ value: v.tag, detail: TYPE_LABEL[v.tag] }))}
+              options={(itemShape.variants ?? []).filter((v) => offered.includes(v.tag) || v.tag === item?.type).map((v) => ({ value: v.tag, detail: typeLabel(itemShape?.ref, v.tag) }))}
               value={item?.type}
               onchange={(v) => v && retype(i, v)}
               disabled={off}
@@ -782,7 +794,7 @@
           <SearchableSelect
             id="{uid}-add"
             label="Type of the new {singular}"
-            options={offered.map((tag) => ({ value: tag, detail: TYPE_LABEL[tag] }))}
+            options={offered.map((tag) => ({ value: tag, detail: typeLabel(itemShape?.ref, tag) }))}
             bind:value={adding}
             disabled={off}
             mono
@@ -877,9 +889,13 @@
   </fieldset>
 {:else if plain && shape.kind === 'union' && !bare}
   <fieldset class="f wide fset">
-    <legend>{text}: {TYPE_LABEL[value?.[shape.tagKey ?? 'type']] ?? value?.[shape.tagKey ?? 'type'] ?? ''}</legend>
+    <legend>{text}: {typeLabel(shape.ref, value?.[shape.tagKey ?? 'type']) ?? value?.[shape.tagKey ?? 'type'] ?? ''}</legend>
     {#if value?.[shape.tagKey ?? 'type']}{@render fields(true)}{/if}
   </fieldset>
+{:else if shape.ref === 'OutputDrm' && !plain}
+  <div class="f wide">
+    <DrmOutputField bind:value {path} id={uid} disabled={off} {parent} />
+  </div>
 {:else if shape.kind === 'object' && shape.nullable}
   <fieldset class="f wide fset">
     <legend>
@@ -912,7 +928,7 @@
       <SearchableSelect
         id="{uid}-t"
         label={text}
-        options={(shape.variants ?? []).filter((v) => !exclude.includes(v.tag)).map((v) => ({ value: v.tag, detail: TYPE_LABEL[v.tag] }))}
+        options={(shape.variants ?? []).filter((v) => !exclude.includes(v.tag)).map((v) => ({ value: v.tag, detail: typeLabel(shape.ref, v.tag) }))}
         value={value?.[shape.tagKey ?? 'type']}
         onchange={(tag) => (value = tag === undefined || tag === '' ? undefined : retag(ctx.model, shape.node, shape.tagKey ?? 'type', tag, value))}
         clearable={shape.nullable}

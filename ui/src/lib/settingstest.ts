@@ -15,10 +15,16 @@ export interface TestSpec {
   kind: string;
   /** Singular label for the result line ("Softcam"). */
   label: string;
-  /** POST endpoint under /api/v1. */
+  /** POST endpoint under /api/v1 (for an endpoint with the id in its path: a placeholder id, used to probe the route). */
   path: string;
   /** The entries of the saved config this endpoint tests. */
   entries: (config: Obj) => Obj[];
+  /** The endpoint of one entry, when it differs from `path` (`/drm/providers/{id}/test`). */
+  at?: (entry: Obj) => string;
+  /** The body of the request for one entry; the default is `{ id, [kind]: entry }`. */
+  body?: (entry: Obj) => unknown;
+  /** Turns the answer into the result line; the default reads the common answer of the test endpoints. */
+  reply?: (name: string, reply: unknown) => TestOutcome;
 }
 
 const list = (value: unknown): Obj[] => (Array.isArray(value) ? (value as Obj[]).filter((v) => v && typeof v === 'object') : []);
@@ -29,6 +35,17 @@ export const SECTION_TESTS: Partial<Record<SectionKey, TestSpec[]>> = {
   epg: [{ kind: 'source', label: 'EPG source', path: '/epg/sources/test', entries: (c) => list(at(c, 'epg', 'sources')) }],
   access: [{ kind: 'backend', label: 'Access backend', path: '/auth/backends/test', entries: (c) => list(at(c, 'auth', 'backends')) }],
   alerts: [{ kind: 'exporter', label: 'Exporter', path: '/monitoring/test', entries: (c) => list(at(c, 'monitoring', 'exporters')) }],
+  drm: [
+    {
+      kind: 'provider',
+      label: 'Key provider',
+      path: '/drm/providers/-/test',
+      entries: (c) => list(at(c, 'drm', 'providers')),
+      at: (e) => `/drm/providers/${encodeURIComponent(String(e.id))}/test`,
+      body: () => undefined,
+      reply: drmOutcome,
+    },
+  ],
   link: [
     { kind: 'peer', label: 'Link peer', path: '/link/peers/test', entries: (c) => list(at(c, 'link', 'peers')) },
     { kind: 'upstream', label: 'Link upstream', path: '/link/upstreams/test', entries: (c) => list(at(c, 'link', 'upstreams')) },
@@ -85,6 +102,22 @@ export function outcomeOf(name: string, reply: unknown): TestOutcome {
   };
 }
 
+/** The answer of `POST /drm/providers/{id}/test` (docs/drm.md): a key request, never the key itself. */
+export function drmOutcome(name: string, reply: unknown): TestOutcome {
+  const r = (reply && typeof reply === 'object' ? reply : {}) as Obj;
+  const ok = r.ok === true;
+  const systems = Array.isArray(r.systems) ? (r.systems as string[]) : [];
+  const numbers = [{ label: 'Systems back', value: systems.length > 0 ? systems.join(', ') : 'none' }];
+  if (typeof r.key_id === 'string' && r.key_id !== '') numbers.push({ label: 'Key id', value: r.key_id });
+  if (typeof r.duration_ms === 'number') numbers.push({ label: 'Took', value: `${r.duration_ms} ms` });
+  return {
+    ok,
+    title: `${name}: ${ok ? 'test passed' : 'test failed'}${typeof r.message === 'string' && r.message !== '' ? `. ${r.message}` : ''}`,
+    numbers,
+    raw: JSON.stringify(reply, null, 2),
+  };
+}
+
 /** Runs the tests of the given specs against the entries of the saved config, one after the other. */
 export async function runTests(specs: TestSpec[], config: Obj): Promise<TestOutcome[]> {
   const out: TestOutcome[] = [];
@@ -93,9 +126,12 @@ export async function runTests(specs: TestSpec[], config: Obj): Promise<TestOutc
       const id = typeof entry.id === 'string' ? entry.id : typeof entry.name === 'string' ? entry.name : spec.label;
       const name = `${spec.label} ${id}`;
       try {
-        out.push(outcomeOf(name, await api.post<unknown>(spec.path, { id, [spec.kind]: entry })));
+        const path = spec.at ? spec.at(entry) : spec.path;
+        const body = spec.body ? spec.body(entry) : { id, [spec.kind]: entry };
+        const reply = await api.post<unknown>(path, body);
+        out.push(spec.reply ? spec.reply(name, reply) : outcomeOf(name, reply));
       } catch (e) {
-        if (e instanceof ApiFailure && e.status === 404) known.set(spec.path, false);
+        if (e instanceof ApiFailure && e.status === 404 && !spec.at) known.set(spec.path, false);
         out.push({ ok: false, title: `${name}: test failed. ${errorText(e)}` });
       }
     }

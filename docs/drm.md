@@ -74,6 +74,33 @@ Static keys are read when an output is built; key servers are asked as described
 `${env:...}` variable) restarts the HLS and DASH outputs that use it; the review of a config change lists their
 streams. `settings.clearkey_licence` changes apply at once.
 
+## In the dashboard
+
+Settings, **DRM** is the home of the key providers; nothing needs the raw config.
+
+- **State**: a table of the providers with their type, state (`Answering`, `Failing`, `Not asked yet`,
+  `Cannot be set up`), the last answer and the number of outputs that use them; Details shows the counters and
+  every failure shows its last error under the row. The table asks `GET /api/v1/drm/providers` every few seconds
+  and is for administrators.
+- **Test**: the Test button of a row asks the provider once for a key (`POST /api/v1/drm/providers/{id}/test`) and
+  shows whether a usable key came back, which systems' signalling data came with it, and how long it took (never
+  the key). A key server has a FairPlay box next to it, because FairPlay needs `cbcs` and a FairPlay-enabled account.
+  **Save & test** under the form saves the providers and tests each saved one.
+- **Providers**: add one by type, the key server first. A new key server starts as `buydrm`: fill in the token (a
+  secret; `***` stays as it is when you save without typing over it) and leave the url empty for BuyDRM's own, or
+  name the url of another key server and pick the `speke` or `cpix` preset. The rest (TLS files for a private CA or
+  mutual TLS, `timeout_s`, `retries`, `max_stale_s`, basic authentication, extra headers) is under **More options**.
+  Static keys take the key ids, the keys and the `pssh` data of the systems you signal.
+- **Outputs**: the drawer of an HLS or DASH output has **Encrypt with DRM**. Pick the provider, the scheme and the
+  systems; only the systems that provider type can give are offered (static: ClearKey and the systems with `pssh`
+  data; key server: Widevine, PlayReady and FairPlay; Widevine key API; PlayReady key seed). Rotation is the number of
+  seconds per key (0 keeps one key). The block names a wrong combination as you type, with the same rules as the
+  [validation](#configuration), and the messages of the server appear at the same fields when you save. An HLS
+  output needs `container: "fmp4"` (the Container field sits next to the DRM block).
+- **Fail closed**: an output that stopped because its provider gave no key shows **No DRM key (fail closed)** in the
+  list of outputs and in its drawer, with the reason the server gives; it publishes nothing until the provider
+  answers again (see [How keys are fetched](#how-keys-are-fetched)).
+
 ## Key providers
 
 `static` keys are fine for tests and for a DRM service that was given the same keys by hand. With a DRM service

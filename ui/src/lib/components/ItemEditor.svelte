@@ -110,6 +110,7 @@
               path="{base}.{key}"
               required={parts.required.includes(key)}
               catalogue={list === 'inputs' && type === 'gammity' && key === 'stream' ? ((item.from as string[] | undefined) ?? []) : undefined}
+              parent={key === 'drm' ? item : undefined}
             />
           </div>
         {/each}

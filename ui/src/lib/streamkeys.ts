@@ -4,6 +4,7 @@
 
 import type { InputInfo, OutputInfo } from './api-types';
 import type { MarkState } from './components/StatusMark.svelte';
+import { FAIL_CLOSED, failedClosed } from './drm';
 import type { Node, SchemaModel } from './schema';
 
 /** Fields of an input shown at once, by type. `id` is always first and `descramble` has its own block. */
@@ -25,8 +26,8 @@ export const INPUT_KEYS: Record<string, string[]> = {
 export const OUTPUT_KEYS: Record<string, string[]> = {
   udp: ['address', 'port', 'interface'],
   http_ts: ['path'],
-  hls: ['path', 'segment_s', 'window'],
-  dash: ['path', 'segment_s', 'window'],
+  hls: ['path', 'segment_s', 'window', 'container', 'drm'],
+  dash: ['path', 'segment_s', 'window', 'drm'],
   srt: ['mode', 'host', 'port', 'latency_ms', 'passphrase'],
   rtmp: ['mode', 'url', 'key'],
   icecast: ['path', 'name'],
@@ -157,7 +158,7 @@ export function outputState(o: OutputInfo): { mark: MarkState; word: string } {
       case 'running':
         return { mark: 'onair', word: 'Online' };
       case 'failed':
-        return { mark: 'error', word: 'Failed' };
+        return { mark: 'error', word: failedClosed(o) ? FAIL_CLOSED : 'Failed' };
       case 'starting':
         return { mark: 'starting', word: 'Waiting' };
       case 'idle':

@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Dashboard: DRM without editing JSON (Settings, DRM). The page lists the key providers of `drm.providers[]` with
+  their type, state, last answer and counters (`GET /api/v1/drm/providers`), and a Test button per provider
+  (`POST /api/v1/drm/providers/{id}/test`) that says whether a usable key and which systems came back; Save & test
+  does the same for every saved provider. A form per type: a key server (CPIX or SPEKE, starting as BuyDRM with its
+  own url), static keys, Widevine and PlayReady; secrets show as `***` and stay as they are unless typed over;
+  timeouts, retries and the stale limit sit under More options. HLS (fMP4) and DASH outputs get an Encrypt with DRM
+  block (provider, scheme, the systems that provider can give, key rotation) that names a wrong combination at once
+  (an unknown provider, FairPlay without cbcs, ClearKey with a key server, HLS without fMP4 or with AES-128). An
+  output that stopped because it has no key shows "No DRM key (fail closed)" with the reason. The key providers
+  moved from Settings, Access (Advanced) to their own section.
+
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
   `auth.remember_days` (new, default 30, `0` turns it off; Settings, Access) after its last visit, also across a
   restart of gammity. The server keeps only SHA-256 hashes of the random tokens in `<data_dir>/auth/remember.json`

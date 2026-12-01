@@ -16,6 +16,7 @@
   import UpdatesBlock from '../lib/components/UpdatesBlock.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
+  import DrmProviders from '../lib/components/DrmProviders.svelte';
   import Softcams from './Softcams.svelte';
   import System from './System.svelte';
   import Config from './Config.svelte';
@@ -77,6 +78,8 @@
               <Softcams />
               <CasSystems />
             </section>
+          {:else if block === 'drm'}
+            <DrmProviders />
           {:else if block === 'updates'}
             <UpdatesBlock />
           {:else if block === 'host'}

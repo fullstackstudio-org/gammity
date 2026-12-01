@@ -13,6 +13,7 @@ export type SectionKey =
   | 'dvb'
   | 'epg'
   | 'access'
+  | 'drm'
   | 'link'
   | 'alerts'
   | 'storage'
@@ -31,7 +32,7 @@ export interface Group {
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'cas-live' | 'host' | 'link' | 'updates';
+export type BlockKey = 'users' | 'cas-live' | 'host' | 'link' | 'updates' | 'drm';
 
 export interface Section {
   key: SectionKey;
@@ -150,8 +151,23 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing access', only: ['publish'] },
           { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
-          { path: '', title: 'DRM key providers', intro: 'The content keys that streams with encryption (DRM) use. An output picks one provider by its id.', only: ['drm'], advanced: true },
           { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
+        ],
+      },
+      {
+        key: 'drm',
+        label: 'DRM',
+        title: 'DRM',
+        context: 'Where encrypted HLS (fMP4) and DASH outputs get their content keys, and whether the key providers answer.',
+        kind: 'form',
+        blocks: ['drm'],
+        groups: [
+          {
+            path: 'drm',
+            title: 'Key providers',
+            intro: 'An output picks one provider by its id, in the DRM block of its settings. Secrets show as *** and stay as they are unless you type over them.',
+            only: ['providers'],
+          },
         ],
       },
       {
@@ -257,10 +273,10 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 }
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'link', 'cluster'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'link', 'cluster', 'drm'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
-export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble'];
+export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];
 
 /** The sections whose forms or blocks edit the top-level key `key`. */
 export function homesOfTopLevel(key: string): SectionKey[] {

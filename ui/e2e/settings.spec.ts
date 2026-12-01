@@ -122,7 +122,7 @@ test('settings: a vertical list of sections, a sticky save bar, and a question b
   await login(page, 'admin');
   await page.goto('/#/settings');
   const menu = settingsMenu(page);
-  for (const name of ['General', 'Network', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'Link & cluster', 'Alerts', 'Storage & DVR', 'System', 'Backup & history']) {
+  for (const name of ['General', 'Network', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'DRM', 'Link & cluster', 'Alerts', 'Storage & DVR', 'System', 'Backup & history']) {
     await expect(menu.getByRole('link', { name, exact: true })).toBeVisible();
   }
   await expect(menu.getByRole('link', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'page');

@@ -33,10 +33,10 @@ export const PRIMARY: Record<string, string[]> = {
   'Tune:dvbc': ['frequency_mhz', 'symbol_rate', 'modulation', 'annex', 'fec'],
   'Output:udp': ['id', 'address', 'port', 'interface', 'ttl', 'rtp', 'cbr_kbps', 'subtitles'],
   'Output:http_ts': ['id', 'path', 'max_clients', 'subtitles'],
-  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'low_latency', 'variants', 'subtitles', 'encryption', 'push'],
+  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'low_latency', 'variants', 'subtitles', 'encryption', 'drm', 'push'],
   HlsEncryption: ['method', 'rotate_s'],
   HlsLowLatency: ['part_ms'],
-  'Output:dash': ['id', 'path', 'segment_s', 'window', 'variants', 'subtitles', 'push'],
+  'Output:dash': ['id', 'path', 'segment_s', 'window', 'variants', 'subtitles', 'drm', 'push'],
   'Output:icecast': ['id', 'path', 'name', 'genre', 'language', 'max_clients'],
   // HTTP push of an HLS or DASH output, and the TS push output.
   HttpPush: ['url', 'method', 'auth', 'headers', 'delete_old', 'timeout_s', 'retries', 'queue'],
@@ -76,6 +76,12 @@ export const PRIMARY: Record<string, string[]> = {
   'Exporter:telegram': ['id', 'bot_token', 'chat_id', 'events', 'template', 'cooldown_s'],
   'Exporter:email': ['id', 'host', 'port', 'tls', 'username', 'password', 'from', 'to', 'subject', 'events', 'cooldown_s'],
   'Exporter:zabbix': ['id', 'address', 'host', 'interval_s'],
+  // DRM key providers (docs/drm.md): what to give first; timeouts, retries, the stale limit, basic
+  // authentication, extra headers and the Widevine policy sit under "More options".
+  'DrmProvider:static': ['id', 'keys', 'pssh'],
+  'DrmProvider:cpix': ['id', 'preset', 'url', 'token', 'content_id', 'tls'],
+  'DrmProvider:widevine': ['id', 'url', 'signer', 'signing_key', 'signing_iv', 'content_id'],
+  'DrmProvider:playready': ['id', 'key_seed', 'la_url', 'content_id'],
   Softcam: ['id', 'name', 'type', 'host', 'port', 'user', 'password', 'des_key', 'caid', 'enabled'],
   Cas: ['id', 'name', 'super_cas_id', 'ecmg', 'emmg', 'fail', 'enabled'],
   UiServer: ['name', 'url', 'token'],
@@ -91,6 +97,8 @@ export const PRIMARY: Record<string, string[]> = {
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
+  // A DRM service is what most providers are: its key server first.
+  DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'http_push', 'preview', 'link', 'modulator'],
 };
@@ -135,7 +143,24 @@ export const TYPE_LABEL: Record<string, string> = {
   zabbix: 'Zabbix',
 };
 
+/** Labels of a type tag that differ per kind of entry (`static` is also an access backend). */
+const REF_LABEL: Record<string, Record<string, string>> = {
+  DrmProvider: {
+    static: 'Static keys (fixed content keys)',
+    cpix: 'Key server (CPIX or SPEKE: BuyDRM, Axinom, EZDRM, ...)',
+    widevine: 'Widevine key API (signed requests)',
+    playready: 'PlayReady key seed (keys derived locally)',
+  },
+};
+
+/** The label of a type tag of the entries of kind `ref` (a `$defs` name); undefined when it has none. */
+export function typeLabel(ref: string | undefined, tag: string | undefined): string | undefined {
+  if (tag === undefined) return undefined;
+  return (ref ? REF_LABEL[ref]?.[tag] : undefined) ?? TYPE_LABEL[tag];
+}
+
 export const SINGULAR: Record<string, string> = {
+  providers: 'key provider',
   inputs: 'input',
   outputs: 'output',
   backends: 'backend',
