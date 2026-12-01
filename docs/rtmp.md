@@ -92,7 +92,7 @@ A `publish` is then checked in this order; the first refusal wins:
 3. the input's `key`, when set, must match the `key` parameter. Refusals 1 to 3 all answer
    `NetStream.Publish.Unauthorized` with the same description, so a client cannot find out which names exist; the
    log says which it was;
-4. the publish policy decides with protocol `rtmp_publish` (see [auth-backend.md](auth-backend.md#rtmp-publishers)):
+4. the publish policy decides with protocol `rtmp_publish` (see [auth-backend.md](auth-backend.md#rtmp)):
    `token`, `user` and `password` (and every other parameter, except `key`) come from the query of the stream key.
    A 401 refusal answers `NetStream.Publish.Unauthorized`, a 403 refusal `NetStream.Publish.Forbidden`;
 5. one publisher per name: a second one gets `NetStream.Publish.BadName` while the first is connected. A second
@@ -251,7 +251,7 @@ in this order:
    minute is over (failed plays are counted separately from failed publishes);
 2. the play name must be registered by a running listener output that can send the stream now;
 3. the access policy decides through the access gate with protocol `rtmp` (see
-   [auth-backend.md](auth-backend.md#rtmp-players)): every query parameter of the stream name reaches the policy and
+   [auth-backend.md](auth-backend.md#rtmp)): every query parameter of the stream name reaches the policy and
    the backend, `token` as the token. The `allow` list and the backend (a `static` list of tokens and users, or an
    `http` service) apply as for every protocol.
 

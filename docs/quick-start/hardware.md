@@ -11,8 +11,9 @@ gammity passes MPEG-TS through without decoding it, so a restreamer needs far le
 you is, in this order: network bandwidth, CPU for many small packets, and memory for what you buffer (HLS segments,
 stable-mode delay). Transcoding and recording change that picture; they have their own sections below.
 
-The numbers on this page are starting points. Measure your own load: the **Overview** shows traffic and viewers,
-and `gammity doctor net` ([System tune](tune.md)) tells you when the host drops packets.
+> [!NOTE]
+> The numbers on this page are starting points. Measure your own load: the **Overview** shows traffic and viewers,
+> and `gammity doctor net` ([System tune](tune.md)) tells you when the host drops packets.
 
 ## Minimum
 

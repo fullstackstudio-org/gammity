@@ -20,5 +20,7 @@ this order; each one stands on its own, so you can also jump to the one you need
 Coming from Cesbo Astra? Do the install and first stream here, then read [Migrating from Cesbo
 Astra](../astra-migration.md) and [Importing an Astra config](../import.md).
 
-Every command on these pages that changes the host starts with `sudo`. Addresses such as `239.255.0.1` and
-`203.0.113.5` are examples from the ranges reserved for documentation and private use; replace them with your own.
+> [!NOTE]
+> Every command on these pages that changes the host starts with `sudo`. In shell blocks the `$ ` in front of a
+> command is the prompt: do not type it. Addresses such as `239.255.0.1` and `203.0.113.5` are examples from the
+> ranges reserved for documentation and private use; replace them with your own.

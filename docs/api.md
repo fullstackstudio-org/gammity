@@ -1,15 +1,31 @@
-| `GET /link/upstreams/{id}/catalogue` | the streams a link upstream offers this server (every dashboard role; at most 5000, cached for 5 s; for the stream picker): `upstream`, `streams` (the catalogue entries of [link.md](link.md)) and `truncated`; 404 `upstream_not_found`, 502 `upstream_unavailable` while the upstream is not up |and `refusals` (`reason`, `count`), and for the subscriber side `upstreams` (`id`, `url`, `peer`, `publisher`, `state` as `connecting`/`up`/`unauthorized`/`incompatible`/`down`, `error`, `since_ms`, `clock_skew_ms`, `hint`, `version`, `instance`, `share`, `descriptor_fetches`, `streams` with `state`, `generation`, `on_air`, `name`, `via`) and `inputs` (the `gammity` inputs: `stream`, `input`, `upstream_stream`, `state`, `reason`, `provider`, `transport`, `transport_rule`, `srt`, `generation`, `via`, `reconnects`, `bytes`, `providers` with `id`, `state`, `error`) |
 # API v1 and dashboard
 
-The API lives under `/api/v1` (role `api` of a listener), the dashboard on the same listener (role `ui`).
-Every API request needs a login or an API token (see Authentication); there is no anonymous access, not even from
-localhost. A config without users gets the account `admin` / `gammity` at the first start (see
+The API lives under `/api/v1` (role `api` of a listener), the dashboard on the same listener (role `ui`). It is
+a JSON REST API plus a WebSocket for live data; everything the dashboard does goes through it.
+
+> [!IMPORTANT]
+> Every API request needs a login or an API token (see [Authentication](#authentication)); there is no anonymous
+> access, not even from localhost. `/api/v1/health` is the only open route.
+
+A config without users gets the account `admin` / `gammity` at the first start (see
 [operations.md](operations.md#first-start)). While a config has no users at all (a read-only config, see there),
 both roles moreover only accept connections from localhost (`/api/v1/health` is always open), every request must
 carry a loopback `Host` (against DNS rebinding), and gammity warns in the log when such a listener is bound to
 another address. Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
 
+The routes are grouped in [REST](#rest): [config](#config-endpoints), [streams](#stream-endpoints),
+[multiplexes](#multiplex-endpoints), [users and your account](#user-and-account-endpoints),
+[adapters](#adapter-endpoints), [conditional access](#conditional-access-endpoints),
+[transcoding](#transcoding-endpoints), [DRM and monitoring](#drm-and-monitoring-endpoints),
+[RTMP and link](#rtmp-and-link-endpoints), [cluster](#cluster-endpoints),
+[servers, sessions and statistics](#server-session-and-statistics-endpoints) and [EPG](#epg-endpoints).
+
 ## Authentication
+
+> [!WARNING]
+> The first start creates `admin` / `gammity` when the config has no users. That account must set a new password
+> before anything else works, and the default password is only accepted from local networks. Change it before you
+> expose the port.
 
 - `POST /api/v1/auth/login` with `{ "user", "password", "code"? }` sets the `gammity_session` cookie (`HttpOnly`,
   `SameSite=Strict`, `Path=/`, `Secure` when a trusted proxy reports `X-Forwarded-Proto: https`) and returns
@@ -108,6 +124,17 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
 - API tokens for scripts: `gammity token create --name ci --role operator` prints the token once and the
   `api_tokens` entry (SHA-256 only) to add. Send it as `Authorization: Bearer <token>`; an invalid token is 401
   `invalid_token`.
+
+```bash tab="cURL_(token)"
+curl -H "Authorization: Bearer $TOKEN" https://gammity.example:8000/api/v1/streams
+```
+```bash tab="cURL_(session)"
+curl -c cookies.txt -X POST https://gammity.example:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" -d '{"user":"admin","password":"..."}'
+curl -b cookies.txt https://gammity.example:8000/api/v1/auth/me
+```
+
+The login and account routes themselves are listed under [User and account endpoints](#user-and-account-endpoints).
 - CSRF: cookie-authenticated mutating requests need the session's `csrf_token` in `X-CSRF-Token` (403
   `csrf_failed`) on top of the `Origin` check and `SameSite=Strict`. Bearer requests need neither cookie nor CSRF
   token.
@@ -119,13 +146,11 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 
 | Route | admin | operator | observer | stream |
 |---|:-:|:-:|:-:|:-:|
-| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
+| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except the routes of the next rows | yes | yes | yes | no |
 | `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable`, `GET /auth/devices`, `DELETE /auth/devices`, `DELETE /auth/devices/{id}` (own account, dashboard sessions only) | yes | yes | yes | no |
-| `GET /streams/{id}/capture`, `GET /system/interfaces` | yes | yes | no | no |
+| `GET /streams/{id}/capture`, `GET /system/interfaces`, `GET /stats/sessions`, `GET /stats/export.csv` | yes | yes | no | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /drm/providers` | the DRM key providers of the config (admin): `id`, `type`, `state` (`idle`, `ok`, `error`, `invalid`), `error`, `error_ms`, `last_success_ms`, `requests`, `failures`, `keys`, `stale_uses`, `sources`. Never a key or a credential. See [drm.md](drm.md#key-providers) |
-| `POST /drm/providers/{id}/test` | ask a key provider once for a key for the content id `gammity-test` (admin); body (optional) `{ "systems": ["widevine", "playready", "fairplay"] }`; answers `{ ok, message, duration_ms, key_id?, systems }` (the systems whose signalling data came back) even when the provider refuses; never the key. 404 `not_found`. See [drm.md](drm.md#buydrm-setup) |
-| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `DELETE /users/{name}/devices`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `GET /users`, `GET /audit`, `GET /config/history` and its sub-routes, `GET /cluster/shared`, `GET /monitoring`, `GET /drm/providers`, `GET /capture/devices`, `POST /drm/providers/{id}/test`, `POST /monitoring/exporters/{id}/test`, `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `DELETE /users/{name}/devices`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 `POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
 off and close sessions in bulk, everything else is an administrator's (see [Bulk actions](#bulk-actions)).
@@ -155,8 +180,9 @@ only possible for origins listed in `http.cors_origins` (exact `scheme://host[:p
   `gammity.v1` and `gammity.bearer.<token>`; the server selects `gammity.v1`. This is only used when the upgrade
   has no `Authorization` header. Proxies may log the `Sec-WebSocket-Protocol` header, so use TLS.
 
-Every listed origin can act with whatever token its users hold: list only dashboards you trust, and give the
-tokens in `ui.servers` the lowest role that is enough.
+> [!WARNING]
+> Every listed origin can act with whatever token its users hold: list only dashboards you trust, and give the
+> tokens in `ui.servers` the lowest role that is enough.
 
 ## Stream access (`auth.play`)
 
@@ -181,151 +207,1208 @@ Success: `{ "ok": true, "data": ..., "revision": "<revision of the running confi
 Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "message" }] } }`.
 `GET /api/v1/health` only returns `{ "ok": true }`.
 
+```json tab="Success"
+{ "ok": true, "data": { "id": "news", "revision": "35f6af4d59059c61" }, "revision": "35f6af4d59059c61" }
+```
+```json tab="Error"
+{
+  "ok": false,
+  "error": {
+    "code": "config_invalid",
+    "message": "the config is invalid",
+    "details": [ { "path": "streams[2].outputs[0].port", "message": "must be 1 to 65535" } ]
+  }
+}
+```
+
 ## REST
 
-| Path | Purpose |
-|---|---|
-| `GET /config` | running config (secrets as `***`), status of the file, `writable`, restart needed, warnings |
-| `PUT /config` | replace the whole config (body: the config, or `{ "config": ... }` as `GET /config` returns it) |
-| `POST /config/validate` | check a config like `PUT /config` would, without writing: `{ "valid", "problems": [{ "path", "message" }], "warnings" }` |
-| `POST /config/plan` | what `PUT /config` with this body would do at runtime, without writing: a [change plan](#change-plans) |
-| `POST /streams/{id}/rename` | give a stream a new id; every reference follows in the same change (see [Renaming a stream](#renaming-a-stream)) |
-| `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename` | give an adapter or multiplex a new id (`{ "id": "<new>" }`, optionally with `"adapter"` / `"multiplex"` for its settings); `dvb` inputs, EIT sources and CI adapters that name it follow in the same change; `?action=rename` on their `plan` route; `409 adapter_exists` / `multiplex_exists` |
-| `PUT /config`, `POST /config/plan`, `POST /config/validate` with `"renames": [{ "kind", "old", "new" }]` | the ids that were changed in the config of the body: the placeholders `***` of a renamed entry are restored from the entry it was (matched by its old id, never by position), and the references are rewritten. A rename that does not fit the running config, or placeholders of an entry without one, are refused (`422`, path `renames`) |
-| `POST /config/rename-id` | admin; writes nothing: `{ "renames": [{ "kind", "old", "new", "stream"? }], "own"?: true, "config"? }` answers `{ "config", "references" }`, the config of the body (or the running one) with the ids renamed and every reference rewritten. `kind`: `stream`, `input` (needs `stream`), `adapter`, `multiplex`, `softcam`, `cas`, `auth_backend`, `epg_source`, `transcoder`, `transcode_profile`, `link_peer`, `link_upstream`. The dashboard sends the form with `own: false` (its entries already carry the new ids) and reviews the result like any other change |
-| `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan` | the [change plan](#change-plans) of a create, replace, patch or delete of that entity (`?action=`), without writing |
-| `GET /config/schema` | JSON Schema of the config |
-| `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
-| `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
-| `GET /audit` | the audit log, newest first (administrators only), see [Audit log](#audit-log) |
-| `GET /config/history`, `GET /config/history/{rev}`, `GET /config/history/{rev}/diff`, `POST /config/history/{rev}/plan`, `POST /config/history/{rev}/restore` | config versions and rollback (administrators only), see [Config versions](#config-versions) |
-| `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
-| `GET /streams` | all streams of the effective config (the config file plus what the gammity link derives) with status, active input, bitrate, errors, sessions; a stream derived by a mirror rule has `origin` (`origin`: `link`, `reason`, `providers`, `rule`), a configured stream with parts taken over from an upstream has `derived` (`kind` as `output`/`epg`/`dvr`/`meta`, `id`, `origin`); see [link.md](link.md#the-effective-config-derived-streams-and-parts) |
-| `POST /streams` | add a stream (body: a stream object with `id`; appended to the list) |
-| `GET /streams/{id}` | the configuration of one stream (secrets as `***`): a configured stream as it is in the config file (derived parts are not in it), a derived stream from the effective config with its `origin`. `PUT`, `PATCH`, `DELETE`, `rename`, `enable` and `disable` of a derived stream answer `409 derived_stream`. `GET /config` and every config version hold the config file only. The `plan` of a change is computed on the effective configs with the derived overlay in use: a change of `link.mirrors` itself does not list the derived streams it will start or stop (they follow once the change is applied and the rule is derived again) |
-| `PUT /streams/{id}` | replace a stream (same position; the `id` cannot change: 400 `id_mismatch`) |
-| `PATCH /streams/{id}` | change a stream with a JSON merge patch (RFC 7396: `null` removes a key, lists are replaced) |
-| `DELETE /streams/{id}` | remove a stream |
-| `POST /streams/{id}/enable`, `/disable` | write `enabled` (operator allowed); applied live, other streams are not touched |
-| `GET /multiplexes` | all multiplexes from the config with status, bitrate split (payload, tables, null), services on air, outputs and sessions |
-| `POST /multiplexes` | add a multiplex (body: a multiplex object with `id`; appended to the list) |
-| `GET /multiplexes/{id}` | the configuration of one multiplex (secrets as `***`) |
-| `PUT /multiplexes/{id}` | replace a multiplex (same position; the `id` cannot change: 400 `id_mismatch`) |
-| `PATCH /multiplexes/{id}` | change a multiplex with a JSON merge patch (lists such as `services` are replaced as a whole) |
-| `DELETE /multiplexes/{id}` | remove a multiplex |
-| `POST /multiplexes/{id}/enable`, `/disable` | write `enabled` (operator allowed); applied live, other multiplexes are not touched |
-| `GET /multiplexes/{id}/status` | everything about one multiplex, see [Multiplexes](#multiplexes) |
-| `GET /multiplexes/{id}/psi`, `/pids` | PSI/SI tree and PID table of the outgoing stream |
-| `GET /multiplexes/{id}/sessions` | the clients of one multiplex |
-| `POST /multiplexes/{id}/restart` | restart the multiplexer task (bus, outputs, sessions and continuity counters stay; writes nothing) |
-| `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow`, `must_change_password`, `two_factor` |
-| `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"?, "must_change_password"? }`; the password is hashed server-side (argon2id) |
-| `PUT /users/{name}` | change `role`, `enabled`, `allow`, `password` and/or `must_change_password` (all optional) |
-| `DELETE /users/{name}` | remove a user (not the last enabled admin) |
-| `POST /users/{name}/password` | `{ "password", "must_change_password"? }`: set a user's password (temporary with `must_change_password: true`) |
-| `POST /users/{name}/2fa/reset` | turn off the two-factor authentication of a user (admin) |
-| `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional; clears `must_change_password`; the rules of [Authentication](#authentication)) |
-| `POST /auth/2fa/setup`, `/confirm`, `/disable` | two-factor authentication of your own account (dashboard session; revision optional), see [Authentication](#authentication) |
-| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (a push output of a placed stream in a cluster has `gate_open`: false while the cluster fence holds it; an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls); an output that pushes over HTTP adds `push` with the counters and the last error, see [push.md](push.md#status)), analyzer numbers, PID table, PAT/PMT model, sessions |
-| `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
-| `POST /streams/{id}/restart` | restart a stream (writes nothing) |
-| `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
-| `GET /streams/{id}/scte35` | The latest SCTE-35 cues of the outgoing stream (newest first), counts per command, and whether manual insertion is on (see [scte35.md](scte35.md)) |
-| `POST /streams/{id}/scte35` | Inserts an SCTE-35 cue: `{"type": "out" \| "in", "duration_s"?, "event_id"?, "at"?: "now" \| <pts>, "command"?: "splice_insert" \| "time_signal"}` (needs `processing.scte35.insert`) |
-| `GET /adapters` | the DVB adapters of the config, each with its status (see [DVB adapters](#dvb-adapters)) |
-| `GET /adapters/{id}` | one adapter: configuration, status, demux filters, services, the streams that read from it, signal history and recent events |
-| `GET /adapters/{id}/services` | the live service list of the transponder the adapter is tuned to |
-| `GET /adapters/devices` | the frontends found on this machine: name, systems, frequency range, `device_path`, `accessible` (with the reason when not), `used_by` (the adapter id) |
-| `POST /adapters/{id}/restart` | close and open the device again (writes nothing; admin only) |
-| `GET /capture/devices` | the V4L2 video devices and ALSA capture devices of this machine for the device picker of a `capture` input: name, driver, bus, stable by-id and by-path names, formats and sizes (from ffmpeg), the sound card behind the same USB device (`audio_hint`), `in_use_by` and `error` (admin only: it opens free devices and starts ffmpeg; see [capture.md](capture.md)) |
-| `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
-| `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
-| `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
-| `GET /rtmp` | the RTMP server: `running`, `app`, `listeners` (`bind`, `tls`, `bound`, `error`), `names` (publish names of the running listener inputs: `name`, `stream`, `input`, `key_required`, `publisher`) and `publishers` (`id`, `name`, `stream`, `input`, `remote`, `tls`, `user`, `started_ms`, `video_codec`, `audio_codec`, `bytes`, `video_frames`, `audio_frames`, `keyframes`, `dropped_frames`, `discontinuities`); stream keys never appear. See [rtmp.md](rtmp.md) |
-| `GET /transcoding/capabilities`, `POST /transcoding/capabilities/refresh` | what this node's ffmpeg and GPUs can do: `ffmpeg` (`path`, `version`, `error`), `encoders`, `decoders`, `filters`, `hwaccels`, `devices` (NVIDIA through `nvidia-smi`, DRM render nodes), `tests` (one short test encode per device and encoder), `device_tests` (decode and filter tests per device and hardware API) and `av1_ts`. The first call probes and caches the result; `refresh` probes again. See [transcoding.md](transcoding.md) |
-| `GET /transcoders` | every transcoder of `transcoders[]` with its state (see `GET /transcoders/{id}`), by id |
-| `GET /transcoders/{id}` | one transcoder: `id`, `source`, `enabled`, `state` (`idle`, `queued`, `starting`, `running`, `backoff`, `failed`, `unavailable`, `disabled`), `reason`, `since_ms`, `pid`, `started_ms`, `restarts`, `retry_at_ms`, `progress` (`frame`, `fps`, `speed`, `bitrate_kbps`, `drop_frames`, `dup_frames`, `at_ms`), `renditions` (`id`, `subscribers`, `chunks`, `bytes`, `dropped_bytes`, `last_output_ms`, `encoder`, `notes`), `stats` (`starts`, `failures`, `stdin_stalls`, `output_stalls`, `input_chunks`, `input_bytes`, `input_lagged`, `input_dropped`, `panics`, `timeline_jumps`), `command` (the ffmpeg arguments), `notes`, the pipeline of the running or last command (`hw`: `none` or `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decoder`; `sw_hops`: one line per copy through system memory) and `log` (the last 50 ffmpeg messages: `at_ms`, `text`); 404 `transcoder_not_found`. See [transcoding.md](transcoding.md) |
-| `POST /transcoders/{id}/restart` | restart the worker now, also out of `backoff`, `failed` or `unavailable` (writes nothing); 404 `transcoder_not_found` |
-| `PUT /transcoders/{id}/burn/{name}` | operator. Body `{ "text": "..." }` (at most 200 characters, no control characters). Changes the text of the `text` burn-in `name` while the worker runs: it is on the picture within about 0.1 s and ffmpeg is not restarted. Kept across restarts of the worker until the configured text changes; nothing is written to the config. 404 `transcoder_not_found` or `burn_not_found`, 422 `burn_text_invalid`. See [transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles-task-137) |
-| `GET /transcoders/{id}/burn` | the `text` burn-ins of a transcoder: `name`, `text` (current) and `changed` (set through the API) |
-| `GET /transcoding/overlays` | the logo files in `<data_dir>/overlays/` (`file`, `bytes`) |
-| `PUT /transcoding/overlays/{name}`, `DELETE /transcoding/overlays/{name}` | admin. Stores a logo (the body is a PNG, at most 1 MiB; the name is 5 to 64 characters of letters, digits, `.`, `_` and `-` and ends in `.png`) as `<data_dir>/overlays/<name>` in one step, or removes it. A transcoder reads its logo when its worker starts. 400 `overlay_name`, 413 `overlay_too_large`, 415 `overlay_type`, 404 `overlay_not_found` |
-| `GET /dvr` | the DVR archives (every dashboard role): `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`, `on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`, `dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md) |
-| `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`; for `mirror` also `state`, `lag_s`, `bytes_behind`, `error`, `diverged`; for `repair` also `state`, `holes`, `pending`, `unfillable`, `repaired`, `segments`, `error`) and, for `proxy`, `remote_ranges`, the upstreams' ranges, which `ranges` already includes (see [link.md](link.md#catch-up-the-archive-of-a-linked-stream)); 404 `dvr_not_found` |
-| `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts` (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a play listener); body (optional) `from`, `duration_s`, `delay_s`; answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h` (see [dvr.md](dvr.md#access)) |
-| `GET /streams/{id}/dvr/programmes` | the programmes of the stream's guide channel (`streams[].epg`) that overlap `from`..`to` (Unix seconds or RFC 3339; default the last 24 hours; at most 14 days), each with `start`, `stop`, `title`, `sub_title`, `description`, `categories`, `recorded` (`full`, `partial`, `none`), `recorded_s` and, where something is recorded, `url` and `clip_url` (with `streams[].dvr.epg_padding_s` on both sides); answers `{ stream, from, to, padding_s, programmes }`; 404 `dvr_not_found`, 404 `epg_not_found`, 400 for a bad window (see [dvr.md](dvr.md#catch-up-by-programme)) |
-| `DELETE /streams/{id}/dvr?before=` | admin: deletes the closed extents that ended at or before `before` (Unix seconds or RFC 3339, required; 400 without it); answers `{ extents, bytes }`; audited as `dvr.delete` (see [dvr.md](dvr.md#api)) |
-| `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
-| `GET /monitoring` | the monitoring exporters of the config (admin): `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`, `last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md) |
-| `POST /monitoring/exporters/{id}/test` | send one clearly marked test message through an alert exporter of the running config, in one attempt (admin); answers `{ ok, error?, duration_ms }` even when the receiver refuses; 404 `not_found`, 400 for an exporter that pushes metrics, 422 `exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter) |
-| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test` | "Save & test": test an entry that is **not saved yet** and change nothing; admin, rate limited. See [Tests and probes](#tests-and-probes) |
-| `GET /streams/{id}/capture?side=input\|output&input=&seconds=` | a `.ts` download of what a stream sends (`output`, default) or one input receives (`input`, with `input=<id>`): at most 60 s and 128 MiB, one per stream (operator). See [Capture](#capture) |
-| `GET /streams/{id}/ecm` | the ECM side of a stream (every dashboard role): `inputs` (`input`, `descramble` as in the stream status: counters, ECM numbers, the softcam in charge), `softcams` (the softcams these inputs name, as in `GET /softcams`) and `events` (the latest descrambling events of the stream, oldest first, at most 50: `bad_key`, `cw_timeout`, `cam_down`, `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`). No control words, ECM content or credentials; 404 `stream_not_found` |
-| `GET /suggest/multicast?range=&port=&check=` | the next free multicast group (every dashboard role): `range` is an IPv4 network of at most 65536 groups (default `239.255.0.0/16`), `port` defaults to 1234; a group is free when no UDP input or output of the config (streams and multiplexes, enabled or not) uses it on any port, and `224.0.0.0/23` is never suggested. Answers `{ range, port, next, free (up to 10), used (every use in the range: address, port, role, stream, entry), clashes }`; with `check=address[:port]`, `clashes` lists who has exactly that group and port. 400 for a range outside multicast space, a prefix shorter than /16, or a bad `check` |
-| `GET /system/interfaces` | the network interfaces of this machine (operator): `interfaces[]` with `name`, `up`, `loopback`, `multicast`, `ipv4[]`, `ipv6[]`; what `interface` settings take |
-| `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
-| `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
-| `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
-| `DELETE /adapters/{id}/scan` | cancel the running scan; the adapter tunes back to its transponder |
-| `POST /adapters/{id}/scan/streams` | stream configs with a `dvb` input for services of the last scan: a preview, or written in one config change with `"write": true` (revision required) |
-| `GET /streams/{id}/image` | the picture of the stream (`image` in its config): a local PNG/JPEG (relative paths resolved against `settings.data_dir`) with `ETag` and `Cache-Control: no-cache`, or a 302 to an `http(s)://` picture; 404 `image_not_set` |
-| `POST /streams/{id}/image` | operator: the body is the raw PNG or JPEG (at most 1 MiB; 413 `image_too_large`, 415 `image_type`), stored as `<data_dir>/images/<id>.png\|.jpg`; sets `image` to `images/<id>.<ext>` in the config (revision required, like enable/disable) |
-| `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
-| `GET /cluster` | the cluster as this node sees it (see [docs/cluster.md](cluster.md)): `enabled` (false without a `cluster` section), `node`, `protocol`, `states` (nodes per state), `groups`, `nodes`; aggregated on the server, no browser-to-peer calls |
-| `GET /cluster/controller` | the controller election as this node sees it (see [docs/cluster.md](cluster.md#controller-election)): `id` (the controller, absent when there is none), `self`, `term` (the highest controller term seen), `role` (`controller`, `candidate`, `follower`, `observer`, `disabled`), `lease_remaining_ms`, `lease_expires_ms` (this node's clock), `since_ms`, `candidates`, `majority`, `lease_ms`, `voted_term` and `voted_for` (the term file), `error`; 404 `not_found` without a `cluster` section. `GET /cluster` has the same object as `controller` |
-| `GET /cluster/shared` | admins: the shared config as this node has it (see [docs/cluster.md](cluster.md#shared-configuration)): `status` (`enabled`, `committed` on the controller, `applied`, `out_of_sync`, `problems`, `refused`), `controller`, `is_controller`, `state` (the applied revision `rev`, `controller`, `actor`, `manifest`, `docs` per scope and part, secrets as `***`), `nodes` (per node the shared `parts` with `scope`: `*` for the whole cluster, else the group), `storage_error`; 404 `not_found` without a `cluster` section |
-| `GET /cluster/jobs` | placement (see [docs/cluster.md](cluster.md#placement-and-the-scheduler)), from the assignment table this node has: `enabled`, `controller`, `is_controller`, `term`, `generation`, `rebalance` (`manual`/`auto`), `jobs` (per job `id`, `kind` (`ingest`, `transcode`, `dvr`), `subject`, `group`, `priority`, `exclusive` (why), `state` (`assigned`, `moving`, `pending`), `node`, `generation`, `handover_from`, `since_ms` (on the controller only), `reported` (`running`, `starting`, `fenced`, `failed`), `pending` (`code`: `no_group`, `no_candidates`, `no_capacity`, `stopping`, `fencing`; `message`, `node`, `target`, `since_ms` on the controller only)), `nodes` (per node `state`, `draining`, `jobs`, `utilisation` 0 to 1). Without a `cluster` section `enabled: false` |
-| `GET /cluster/dvr` | the archives of the cluster (see [docs/cluster.md](cluster.md#dvr-replication-between-nodes)), from the range tables this node holds: `enabled`, `streams` (per stream `nodes`, this node first: `node`, `is_self`, `state`, `mode` (`record`, `mirror`, `repair`), `sync_state`, `provider`, `lag_s` (mirror, rounded), `holes` (repair), `bytes_behind` (mirror, rounded), `seconds`, `ranges` (`from_ms`, `to_ms`)). Without a `cluster` section `enabled: false` |
-| `GET /cluster/balancer` | the balancer of this node (see [docs/cluster.md](cluster.md#the-balancer)): `enabled` (the node has the `balancer` role), `max_load`, `nodes` (every node: `id`, `is_self`, `zone`, `state`, `load`, `weight`, `share`, `status`), `counters` (`node`, `reason`, `count`) and `decisions` (the last 32, newest first: `at_ms`, `family`, `stream`, `client_zone`, `node`, `reason`). 404 without a `cluster` section |
-| `POST /cluster/nodes/{id}/drain`, `POST /cluster/nodes/{id}/undrain` | admins: start or end draining node `id` (this node or another, reached over the cluster link); the controller moves its jobs away one at a time. `{ "id", "draining" }`; 404 for an unknown node, 502 `unreachable` when the node cannot be reached or did not take it, 500 `not_persisted` when this node cannot write `drain.json` (the flag holds until a restart) |
-| `POST /cluster/rebalance?preview=1` | admins, controller only: move non-exclusive jobs from the most to the least loaded members of their groups (at most 32, make-before-break). `{ "preview", "moves": [{ "job", "from", "to", "cause" }], "generation" }`; with `preview` nothing changes. `409 not_controller` (with `controller`) on another node, `503 adopting` while a new controller collects the reports |
-| `GET /cluster/standby` | the hot-standby pair as this node sees it (see [docs/cluster.md](cluster.md#the-hot-standby-pair)): `node`, `role` (`init`, `active`, `passive`), `since_ms`, `reason`, `priority`, `preempt`, `dead_after_ms`, `yielded` (demoted by hand), `forced` (promoted with `force` while the peer was down), `peer` (`id`, `up`, `role`, `priority`, `heard_ms_ago`, `error`), `witnesses` (`target`, `reachable`), `witness` (`up`, `down`, `unknown`, `unconfigured`), `transitions`. `404` without `cluster.standby` |
-| `POST /cluster/standby/switch` | admins: body `{ "force": false }` (optional): move the active role to the other node of the pair, the active node demoted before the other is promoted (never two senders). Answer as `GET /cluster/standby`. `409 peer_down` while the peer does not answer (with `force` a passive node promotes itself), `409 no_active` when forced on an active node whose peer is down, `409 peer_refused` when the peer did not step down |
-| `GET /cluster/streams/{id}` | stage derivation (see [docs/cluster.md](cluster.md#stage-derivation)): a placed stream as this node sees it: `placement`, `ingest` (`job`, `node`, `handover_from`, `generation`, `pending` with `code` and `message`), `dvr` and `transcoders` (the same per job), `deliver` (the deliver nodes), `nodes` (per node `node`, `node_state`, `stage`, `state` (`absent` when its catalogue lacks the stream), `on_air`, `bitrate_bps`), `hops` (`from` the ingest node, `to`, `stage`, `on_air`, `bitrate_bps` received), `term`, `generation`. `404 not_found` for an unknown or unplaced stream or without a `cluster` section |
-| `POST /cluster/jobs/{id}/move` | admins, controller only: body `{ "to": "<node>" }` (optional: the best other member); `#` in a DVR job id as `%23`; `?preview=1` changes nothing. Answer as for `rebalance`; `409 move_refused` (the reason: not a candidate, not up, draining, constraints or capacity, already moving, already there), `404 move_refused` for an unknown job, `409 not_controller` on another node |
-| `GET /cluster/nodes`, `GET /cluster/nodes/{id}` | every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`, `clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per resource); 404 `not_found` for an unknown id |
-| `GET /link` | the gammity link of this server (every dashboard role; see [link.md](link.md)): `publishing` (false without `link.peers`), `id` (the link id peers sign to), `instance`, `protocol`, `peers` (`id`, `enabled`, `usable`, `streams` as `linked`/`all`/`selector`, `share`, `allow`, `max_streams`, `sessions`, `bytes_out`; never a key), `sessions` (the running pulls: `id`, `peer`, `stream`, `transport`, `address`, `bytes`, `since_ms`; not viewer sessions) and `refusals` (`reason`, `count`); for the subscriber side `upstreams` (`id`, `url`, `peer`, `publisher`, `state` as `connecting`/`up`/`unauthorized`/`incompatible`/`down`, `error`, `since_ms`, `clock_skew_ms`, `hint`, `version`, `instance`, `share`, `descriptor_fetches`, `streams` with `state`, `generation`, `on_air`, `name`, `via`) and `inputs` (the `gammity` inputs: `stream`, `input`, `upstream_stream`, `state`, `reason`, `provider`, `transport`, `transport_rule`, `srt`, `generation`, `via`, `reconnects`, `bytes`, `bitrate_bps`, `cluster_hop`, `providers` with `id`, `state`, `error`; inside a cluster the other nodes are listed as upstreams with `cluster_node: true`), `mirrors` (the mirror rules: `id`, `enabled`, `from`, `streams` it derives now) and `derived_warnings` (a configured stream that wins over a derived one, an upstream id that cannot be used) |
-| `GET /sources?kind=gammity&q=` | the streams this server can pull from other gammity servers, for the new-stream wizard (every dashboard role; task 15.4): the other nodes of its cluster (from the catalogues of the heartbeat) and its enabled link upstreams (their catalogues, cached for 5 s, at most 4 s of waiting each), merged and filtered by the search words (stream id, name, category, provider id, codecs): `kind`, `sources` (`stream`, `name`, `category`, `provider`, `provider_kind` as `node`/`upstream`, `provider_state`, `on_air`, `state`, `stage`, `codecs`, `transports` as `cluster`/`http`), `providers` (`id`, `kind`, `state`, `streams`, `error`) and `truncated` (at most 2000 entries). No URL, address or key; 400 `unknown_kind` for another `kind`, `query_too_long` beyond 200 characters |
-| `DELETE /link/sessions/{id}` | operator: ends a pull of a link peer (the peer may pull again; writes nothing); 404 `session_not_found` |
-| `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the admin role; operators and observers use `GET /servers/overview` or paste a token of their own |
-| `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
-| `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
-| `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present; `stats.update` (`latest`, `url`) when a newer release is available |
-| `GET /system/update` | the background update check (`settings.update_check`): `enabled`, `current`, `latest`, `update_available`, `url`, `checked_at_ms`, `error`, `command`, and `api`: updates started from the API (`enabled` = `settings.update.api`, on by default, `helper` = the update helper was found, `run` = the helper's status file: `state` `requested`/`downloading`/`verifying`/`installing`/`restarting`/`done`/`rolled_back`/`failed`, `from`, `to`, `error`, timestamps, `log`). Any dashboard role; see "Updating" in docs/operations.md |
-| `POST /system/update` | admin only, audited as `system.update`: `{ "version": "latest" \| "vX.Y.Z" }` asks the root update helper to install that official signed release (AD-73); the service installs nothing itself. `202` with `id`, `from`, `to`, `state: "requested"`. Refusals: `400 invalid_version`, `404 release_not_found`, `409 update_api_disabled` (`settings.update.api` off), `409 update_helper_missing` (no helper: containers, `--no-api-update`), `409 update_in_progress`, `409 prerelease_refused`, `409 up_to_date`, `409 downgrade_refused` (never from the API; `gammity update --version` / `--rollback` on the host), `429 rate_limited` (one request per 10 minutes), `502 update_check_failed`. See "Updating from the dashboard" in docs/operations.md |
-| `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
-| `GET /logs?stream=&level=&limit=` | from the ring buffer (`logging.ring_size`) |
+Every route below is relative to `/api/v1`; the endpoint bars show the full path. The answer is the envelope of
+[Responses](#responses). Who may call a route is the first thing each entry says (the matrix is in
+[Authentication](#authentication)); a route that writes the config also needs the revision it is based on (see
+[Changing the config](#changing-the-config)).
 
-CPU, memory, threads, load and network come from `/proc` and are missing outside Linux.
+> [!NOTE]
+> The examples use the host `https://gammity.example:8000` and an API token in `$TOKEN` (see
+> [Authentication](#authentication)). Replace both. `$REV` stands for a revision taken from an earlier answer.
 
-Outside `/api/v1`:
+Routes that are described in their own section further down are listed here with a link: [bulk
+actions](#bulk-actions), [config versions](#config-versions), the [audit log](#audit-log), [tests and
+probes](#tests-and-probes), [capture](#capture), [scans](#scans) and the [WebSocket](#websocket-apiv1ws).
 
-| Path | Purpose |
-|---|---|
-| `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
-| `/link/v1/...` | the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty; on listeners with the `cluster` role: signed requests of the other cluster nodes only (keys from the cluster secret; a `link.peers` id is refused there, a node id on a listener with only the `link` role); routes `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`, `streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode), `catalogue`, `watch`, `epg.xml.gz`. See [link.md](link.md) |
-| `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
+### Config endpoints
 
-Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured
-`http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file), and `subtitles`: whether the outgoing stream
-carries subtitles. They also carry `dvr` (`state`, `from_ms`) for a stream that records or has an archive, and the stream
+`GET /api/v1/config`
+
+Any dashboard role. The running config (secrets as `***`) with the status of the file, `writable`, whether a restart
+is needed and warnings: `config`, `status` (`valid`, `revision`, `problems`, `rejected_revision`), `writable`,
+`restart_required` and `warnings`.
+
+```json tab="Response"
+{
+  "ok": true,
+  "data": {
+    "config": { "version": 1, "streams": [ "..." ] },
+    "status": { "valid": true, "revision": "35f6af4d59059c61", "problems": [] },
+    "writable": true,
+    "restart_required": [],
+    "warnings": []
+  },
+  "revision": "35f6af4d59059c61"
+}
+```
+```bash tab="cURL"
+curl -H "Authorization: Bearer $TOKEN" https://gammity.example:8000/api/v1/config
+```
+
+`PUT /api/v1/config`
+
+Admin. Replaces the whole config. The body is the config, or `{ "config": ... }` as `GET /config` returns it.
+Answers with the new revision and the [change plan](#change-plans) of what was applied.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `If-Match` | string (header) | yes | The revision the change is based on; or put `revision` in the body (see [Changing the config](#changing-the-config)). |
+| `config` | object | yes | The new config. May also be the body itself. |
+| `renames` | array | no | `[{ "kind", "old", "new" }]`: the ids that were changed in the config of the body. The placeholders `***` of a renamed entry are restored from the entry it was (matched by its old id, never by position), and the references are rewritten. A rename that does not fit the running config, or placeholders of an entry without one, are refused (`422`, path `renames`). |
+
+```bash tab="cURL"
+curl -X PUT https://gammity.example:8000/api/v1/config \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV" -H "Content-Type: application/json" \
+  --data @gammity.json
+```
+
+`POST /api/v1/config/validate`
+
+Admin. Checks a config like `PUT /config` would, without writing. Takes the same body (including `renames`).
+Answers `{ "valid", "problems": [{ "path", "message" }], "warnings" }`.
+
+`POST /api/v1/config/plan`
+
+Admin. What `PUT /config` with this body would do at runtime, without writing: a [change plan](#change-plans).
+Takes the same body as `PUT /config`; the revision is optional.
+
+`POST /api/v1/config/rename-id`
+
+Admin; writes nothing. Answers `{ "config", "references" }`: the config of the body (or the running one) with the ids
+renamed and every reference rewritten. The dashboard sends the form with `own: false` (its entries already carry the
+new ids) and reviews the result like any other change.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `renames` | array | yes | `[{ "kind", "old", "new", "stream"? }]`. `kind` is `stream`, `input` (needs `stream`), `adapter`, `multiplex`, `softcam`, `cas`, `auth_backend`, `epg_source`, `transcoder`, `transcode_profile`, `link_peer` or `link_upstream`. |
+| `own` | boolean | no | Default `true`: the entries of `config` are the running ones and are renamed. `false`: they already carry the new ids and only the references are rewritten. |
+| `config` | object | no | The config to work on. Default: the running config. |
+
+`GET /api/v1/config/schema`
+
+Any dashboard role. The JSON Schema of the config.
+
+`POST /api/v1/config/reload`
+
+Admin. Re-reads the file. `422 config_invalid` with the problems if it is invalid.
+
+`POST /api/v1/import/{platform}`
+
+Admin. Converts another restreamer's config; nothing is saved. The body is the raw config of the other platform.
+Answers `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`. With `merge`, `merged` is
+the running config combined with the import (its secrets as `***`), ready for `PUT /config`. See [import.md](import.md).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `platform` | string (path) | yes | The platform to convert from: `astra`. |
+| `merge` | string (query) | no | `skip`, `rename` or `replace`: what to do with an id that exists in both. Adds `merged` to the answer. |
+
+The config versions (`GET /config/history`, ...) are in [Config versions](#config-versions) and the audit log
+(`GET /audit`) in [Audit log](#audit-log).
+
+### Stream endpoints
+
+`GET /api/v1/streams`
+
+Any dashboard role. All streams of the effective config (the config file plus what the gammity link derives) with
+status, active input, bitrate, errors and sessions. A stream derived by a mirror rule has `origin` (`origin`: `link`,
+`reason`, `providers`, `rule`); a configured stream with parts taken over from an upstream has `derived` (`kind` as
+`output`/`epg`/`dvr`/`meta`, `id`, `origin`); see
+[link.md](link.md#the-effective-config-derived-streams-and-parts).
+
+Rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured `http(s)://`
+URL, or `/api/v1/streams/{id}/image` for a local file), and `subtitles`: whether the outgoing stream carries
+subtitles. They also carry `dvr` (`state`, `from_ms`) for a stream that records or has an archive, and the stream
 status `dvr` (`state`, `from_ms`, `to_ms`, `bytes`, `dropped_segments`); see [dvr.md](dvr.md).
-
-Every `AnalyzerInfo` (stream detail, `GET /streams/{id}/pids`) lists the subtitle tracks it found in `subtitles`:
-`kind` (`teletext`, `cea608`, `cea708`, `dvb_subtitle`), `program`, `pid`, the teletext `page` or caption `channel`,
-`language`, `hearing_impaired` and `convertible` (HLS and DASH outputs can offer it as text; for DVB subtitles when the
-OCR models are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `status` (`active`, `off` or
-`unavailable: ...`), `last_text`, `last_us` and `average_us` (recognition time in microseconds), and the counters
-`events`, `reused` and `skipped`. The subtitle
-renditions of the HLS and DASH outputs themselves are described in [subtitles.md](subtitles.md).
 
 The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `idle`. `idle` is an on-demand stream
 (`streams[].on_demand`) that is stopped because nobody watches; it is not an error. Its bitrates are 0, its inputs
 are stopped and it starts with the next play client.
 
+```bash tab="cURL"
+curl -H "Authorization: Bearer $TOKEN" https://gammity.example:8000/api/v1/streams
+```
+```json tab="Response"
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "news", "name": "News", "enabled": true, "status": "onair",
+      "inputs_total": 2, "inputs_up": 2, "outputs_total": 2, "outputs_running": 2,
+      "bitrate_bps": 6120000, "cc_errors": 0, "sessions": 3
+    }
+  ],
+  "revision": "35f6af4d59059c61"
+}
+```
+
+`POST /api/v1/streams`
+
+Admin. Adds a stream, appended to the list. Revision required. Answers `{ "id", "revision" }` and the
+[change plan](#change-plans).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The stream id. Shares one namespace with the multiplex ids; `409 stream_exists` when taken. |
+| `inputs` | array | yes | The inputs, in priority order. |
+| `outputs` | array | no | The outputs. |
+| `name`, `description`, `category`, `tags`, `enabled`, ... | | no | Any other setting of a stream; the full list is in the [config schema](../schema/gammity.schema.json) and `GET /config/schema`. |
+| `new_epg_sources` | array | no | `[ { "id", "url" }]`: elements of `epg.sources[]` added in the same change, see [New EPG sources with a stream](#new-epg-sources-with-a-stream). |
+
+```json tab="json"
+{
+  "id": "news",
+  "name": "News",
+  "inputs": [
+    { "type": "udp", "id": "feed", "address": "239.255.0.1", "port": 1234 }
+  ],
+  "outputs": [
+    { "type": "hls", "id": "hls" }
+  ]
+}
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/streams \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV" -H "Content-Type: application/json" \
+  -d '{"id":"news","name":"News","inputs":[{"type":"udp","id":"feed","address":"239.255.0.1","port":1234}],"outputs":[{"type":"hls","id":"hls"}]}'
+```
+
+```endpoint
+GET /api/v1/streams/{id}
+PUT /api/v1/streams/{id}
+PATCH /api/v1/streams/{id}
+DELETE /api/v1/streams/{id}
+```
+
+`GET` (any dashboard role) returns the configuration of one stream (secrets as `***`): a configured stream as it is in
+the config file (derived parts are not in it), a derived stream from the effective config with its `origin`. The
+other three need the admin role and a revision.
+
+- `PUT` replaces a stream (same position; the `id` cannot change: `400 id_mismatch`).
+- `PATCH` changes a stream with a JSON merge patch (RFC 7396: `null` removes a key, lists are replaced).
+- `DELETE` removes a stream.
+
+`PUT`, `PATCH`, `DELETE`, `rename`, `enable` and `disable` of a derived stream answer `409 derived_stream`. `GET
+/config` and every config version hold the config file only. The `plan` of a change is computed on the effective
+configs with the derived overlay in use: a change of `link.mirrors` itself does not list the derived streams it will
+start or stop (they follow once the change is applied and the rule is derived again).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string (path) | yes | The stream id. |
+| `If-Match` | string (header) | yes, for `PUT`, `PATCH` and `DELETE` | The revision the change is based on. |
+| (body) | object | yes, for `PUT` and `PATCH` | `PUT`: the whole stream, the same shape as for `POST /streams`. `PATCH`: a merge patch. |
+
+```json tab="json"
+{ "description": "Evening news", "category": null }
+```
+```bash tab="cURL"
+curl -X PATCH https://gammity.example:8000/api/v1/streams/news \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV" -H "Content-Type: application/json" \
+  -d '{"description":"Evening news","category":null}'
+```
+
+`POST /api/v1/streams/{id}/rename`
+
+Admin, revision required. Gives a stream a new id; every reference follows in the same change (see
+[Renaming a stream](#renaming-a-stream)).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The new id. |
+| `stream` | object | no | The stream's settings, replaced in the same save. |
+
+`POST /api/v1/streams/{id}/plan`
+
+Admin. The [change plan](#change-plans) of a create, replace, patch, delete or rename of that stream, without
+writing.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string (query) | no | `replace` (default), `patch`, `create`, `delete` or `rename`. |
+| (body) | object | depends | As for the write that is simulated; none for `delete`. |
+
+```endpoint
+POST /api/v1/streams/{id}/enable
+POST /api/v1/streams/{id}/disable
+```
+
+Operator. Write `enabled`; applied live, other streams are not touched. Revision required.
+
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/streams/news/disable \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV"
+```
+
+`GET /api/v1/streams/{id}/status`
+
+Any dashboard role. Inputs (priority, health, on air), failover state, outputs, analyzer numbers, PID table, PAT/PMT
+model and sessions. A push output of a placed stream in a cluster has `gate_open`: false while the cluster fence holds
+it. An HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key
+material; see [hls.md](hls.md#aes-128-encryption). A running HLS output with `low_latency` adds `low_latency`:
+`part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at
+`PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls). An output that pushes over HTTP adds `push` with the
+counters and the last error, see [push.md](push.md#status).
+
+`GET /api/v1/streams/{id}/quality`
+
+Any dashboard role. Quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness
+per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)).
+
+`POST /api/v1/streams/{id}/restart`
+
+Operator. Restarts a stream (writes nothing).
+
+`POST /api/v1/streams/{id}/input`
+
+Operator. Puts an input on air by hand, or returns to automatic selection (runtime only, writes nothing).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | string or null | no | The input id to put on air. `null` returns to automatic selection. |
+| `auto` | boolean | no | `true` returns to automatic selection. |
+
+```json tab="json"
+{ "input": "backup" }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/streams/news/input \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"input":"backup"}'
+```
+
+```endpoint
+GET /api/v1/streams/{id}/psi
+GET /api/v1/streams/{id}/pids
+```
+
+Any dashboard role. The PSI/SI tree (`psi`) or the numbers and per-PID table (`pids`) of the outgoing stream, or of one
+input. Every `AnalyzerInfo` lists the subtitle tracks it found in `subtitles`: `kind` (`teletext`, `cea608`,
+`cea708`, `dvb_subtitle`), `program`, `pid`, the teletext `page` or caption `channel`, `language`,
+`hearing_impaired` and `convertible` (HLS and DASH outputs can offer it as text; for DVB subtitles when the OCR models
+are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `status` (`active`, `off` or
+`unavailable: ...`), `last_text`, `last_us` and `average_us` (recognition time in microseconds), and the counters
+`events`, `reused` and `skipped`. The subtitle renditions of the HLS and DASH outputs themselves are described in
+[subtitles.md](subtitles.md).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | string (query) | no | An input id. Default: the outgoing stream. `404 stream_not_found` or `404 input_not_found`. |
+
+`GET /api/v1/streams/{id}/scte35`
+
+Any dashboard role. The latest SCTE-35 cues of the outgoing stream (newest first), counts per command, and whether
+manual insertion is on (see [scte35.md](scte35.md)).
+
+`POST /api/v1/streams/{id}/scte35`
+
+Operator. Inserts an SCTE-35 cue (needs `processing.scte35.insert`).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `type` | string | yes | `out` starts an ad break, `in` ends it. |
+| `duration_s` | number | no | Planned break duration in seconds (out cues). |
+| `event_id` | integer | no | Event id. Default: a new one for `out`, the last `out` cue's for `in`. |
+| `at` | string or integer | no | `"now"` (default) or a PTS. |
+| `command` | string | no | `splice_insert` (default) or `time_signal`. |
+
+```json tab="json"
+{ "type": "out", "duration_s": 30, "at": "now" }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/streams/news/scte35 \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"out","duration_s":30,"at":"now"}'
+```
+
+`GET /api/v1/streams/{id}/preview.jpg`
+
+Any dashboard role. The JPEG picture of a stream with a `preview` output; see [Previews](#previews).
+
+```endpoint
+GET /api/v1/streams/{id}/image
+POST /api/v1/streams/{id}/image
+DELETE /api/v1/streams/{id}/image
+```
+
+The picture of the stream (`image` in its config). `GET` (any dashboard role) serves a local PNG/JPEG (relative paths
+resolved against `settings.data_dir`) with `ETag` and `Cache-Control: no-cache`, or a 302 to an `http(s)://` picture;
+`404 image_not_set`. `POST` (operator) takes the raw PNG or JPEG as body (at most 1 MiB; `413 image_too_large`,
+`415 image_type`), stores it as `<data_dir>/images/<id>.png|.jpg` and sets `image` to `images/<id>.<ext>` in the
+config (revision required, like enable/disable). `DELETE` (operator) removes `image` from the config and deletes a
+picture this API stored (a file named by hand stays).
+
+`GET /api/v1/streams/{id}/ecm`
+
+Any dashboard role. The ECM side of a stream: `inputs` (`input`, `descramble` as in the stream status: counters, ECM
+numbers, the softcam in charge), `softcams` (the softcams these inputs name, as in `GET /softcams`) and `events` (the
+latest descrambling events of the stream, oldest first, at most 50: `bad_key`, `cw_timeout`, `cam_down`,
+`softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`). No control words, ECM content or credentials;
+`404 stream_not_found`.
+
+`GET /api/v1/streams/{id}/capture`
+
+Operator. A `.ts` download of what a stream sends or one input receives; see [Capture](#capture).
+
+`GET /api/v1/streams/{id}/dvr`
+
+Any dashboard role. The archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`,
+`starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`,
+`dropped_segments`, `queue_depth`, `last_error` and the limits of the stream. With `dvr.sync` also `sync` (`mode`,
+`provider`; for `mirror` also `state`, `lag_s`, `bytes_behind`, `error`, `diverged`; for `repair` also `state`,
+`holes`, `pending`, `unfillable`, `repaired`, `segments`, `error`) and, for `proxy`, `remote_ranges`, the upstreams'
+ranges, which `ranges` already includes (see [link.md](link.md#catch-up-the-archive-of-a-linked-stream));
+`404 dvr_not_found`.
+
+`DELETE /api/v1/streams/{id}/dvr`
+
+Admin. Deletes the closed extents that ended at or before `before`. Answers `{ extents, bytes }`; audited as
+`dvr.delete` (see [dvr.md](dvr.md#api)).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `before` | string (query) | yes | Unix seconds or RFC 3339; `400` without it. |
+
+`POST /api/v1/streams/{id}/dvr/urls`
+
+Operator. The catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts`
+(HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a
+play listener). Answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; `404 dvr_not_found`,
+`400` for a range over `max_clip_h` (see [dvr.md](dvr.md#access)).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | string | no | Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour before the end of the recording (or its start, when it is shorter). |
+| `duration_s` | integer | no | Length of the range in seconds. Default 3600, at most `max_clip_h` hours. |
+| `delay_s` | integer | no | Delay of the timeshift playlist in seconds. Default 60. |
+
+`GET /api/v1/streams/{id}/dvr/programmes`
+
+Any dashboard role. The programmes of the stream's guide channel (`streams[].epg`) that overlap `from`..`to`, each
+with `start`, `stop`, `title`, `sub_title`, `description`, `categories`, `recorded` (`full`, `partial`, `none`),
+`recorded_s` and, where something is recorded, `url` and `clip_url` (with `streams[].dvr.epg_padding_s` on both
+sides). Answers `{ stream, from, to, padding_s, programmes }`; `404 dvr_not_found`, `404 epg_not_found`, `400` for a
+bad window (see [dvr.md](dvr.md#catch-up-by-programme)).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | string (query) | no | Unix seconds or RFC 3339. Default: 24 hours before `to`. |
+| `to` | string (query) | no | Unix seconds or RFC 3339. Default: now. At most 14 days after `from`. |
+
+`GET /api/v1/dvr`
+
+Any dashboard role. The DVR archives: `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`,
+`on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`,
+`dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md).
+
+### Multiplex endpoints
+
+A multiplex combines several streams into one constant-bitrate MPTS; see [Multiplexes](#multiplexes) for the objects
+the routes return. The mutation routes work exactly like the stream ones.
+
+```endpoint
+GET /api/v1/multiplexes
+POST /api/v1/multiplexes
+```
+
+`GET` (any dashboard role) lists all multiplexes from the config with status, bitrate split (payload, tables, null),
+services on air, outputs and sessions. `POST` (admin) adds a multiplex, appended to the list, with a revision.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The multiplex id (the namespace is shared with the stream ids). |
+| `tsid` | integer | yes | Transport stream id. |
+| `onid` | integer | yes | Original network id. |
+| `bitrate_kbps` | integer | yes | The constant output bitrate. |
+| `services` | array | yes | The services (each names a stream). |
+| `name`, `outputs`, `enabled`, ... | | no | Any other multiplex setting; see the [config schema](../schema/gammity.schema.json). |
+
+```endpoint
+GET /api/v1/multiplexes/{id}
+PUT /api/v1/multiplexes/{id}
+PATCH /api/v1/multiplexes/{id}
+DELETE /api/v1/multiplexes/{id}
+```
+
+`GET` returns the configuration of one multiplex (secrets as `***`). `PUT` replaces it (same position; the `id`
+cannot change: `400 id_mismatch`), `PATCH` changes it with a JSON merge patch (lists such as `services` are replaced as
+a whole), `DELETE` removes it. All but `GET` are admin routes with a revision.
+
+```endpoint
+POST /api/v1/multiplexes/{id}/rename
+POST /api/v1/multiplexes/{id}/plan
+```
+
+Admin. Give a multiplex a new id (`{ "id": "<new>" }`, optionally with `"multiplex"` for its settings; `409
+multiplex_exists`), and the [change plan](#change-plans) of a write (`?action=replace`, `patch`, `create`, `delete` or
+`rename`).
+
+```endpoint
+POST /api/v1/multiplexes/{id}/enable
+POST /api/v1/multiplexes/{id}/disable
+```
+
+Operator. Write `enabled`; applied live, other multiplexes are not touched.
+
+`POST /api/v1/multiplexes/{id}/restart`
+
+Operator. Restarts the multiplexer task (bus, outputs, sessions and continuity counters stay; writes nothing).
+`409 multiplex_disabled` for a disabled multiplex.
+
+`GET /api/v1/multiplexes/{id}/status`
+
+Any dashboard role. Everything about one multiplex, see [Multiplexes](#multiplexes).
+
+```endpoint
+GET /api/v1/multiplexes/{id}/psi
+GET /api/v1/multiplexes/{id}/pids
+```
+
+Any dashboard role. The PSI/SI tree and the PID table of the outgoing stream.
+
+`GET /api/v1/multiplexes/{id}/sessions`
+
+Any dashboard role. The clients of one multiplex.
+
+### User and account endpoints
+
+The user model, sessions, two-factor authentication and API tokens are explained in
+[Authentication](#authentication). User changes are admin routes with a revision.
+
+`POST /api/v1/auth/login`
+
+Public. Signs in and sets the session cookie. A user with two-factor authentication needs `code`; without it the
+answer is `401 two_factor_required`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `user` | string | yes | The user name. |
+| `password` | string | yes | The password. |
+| `code` | string | no | The 6-digit code of the authenticator app, or a recovery code. |
+| `remember` | boolean | no | "Keep me signed in": also sets the remember cookie. Ignored while `auth.remember_days` is 0. |
+
+```json tab="json"
+{ "user": "admin", "password": "correct horse battery staple", "remember": false }
+```
+```bash tab="cURL"
+curl -c cookies.txt -X POST https://gammity.example:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"user":"admin","password":"correct horse battery staple"}'
+```
+```json tab="Response"
+{
+  "ok": true,
+  "data": {
+    "user": "admin", "role": "admin", "csrf_token": "...", "auth_enabled": true,
+    "must_change_password": false, "two_factor_setup_required": false,
+    "two_factor_enabled": false, "default_password": false
+  }
+}
+```
+
+```endpoint
+POST /api/v1/auth/logout
+GET /api/v1/auth/me
+GET /api/v1/auth/options
+```
+
+Public. `logout` ends the session (and deletes the remember cookie's login), `me` says who you are (`401` when
+nobody) and `options` says what the login page offers (`remember_days`).
+
+```endpoint
+GET /api/v1/auth/devices
+DELETE /api/v1/auth/devices
+DELETE /api/v1/auth/devices/{id}
+```
+
+Any dashboard role, dashboard sessions only. The remembered logins of your own account and signing them out; see
+[Authentication](#authentication).
+
+`POST /api/v1/auth/password`
+
+Any dashboard role, dashboard session only. Changes your own password; the revision is optional and the rules of
+[Authentication](#authentication) apply.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `current_password` | string | yes | The current password. |
+| `new_password` | string | yes | The new password: at least 12 characters, different from the current one, not `gammity`, `admin` or the user name. |
+
+```endpoint
+POST /api/v1/auth/2fa/setup
+POST /api/v1/auth/2fa/confirm
+POST /api/v1/auth/2fa/disable
+```
+
+Any dashboard role, dashboard session only. Two-factor authentication of your own account; the revision is
+optional. `setup` has no body and answers the secret, the `otpauth_uri` and a QR code; `confirm` stores it and
+answers the recovery codes once; `disable` turns it off.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | string | yes (`confirm`, `disable`) | A current code of the authenticator app (for `disable` also a recovery code). |
+| `password` | string | yes (`disable`) | The current password. |
+
+`GET /api/v1/users`
+
+Admin. Users without their hashes: `name`, `role`, `enabled`, `allow`, `must_change_password`, `two_factor`.
+
+`POST /api/v1/users`
+
+Admin, revision required. Creates a user; the password is hashed server-side (argon2id).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | User name, 1 to 128 characters. |
+| `password` | string | yes | Plain password; never stored. |
+| `role` | string | yes | `admin`, `operator`, `observer` or `stream`. |
+| `enabled` | boolean | no | Default `true`. |
+| `allow` | array | no | Networks the user may log in from. Default: anywhere. |
+| `must_change_password` | boolean | no | The user must choose a new password at the first login. Default `false`. |
+
+```json tab="json"
+{ "name": "ops", "password": "a long temporary passphrase", "role": "operator", "must_change_password": true }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/users \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV" -H "Content-Type: application/json" \
+  -d '{"name":"ops","password":"a long temporary passphrase","role":"operator","must_change_password":true}'
+```
+
+`PUT /api/v1/users/{name}`
+
+Admin, revision required. Changes a user; every field is optional.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `role` | string | no | New role. |
+| `enabled` | boolean | no | Enable or disable the user. |
+| `allow` | array | no | Replace the allowed networks. |
+| `password` | string | no | New plain password. |
+| `must_change_password` | boolean | no | Require (or stop requiring) a new password at the next login. |
+
+`DELETE /api/v1/users/{name}`
+
+Admin, revision required. Removes a user (not the last enabled admin: `409 last_admin`).
+
+`POST /api/v1/users/{name}/password`
+
+Admin, revision required. Sets a user's password.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `password` | string | yes | The new plain password. |
+| `must_change_password` | boolean | no | The user must replace it at the next login (a temporary password). Default `false`. |
+
+`POST /api/v1/users/{name}/2fa/reset`
+
+Admin, revision required. Turns off the two-factor authentication of a user.
+
+`DELETE /api/v1/users/{name}/devices`
+
+Admin. Signs out every device and session of a user. A sign-out, not a config write (no revision).
+
+### Adapter endpoints
+
+DVB adapters; see [DVB adapters](#dvb-adapters) for the status objects and [dvb.md](dvb.md) for the setup.
+
+`GET /api/v1/adapters`
+
+Any dashboard role. The DVB adapters of the config, each with its status.
+
+`GET /api/v1/adapters/devices`
+
+Any dashboard role. The frontends found on this machine: name, systems, frequency range, `device_path`, `accessible`
+(with the reason when not), `used_by` (the adapter id).
+
+`GET /api/v1/adapters/{id}`
+
+Any dashboard role. One adapter: configuration, status, demux filters, services, the streams that read from it,
+signal history and recent events.
+
+`GET /api/v1/adapters/{id}/services`
+
+Any dashboard role. The live service list of the transponder the adapter is tuned to.
+
+```endpoint
+POST /api/v1/adapters
+PUT /api/v1/adapters/{id}
+DELETE /api/v1/adapters/{id}
+```
+
+Admin, revision required (like streams). Add, replace or remove an adapter in the config. A tuning change retunes the
+adapter in place and no stream restarts. `DELETE` while a stream reads from the adapter: `409 adapter_in_use`, with the
+streams in `details`. Adapters have no `PATCH`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The adapter id. |
+| (other fields) | | no | `tune`, `adapter`, `frontend`, `lnb`, `diseqc`, ... see the [config schema](../schema/gammity.schema.json). |
+
+```endpoint
+POST /api/v1/adapters/{id}/rename
+POST /api/v1/adapters/{id}/plan
+```
+
+Admin. A new id (`{ "id": "<new>" }`, optionally with `"adapter"` for its settings; `dvb` inputs, EIT sources and CI
+adapters that name it follow in the same change; `409 adapter_exists`) and the [change plan](#change-plans) of a
+write (`?action=replace`, `create`, `delete` or `rename`).
+
+`POST /api/v1/adapters/{id}/restart`
+
+Admin. Closes and opens the device again (writes nothing).
+
+```endpoint
+POST /api/v1/adapters/{id}/scan
+GET /api/v1/adapters/{id}/scan
+DELETE /api/v1/adapters/{id}/scan
+POST /api/v1/adapters/{id}/scan/streams
+```
+
+Transponder scans, admin only for the writes; see [Scans](#scans).
+
+`GET /api/v1/capture/devices`
+
+Admin. The V4L2 video devices and ALSA capture devices of this machine for the device picker of a `capture` input:
+name, driver, bus, stable by-id and by-path names, formats and sizes (from ffmpeg), the sound card behind the same USB
+device (`audio_hint`), `in_use_by` and `error`. It opens free devices and starts ffmpeg; see [capture.md](capture.md).
+
+### Conditional access endpoints
+
+See [Conditional access](#conditional-access) for the objects.
+
+`GET /api/v1/softcams`
+
+Any dashboard role. Every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response
+times, the inputs that use it.
+
+`POST /api/v1/softcams/{id}/reconnect`
+
+Operator. Drops the connection(s) of a softcam and connects again (writes nothing). `404 softcam_not_found`, `409
+softcam_not_running`.
+
+```endpoint
+GET /api/v1/cas
+GET /api/v1/cas/{id}
+```
+
+Any dashboard role. The Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the
+streams and multiplex services that use it. `404 cas_not_found`.
+
+### Transcoding endpoints
+
+See [transcoding.md](transcoding.md).
+
+```endpoint
+GET /api/v1/transcoding/capabilities
+POST /api/v1/transcoding/capabilities/refresh
+```
+
+Any dashboard role for `GET`; `refresh` is an admin action (a `POST` without a listed level). What this node's ffmpeg
+and GPUs can do: `ffmpeg` (`path`, `version`, `error`), `encoders`, `decoders`, `filters`, `hwaccels`, `devices` (NVIDIA
+through `nvidia-smi`, DRM render nodes), `tests` (one short test encode per device and encoder), `device_tests` (decode
+and filter tests per device and hardware API) and `av1_ts`. The first call probes and caches the result; `refresh`
+probes again.
+
+`GET /api/v1/transcoders`
+
+Any dashboard role. Every transcoder of `transcoders[]` with its state (see `GET /transcoders/{id}`), by id.
+
+`GET /api/v1/transcoders/{id}`
+
+Any dashboard role. One transcoder: `id`, `source`, `enabled`, `state` (`idle`, `queued`, `starting`, `running`,
+`backoff`, `failed`, `unavailable`, `disabled`), `reason`, `since_ms`, `pid`, `started_ms`, `restarts`, `retry_at_ms`,
+`progress` (`frame`, `fps`, `speed`, `bitrate_kbps`, `drop_frames`, `dup_frames`, `at_ms`), `renditions` (`id`,
+`subscribers`, `chunks`, `bytes`, `dropped_bytes`, `last_output_ms`, `encoder`, `notes`), `stats` (`starts`,
+`failures`, `stdin_stalls`, `output_stalls`, `input_chunks`, `input_bytes`, `input_lagged`, `input_dropped`,
+`panics`, `timeline_jumps`), `command` (the ffmpeg arguments), `notes`, the pipeline of the running or last command
+(`hw`: `none` or `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decoder`; `sw_hops`: one line per copy through system
+memory) and `log` (the last 50 ffmpeg messages: `at_ms`, `text`); `404 transcoder_not_found`.
+
+`POST /api/v1/transcoders/{id}/restart`
+
+Admin (no operator entry in the role matrix). Restarts the worker now, also out of `backoff`, `failed` or
+`unavailable` (writes nothing); `404 transcoder_not_found`.
+
+`GET /api/v1/transcoders/{id}/burn`
+
+Any dashboard role. The `text` burn-ins of a transcoder: `name`, `text` (current) and `changed` (set through the API).
+
+`PUT /api/v1/transcoders/{id}/burn/{name}`
+
+Operator. Changes the text of the `text` burn-in `name` while the worker runs: it is on the picture within about 0.1 s
+and ffmpeg is not restarted. Kept across restarts of the worker until the configured text changes; nothing is written
+to the config. `404 transcoder_not_found` or `burn_not_found`, `422 burn_text_invalid`. See
+[transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles-task-137).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | string | yes | At most 200 characters, no control characters. |
+
+```json tab="json"
+{ "text": "Breaking news" }
+```
+```bash tab="cURL"
+curl -X PUT https://gammity.example:8000/api/v1/transcoders/main/burn/lower-third \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"text":"Breaking news"}'
+```
+
+`GET /api/v1/transcoding/overlays`
+
+Any dashboard role. The logo files in `<data_dir>/overlays/` (`file`, `bytes`).
+
+```endpoint
+PUT /api/v1/transcoding/overlays/{name}
+DELETE /api/v1/transcoding/overlays/{name}
+```
+
+Admin. Stores a logo (the body is a PNG, at most 1 MiB; the name is 5 to 64 characters of letters, digits, `.`, `_`
+and `-` and ends in `.png`) as `<data_dir>/overlays/<name>` in one step, or removes it. A transcoder reads its logo
+when its worker starts. `400 overlay_name`, `413 overlay_too_large`, `415 overlay_type`, `404 overlay_not_found`.
+
+### DRM and monitoring endpoints
+
+`GET /api/v1/drm/providers`
+
+Admin. The DRM key providers of the config: `id`, `type`, `state` (`idle`, `ok`, `error`, `invalid`), `error`,
+`error_ms`, `last_success_ms`, `requests`, `failures`, `keys`, `stale_uses`, `sources`. Never a key or a credential. See
+[drm.md](drm.md#key-providers).
+
+`POST /api/v1/drm/providers/{id}/test`
+
+Admin. Asks a key provider once for a key for the content id `gammity-test`. Answers `{ ok, message, duration_ms,
+key_id?, systems }` (the systems whose signalling data came back) even when the provider refuses; never the key.
+`404 not_found`. See [drm.md](drm.md#buydrm-setup).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `systems` | array | no | Any of `widevine`, `playready`, `fairplay`. |
+
+`GET /api/v1/monitoring`
+
+Admin. The monitoring exporters of the config: `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does
+not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`,
+`last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md).
+
+`POST /api/v1/monitoring/exporters/{id}/test`
+
+Admin. Sends one clearly marked test message through an alert exporter of the running config, in one attempt. Answers
+`{ ok, error?, duration_ms }` even when the receiver refuses; `404 not_found`, `400` for an exporter that pushes
+metrics, `422 exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter).
+
+### RTMP and link endpoints
+
+`GET /api/v1/rtmp`
+
+Any dashboard role. The RTMP server: `running`, `app`, `listeners` (`bind`, `tls`, `bound`, `error`), `names` (publish
+names of the running listener inputs: `name`, `stream`, `input`, `key_required`, `publisher`) and `publishers` (`id`,
+`name`, `stream`, `input`, `remote`, `tls`, `user`, `started_ms`, `video_codec`, `audio_codec`, `bytes`,
+`video_frames`, `audio_frames`, `keyframes`, `dropped_frames`, `discontinuities`); stream keys never appear. See
+[rtmp.md](rtmp.md).
+
+`DELETE /api/v1/rtmp/publishers/{id}`
+
+Operator. Disconnects an RTMP publisher (writes nothing; it may reconnect); `404 publisher_not_found`.
+
+`GET /api/v1/link`
+
+Any dashboard role. The gammity link of this server (see [link.md](link.md)): `publishing` (false without
+`link.peers`), `id` (the link id peers sign to), `instance`, `protocol`, `peers` (`id`, `enabled`, `usable`, `streams`
+as `linked`/`all`/`selector`, `share`, `allow`, `max_streams`, `sessions`, `bytes_out`; never a key), `sessions` (the
+running pulls: `id`, `peer`, `stream`, `transport`, `address`, `bytes`, `since_ms`; not viewer sessions) and
+`refusals` (`reason`, `count`). For the subscriber side: `upstreams` (`id`, `url`, `peer`, `publisher`, `state` as
+`connecting`/`up`/`unauthorized`/`incompatible`/`down`, `error`, `since_ms`, `clock_skew_ms`, `hint`, `version`,
+`instance`, `share`, `descriptor_fetches`, `streams` with `state`, `generation`, `on_air`, `name`, `via`) and `inputs`
+(the `gammity` inputs: `stream`, `input`, `upstream_stream`, `state`, `reason`, `provider`, `transport`,
+`transport_rule`, `srt`, `generation`, `via`, `reconnects`, `bytes`, `bitrate_bps`, `cluster_hop`, `providers` with
+`id`, `state`, `error`; inside a cluster the other nodes are listed as upstreams with `cluster_node: true`),
+`mirrors` (the mirror rules: `id`, `enabled`, `from`, `streams` it derives now) and `derived_warnings` (a configured
+stream that wins over a derived one, an upstream id that cannot be used). The topic `link` of the WebSocket carries the
+same answer.
+
+`DELETE /api/v1/link/sessions/{id}`
+
+Operator. Ends a pull of a link peer (the peer may pull again; writes nothing); `404 session_not_found`.
+
+`GET /api/v1/link/upstreams/{id}/catalogue`
+
+Any dashboard role. The streams a link upstream offers this server (at most 5000, cached for 5 s; for the stream
+picker): `upstream`, `streams` (the catalogue entries of [link.md](link.md)) and `truncated`; `404 upstream_not_found`,
+`502 upstream_unavailable` while the upstream is not up.
+
+`GET /api/v1/sources`
+
+Any dashboard role. The streams this server can pull from other gammity servers, for the new-stream wizard: the other
+nodes of its cluster (from the catalogues of the heartbeat) and its enabled link upstreams (their catalogues, cached
+for 5 s, at most 4 s of waiting each), merged and filtered by the search words. Answers `kind`, `sources` (`stream`,
+`name`, `category`, `provider`, `provider_kind` as `node`/`upstream`, `provider_state`, `on_air`, `state`, `stage`,
+`codecs`, `transports` as `cluster`/`http`), `providers` (`id`, `kind`, `state`, `streams`, `error`) and `truncated`
+(at most 2000 entries). No URL, address or key.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kind` | string (query) | no | `gammity`; another value is `400 unknown_kind`. |
+| `q` | string (query) | no | Search words: stream id, name, category, provider id, codecs. At most 200 characters (`400 query_too_long`). |
+
+### Cluster endpoints
+
+All cluster routes are relative to `/api/v1`; see [cluster.md](cluster.md). Without a `cluster` section most answer
+`404 not_found` or `enabled: false`.
+
+`GET /api/v1/cluster`
+
+Any dashboard role. The cluster as this node sees it (see [cluster.md](cluster.md)): `enabled` (false without a
+`cluster` section), `node`, `protocol`, `states` (nodes per state), `groups`, `nodes`; aggregated on the server, no
+browser-to-peer calls.
+
+`GET /api/v1/cluster/controller`
+
+Any dashboard role. The controller election as this node sees it (see
+[cluster.md](cluster.md#controller-election)): `id` (the controller, absent when there is none), `self`, `term` (the
+highest controller term seen), `role` (`controller`, `candidate`, `follower`, `observer`, `disabled`),
+`lease_remaining_ms`, `lease_expires_ms` (this node's clock), `since_ms`, `candidates`, `majority`, `lease_ms`,
+`voted_term` and `voted_for` (the term file), `error`; `404 not_found` without a `cluster` section. `GET /cluster` has
+the same object as `controller`.
+
+`GET /api/v1/cluster/shared`
+
+Admin. The shared config as this node has it (see [cluster.md](cluster.md#shared-configuration)): `status`
+(`enabled`, `committed` on the controller, `applied`, `out_of_sync`, `problems`, `refused`), `controller`,
+`is_controller`, `state` (the applied revision `rev`, `controller`, `actor`, `manifest`, `docs` per scope and part,
+secrets as `***`), `nodes` (per node the shared `parts` with `scope`: `*` for the whole cluster, else the group),
+`storage_error`; `404 not_found` without a `cluster` section.
+
+```endpoint
+GET /api/v1/cluster/nodes
+GET /api/v1/cluster/nodes/{id}
+```
+
+Any dashboard role. Every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`,
+`down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`,
+`clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per
+resource); `404 not_found` for an unknown id.
+
+```endpoint
+POST /api/v1/cluster/nodes/{id}/drain
+POST /api/v1/cluster/nodes/{id}/undrain
+```
+
+Admin. Starts or ends draining node `id` (this node or another, reached over the cluster link); the controller moves
+its jobs away one at a time. Answers `{ "id", "draining" }`; `404` for an unknown node, `502 unreachable` when the node
+cannot be reached or did not take it, `500 not_persisted` when this node cannot write `drain.json` (the flag holds
+until a restart).
+
+`GET /api/v1/cluster/jobs`
+
+Any dashboard role. Placement (see [cluster.md](cluster.md#placement-and-the-scheduler)), from the assignment table
+this node has: `enabled`, `controller`, `is_controller`, `term`, `generation`, `rebalance` (`manual`/`auto`), `jobs`
+(per job `id`, `kind` (`ingest`, `transcode`, `dvr`), `subject`, `group`, `priority`, `exclusive` (why), `state`
+(`assigned`, `moving`, `pending`), `node`, `generation`, `handover_from`, `since_ms` (on the controller only),
+`reported` (`running`, `starting`, `fenced`, `failed`), `pending` (`code`: `no_group`, `no_candidates`, `no_capacity`,
+`stopping`, `fencing`; `message`, `node`, `target`, `since_ms` on the controller only)), `nodes` (per node `state`,
+`draining`, `jobs`, `utilisation` 0 to 1). Without a `cluster` section `enabled: false`.
+
+`POST /api/v1/cluster/jobs/{id}/move`
+
+Admin, controller only. Moves a job to another node. `#` in a DVR job id as `%23`. Answer as for `rebalance`;
+`409 move_refused` (the reason: not a candidate, not up, draining, constraints or capacity, already moving, already
+there), `404 move_refused` for an unknown job, `409 not_controller` on another node.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `to` | string | no | The target node. Default: the best other member. |
+| `preview` | string (query) | no | `1` changes nothing. |
+
+`POST /api/v1/cluster/rebalance`
+
+Admin, controller only. Moves non-exclusive jobs from the most to the least loaded members of their groups (at most
+32, make-before-break). Answers `{ "preview", "moves": [{ "job", "from", "to", "cause" }], "generation" }`. `409
+not_controller` (with `controller`) on another node, `503 adopting` while a new controller collects the reports.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `preview` | string (query) | no | `1`: nothing changes. |
+
+`GET /api/v1/cluster/dvr`
+
+Any dashboard role. The archives of the cluster (see [cluster.md](cluster.md#dvr-replication-between-nodes)), from the
+range tables this node holds: `enabled`, `streams` (per stream `nodes`, this node first: `node`, `is_self`, `state`,
+`mode` (`record`, `mirror`, `repair`), `sync_state`, `provider`, `lag_s` (mirror, rounded), `holes` (repair),
+`bytes_behind` (mirror, rounded), `seconds`, `ranges` (`from_ms`, `to_ms`)). Without a `cluster` section
+`enabled: false`.
+
+`GET /api/v1/cluster/balancer`
+
+Any dashboard role. The balancer of this node (see [cluster.md](cluster.md#the-balancer)): `enabled` (the node has the
+`balancer` role), `max_load`, `nodes` (every node: `id`, `is_self`, `zone`, `state`, `load`, `weight`, `share`,
+`status`), `counters` (`node`, `reason`, `count`) and `decisions` (the last 32, newest first: `at_ms`, `family`,
+`stream`, `client_zone`, `node`, `reason`). `404` without a `cluster` section.
+
+`GET /api/v1/cluster/standby`
+
+Any dashboard role. The hot-standby pair as this node sees it (see [cluster.md](cluster.md#the-hot-standby-pair)):
+`node`, `role` (`init`, `active`, `passive`), `since_ms`, `reason`, `priority`, `preempt`, `dead_after_ms`, `yielded`
+(demoted by hand), `forced` (promoted with `force` while the peer was down), `peer` (`id`, `up`, `role`, `priority`,
+`heard_ms_ago`, `error`), `witnesses` (`target`, `reachable`), `witness` (`up`, `down`, `unknown`, `unconfigured`),
+`transitions`. `404` without `cluster.standby`.
+
+`POST /api/v1/cluster/standby/switch`
+
+Admin. Moves the active role to the other node of the pair, the active node demoted before the other is promoted
+(never two senders). Answer as `GET /cluster/standby`. `409 peer_down` while the peer does not answer (with `force` a
+passive node promotes itself), `409 no_active` when forced on an active node whose peer is down, `409 peer_refused` when
+the peer did not step down.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `force` | boolean | no | Default `false`. |
+
+`GET /api/v1/cluster/streams/{id}`
+
+Any dashboard role. Stage derivation (see [cluster.md](cluster.md#stage-derivation)): a placed stream as this node sees
+it: `placement`, `ingest` (`job`, `node`, `handover_from`, `generation`, `pending` with `code` and `message`), `dvr`
+and `transcoders` (the same per job), `deliver` (the deliver nodes), `nodes` (per node `node`, `node_state`, `stage`,
+`state` (`absent` when its catalogue lacks the stream), `on_air`, `bitrate_bps`), `hops` (`from` the ingest node, `to`,
+`stage`, `on_air`, `bitrate_bps` received), `term`, `generation`. `404 not_found` for an unknown or unplaced stream or
+without a `cluster` section.
+
+### Server, session and statistics endpoints
+
+`GET /api/v1/servers`
+
+Any dashboard role. The servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the admin role;
+operators and observers use `GET /servers/overview` or paste a token of their own.
+
+`GET /api/v1/servers/overview`
+
+Any dashboard role. This server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`,
+`uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`. This server asks the others itself (`GET
+/api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser.
+
+```endpoint
+GET /api/v1/sessions
+DELETE /api/v1/sessions/{id}
+```
+
+List (any dashboard role) and close (operator) sessions; the dashboard uses the `sessions` topic instead of polling
+this. See [Sessions](#sessions).
+
+```endpoint
+GET /api/v1/stats/summary
+GET /api/v1/stats/sessions
+GET /api/v1/stats/export.csv
+```
+
+Session statistics, see [statistics.md](statistics.md). The summary is for every dashboard role; the raw records and
+the CSV hold client addresses and are for operators and admins. The summary takes the same filters plus `group_by`; the
+records take `limit`, `cursor` and `order`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | string (query) | no | RFC 3339 time or a date, inclusive. Default: 7 days before `to`. |
+| `to` | string (query) | no | RFC 3339 time or a date (a date includes that day), exclusive. Default: now. |
+| `stream`, `user`, `protocol` | string (query) | no | Comma separated filters. |
+| `group_by` | string (query) | no | `/stats/summary` only: comma separated, from `day`, `stream`, `user`, `protocol`. |
+| `limit` | integer (query) | no | `/stats/sessions` only: 1 to 1000, default 100. |
+| `cursor` | string (query) | no | `/stats/sessions` only: the `next_cursor` of the previous page. |
+| `order` | string (query) | no | `/stats/sessions` only: `asc` for oldest first (default newest first). |
+
+```bash tab="cURL"
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://gammity.example:8000/api/v1/stats/summary?from=2026-11-01&to=2026-12-01&group_by=day,protocol"
+```
+
+`GET /api/v1/system`
+
+Any dashboard role. Version, uptime, CPU, memory, threads, load, network, ffmpeg present; `stats.update` (`latest`,
+`url`) when a newer release is available. CPU, memory, threads, load and network come from `/proc` and are missing
+outside Linux.
+
+`GET /api/v1/system/update`
+
+Any dashboard role. The background update check (`settings.update_check`): `enabled`, `current`, `latest`,
+`update_available`, `url`, `checked_at_ms`, `error`, `command`, and `api`: updates started from the API (`enabled` =
+`settings.update.api`, on by default, `helper` = the update helper was found, `run` = the helper's status file:
+`state` `requested`/`downloading`/`verifying`/`installing`/`restarting`/`done`/`rolled_back`/`failed`, `from`, `to`,
+`error`, timestamps, `log`). See "Updating" in [operations.md](operations.md#updating).
+
+`POST /api/v1/system/update`
+
+Admin only, audited as `system.update`. Asks the root update helper to install an official signed release (AD-73); the
+service installs nothing itself. `202` with `id`, `from`, `to`, `state: "requested"`. Refusals: `400 invalid_version`,
+`404 release_not_found`, `409 update_api_disabled` (`settings.update.api` off), `409 update_helper_missing` (no helper:
+containers, `--no-api-update`), `409 update_in_progress`, `409 prerelease_refused`, `409 up_to_date`,
+`409 downgrade_refused` (never from the API; `gammity update --version` / `--rollback` on the host),
+`429 rate_limited` (one request per 10 minutes), `502 update_check_failed`. See "Updating from the dashboard" in
+[operations.md](operations.md#updating-from-the-dashboard).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `version` | string | yes | `latest` or a release tag `vX.Y.Z`. |
+
+```json tab="json"
+{ "version": "latest" }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/system/update \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"version":"latest"}'
+```
+
+`GET /api/v1/system/interfaces`
+
+Operator. The network interfaces of this machine: `interfaces[]` with `name`, `up`, `loopback`, `multicast`,
+`ipv4[]`, `ipv6[]`; what `interface` settings take.
+
+`GET /api/v1/suggest/multicast`
+
+Any dashboard role. The next free multicast group. A group is free when no UDP input or output of the config
+(streams and multiplexes, enabled or not) uses it on any port, and `224.0.0.0/23` is never suggested. Answers
+`{ range, port, next, free (up to 10), used (every use in the range: address, port, role, stream, entry), clashes }`;
+with `check=address[:port]`, `clashes` lists who has exactly that group and port. `400` for a range outside multicast
+space, a prefix shorter than /16, or a bad `check`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `range` | string (query) | no | An IPv4 network of at most 65536 groups. Default `239.255.0.0/16`. |
+| `port` | integer (query) | no | Default 1234. |
+| `check` | string (query) | no | `address[:port]` to look up. |
+
+`GET /api/v1/history`
+
+Any dashboard role. The per-minute history of the last hour; see [History](#history).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `minutes` | integer (query) | no | 1 to 60, default 60. |
+
+`GET /api/v1/logs`
+
+Any dashboard role. Lines from the ring buffer (`logging.ring_size`).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `stream` | string (query) | no | Only lines of this stream. |
+| `level` | string (query) | no | `error`, `warn`, `info`, `debug` or `trace`. |
+| `limit` | integer (query) | no | 1 to 5000, default 200. |
+
+```bash tab="cURL"
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://gammity.example:8000/api/v1/logs?level=warn&limit=50"
+```
+
+`GET /api/v1/health`
+
+Public. Only returns `{ "ok": true }`; it is always open.
+
+### EPG endpoints
+
+See [epg.md](epg.md).
+
+`GET /api/v1/epg/sources`
+
+Any dashboard role. The state of every guide source: `id`, `kind` (`xmltv`, `eit`), `location`, `state` (`pending`,
+`ok`, `error`), `refreshing`, `refresh_s`, `last_attempt`, `last_success`, `last_error`, `last_error_at`,
+`next_refresh`, `channels`, `events`, `loads`, `warnings` and, for an `eit` source, `eit` (`input`, `services`,
+`services_with_schedule`, `schedule_complete`, `stored_events`, `sections`, `invalid_sections`, `dropped_sections`,
+`last_section`).
+
+`POST /api/v1/epg/sources/{id}/refresh`
+
+Operator. Refreshes a source now. Answers `{ "refreshing": true }`; `404 epg_source_not_found`,
+`409 epg_source_not_refreshable` when the source is not running.
+
+`GET /api/v1/epg/exports`
+
+Any dashboard role. Every export: `id`, `state` (`pending` until the first build, `ok`, `error`), `sources`, `days`,
+`file`, `gzip`, `http`, `url_xml`, `url_gz`, `api_xml`, the times of the last build, change and write,
+`last_error`, `channels`, `programmes`, `bytes`, `gz_bytes`, `etag`, `builds`, `writes` and `warnings`.
+
+`GET /api/v1/epg/exports/{file}`
+
+Any dashboard role. The XMLTV document of an export. `file` is `<id>.xml` or `<id>.xml.gz`; this route follows the
+API's login rules, not `auth.play`. `404 epg_export_not_found`; `503 epg_export_pending` (with `Retry-After`) until the
+first build.
+
+`GET /api/v1/epg/channels`
+
+Any dashboard role. The channels of the guide with what is on now and next.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `source` | string (query) | no | Only this source; `404 epg_source_not_found` when unknown. |
+| `q` | string (query) | no | Case-insensitive text to find in the channel id or a display name. |
+| `limit` | integer (query) | no | 1 to 50000, default 5000. |
+
+`GET /api/v1/epg/channels/{id}/now`
+
+Any dashboard role. What is on and next for one channel: `source`, `channel`, `at`, `now`, `next`.
+`404 epg_channel_not_found`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `source` | string (query) | no | Look in this source only. Default: the first source that has the channel. |
+
+### Endpoints outside `/api/v1`
+
+```endpoint
+GET /metrics
+GET /playlist.m3u8
+GET /playlist.m3u
+```
+
+`GET /metrics` is the Prometheus text format; same login rules as the API (any dashboard role or API token). On a
+listener with only the `play` role it is served without login when `http.metrics_public` is true. See
+[operations.md](operations.md). `GET /playlist.m3u8` and `/playlist.m3u` are the M3U playlist of the streams the
+requester may play, on listeners with the `play` role when `http.playlist.enabled` is true; see
+[operations.md](operations.md).
+
+`/link/v1/...` is the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing
+else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:
+signed requests of the other cluster nodes only (keys from the cluster secret; a `link.peers` id is refused there, a
+node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`,
+`streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode), `catalogue`, `watch`, `epg.xml.gz`. See
+[link.md](link.md).
+
+The test and probe routes (`POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`,
+`POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`,
+`POST /outputs/test`) are described in [Tests and probes](#tests-and-probes).
+
 ## Changing the config
 
 Every change from the API is written back to the config file (AD-11); the file stays the source of truth.
+
+> [!IMPORTANT]
+> Every mutation names the revision it is based on (`If-Match` or a `revision` field). Without one the answer is
+> `428 revision_required`; with a stale one `409 revision_conflict` and nothing is written.
+
+```bash tab="cURL"
+# 1. read the running revision
+curl -s -H "Authorization: Bearer $TOKEN" https://gammity.example:8000/api/v1/config | jq -r .revision
+# 2. send the change with it
+curl -X POST https://gammity.example:8000/api/v1/streams/news/enable \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: 35f6af4d59059c61"
+```
+```json tab="Conflict"
+{ "ok": false, "error": { "code": "revision_conflict", "message": "..." }, "revision": "35f6af4d59059c61" }
+```
 
 - **Revision.** Every mutation names the revision it is based on: `If-Match: <revision>` (the short form from
   any response, or the full SHA-256; quotes and `W/` are accepted) or a top-level `"revision"` field in the JSON
@@ -458,10 +1541,34 @@ the same change, so a stream can point at a source that did not exist yet. An id
 
 ### Bulk actions
 
-`POST /bulk/{entity}` applies one action to many entities in one request; `entity` is `streams`, `multiplexes`,
-`adapters`, `users` or `sessions`. The body is `{ "action", "ids": [...] }` plus `tags` (a list) or `category`
-(a string; absent, `null` or empty clears it) or `operations` (`edit`) where the action takes them. Ids are listed once each; none is 400
-`bad_request`, and so is an unknown action or a field the request does not know.
+`POST /api/v1/bulk/{entity}`
+
+Operator (the actions that edit the config beyond turning streams and multiplexes on or off need an admin).
+Applies one action to many entities in one request. Ids are listed once each; none is 400 `bad_request`, and so is
+an unknown action or a field the request does not know.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `entity` | string (path) | yes | `streams`, `multiplexes`, `adapters`, `users` or `sessions`. |
+| `action` | string | yes | See the table below. |
+| `ids` | array | yes | The ids (user names for users; session ids may also be sent as numbers). Must not be empty. |
+| `tags` | array | no | The tags of `set_tags`, `add_tags` and `remove_tags`. |
+| `category` | string | no | The category of `set_category`; absent, `null` or empty clears it. |
+| `operations` | array | no | The operations of `edit` (streams only). |
+| `on_missing` | string | no | With `edit`: `skip` (default) or `error`. |
+| `If-Match` | string (header) | yes, for config actions | The revision, or a `revision` field in the body. |
+
+```json tab="json"
+{ "action": "disable", "ids": ["news", "sport"] }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/bulk/streams \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV" -H "Content-Type: application/json" \
+  -d '{"action":"disable","ids":["news","sport"]}'
+```
+```json tab="Response"
+{ "ok": true, "data": { "action": "disable", "ids": ["news", "sport"], "count": 2, "revision": "4be1c0a2d97f3e68" }, "revision": "4be1c0a2d97f3e68" }
+```
 
 | Entity | Actions | Role |
 |---|---|---|
@@ -471,6 +1578,11 @@ the same change, so a stream can point at a source that did not exist yet. An id
 | `multiplexes` | `delete` | admin |
 | `adapters`, `users` | `enable`, `disable`, `delete` | admin |
 | `sessions` | `disconnect` | operator |
+
+`POST /api/v1/bulk/{entity}/plan`
+
+The dry run of the request above: same body, the revision is optional, and the answer is the [change
+plan](#change-plans). Nothing is written (see "Dry run" below).
 
 - **Config actions are one change.** The revision is required (`If-Match`), the whole change is validated and either
   applied or refused with nothing changed: an unknown id is 404 (`stream_not_found`, `multiplex_not_found`,
@@ -527,7 +1639,7 @@ routes a few at a time and shows the result per item.
 
 ### Renaming a stream
 
-`POST /streams/{id}/rename` with `{ "id": "<new>" }` (admin, revision required) gives a stream a new id. With
+`POST /api/v1/streams/{id}/rename` with `{ "id": "<new>" }` (admin, revision required) gives a stream a new id. With
 `"stream": { ... }` in the same body the stream's settings are replaced in the same save (its `id` may be left out,
 or be the old or the new id; another id is 400 `id_mismatch`). The new id follows the rules of every stream id and
 must not be used by another stream or a multiplex (they share one namespace): 409 `stream_exists`. The stream keeps
@@ -538,8 +1650,11 @@ Every reference to the old id is changed in the same config change: multiplex se
 `users[].streams` of static access backends. `streams[].image` keeps its value, so
 an uploaded picture keeps its old file name under `data_dir/images` and stays shown.
 
-The running stream is not re-keyed: it stops under the old id and starts under the new one (the diff sees a removal
-and an addition). Its viewers are disconnected and its URLs change: `/play/<old>` becomes `/play/<new>`, and so do
+> [!WARNING]
+> The running stream is not re-keyed: it stops under the old id and starts under the new one (the diff sees a
+> removal and an addition). Its viewers are disconnected.
+
+Its URLs change: `/play/<old>` becomes `/play/<new>`, and so do
 the HLS, DASH and preview paths that use the default path or `{id}` in theirs. There is no redirect from the old
 URLs; players must use the new ones. The playlist `tvg-id` follows the id unless `tvg_id` or `epg.xmltv_id` is set,
 and EPG exports whose `channel_id` uses `{stream_id}` export the new id. Multiplexes that carry the stream replace
@@ -554,29 +1669,68 @@ All routes are for administrators only (403 for operators and observers). `{rev}
 characters) of a version; when the same revision was saved more than once (a restore of an older version) the
 newest one is meant.
 
-| Route | Meaning |
-|---|---|
-| `GET /config/history` | `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`, `source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `unknown`), `actor` (`cluster:<controller>` for `cluster`), `shared` (the shared revision `<term>.<seq>` it carries, when it has one), `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the running config) |
-| `GET /config/history/{rev}` | `{ "version", "config", "redacted", "restorable", "problems" }`. `config` is the config in the form of `GET /config` with secrets as `***`; `?secrets=1` shows them (`redacted: false`). A version that no longer loads is shown as it is in the file, with `restorable: false` and the validation `problems` |
-| `GET /config/history/{rev}/diff?against=current\|{rev}` | `{ "from", "against", "changes", "truncated" }`: the changes from the version of the path to `against` (default `current`, the running config), as `{ path, before, after, changed }` like the [audit log](#audit-log); secrets are never in it |
-| `POST /config/history/{rev}/plan` | the change plan of restoring the version (see [Change plans](#change-plans)); nothing is written. An invalid version gets a plan with `validation.valid: false` |
-| `POST /config/history/{rev}/restore` | restores the version: `If-Match` names the revision you base it on (428 without, 409 `revision_conflict` when it is stale). Answers like every config change: `{ "ok", "data": { "revision" }, "revision", "plan" }`. 422 `config_invalid` with the problems when the version no longer validates; 404 `version_not_found` |
+`GET /api/v1/config/history`
+
+`{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`,
+`source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `unknown`),
+`actor` (`cluster:<controller>` for `cluster`), `shared` (the shared revision `<term>.<seq>` it carries, when it has
+one), `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the
+running config).
+
+`GET /api/v1/config/history/{rev}`
+
+`{ "version", "config", "redacted", "restorable", "problems" }`. `config` is the config in the form of `GET /config`
+with secrets as `***`. A version that no longer loads is shown as it is in the file, with `restorable: false` and the
+validation `problems`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `rev` | string (path) | yes | The short revision (16 characters) of a version. |
+| `secrets` | string (query) | no | `1` shows the secrets (`redacted: false`). |
+
+`GET /api/v1/config/history/{rev}/diff`
+
+`{ "from", "against", "changes", "truncated" }`: the changes from the version of the path to `against`, as
+`{ path, before, after, changed }` like the [audit log](#audit-log); secrets are never in it.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `rev` | string (path) | yes | The short revision of a version. |
+| `against` | string (query) | no | `current` (default, the running config) or another revision. |
+
+`POST /api/v1/config/history/{rev}/plan`
+
+The change plan of restoring the version (see [Change plans](#change-plans)); nothing is written. An invalid version
+gets a plan with `validation.valid: false`.
+
+`POST /api/v1/config/history/{rev}/restore`
+
+Restores the version. `If-Match` names the revision you base it on (428 without, 409 `revision_conflict` when it is
+stale). Answers like every config change: `{ "ok", "data": { "revision" }, "revision", "plan" }`. `422 config_invalid`
+with the problems when the version no longer validates; `404 version_not_found`.
+
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/config/history/35f6af4d59059c61/restore \
+  -H "Authorization: Bearer $TOKEN" -H "If-Match: $REV"
+```
 
 The restore is audited as `config.restore` (target and `detail.source_revision`: the revision that was restored).
 
 ## Audit log
 
-`GET /audit` returns the records of the audit log (see [operations.md](operations.md#audit-log)), newest first,
-for administrators only (403 `forbidden_role` for operators and observers).
+`GET /api/v1/audit`
 
-| Query | Meaning |
-|---|---|
-| `from`, `to` | RFC 3339 time, or a date (`from` is the start of that day, `to` includes that day); records by their `time` |
-| `actor` | comma separated: `user`, `token`, `loopback`, `file`, `system` |
-| `action` | comma separated; an entry matches the action itself or its first part (`stream` matches `stream.update`) |
-| `target` | the target contains this text (any case) |
-| `limit` | 1 to 1000, default 100 |
-| `cursor` | the `next_cursor` of the previous page |
+Returns the records of the audit log (see [operations.md](operations.md#audit-log)), newest first, for administrators
+only (403 `forbidden_role` for operators and observers).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from`, `to` | string | no | RFC 3339 time, or a date (`from` is the start of that day, `to` includes that day); records by their `time`. |
+| `actor` | string | no | Comma separated: `user`, `token`, `loopback`, `file`, `system`. |
+| `action` | string | no | Comma separated; an entry matches the action itself or its first part (`stream` matches `stream.update`). |
+| `target` | string | no | The target contains this text (any case). |
+| `limit` | integer | no | 1 to 1000, default 100. |
+| `cursor` | string | no | The `next_cursor` of the previous page. |
 
 The answer is `{ "records": [...], "next_cursor": "2026-11:48210", "status": { "enabled", "writable", "written", "dropped" } }`;
 `next_cursor` is absent on the last page. A record has `time`, `actor`, `actor_name`, `role`, `ip`, `action`, `target`,
@@ -584,14 +1738,31 @@ The answer is `{ "records": [...], "next_cursor": "2026-11:48210", "status": { "
 `detail` and `result` (`ok`, or `failed` for a refused login); absent fields are left out. `status.writable: false`
 means the files cannot be written and records are being lost.
 
-```sh
+```bash tab="cURL"
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://127.0.0.1:8000/api/v1/audit?action=stream&target=news&from=2026-11-01&limit=20"
+  "https://gammity.example:8000/api/v1/audit?action=stream&target=news&from=2026-11-01&limit=20"
+```
+```json tab="Response"
+{
+  "ok": true,
+  "data": {
+    "records": [
+      { "time": "2026-11-12T09:14:03Z", "actor": "user", "actor_name": "admin", "role": "admin", "ip": "192.0.2.10",
+        "action": "stream.update", "target": "news", "revision_before": "35f6af4d59059c61",
+        "revision_after": "4be1c0a2d97f3e68", "result": "ok" }
+    ],
+    "next_cursor": "2026-11:48210",
+    "status": { "enabled": true, "writable": true, "written": 48211, "dropped": 0 }
+  }
+}
 ```
 
 ## WebSocket `/api/v1/ws`
 
-Client to server: `{"type":"subscribe","topics":["streams","multiplexes","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
+`GET /api/v1/ws`
+
+Any dashboard role, authenticated like the REST routes (see [Authentication](#authentication)). Upgrades to a
+WebSocket. Client to server: `{"type":"subscribe","topics":["streams","multiplexes","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
 Besides these topics, `stream:<id>` brings the detail of one stream and `multiplex:<id>` the detail of one multiplex
 (at most four of each per connection).
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
@@ -602,7 +1773,16 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update`
 (topic `cas`, see [Conditional access](#conditional-access)), `link.snapshot` and `link.update` (topic `link`: the whole
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
-message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`.
+message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
+`multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic
+`multiplex:<id>`), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
+
+```json tab="Subscribe"
+{ "type": "subscribe", "topics": ["streams", "sessions"] }
+```
+```bash tab="cURL_(websocat)"
+websocat -H "Authorization: Bearer $TOKEN" wss://gammity.example:8000/api/v1/ws
+```
 
 ## Capture devices
 
@@ -670,14 +1850,28 @@ errors have their own codes: `adapter_not_found`, `adapter_exists`, `adapter_in_
 
 ### Scans
 
-`POST /adapters/{id}/scan` with
+`POST /api/v1/adapters/{id}/scan`
 
-```json
-{ "mode": "current" | "nit" | "list", "transponders": [ <tune>, ... ],
-  "band": { "from_mhz": 474, "to_mhz": 858, "step_mhz": 8 }, "interrupt": false, "timeout_s": 15 }
+Admin; writes nothing. An empty body scans the current transponder. Answers `202 { "scan_id": n }`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | string | no | `current` (default), `nit` or `list`; see below. |
+| `transponders` | array | no | `list`: the tunings to visit (the shape of `adapters[].tune`). |
+| `band` | object | no | `list`: a band to step through (terrestrial and cable): `{ "from_mhz", "to_mhz", "step_mhz" }`. |
+| `interrupt` | boolean | no | Allow `nit` and `list` while streams read from the adapter. Default `false`. |
+| `timeout_s` | integer | no | Seconds to wait for the tables of one transponder: 1 to 300, default 15. |
+
+```json tab="json"
+{ "mode": "list", "transponders": [ { "system": "dvbt", "frequency_mhz": 474 } ], "interrupt": false, "timeout_s": 15 }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/adapters/a1/scan \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"mode":"current"}'
 ```
 
-(an empty body scans the current transponder) answers `202 { "scan_id": n }`. The modes:
+The modes:
 
 | `mode` | What it does | Interrupts streams |
 |---|---|---|
@@ -685,16 +1879,21 @@ errors have their own codes: `adapter_not_found`, `adapter_exists`, `adapter_in_
 | `nit` | the configured transponder, then every transponder its NIT (actual and other) announces with a delivery descriptor of the adapter's family (satellite on the same orbital position, terrestrial T/T2, cable), one after the other | yes |
 | `list` | the tunings in `transponders` (the shape of `adapters[].tune`) and/or the steps of `band` (terrestrial and cable: the adapter's tuning with another frequency) | yes |
 
-`nit` and `list` take the adapter for themselves: while streams read from it they are refused with
-`409 adapter_in_use` unless `"interrupt": true`. During such a scan the adapter state is `scanning` and the streams
+> [!WARNING]
+> `nit` and `list` take the adapter for themselves: while streams read from it they are refused with
+> `409 adapter_in_use` unless `"interrupt": true`. The streams on it get no data for the duration of the scan.
+
+ During such a scan the adapter state is `scanning` and the streams
 on it get no data (they fall back to their other inputs); afterwards, also after a cancel or a failure, the adapter
 tunes back to its configured transponder with the full DiSEqC sequence. Per transponder the lock wait is the
 adapter's `lock_timeout_s` and the table wait `timeout_s` (1..300, default 15). A scan visits at most 512
 transponders, each once. One scan per adapter at a time (`409 scan_running`); `400 invalid_scan` for a request
 that cannot run.
 
-`GET /adapters/{id}/scan` (and the `adapter.scan` message on topic `adapter:<id>`, sent at every step and once
-after subscribing) is:
+`GET /api/v1/adapters/{id}/scan`
+
+Any dashboard role. The running scan, or the result of the last one (kept for an hour). The `adapter.scan` message
+on topic `adapter:<id>`, sent at every step and once after subscribing, has the same shape:
 
 ```json
 { "scan_id": 3, "adapter": "a1", "mode": "nit", "state": "running", "started_ms": 1767225600000,
@@ -713,9 +1912,24 @@ transponder without lock has `locked: false` and `error: "no lock"`; one whose t
 time keeps what arrived, with `complete: false` and the missing tables in `error`. `lcn` comes from the logical
 channel descriptors (0x83 EACEM/NorDig v1, 0x87 NorDig v2) of the NITs seen during the scan. Results live in
 memory until the next scan of the adapter, for at most an hour (`404 scan_not_found` afterwards).
-`DELETE /adapters/{id}/scan` cancels (`409 scan_not_running` when nothing runs).
+`DELETE /api/v1/adapters/{id}/scan`
 
-`POST /adapters/{id}/scan/streams` turns services of the last scan into stream configs:
+Admin. Cancels the running scan (`409 scan_not_running` when nothing runs); the adapter tunes back to its transponder.
+
+`POST /api/v1/adapters/{id}/scan/streams`
+
+Admin. Turns services of the last scan into stream configs: a preview, or written in one config change with
+`"write": true` (revision required).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transponder` | integer | no | Index of the transponder in the scan result. Default: the configured one. |
+| `services` | array | no | Program numbers to make streams for. Default: every service of the transponder. |
+| `apply_tune` | boolean | no | Required (`true`) for a transponder other than the configured one: the adapter is retuned to it in the same change. |
+| `id_prefix` | string | no | Put before every generated stream id. |
+| `outputs` | array | no | Output templates for every stream. Strings may hold `{id}`, `{pnr}`, `{name}` and `{index}`. |
+| `port_step` | integer | no | Added to every `port` of the output templates per stream. Default 0. |
+| `write` | boolean | no | Write the streams. Default `false` (preview). |
 
 ```json
 { "transponder": 0, "services": [101, 102], "apply_tune": false, "id_prefix": "sat-",
@@ -734,10 +1948,6 @@ configured transponder and all its services. Without `write` the answer only sho
 other_transponder`). Other codes: `scan_not_found`, `scan_running`, `no_transponder`, `unknown_service`,
 `no_services`, `invalid_template`, `stream_exists` and the usual mutation errors.
 
-`history.tick` (1 per minute, only with topic `history`), `multiplexes.snapshot` and `multiplexes.update` (topic
-`multiplexes`), `multiplex.detail` and `multiplex.psi` (topic `multiplex:<id>`), `config.changed` (with
-`streams` and `multiplexes`: the ids whose config changed), `config.invalid`, `error`, `pong`.
-
 ## Tests and probes
 
 "Save & test" of the dashboard: endpoints that try an entry **before or right after it was saved** and never
@@ -745,12 +1955,32 @@ change anything (no config write, no stored state, no stream touched). All of th
 secrets and connect to the addresses in the body), share one rate limit (30 a minute, 4 at a time; `429
 rate_limited` with `Retry-After`) and a time box of their own.
 
+```endpoint
+POST /api/v1/softcams/test
+POST /api/v1/epg/sources/test
+POST /api/v1/auth/backends/test
+POST /api/v1/link/peers/test
+POST /api/v1/link/upstreams/test
+POST /api/v1/monitoring/test
+POST /api/v1/inputs/probe
+POST /api/v1/outputs/test
+```
+
 Request: `POST` with `{ "id": "<entry id>", "<kind>": { ... the entry as the form has it ... } }`. The kind is `softcam`,
 `source`, `backend`, `peer`, `upstream` or `exporter`. A secret the form never saw (it comes from `GET /config` as `***`)
 is replaced by the stored secret **of the entry with the same id**, never by position and never of another id; a `***`
 without a stored value is `422 unresolved_secret` with the paths. Inputs and outputs live inside a stream or multiplex,
 so their body also names the owner (`stream` or `multiplex`) and `***` resolves inside that owner's entry of the same id.
 A body without the entry or an id is `400 bad_request`; an entry that does not parse is `422 invalid_entry`.
+
+```json tab="json"
+{ "id": "main", "softcam": { "id": "main", "host": "cam.example.net", "port": 15050 } }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/softcams/test \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"id":"main","softcam":{"id":"main","host":"cam.example.net","port":15050}}'
+```
 
 Answer (`data`), always the same shape: `{ "ok": bool, "summary": "one sentence", "details": [ { "label", "value" } ],
 "latency_ms": n }`. A test that ran and failed is a `200` with `ok: false` (no answer in time included); the HTTP
@@ -770,9 +2000,21 @@ secret: addresses are shown without credentials and query, passwords, keys and t
 
 ### Capture
 
-`GET /streams/{id}/capture?side=output|input&input=<input id>&seconds=N` streams a transport stream file
-(`video/mp2t`, `Content-Disposition: attachment`) of the outgoing stream (`side=output`, the default) or of one input
-(`side=input`, `input` required): for the support case "send me a piece of the stream". Operators and admins only.
+`GET /api/v1/streams/{id}/capture`
+
+Streams a transport stream file (`video/mp2t`, `Content-Disposition: attachment`) of the outgoing stream or of one
+input: for the support case "send me a piece of the stream". Operators and admins only.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `side` | string (query) | no | `output` (default) or `input`. |
+| `input` | string (query) | yes, with `side=input` | The input id. |
+| `seconds` | integer (query) | no | 1 to 60, default 10. |
+
+```bash tab="cURL"
+curl -H "Authorization: Bearer $TOKEN" -o news.ts \
+  "https://gammity.example:8000/api/v1/streams/news/capture?side=output&seconds=10"
+```
 
 - `seconds` is 1 to 60 (default 10); more is `400 bad_request`, never silently cut. The file also ends at 128 MiB
   (`X-Capture-Limit-Bytes`), at a whole packet.
@@ -908,6 +2150,11 @@ Metrics (see [operations.md](operations.md)) cover the multiplexes too. The even
 
 ## Previews
 
+```endpoint
+GET /api/v1/streams/{id}/preview.jpg
+GET /preview/{id}.jpg
+```
+
 A stream with a `preview` output has a JPEG picture made by `ffmpeg` (`settings.ffmpeg_path`, default `ffmpeg` from
 `PATH`; at most `settings.preview_concurrency` run at once). `GET /api/v1/streams/{id}/preview.jpg` (any dashboard
 role) and `GET /preview/{id}.jpg` (play role, stream access policy; the path can be changed with `path`) serve it.
@@ -977,6 +2224,11 @@ that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is
 
 ## Sessions
 
+```endpoint
+GET /api/v1/sessions
+DELETE /api/v1/sessions/{id}
+```
+
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
@@ -1008,7 +2260,7 @@ ticks of 1 s and contains:
   `no_signal_seconds`, `avg_bitrate_bps`). Clean streams are not included, which keeps memory (and the JSON) small
   with 500 channels. The UI derives the number of clean channels from the total.
 
-`GET /history` returns the closed buckets, oldest first, with `interval_s`. The current minute is not included. A
+`GET /api/v1/history` returns the closed buckets, oldest first, with `interval_s`. The current minute is not included. A
 client first fetches `/history` and then appends the `history.tick` messages (deduplicate on `ts_ms`). After a
 restart of gammity the history starts empty.
 
@@ -1017,7 +2269,7 @@ restart of gammity the history starts empty.
 The API types live in `crates/gammity-api/src/dto.rs` and derive `JsonSchema`. After a change:
 
 ```sh
-scripts/gen-ui-types.sh   # writes schema/gammity-api.schema.json, ui/src/lib/api-types.ts and ui/src/lib/config-types.ts
+$ scripts/gen-ui-types.sh   # writes schema/gammity-api.schema.json, ui/src/lib/api-types.ts and ui/src/lib/config-types.ts
 ```
 
 `config-types.ts` holds the types of the config file itself (from `schema/gammity.schema.json`). The settings on the

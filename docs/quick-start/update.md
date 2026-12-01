@@ -8,14 +8,22 @@ binary. The old binary stays next to the new one, so you can go back.
 
 Updating from the dashboard is on by default.
 
-1. Open **Settings, System**. The **Updates** block shows the running version and the newest release found, with a
-   link to its release notes. A pill in the top bar shows the same when a newer release exists.
-2. Press **Update to vX.Y.Z** (admins only) and confirm.
-3. The block follows the update step by step: requested, downloading, checking the signature, installing,
+<!-- steps -->
+1. **Open Settings, System**
+
+   The **Updates** block shows the running version and the newest release found, with a link to its release notes.
+   A pill in the top bar shows the same when a newer release exists.
+2. **Press Update**
+
+   Press **Update to vX.Y.Z** (admins only) and confirm.
+3. **Follow the update**
+
+   The block follows the update step by step: requested, downloading, checking the signature, installing,
    restarting. gammity restarts; the page reloads itself into the new version when it is done.
 
-If the new version does not come up healthy within 60 seconds, the previous binary is put back automatically and the
-block says *rolled back*.
+> [!NOTE]
+> If the new version does not come up healthy within 60 seconds, the previous binary is put back automatically and the
+> block says *rolled back*.
 
 The dashboard needs the update helper on the host (two small systemd units that do the work as root; the gammity
 service itself never replaces its own binary). `gammity service install` adds it; the block tells you when it is
@@ -28,11 +36,11 @@ but the request and can be turned off with `"settings": { "update_check": false 
 ## From the command line
 
 ```sh
-gammity update --check         # exit code 0: up to date, 10: update available, 1: error
-sudo gammity update            # asks, then downloads, verifies, installs and restarts the service
-sudo gammity update --yes      # without asking (scripts)
-sudo gammity update --version v0.2.0   # a specific release, also an older one
-sudo gammity update --pre      # consider pre-releases too
+$ gammity update --check         # exit code 0: up to date, 10: update available, 1: error
+$ sudo gammity update            # asks, then downloads, verifies, installs and restarts the service
+$ sudo gammity update --yes      # without asking (scripts)
+$ sudo gammity update --version v0.2.0   # a specific release, also an older one
+$ sudo gammity update --pre      # consider pre-releases too
 ```
 
 It needs write access to the directory of the binary, so run it as root for the installed one in
@@ -45,15 +53,16 @@ old binary and restarts the service, keeping your config.
 ## Go back
 
 ```sh
-sudo gammity update --rollback
+$ sudo gammity update --rollback
 ```
 
 This puts the previous binary (`/usr/local/bin/gammity.old`) back, after checking that it runs, and restarts the
 service. Only one previous version is kept: the next update replaces it. For an older version than that, install it
 by name: `sudo gammity update --version vX.Y.Z`.
 
-A config written by a newer gammity may use settings an older one does not know. Restore the config version from
-before the update if the old binary refuses it: [Backup and restore](backup.md#config-history).
+> [!WARNING]
+> A config written by a newer gammity may use settings an older one does not know. Restore the config version from
+> before the update if the old binary refuses it: [Backup and restore](backup.md#config-history).
 
 ## Before you update a production server
 

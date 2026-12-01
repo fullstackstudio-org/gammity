@@ -9,16 +9,27 @@ them with your own. Without a source at hand, use a looping file instead: `{ "ty
 
 ## In the dashboard
 
-1. Open **Streams** and press the **+** at the left of the tabs (or **+ New stream**). The wizard opens. It writes
+<!-- steps -->
+1. **Open the wizard**
+
+   Open **Streams** and press the **+** at the left of the tabs (or **+ New stream**). The wizard opens. It writes
    nothing itself; only the last step saves.
-2. **Source.** Pick the **Network** tab and enter `udp://eth0@239.255.0.1:1234`. The part before the `@` is the
+2. **Source**
+
+   Pick the **Network** tab and enter `udp://eth0@239.255.0.1:1234`. The part before the `@` is the
    interface that joins the group; leave it out to use the default route. Press **Probe** to let gammity read what
    the source carries (video, audio, programs). If it times out, the multicast is not reaching this server: see
    [troubleshooting](#nothing-arrives).
-3. **Outputs.** Add **HLS** and **HTTP-TS**. The defaults are fine.
-4. **Name & guide.** Give it a name (`News`); the id (`news`) is filled in and checked for clashes. This id is part
+3. **Outputs**
+
+   Add **HLS** and **HTTP-TS**. The defaults are fine.
+4. **Name & guide**
+
+   Give it a name (`News`); the id (`news`) is filled in and checked for clashes. This id is part
    of the play addresses.
-5. **Review.** Read the diff and press **Create stream**.
+5. **Review**
+
+   Read the diff and press **Create stream**.
 
 The stream appears in the list. Within a few seconds the lamp turns green (on air) and shows the bit rate. Open it
 and go to the **Outputs** tab: it lists the play addresses with a copy button, built from the listener you are
@@ -54,9 +65,20 @@ Edit `/etc/gammity/gammity.json` (or the file you started gammity with) and add 
 
 The file you already have also holds the `users` and anything else; add only the `streams` entry. Then:
 
-1. Validate the file: `sudo -u gammity gammity check /etc/gammity/gammity.json`.
-2. Let gammity pick it up: `sudo systemctl reload gammity` (the file watcher does the same by itself). Only the
-   new stream starts; nothing else restarts. Read more in [Manage the service](service.md#reload-or-restart).
+<!-- steps -->
+1. **Validate the file**
+
+   ```sh
+   $ sudo -u gammity gammity check /etc/gammity/gammity.json
+   ```
+2. **Let gammity pick it up**
+
+   ```sh
+   $ sudo systemctl reload gammity
+   ```
+
+   The file watcher does the same by itself. Only the new stream starts; nothing else restarts. Read more in
+   [Manage the service](service.md#reload-or-restart).
 
 ## Play it
 
@@ -68,16 +90,17 @@ The file you already have also holds the `users` and anything else; add only the
 Try them with any player:
 
 ```sh
-ffplay http://<server>:8000/play/news
-mpv http://<server>:8000/hls/news/index.m3u8
+$ ffplay http://<server>:8000/play/news
+$ mpv http://<server>:8000/hls/news/index.m3u8
 ```
 
 Or paste the HLS address into VLC (*Open Network Stream*). The addresses use the stream **id**; they change when
 you rename it.
 
-Playback is open to anyone who can reach the port until you set an access policy (tokens, users, IP rules or a
-backend that decides). Set one in **Settings, Access** before you expose the port: see
-[Access control](../auth-backend.md).
+> [!WARNING]
+> Playback is open to anyone who can reach the port until you set an access policy (tokens, users, IP rules or a
+> backend that decides). Set one in **Settings, Access** before you expose the port: see
+> [Access control](../auth-backend.md).
 
 ## Add a UDP output
 

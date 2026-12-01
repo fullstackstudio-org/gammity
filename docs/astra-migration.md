@@ -4,10 +4,11 @@ This guide maps Astra's concepts, configuration options and API commands to gamm
 public documentation (see [research/cesbo-astra.md](research/cesbo-astra.md)); option names in Astra may differ
 between versions. Where gammity works differently, the difference is named.
 
-**Convert automatically.** `gammity import astra /etc/astra/astra.conf -o gammity.json` (or
-Settings > Backup & history > Import in the dashboard) converts an Astra 5 JSON config or an older Lua script,
-validates the result and reports everything it could not map. See [import.md](import.md); the
-tables below explain the concepts behind that mapping.
+> [!TIP]
+> **Convert automatically.** `gammity import astra /etc/astra/astra.conf -o gammity.json` (or
+> Settings > Backup & history > Import in the dashboard) converts an Astra 5 JSON config or an older Lua script,
+> validates the result and reports everything it could not map. See [import.md](import.md); the
+> tables below explain the concepts behind that mapping.
 
 The big picture is the same: both work at the MPEG-TS level (no transcoding), both keep one JSON file as the
 configuration, and both restart only the stream that changed. Differences in principle:
@@ -29,7 +30,7 @@ configuration, and both restart only the stream that changed. Differences in pri
 | `users` | `users` (dashboard and API logins, argon2id hashes) and `api_tokens` | `gammity hash-password`, `gammity token create` |
 | `make_stream` | `streams[]` | one object per stream with `inputs`, `backup`, `processing`, `outputs` |
 | `dvb_tune` | `adapters[]` | an adapter stays tuned without streams; streams use `{ "type": "dvb", "adapter": "<id>", "pnr": ... }` ([dvb.md](dvb.md)); a SAT>IP tuner is an adapter of `type: "satip"` that is set up by hand ([dvb.md](dvb.md#satip), untested on hardware) |
-| `dvb_tune` with `unicable`, `uni_*` | `adapters[].lnb.unicable` (EN 50494 and EN 50607; untested on hardware; see [dvb.md](dvb.md#unicable-single-cable)) |
+| `dvb_tune` with `unicable`, `uni_*` | `adapters[].lnb.unicable` | EN 50494 and EN 50607; untested on hardware; see [dvb.md](dvb.md#unicable-single-cable) |
 | `softcam` | `softcam[]` (newcamd) | used by `descramble: { "type": "cam", "cams": [...] }` ([cas.md](cas.md)) |
 | `cas` (Simulcrypt) | `cas` | see [cas.md](cas.md) for the state of ECMG/EMMG support |
 | `categories` | `streams[].category` | `group-title` in the M3U playlist; also a filter of the mosaic |
@@ -113,6 +114,10 @@ canonical form and win over URL options.
 | `trusted_proxies` | `http.trusted_proxies` |
 | login rate limit | `auth.login_rate_limit` |
 
+> [!WARNING]
+> IP deny, `securetoken` and `http_token_deny` are not converted; the importer reports them as unsupported. Read the
+> report before you rely on the converted access rules.
+
 ### MPTS entries with an EIT helper
 
 A common Astra pattern is one `mpts` entry per channel with a single service in `sdt`. `input[0]` is the
@@ -170,6 +175,17 @@ Differences worth knowing:
   cookie with a CSRF token.
 - Several servers: Astra lists servers in its UI; gammity lists them in `ui.servers`, and each remote server must
   allow the dashboard's origin in `http.cors_origins`.
+
+For example, `set-stream-input` becomes:
+
+```json tab="json"
+{ "input": "backup" }
+```
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/streams/news/input \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"input":"backup"}'
+```
 
 ## A converted example
 

@@ -22,21 +22,21 @@ The installer downloads the release for your architecture, checks it against the
 binary and sets up the service.
 
 ```sh
-curl -fsSL https://gammity.com/install.sh | sh
+$ curl -fsSL https://gammity.com/install.sh | sh
 ```
 
 It asks before installing the service (default: yes) and uses `sudo` when it is not run as root. When
 `minisign` is installed it also verifies the signature of `SHA256SUMS`. Options go after `sh -s --`:
 
 ```sh
-curl -fsSL https://gammity.com/install.sh | sh -s -- --version X.Y.Z   # a specific release
-curl -fsSL https://gammity.com/install.sh | sh -s -- --no-service      # only the binary
-curl -fsSL https://gammity.com/install.sh | sh -s -- --listen 127.0.0.1:8000   # dashboard on this host only
+$ curl -fsSL https://gammity.com/install.sh | sh -s -- --version X.Y.Z   # a specific release
+$ curl -fsSL https://gammity.com/install.sh | sh -s -- --no-service      # only the binary
+$ curl -fsSL https://gammity.com/install.sh | sh -s -- --listen 127.0.0.1:8000   # dashboard on this host only
 ```
 
 Running it again upgrades the binary and restarts the service; your config is kept.
 
-At the end it prints the dashboard login **once**. Save it.
+At the end it prints the dashboard login **once**.
 
 ```text
     Dashboard login
@@ -45,36 +45,45 @@ At the end it prints the dashboard login **once**. Save it.
     This password is shown only once; save it now.
 ```
 
+> [!IMPORTANT]
+> The generated password is shown only once. Save it before you close the terminal; if you lose it, reset it with
+> `gammity user reset-password` (see [First start and first login](#first-start-and-first-login)).
+
 ## Install by hand, with verification
 
 Use this when you want to check the signature yourself, or cannot pipe a script into a shell.
 
-1. Download the binary and the signed checksums from the
-   [latest release](https://github.com/fullstackstudio-org/gammity/releases/latest):
+<!-- steps -->
+1. **Download the binary and the signed checksums**
+
+   Get them from the [latest release](https://github.com/fullstackstudio-org/gammity/releases/latest):
 
    ```sh
-   arch=$(uname -m)    # x86_64 or aarch64
-   base=https://github.com/fullstackstudio-org/gammity/releases/latest/download
-   mkdir gammity-download && cd gammity-download
-   curl -fsSL -O "$base/gammity-$arch-linux-musl" -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.minisig"
+   $ arch=$(uname -m)    # x86_64 or aarch64
+   $ base=https://github.com/fullstackstudio-org/gammity/releases/latest/download
+   $ mkdir gammity-download && cd gammity-download
+   $ curl -fsSL -O "$base/gammity-$arch-linux-musl" -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.minisig"
    ```
 
-2. Verify the signature of `SHA256SUMS` with the gammity release key (the same key is in
+2. **Verify the signature and the checksum**
+
+   Check the signature of `SHA256SUMS` with the gammity release key (the same key is in
    [`packaging/minisign.pub`](https://github.com/fullstackstudio-org/gammity/blob/main/packaging/minisign.pub),
    key id `1E578F6EED39E21A`), then the checksum of the binary:
 
    ```sh
-   minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
-   sha256sum -c --ignore-missing SHA256SUMS
+   $ minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
+   $ sha256sum -c --ignore-missing SHA256SUMS
    ```
 
-   Both commands must succeed. Do not go on if one of them fails.
+   > [!WARNING]
+   > Both commands must succeed. Do not go on if one of them fails.
 
-3. Let the binary install itself as a service:
+3. **Let the binary install itself as a service**
 
    ```sh
-   chmod +x "gammity-$arch-linux-musl"
-   sudo "./gammity-$arch-linux-musl" service install
+   $ chmod +x "gammity-$arch-linux-musl"
+   $ sudo "./gammity-$arch-linux-musl" service install
    ```
 
 `gammity service install` is safe to run again. It copies the binary to `/usr/local/bin/gammity`, creates the
@@ -83,9 +92,9 @@ system user `gammity`, writes `/etc/gammity/gammity.json` with a listener on `0.
 with larger socket buffer limits, then enables and starts the service. Options:
 
 ```sh
-sudo gammity service install --listen 127.0.0.1:8000   # a new config listens on this address only
-sudo gammity service install --no-start                # prepare only
-sudo gammity service status                            # enabled/active; exit code 0 when active
+$ sudo gammity service install --listen 127.0.0.1:8000   # a new config listens on this address only
+$ sudo gammity service install --no-start                # prepare only
+$ sudo gammity service status                            # enabled/active; exit code 0 when active
 ```
 
 The full list of steps, the unit and a fully manual install are in
@@ -93,18 +102,22 @@ The full list of steps, the unit and a fully manual install are in
 
 ## First start and first login
 
-1. Check that the service runs:
+<!-- steps -->
+1. **Check that the service runs**
 
    ```sh
-   sudo gammity service status
-   sudo journalctl -u gammity -n 20
+   $ sudo gammity service status
+   $ sudo journalctl -u gammity -n 20
    ```
 
-2. Open `http://<server address>:8000` in a browser and sign in as `admin` with the password the installer
+2. **Sign in**
+
+   Open `http://<server address>:8000` in a browser and sign in as `admin` with the password the installer
    printed.
 
-3. Optional but recommended: turn on two-factor authentication under the user menu (bottom of the left rail),
-   *Change password*.
+3. **Turn on two-factor authentication (optional, recommended)**
+
+   Use the user menu (bottom of the left rail), *Change password*.
 
 The first login has two special cases:
 
@@ -117,13 +130,14 @@ The first login has two special cases:
 - **Locked out.** On the server:
 
   ```sh
-  sudo -u gammity gammity user reset-password admin -c /etc/gammity/gammity.json
+  $ sudo -u gammity gammity user reset-password admin -c /etc/gammity/gammity.json
   ```
 
   It prints a temporary password that must be changed at the next sign-in.
 
-There is no anonymous access to the dashboard or the API, not even from localhost. More in
-[Operations: first start](../operations.md#first-start).
+> [!NOTE]
+> There is no anonymous access to the dashboard or the API, not even from localhost. More in
+> [Operations: first start](../operations.md#first-start).
 
 ## Open the port
 

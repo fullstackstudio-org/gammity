@@ -19,16 +19,18 @@ gammity is installed.
 
 ## Get the script
 
-The script is a file in the gammity repository (`packaging/tune.sh`) and a download on the website. Check it before
-you run it as root.
+The script is a file in the gammity repository (`packaging/tune.sh`) and a download on the website.
+
+> [!WARNING]
+> The script runs as root. Check the signature and read it before you run it.
 
 ```sh
-curl -fsSLO https://gammity.com/tune.sh
-curl -fsSLO https://github.com/fullstackstudio-org/gammity/releases/latest/download/SHA256SUMS
-curl -fsSLO https://github.com/fullstackstudio-org/gammity/releases/latest/download/SHA256SUMS.minisig
-minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
-sha256sum -c --ignore-missing SHA256SUMS      # must say: tune.sh: OK
-less tune.sh                                   # read it; it is about a thousand lines of plain bash
+$ curl -fsSLO https://gammity.com/tune.sh
+$ curl -fsSLO https://github.com/fullstackstudio-org/gammity/releases/latest/download/SHA256SUMS
+$ curl -fsSLO https://github.com/fullstackstudio-org/gammity/releases/latest/download/SHA256SUMS.minisig
+$ minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
+$ sha256sum -c --ignore-missing SHA256SUMS      # must say: tune.sh: OK
+$ less tune.sh                                   # read it; it is about a thousand lines of plain bash
 ```
 
 The release lists `tune.sh` in `SHA256SUMS` (signed with the release key), and the release archive contains it
@@ -38,7 +40,7 @@ needs bash 4 or newer, runs on Linux only and needs root for everything except `
 ## Look first
 
 ```sh
-sudo bash tune.sh check
+$ sudo bash tune.sh check
 ```
 
 Nothing is changed. Every setting is listed with the value now, the recommended value and a line on why:
@@ -57,13 +59,14 @@ purpose, such as the IGMP version. The exit code is 0.
 ## Apply
 
 ```sh
-sudo bash tune.sh apply            # now, lost at the next reboot
-sudo bash tune.sh install          # now, and again at every boot
-sudo bash tune.sh install --dry-run
+$ sudo bash tune.sh apply            # now, lost at the next reboot
+$ sudo bash tune.sh install          # now, and again at every boot
+$ sudo bash tune.sh install --dry-run
 ```
 
-Try `apply` first and watch the streams; `install` when you are happy. Both are safe to run again: a second run
-changes nothing and saves nothing.
+> [!TIP]
+> Try `apply` first and watch the streams; `install` when you are happy. Both are safe to run again: a second run
+> changes nothing and saves nothing.
 
 `install` writes these files (nothing else on the system is changed):
 
@@ -76,7 +79,9 @@ changes nothing and saves nothing.
 | `/etc/gammity-tune.conf` | The options you gave to `install`, which the unit uses at boot. |
 | `/usr/local/sbin/gammity-tune` | A copy of the script, so `gammity-tune status` and `gammity-tune uninstall` work without the download. |
 
-Restart gammity after the first `install` so it picks up the drop-in: `sudo systemctl restart gammity`.
+> [!IMPORTANT]
+> Restart gammity after the first `install` so it picks up the drop-in: `sudo systemctl restart gammity`. A restart
+> interrupts every stream for a few seconds, so choose a quiet moment.
 
 ### Options
 
@@ -193,18 +198,19 @@ disabled; `uninstall` and `restore` enable it again. Without the option, interru
 they are.
 
 ```sh
-sudo bash tune.sh check --irq-affinity
-sudo bash tune.sh install --irq-affinity
+$ sudo bash tune.sh check --irq-affinity
+$ sudo bash tune.sh install --irq-affinity
 ```
 
-Interrupts that the driver manages itself cannot be pinned; the script says so and goes on. On a machine with
-several CPU sockets, pin the NIC to the CPUs near it by hand instead.
+> [!NOTE]
+> Interrupts that the driver manages itself cannot be pinned; the script says so and goes on. On a machine with
+> several CPU sockets, pin the NIC to the CPUs near it by hand instead.
 
 ## Check the result
 
 ```sh
-sudo gammity-tune status        # what is installed, how many backups, how many settings are at the recommended value
-gammity doctor net              # the read-only report; look for warnings that remain
+$ sudo gammity-tune status        # what is installed, how many backups, how many settings are at the recommended value
+$ gammity doctor net              # the read-only report; look for warnings that remain
 ```
 
 Run `gammity doctor net` while the load is on. Drop counters run since boot, so compare them before and after.
@@ -216,9 +222,9 @@ Before it changes anything, the script saves the previous value of every setting
 the state of `irqbalance`. Each run that changes something makes a new backup; a run that changes nothing makes none.
 
 ```sh
-sudo gammity-tune restore --dry-run    # what would be put back
-sudo gammity-tune restore              # put the saved values back, keep the installed files
-sudo gammity-tune uninstall            # remove everything install wrote, then restore the values
+$ sudo gammity-tune restore --dry-run    # what would be put back
+$ sudo gammity-tune restore              # put the saved values back, keep the installed files
+$ sudo gammity-tune uninstall            # remove everything install wrote, then restore the values
 ```
 
 Restoring takes, for every setting, the value from the **oldest** backup, which is the value from before the script
@@ -226,9 +232,10 @@ touched it, even after several runs or after you changed a setting in between. W
 removed. `uninstall` also removes the unit, the sysctl and modules files, the drop-in and the copy of the script;
 restart gammity afterwards to drop the `LimitNOFILE` drop-in.
 
-Two things are not undone: a kernel module that was loaded stays loaded until a reboot (it does nothing without the
-setting), and a queueing discipline created with `default_qdisc = fq` on an interface that came up in between stays
-until the interface is reset.
+> [!NOTE]
+> Two things are not undone: a kernel module that was loaded stays loaded until a reboot (it does nothing without the
+> setting), and a queueing discipline created with `default_qdisc = fq` on an interface that came up in between stays
+> until the interface is reset.
 
 ## Other things to know
 

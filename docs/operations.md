@@ -90,21 +90,21 @@ the binary and restarts the service; the config is kept. The script is
 [`packaging/install.sh`](../packaging/install.sh).
 
 ```sh
-curl -fsSL https://gammity.com/install.sh | sh
+$ curl -fsSL https://gammity.com/install.sh | sh
 # options: --version X.Y.Z, --service / --no-service, --listen ADDR, --bin PATH
-curl -fsSL https://gammity.com/install.sh | sh -s -- --no-service
+$ curl -fsSL https://gammity.com/install.sh | sh -s -- --no-service
 ```
 
 To do it by hand, download and verify the archive for your architecture (archive, `SHA256SUMS` and `SHA256SUMS.minisig` from the
 release page), unpack it, and let the binary install itself as a service:
 
 ```sh
-minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
-sha256sum -c --ignore-missing SHA256SUMS
-tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
-cd gammity-<version>-x86_64-linux-musl
+$ minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
+$ sha256sum -c --ignore-missing SHA256SUMS
+$ tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
+$ cd gammity-<version>-x86_64-linux-musl
 
-sudo ./gammity service install
+$ sudo ./gammity service install
 ```
 
 `gammity service install` (Linux, as root) does these steps, each reported on one line; running it again is safe
@@ -123,17 +123,21 @@ and reports "already ..." for what is done:
    active, and prints the dashboard URL and `journalctl -u gammity -f`.
 
 ```sh
-sudo gammity service install --listen 127.0.0.1:8000     # only reachable from this host (behind a proxy)
-sudo gammity service install --config /srv/gammity/main.json --user tv --bin /opt/gammity/gammity
-sudo gammity service install --no-start --no-sysctl      # prepare only
-sudo gammity service install --yes                       # no confirmation (scripts, one-line installers)
-gammity service status                                   # enabled/active and the ExecStart line; exit 0 when active, 3 when not
-sudo gammity service uninstall                           # stop, disable and remove the unit; config and data stay
-sudo gammity service uninstall --purge                   # also remove config, /var/lib/gammity, /var/log/gammity, sysctl file, binary and user
+$ sudo gammity service install --listen 127.0.0.1:8000     # only reachable from this host (behind a proxy)
+$ sudo gammity service install --config /srv/gammity/main.json --user tv --bin /opt/gammity/gammity
+$ sudo gammity service install --no-start --no-sysctl      # prepare only
+$ sudo gammity service install --yes                       # no confirmation (scripts, one-line installers)
+$ gammity service status                                   # enabled/active and the ExecStart line; exit 0 when active, 3 when not
+$ sudo gammity service uninstall                           # stop, disable and remove the unit; config and data stay
+$ sudo gammity service uninstall --purge                   # also remove config, /var/lib/gammity, /var/log/gammity, sysctl file, binary and user
 ```
 
 `--listen` only applies when a new config is created. Without systemd the command fails after step 4 (binary,
 user and config are in place). `--purge` asks for confirmation on a terminal; pass `--yes` to skip it.
+
+> [!CAUTION]
+> `service uninstall --purge` also removes the config, `/var/lib/gammity`, `/var/log/gammity`, the sysctl file, the
+> binary and the user. Make a [backup](quick-start/backup.md) first.
 
 ### Manual install
 
@@ -141,21 +145,21 @@ The same result by hand:
 
 ```sh
 # Download the archive for your architecture, SHA256SUMS and SHA256SUMS.minisig from the release page, then:
-minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
-sha256sum -c --ignore-missing SHA256SUMS
-tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
-cd gammity-<version>-x86_64-linux-musl
+$ minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
+$ sha256sum -c --ignore-missing SHA256SUMS
+$ tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
+$ cd gammity-<version>-x86_64-linux-musl
 
-install -m 0755 gammity /usr/local/bin/gammity
-useradd --system --home-dir /var/lib/gammity --shell /usr/sbin/nologin gammity
-install -d -o gammity -g gammity -m 0750 /etc/gammity
-sudo -u gammity gammity init /etc/gammity/gammity.json   # starter config; edit it
-gammity check /etc/gammity/gammity.json
+$ install -m 0755 gammity /usr/local/bin/gammity
+$ useradd --system --home-dir /var/lib/gammity --shell /usr/sbin/nologin gammity
+$ install -d -o gammity -g gammity -m 0750 /etc/gammity
+$ sudo -u gammity gammity init /etc/gammity/gammity.json   # starter config; edit it
+$ gammity check /etc/gammity/gammity.json
 
-install -m 0644 gammity.service /etc/systemd/system/gammity.service
-systemctl daemon-reload
-systemctl enable --now gammity
-journalctl -u gammity -f
+$ install -m 0644 gammity.service /etc/systemd/system/gammity.service
+$ systemctl daemon-reload
+$ systemctl enable --now gammity
+$ journalctl -u gammity -f
 ```
 
 What the unit (`packaging/gammity.service`) does:
@@ -184,11 +188,11 @@ What the unit (`packaging/gammity.service`) does:
 For high bitrates raise the socket buffer limits, which cap `socket_buffer_kb` and the SRT/UDP receive buffers:
 
 ```sh
-cat > /etc/sysctl.d/90-gammity.conf <<'EOF'
+$ cat > /etc/sysctl.d/90-gammity.conf <<'EOF'
 net.core.rmem_max = 16777216
 net.core.wmem_max = 16777216
 EOF
-sysctl --system
+$ sysctl --system
 ```
 
 ## First start
@@ -198,12 +202,19 @@ There is no anonymous access to the API or the dashboard, not even from localhos
 config that has **no users at all**, it writes the account `admin` with the password `gammity` (argon2id) and
 `"must_change_password": true` into the config file itself, so the file stays the one place where users live:
 
-1. open the dashboard and sign in as `admin` / `gammity`;
-2. the dashboard asks for a new password before anything else (the API refuses every other call of that session
+<!-- steps -->
+1. **Sign in**
+
+   Open the dashboard and sign in as `admin` / `gammity`.
+2. **Choose a new password**
+
+   The dashboard asks for a new password before anything else (the API refuses every other call of that session
    with 403 `password_change_required`); it needs at least 12 characters (a few words make a good one) and must
-   not be `gammity`, `admin` or the user name;
-3. optionally set up two-factor authentication under the user menu, "Change password" (any authenticator app;
-   keep the ten recovery codes). `auth.require_2fa: "admins"` or `"all"` makes it mandatory.
+   not be `gammity`, `admin` or the user name.
+3. **Set up two-factor authentication (optional)**
+
+   Use the user menu, "Change password" (any authenticator app; keep the ten recovery codes).
+   `auth.require_2fa: "admins"` or `"all"` makes it mandatory.
 
 While an account still has the password `gammity`, every start logs a warning and the dashboard shows a banner.
 The default password is only accepted from local networks (loopback, private IPv4 such as 10.x, 172.16-31.x and
@@ -212,8 +223,12 @@ and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0
 reverse proxy on the same host every client looks local (the proxy connects from `127.0.0.1`) unless the proxy is
 listed in `http.trusted_proxies`: then gammity takes the client address from `X-Forwarded-For`. gammity warns
 once in the log when a request with `X-Forwarded-For` arrives from an untrusted loopback peer while an account
-still has its initial password. Anybody
-on that network who reaches the dashboard before you can use it too, so change it right after the first start.
+still has its initial password.
+
+> [!WARNING]
+> Anybody on that network who reaches the dashboard before you can use the default password too, so change it right
+> after the first start.
+
 A password change ends every other session of the account.
 
 ### Staying signed in
@@ -247,8 +262,8 @@ hash-password` makes the hash). Until a user exists only API tokens work, and on
 Locked out? On the server, as a user that may write the config file:
 
 ```sh
-sudo -u gammity gammity user reset-password admin -c /etc/gammity/gammity.json   # prints a new temporary password
-sudo -u gammity gammity user reset-2fa admin -c /etc/gammity/gammity.json        # turns two-factor authentication off
+$ sudo -u gammity gammity user reset-password admin -c /etc/gammity/gammity.json   # prints a new temporary password
+$ sudo -u gammity gammity user reset-2fa admin -c /etc/gammity/gammity.json        # turns two-factor authentication off
 ```
 
 Both edit the config file like the API does (validated, written atomically, a new config version); the running
@@ -262,27 +277,40 @@ platforms it answers "unsupported platform"). It needs write access to the direc
 root for an install in `/usr/local/bin`.
 
 ```sh
-gammity update --check          # exit code 0: up to date, 10: update available, 1: error
-sudo gammity update             # asks, then downloads, verifies, installs and restarts the service
-sudo gammity update --yes       # without asking (scripts, configuration management)
-sudo gammity update --version v0.2.0   # a specific release (also a downgrade)
-sudo gammity update --pre       # consider pre-releases too
-sudo gammity update --rollback  # put the previous binary back
+$ gammity update --check          # exit code 0: up to date, 10: update available, 1: error
+$ sudo gammity update             # asks, then downloads, verifies, installs and restarts the service
+$ sudo gammity update --yes       # without asking (scripts, configuration management)
+$ sudo gammity update --version v0.2.0   # a specific release (also a downgrade)
+$ sudo gammity update --pre       # consider pre-releases too
+$ sudo gammity update --rollback  # put the previous binary back
 ```
 
 What `gammity update` does, and refuses to continue on any mismatch:
 
-1. looks up the release with the GitHub API (`releases/latest`, or `releases/tags/<tag>` with `--version`) over
+<!-- steps -->
+1. **Look up the release**
+
+   Looks up the release with the GitHub API (`releases/latest`, or `releases/tags/<tag>` with `--version`) over
    HTTPS (rustls) and compares it with the running version (semantic versioning);
-2. downloads `SHA256SUMS.minisig` and `SHA256SUMS` and verifies the minisign signature with the release public key
+2. **Verify the signature**
+
+   Downloads `SHA256SUMS.minisig` and `SHA256SUMS` and verifies the minisign signature with the release public key
    that is embedded in the binary (`packaging/minisign.pub`). The signed trusted comment must name the release tag,
    so a validly signed checksum file of another release is refused;
-3. downloads `gammity-<version>-<arch>-linux-musl.tar.gz` and checks its SHA-256 against `SHA256SUMS`;
-4. takes the binary out of the tarball, writes it next to the current one, flushes it to disk and runs
+3. **Download and check the archive**
+
+   Downloads `gammity-<version>-<arch>-linux-musl.tar.gz` and checks its SHA-256 against `SHA256SUMS`;
+4. **Test the new binary**
+
+   Takes the binary out of the tarball, writes it next to the current one, flushes it to disk and runs
    `<new binary> version`, which must print the expected version;
-5. hard-links the current binary to `<path>.old` and renames the new one over `<path>`. The path never
+5. **Swap the binary**
+
+   Hard-links the current binary to `<path>.old` and renames the new one over `<path>`. The path never
    disappears, so a service restart at any moment starts either the old or the new binary;
-6. restarts the systemd unit `gammity` when it is active and its `ExecStart` runs this binary (`--restart`
+6. **Restart the service**
+
+   Restarts the systemd unit `gammity` when it is active and its `ExecStart` runs this binary (`--restart`
    forces it, `--no-restart` skips it); otherwise it prints how to restart.
 
 `--rollback` renames `<path>.old` back to `<path>` (after checking that it runs) and restarts the unit the same
@@ -985,8 +1013,8 @@ every 2 to 4 ms (all kernel-paced outputs together) instead of for every datagra
 PCR restamping do not change. It needs a qdisc that honours transmit times on the outgoing interface:
 
 ```sh
-tc qdisc replace dev eth0 root fq      # or: sysctl net.core.default_qdisc=fq and re-create the qdisc
-tc qdisc show dev eth0                 # "qdisc fq ..." (or "mq" with "fq" children on a multi-queue NIC)
+$ tc qdisc replace dev eth0 root fq      # or: sysctl net.core.default_qdisc=fq and re-create the qdisc
+$ tc qdisc show dev eth0                 # "qdisc fq ..." (or "mq" with "fq" children on a multi-queue NIC)
 ```
 
 - Each CBR output checks when it starts: the interface it sends through (`interface`, or the route to its
