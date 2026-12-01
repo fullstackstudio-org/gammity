@@ -10430,7 +10430,7 @@
         "update": {
           "$ref": "#/$defs/UpdateSettings",
           "default": {},
-          "description": "Updates started from the API and the dashboard (`POST /api/v1/system/update`, the\n\"Update now\" button). Off by default; the host also needs the update helper that\n`gammity service install` sets up. See `docs/operations.md` (\"Updating from the\ndashboard\"). Applies live."
+          "description": "Updates started from the API and the dashboard (`POST /api/v1/system/update`, the\n\"Update now\" button). On by default; the host also needs the update helper that\n`gammity service install` sets up. See `docs/operations.md` (\"Updating from the\ndashboard\"). Applies live."
         },
         "update_check": {
           "default": true,
@@ -12888,7 +12888,8 @@
       "description": "`settings.update`: updates started from the API (AD-73).",
       "properties": {
         "api": {
-          "description": "Let admins start an update from the API and the dashboard. The service only writes a\nrequest; the root helper `gammity-update.service` downloads, verifies and installs the\nsigned release and rolls back when the new version does not come up healthy.",
+          "default": true,
+          "description": "Let admins start an update from the API and the dashboard. The service only writes a\nrequest; the root helper `gammity-update.service` downloads, verifies and installs the\nsigned release and rolls back when the new version does not come up healthy. On by\ndefault; it still needs the update helper on the host (`gammity service install`).\nSet to `false` to take the possibility away.",
           "type": "boolean"
         },
         "pre": {

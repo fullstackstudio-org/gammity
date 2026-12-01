@@ -9,6 +9,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Updating from the dashboard is easy to find and on by default. Settings, System now starts with an **Updates**
+  block: the running version, the latest release with its notes, and the state of the dashboard updater with one
+  next step: the command to run as root when the update helper is missing (`sudo gammity service install`, with a
+  copy button), a switch "Allow updates from the dashboard" (saved through the review dialog) when it is off, or
+  **Update to vX.Y.Z** with confirmation, step-by-step progress (requested, downloading, checking the signature,
+  installing, restarting) and the result (done, rolled back, failed), reloading into the new version afterwards. The
+  update pill in the top bar links there, and the dashboard never offers a downgrade. **`settings.update.api` now
+  defaults to `true`** (it still needs the update helper on the host and an admin); set it to `false`, or use the
+  switch, to turn updating from the dashboard off.
 - Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
   config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
   push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from

@@ -3215,7 +3215,7 @@ export interface Settings {
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
   /** Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
-   * "Update now" button). Off by default; the host also needs the update helper that
+   * "Update now" button). On by default; the host also needs the update helper that
    * `gammity service install` sets up. See `docs/operations.md` ("Updating from the
    * dashboard"). Applies live. */
   update?: UpdateSettings;
@@ -3985,7 +3985,9 @@ export type UnicablePosition = number | UnicableLetter;
 export interface UpdateSettings {
   /** Let admins start an update from the API and the dashboard. The service only writes a
    * request; the root helper `gammity-update.service` downloads, verifies and installs the
-   * signed release and rolls back when the new version does not come up healthy. */
+   * signed release and rolls back when the new version does not come up healthy. On by
+   * default; it still needs the update helper on the host (`gammity service install`).
+   * Set to `false` to take the possibility away. */
   api?: boolean;
   /** Also offer and allow releases that GitHub marks as pre-releases (for the update check
    * and for updates from the API). */

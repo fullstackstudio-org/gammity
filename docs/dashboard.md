@@ -256,6 +256,17 @@ form for the link id and the cluster. The full forms of the lists are under Adva
 own account, this decides who has to), and the playback and publishing policies; the access backends and the dashboard
 session settings are under Advanced.
 
+**System** starts with the **Updates** block: the running version, the newest release the background check found
+(with its release notes) and the state of the dashboard updater with one next step. Without the update helper on the
+host it shows the command to run as root (`sudo gammity service install`, with a copy button). With the helper but with
+updating switched off it offers the switch "Allow updates from the dashboard" (saved through the review dialog like any
+setting). When ready, admins press **Update to vX.Y.Z** and confirm; the block then shows the steps (requested,
+downloading, checking the signature, installing, restarting) and the result (done, rolled back, or failed with the
+reason), and the page reloads into the new version after a successful update. Updating from the dashboard is on by
+default. Only releases newer than the running version are offered, never a downgrade, and pre-releases only with the
+"Include pre-releases" switch. The update pill in the top bar links to this block. See
+[operations.md](operations.md#updating-from-the-dashboard).
+
 Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
 to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.
 
