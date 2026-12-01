@@ -1,0 +1,446 @@
+//! The cluster resolver (task 15.4, AD-50 as revised by AD-72 point 6): the providers of a
+//! `gammity` input whose `from` names cluster nodes or groups, ranked from the
+//! [`ClusterView`](super::view::ClusterView).
+//!
+//! **Candidates** are the nodes of `from` (groups replaced by their members) that are `up`,
+//! have the stream in their catalogue, run the stage the input asks for (`stage`; `any` or
+//! unset takes every stage), and that the link can pull from (the descriptor fetched from the
+//! node says the stream is on air or starts on demand, and it does not loop back).
+//!
+//! **Order**: candidates before everything else; among them nodes below the overload mark
+//! ([`OVERLOADED`] of their scarcest resource) before overloaded ones, so an overloaded node
+//! is skipped while another one can serve; then the node the input pulled from last
+//! (stickiness), then the least loaded, then the order of `from`. The source itself never
+//! leaves a provider that works for a better ranked one; stickiness makes the choice after a
+//! short failure or a rebuild of the source land on the same node.
+//!
+//! **Assignments** (tasks 15.6/15.7): when the assignment generation of the
+//! [`ClusterService`] moves, every source is woken, the sticky choices made before stop
+//! counting, and a source whose working provider is no longer the best choice leaves it once
+//! ([`ProviderResolver::should_move`]); a node that no longer runs the stage is `missing` for
+//! the input, which leaves it anyway. Stickiness is recorded when data arrives, not when a
+//! ranking is asked for.
+//!
+//! Providers of `from` that are not cluster nodes (link upstreams) follow, ranked by the
+//! standalone resolver. Without a controller nothing changes: `from` is static.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
+use gammity_core::{ProviderChoice, ProviderResolver, ProviderState};
+use tokio::sync::watch;
+
+use super::ClusterService;
+use crate::dto::{NodeState, NodeStatus};
+use crate::link::state::LinkState;
+
+/// The share of its scarcest resource above which a node counts as overloaded.
+pub const OVERLOADED: f64 = 0.85;
+
+/// The stage that takes every stage.
+const ANY_STAGE: &str = "any";
+
+/// What the resolver knows of one node of `from`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeFacts {
+    /// Node id.
+    pub id: String,
+    /// The node's state in the view.
+    pub state: NodeState,
+    /// Its load: the used share of its scarcest resource (0 when nothing is known).
+    pub load: f64,
+    /// Whether its catalogue was read at all.
+    pub catalogue_known: bool,
+    /// The stage it runs the stream as, when its catalogue lists the stream.
+    pub stage: Option<String>,
+}
+
+/// The load of a node from its status: the largest used share of CPU, outgoing bandwidth and
+/// viewer sessions that the node reports a capacity for (0 when it reports none).
+#[must_use]
+pub fn node_load(status: &NodeStatus) -> f64 {
+    let mut load: f64 = 0.0;
+    if let Some(cpu) = status.load.host_cpu_percent.or(status.load.cpu_percent) {
+        load = load.max(f64::from(cpu) / 100.0);
+    }
+    if let Some(cap) = status.capacity.mbps_out.filter(|c| *c > 0.0) {
+        load = load.max(status.load.mbps_out / cap);
+    }
+    if let Some(cap) = status.capacity.sessions.filter(|c| *c > 0) {
+        load = load.max(f64::from(status.load.sessions) / f64::from(cap));
+    }
+    load
+}
+
+/// Ranks `nodes` for `stream` (pure). `stage` filters by the stage a node runs the stream as;
+/// `sticky` is the node chosen last; `link` tells what the link knows of a node for this
+/// stream (its descriptor).
+#[must_use]
+pub fn rank_nodes(
+    nodes: &[NodeFacts],
+    stage: Option<&str>,
+    sticky: Option<&str>,
+    link: impl Fn(&str) -> ProviderState,
+) -> Vec<ProviderChoice> {
+    let wanted_stage = stage.filter(|s| *s != ANY_STAGE);
+    let mut ready: Vec<(usize, &NodeFacts)> = Vec::new();
+    let mut rest: Vec<ProviderChoice> = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let state = if node.state == NodeState::Up {
+            match &node.stage {
+                None if !node.catalogue_known => ProviderState::Pending,
+                None => ProviderState::Missing,
+                Some(s) if wanted_stage.is_some_and(|w| w != s) => ProviderState::Missing,
+                Some(_) => link(&node.id),
+            }
+        } else {
+            ProviderState::Down(format!("the node is {}", node.state.as_str()))
+        };
+        if state == ProviderState::Ready {
+            ready.push((index, node));
+        } else {
+            rest.push(ProviderChoice {
+                provider: node.id.clone(),
+                state,
+            });
+        }
+    }
+    ready.sort_by(|(ia, a), (ib, b)| {
+        let over = |n: &NodeFacts| n.load >= OVERLOADED;
+        let not_sticky = |n: &NodeFacts| sticky != Some(n.id.as_str());
+        over(a)
+            .cmp(&over(b))
+            .then(not_sticky(a).cmp(&not_sticky(b)))
+            .then(a.load.total_cmp(&b.load))
+            .then(ia.cmp(ib))
+    });
+    ready
+        .into_iter()
+        .map(|(_, n)| ProviderChoice {
+            provider: n.id.clone(),
+            state: ProviderState::Ready,
+        })
+        .chain(rest)
+        .collect()
+}
+
+/// The [`ProviderResolver`] of a `gammity` input whose `from` names cluster nodes or groups.
+#[derive(Debug)]
+pub struct ClusterResolver {
+    cluster: ClusterService,
+    state: LinkState,
+    stage: Option<String>,
+    /// Per stream: the node the input received data from last, and the assignment
+    /// generation of that moment.
+    sticky: Mutex<HashMap<String, (String, u64)>>,
+}
+
+impl ClusterResolver {
+    /// A resolver over the view of `cluster` and the descriptors of `state`, for an input
+    /// that asks for `stage`.
+    #[must_use]
+    pub fn new(cluster: ClusterService, state: LinkState, stage: Option<String>) -> Self {
+        Self {
+            cluster,
+            state,
+            stage,
+            sticky: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn sticky(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, u64)>> {
+        self.sticky.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The nodes of `from` (groups replaced by their members, without this node) and the
+    /// other providers, from the running config.
+    fn split(&self, from: &[String]) -> (Vec<String>, Vec<String>) {
+        let config = self.state.config();
+        let Some(cluster) = config.cluster.as_ref() else {
+            return (Vec::new(), from.to_vec());
+        };
+        let mut nodes: Vec<String> = Vec::new();
+        let mut others: Vec<String> = Vec::new();
+        let push = |list: &mut Vec<String>, id: &String| {
+            if *id != cluster.id && !list.contains(id) {
+                list.push(id.clone());
+            }
+        };
+        for p in from {
+            if let Some(group) = cluster.groups.iter().find(|g| g.id == *p) {
+                for n in &group.nodes {
+                    push(&mut nodes, n);
+                }
+            } else if cluster.node(p).is_some() {
+                push(&mut nodes, p);
+            } else {
+                push(&mut others, p);
+            }
+        }
+        (nodes, others)
+    }
+
+    /// The facts of the nodes in `ids` for `stream`, read under the view's lock.
+    fn facts(&self, stream: &str, ids: &[String]) -> Vec<NodeFacts> {
+        self.cluster.with_view(|view| {
+            ids.iter()
+                .map(|id| {
+                    let peer = view.peer(id);
+                    NodeFacts {
+                        id: id.clone(),
+                        state: peer.map_or(NodeState::Down, |p| p.state),
+                        load: peer
+                            .and_then(|p| p.status.as_deref())
+                            .map_or(0.0, node_load),
+                        catalogue_known: peer.is_some_and(|p| p.catalogue.is_some()),
+                        stage: peer
+                            .and_then(|p| p.catalogue_entry(stream))
+                            .map(|e| e.stage.clone()),
+                    }
+                })
+                .collect()
+        })
+    }
+}
+
+impl ProviderResolver for ClusterResolver {
+    fn rank(&self, stream: &str, from: &[String]) -> Vec<ProviderChoice> {
+        let (nodes, others) = self.split(from);
+        let facts = self.facts(stream, &nodes);
+        let generation = self.cluster.assignment_generation();
+        // A choice made before the assignments moved no longer counts.
+        let sticky = self
+            .sticky()
+            .get(stream)
+            .filter(|(_, g)| *g >= generation)
+            .map(|(n, _)| n.clone());
+        let ranked = rank_nodes(&facts, self.stage.as_deref(), sticky.as_deref(), |node| {
+            self.state
+                .rank(stream, &[node.to_owned()])
+                .pop()
+                .map_or(ProviderState::Pending, |c| c.state)
+        });
+        if others.is_empty() {
+            return ranked;
+        }
+        // Link upstreams after the nodes, ready ones before the rest.
+        let standalone = self.state.rank(stream, &others);
+        let (mut out, rest): (Vec<_>, Vec<_>) = ranked
+            .into_iter()
+            .partition(|c| c.state == ProviderState::Ready);
+        let (ready_up, rest_up): (Vec<_>, Vec<_>) = standalone
+            .into_iter()
+            .partition(|c| c.state == ProviderState::Ready);
+        out.extend(ready_up);
+        out.extend(rest);
+        out.extend(rest_up);
+        out
+    }
+
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.state.changes()
+    }
+
+    fn should_move(&self, stream: &str, from: &[String], current: &str) -> bool {
+        let generation = self.cluster.assignment_generation();
+        let moved = self
+            .sticky()
+            .get(stream)
+            .is_some_and(|(_, g)| *g < generation);
+        if !moved {
+            return false;
+        }
+        let ranked = self.rank(stream, from);
+        // Asked once per move of the assignments: the answer stands until the next one.
+        if let Some(entry) = self.sticky().get_mut(stream) {
+            entry.1 = generation;
+        }
+        ranked
+            .first()
+            .is_some_and(|c| c.state == ProviderState::Ready && c.provider != current)
+    }
+
+    fn pulled(&self, stream: &str, provider: &str) {
+        let generation = self.cluster.assignment_generation();
+        self.sticky()
+            .insert(stream.to_owned(), (provider.to_owned(), generation));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, load: f64, stage: Option<&str>) -> NodeFacts {
+        NodeFacts {
+            id: id.to_owned(),
+            state: NodeState::Up,
+            load,
+            catalogue_known: true,
+            stage: stage.map(str::to_owned),
+        }
+    }
+
+    fn ids(ranked: &[ProviderChoice]) -> Vec<(&str, &ProviderState)> {
+        ranked
+            .iter()
+            .map(|c| (c.provider.as_str(), &c.state))
+            .collect()
+    }
+
+    fn all_ready(_: &str) -> ProviderState {
+        ProviderState::Ready
+    }
+
+    #[test]
+    fn the_least_loaded_node_comes_first() {
+        let nodes = [
+            node("a", 0.6, Some("local")),
+            node("b", 0.2, Some("local")),
+            node("c", 0.4, Some("local")),
+        ];
+        let r = rank_nodes(&nodes, None, None, all_ready);
+        let order: Vec<&str> = r.iter().map(|c| c.provider.as_str()).collect();
+        assert_eq!(order, ["b", "c", "a"]);
+        // Equal loads keep the order of `from`.
+        let even = [node("x", 0.3, Some("local")), node("y", 0.3, Some("local"))];
+        let r = rank_nodes(&even, None, None, all_ready);
+        assert_eq!(r[0].provider, "x");
+    }
+
+    #[test]
+    fn the_node_pulled_from_last_stays_first() {
+        let nodes = [node("a", 0.1, Some("local")), node("b", 0.5, Some("local"))];
+        let r = rank_nodes(&nodes, None, Some("b"), all_ready);
+        assert_eq!(r[0].provider, "b", "sticky beats a lower load");
+        // Unless it is overloaded now.
+        let nodes = [
+            node("a", 0.1, Some("local")),
+            node("b", 0.95, Some("local")),
+        ];
+        let r = rank_nodes(&nodes, None, Some("b"), all_ready);
+        assert_eq!(r[0].provider, "a");
+        // Or no longer a candidate at all.
+        let mut gone = node("b", 0.1, Some("local"));
+        gone.state = NodeState::Down;
+        let r = rank_nodes(
+            &[node("a", 0.4, Some("local")), gone],
+            None,
+            Some("b"),
+            all_ready,
+        );
+        assert_eq!(r[0].provider, "a");
+    }
+
+    #[test]
+    fn nodes_that_are_not_up_are_down() {
+        let mut down = node("a", 0.0, Some("local"));
+        down.state = NodeState::Down;
+        let mut suspect = node("b", 0.0, Some("local"));
+        suspect.state = NodeState::Suspect;
+        let r = rank_nodes(
+            &[down, suspect, node("c", 0.9, Some("local"))],
+            None,
+            None,
+            all_ready,
+        );
+        assert_eq!(
+            r[0].provider, "c",
+            "only the up node is a candidate, overloaded or not"
+        );
+        assert_eq!(r[0].state, ProviderState::Ready);
+        assert_eq!(
+            r[1].state,
+            ProviderState::Down("the node is down".to_owned())
+        );
+        assert_eq!(
+            r[2].state,
+            ProviderState::Down("the node is suspect".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_overloaded_node_is_skipped_while_another_can_serve() {
+        let nodes = [
+            node("hot", 0.90, Some("local")),
+            node("warm", 0.70, Some("local")),
+        ];
+        let r = rank_nodes(&nodes, None, None, all_ready);
+        assert_eq!(r[0].provider, "warm");
+        assert_eq!(r[1].provider, "hot", "still listed, last");
+        // All overloaded: the least loaded one serves.
+        let nodes = [
+            node("a", 0.99, Some("local")),
+            node("b", 0.88, Some("local")),
+        ];
+        let r = rank_nodes(&nodes, None, None, all_ready);
+        assert_eq!(r[0].provider, "b");
+    }
+
+    #[test]
+    fn the_stage_filters_the_candidates() {
+        let nodes = [
+            node("ing", 0.1, Some("ingest")),
+            node("tc", 0.5, Some("transcode")),
+            node("none", 0.0, None),
+        ];
+        let r = rank_nodes(&nodes, Some("transcode"), None, all_ready);
+        assert_eq!(
+            ids(&r),
+            [
+                ("tc", &ProviderState::Ready),
+                ("ing", &ProviderState::Missing),
+                ("none", &ProviderState::Missing),
+            ]
+        );
+        // `any` (or no stage) takes every stage.
+        let r = rank_nodes(&nodes, Some("any"), None, all_ready);
+        assert_eq!(r[0].provider, "ing");
+        assert_eq!(r[1].provider, "tc");
+        let r = rank_nodes(&nodes, None, None, all_ready);
+        assert_eq!(r[0].provider, "ing");
+    }
+
+    #[test]
+    fn the_link_state_decides_for_a_candidate() {
+        let nodes = [
+            node("loop", 0.0, Some("local")),
+            node("off", 0.1, Some("local")),
+            node("ok", 0.8, Some("local")),
+        ];
+        let r = rank_nodes(&nodes, None, None, |n| match n {
+            "loop" => ProviderState::Loop,
+            "off" => ProviderState::Standby,
+            _ => ProviderState::Ready,
+        });
+        assert_eq!(
+            ids(&r),
+            [
+                ("ok", &ProviderState::Ready),
+                ("loop", &ProviderState::Loop),
+                ("off", &ProviderState::Standby),
+            ]
+        );
+        // A catalogue not read yet is pending, not missing.
+        let mut unknown = node("u", 0.0, None);
+        unknown.catalogue_known = false;
+        let r = rank_nodes(&[unknown], None, None, all_ready);
+        assert_eq!(r[0].state, ProviderState::Pending);
+    }
+
+    #[test]
+    fn the_load_is_the_scarcest_resource() {
+        let mut s = NodeStatus::default();
+        assert!(node_load(&s).abs() < f64::EPSILON, "nothing known");
+        s.load.cpu_percent = Some(40.0);
+        assert!((node_load(&s) - 0.4).abs() < 1e-9);
+        s.load.host_cpu_percent = Some(20.0);
+        assert!((node_load(&s) - 0.2).abs() < 1e-9, "the host CPU wins");
+        s.load.mbps_out = 900.0;
+        s.capacity.mbps_out = Some(1000.0);
+        assert!((node_load(&s) - 0.9).abs() < 1e-9);
+        s.load.sessions = 10;
+        s.capacity.sessions = Some(10);
+        assert!((node_load(&s) - 1.0).abs() < 1e-9);
+    }
+}

@@ -1117,6 +1117,11 @@ pub struct GammityInput {
     /// The id of the stream at the upstream. Default: the id of this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
+    /// Inside a cluster, when `from` names nodes or groups: pull only from a node that runs
+    /// this stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own
+    /// config), or from any node that has it (`any`, the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// How the transport stream is pulled. Default: `auto`.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<super::link::LinkPull>)]
@@ -1186,6 +1191,45 @@ impl GammityInput {
         } else {
             self.from.clone()
         }
+    }
+
+    /// [`GammityInput::providers`] with the cluster groups of `config` replaced by their
+    /// member nodes (in the group's order, without this node and without repeats). Outside
+    /// a cluster it is `providers`.
+    #[must_use]
+    pub fn providers_in(&self, own_stream: &str, config: &super::Config) -> Vec<String> {
+        let providers = self.providers(own_stream);
+        let Some(cluster) = &config.cluster else {
+            return providers;
+        };
+        let mut out: Vec<String> = Vec::with_capacity(providers.len());
+        for p in providers {
+            match cluster.groups.iter().find(|g| g.id == p) {
+                Some(group) => {
+                    for node in &group.nodes {
+                        if *node != cluster.id && !out.contains(node) {
+                            out.push(node.clone());
+                        }
+                    }
+                }
+                None => {
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `from` names a node or a group of the cluster of `config`.
+    #[must_use]
+    pub fn names_cluster(&self, config: &super::Config) -> bool {
+        config.cluster.as_ref().is_some_and(|c| {
+            self.from
+                .iter()
+                .any(|p| c.node(p).is_some() || c.groups.iter().any(|g| g.id == *p))
+        })
     }
 
     /// The anonymous upstream of the inline form, as an upstream entry.

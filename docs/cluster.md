@@ -132,7 +132,8 @@ is useless at C), or whose nonce it has seen before. Answers are signed with the
 are bound to its nonce, so a process without the secret cannot pose as a node and a recorded answer cannot be
 replayed.
 
-**Domain separation.** The same transport serves the gammity link (`/link/v1/`, AD-72) with the label
+**Domain separation.** The same transport serves the gammity link (`/link/v1/`, AD-72; between nodes too, see
+[Streams between nodes](#streams-between-nodes-the-cluster-on-the-link)) with the label
 `gammity/link/v1` in place of `gammity/cluster/v1`: in the key derivation and as the first line of every canonical
 string. A link signature is therefore never valid on `/cluster/v1/` and a cluster signature never on `/link/v1/`,
 even when both are made from the same secret bytes, and each protocol has its own nonce cache. On the link the sender
@@ -569,6 +570,57 @@ now; it takes effect when replication is built:
   SCTE-35, teletext or EIT schedule to give its viewers, whatever its own outputs ask for. Filter replication only
   for components no node needs.
 - On a server without a `cluster` section the setting is accepted with a warning.
+
+## Streams between nodes: the cluster on the link
+
+Inside a cluster every node can pull any stream from the node that runs it, with **no `link` section at all**. The
+cluster uses the gammity link ([link.md](link.md)) for everything that moves streams; `/cluster/v1/` stays control
+traffic only (there is no `/cluster/v1/streams` route and no `cluster` input type).
+
+```json
+{ "id": "ch1",
+  "inputs": [{ "type": "gammity", "id": "main", "from": ["origin1", "origin2"], "timeout_s": 3 }] }
+```
+
+- **Implicit peers.** Every other node is a link peer of this node that may read every stream with every share
+  (`ts`, `meta`, `epg`, `preview`, `dvr`, `dvr_mirror`), whatever the `link` output of the stream says (that output
+  and its filter are for peers outside the cluster). The key is derived from the cluster secret: HKDF over
+  `cluster.secret` with the purpose `link`, and the link signing key from that, so a server outside the cluster cannot
+  sign for a node (it lacks the secret), and a node's link signature is not a cluster signature. During a rotation the
+  keys of `previous_secret` and `next_secret` are accepted too, exactly like the cluster's own keys.
+- **Which listener.** Nodes are answered on `/link/v1/` of listeners with the `cluster` role only, signed to the
+  node's id. A `link.peers` id is refused there, and a node id is refused on a listener with only the `link` role (a
+  node gets nothing extra on a public link listener). Nodes have no request rate limit and no limit on concurrent
+  pulls; all nodes share one grant (one entry per stream, whatever the number of nodes). A listener with both roles answers both, each on its own
+  terms. Validation refuses a `link.peers` entry with the id of a node.
+- **Implicit upstreams.** Every other node is an upstream of this node: its id, the `url` of its `cluster.nodes`
+  entry and the cluster's TLS (mutual TLS under `cluster.tls`, plain HTTP with `allow_plaintext`). No watch loop runs
+  between nodes: the heartbeat follows each node's catalogue, the catalogue carries the descriptor generation of every
+  stream (`link_generation`), and a descriptor is fetched again when that moved (also after a reconnect: only what
+  moved is fetched again). `GET /api/v1/link` lists these
+  upstreams with `cluster_node: true`; the pulls show as peer sessions labelled with the node id on the node that
+  serves them.
+- **`from` names nodes and groups.** A `gammity` input may name nodes and groups (a group stands for its members,
+  without this node); a name that is both a link upstream and a node or group is an error, and so is this node's own
+  id. Link upstreams may be mixed in: they come after the nodes.
+- **Ranking.** Candidates are the nodes of `from` that are `up`, have the stream in their catalogue, run the stage the
+  input asks for (`stage`: `ingest`, `transcode`, `local` for a stream of the node's own config; `any` or unset takes
+  every stage), and whose descriptor says the stream is on air or starts on demand without looping back. Nodes below
+  0.85 of their scarcest resource (CPU, outgoing bandwidth, sessions, as far as the node reports a capacity) come
+  before overloaded ones; then the node pulled from last (stickiness); then the least loaded; then the order of
+  `from`. The input keeps a provider that works and moves on after `timeout_s` without data, on disconnect, or when
+  the node no longer has the stream (an on-demand stream starts with the first pull). When the scheduler moves its
+  assignments (the assignment generation of the cluster), every input ranks again at once, the sticky choices made
+  before stop counting, and an input whose working node is no longer the best choice moves once. Without a controller nothing changes: `from` is
+  static.
+- **Facilities.** The guide, the preview picture and catch-up of the stream arrive through the same derivation as for
+  any link upstream (the EPG source `_link_<node>`, a preview output with `source: "link"`, `dvr.sync` in `proxy`
+  mode), without configuration.
+- **Hops.** Each `gammity` input in `GET /api/v1/link` shows its provider, bitrate (`bitrate_bps`), reconnects, bytes
+  and `cluster_hop: true` when the provider is a node: the data of the topology view. The descriptor of a node's
+  stream says the stage it runs as (`state.stage`).
+- **Picking a source.** `GET /api/v1/sources?kind=gammity&q=` merges the catalogues of the other nodes and the link
+  upstreams into one searchable list (name, provider, its health, codecs, stage); the new-stream wizard uses it.
 
 ## API, metrics and the command line
 

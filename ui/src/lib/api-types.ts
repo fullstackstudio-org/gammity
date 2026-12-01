@@ -645,6 +645,16 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
+/** Since when and why an input is served by a backup softcam instead of its primary. */
+export interface CamFailoverInfo {
+  /** The primary softcam (the first of `cams`). */
+  primary: string;
+  /** Why the primary is not in charge (the kind of answer it gave). */
+  reason: EcmFailureInfo;
+  /** When the input left its primary softcam, Unix milliseconds. */
+  since_ms: number;
+}
+
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
 export interface CasSnapshot {
@@ -1192,6 +1202,9 @@ export interface DescrambleEcmInfo {
   joined: number;
   /** Response time of the last answer, in ms. */
   last_ms?: number | null;
+  /** `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+   * count against that softcam, not as failed requests). */
+  leg_timeouts?: number;
   /** ECMs without a connected softcam that fits. */
   no_cam: number;
   /** Answers with control words (cache hits included). */
@@ -1203,7 +1216,7 @@ export interface DescrambleEcmInfo {
   /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
    * channel delivered. */
   suppressed: number;
-  /** Requests that timed out. */
+  /** Requests that timed out (in `parallel` mode: neither softcam answered). */
   timeouts: number;
 }
 
@@ -1229,6 +1242,8 @@ export interface DescrambleInfo {
   ecm_pid?: number | null;
   /** ECM sections with new content. */
   ecm_sections: number;
+  /** Set while a backup softcam is in charge: since when, and why the primary is not. */
+  failover?: CamFailoverInfo | null;
   /** Whether the mode was verified against real equipment (BISS mode E is not). */
   hardware_verified: boolean;
   /** The adapter whose default this input uses (`source` is `adapter`). */
@@ -1241,6 +1256,8 @@ export interface DescrambleInfo {
   missing_key_packets: number;
   /** Mode. */
   mode: DescrambleModeInfo;
+  /** The input asks the first two connected softcams at once (`mode: parallel`). */
+  parallel?: boolean;
   /** Key halves used provisionally (from the source of an already verified key). */
   provisional_keys: number;
   /** The outgoing stream still carries scrambled packets. */
@@ -1435,10 +1452,22 @@ export interface DvrStatus {
 
 /** Catch-up of a stream from link upstreams (`streams[].dvr.sync`). */
 export interface DvrSyncInfo {
+  /** For `mirror`: bytes still to copy. */
+  bytes_behind?: number | null;
+  /** For `mirror`: sealed byte-identical copies whose checksum differs from the
+   * upstream's (kept, never rewritten; should stay 0). */
+  diverged?: number | null;
+  /** For `mirror`: the last problem of the copy. */
+  error?: string | null;
+  /** For `mirror`: how far the copy is behind the upstream's newest data, in seconds. */
+  lag_s?: number | null;
   /** `proxy`, `mirror` or `repair`. */
   mode: string;
   /** The upstream catch-up comes from now, when one offers it. */
   provider?: string | null;
+  /** For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,
+   * `unavailable` or `error`). */
+  state?: string | null;
 }
 
 /** One set of catch-up URLs (paths relative to a play listener). */
@@ -2233,6 +2262,8 @@ export type KeyStateInfo = "missing" | "unverified" | "provisional" | "verified"
 export interface LinkCatalogueEntry {
   /** Category (with the `meta` share). */
   category?: string | null;
+  /** Codecs of the video and audio tracks (with the `ts` share; for stream pickers). */
+  codecs?: string[];
   /** The peer may read the archive. */
   dvr?: boolean;
   /** The peer may read the guide of the stream. */
@@ -2383,8 +2414,12 @@ export interface LinkHints {
 
 /** One `gammity` input of a stream. */
 export interface LinkInputView {
+  /** The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing). */
+  bitrate_bps?: number;
   /** Bytes received. */
   bytes: number;
+  /** The provider is another node of this server's cluster (a stage hop; task 15.4). */
+  cluster_hop?: boolean;
   /** The generation of the descriptor of the stream at the provider when the pull started. */
   generation?: number | null;
   /** The input id. */
@@ -2631,6 +2666,9 @@ export interface LinkUpstreamStream {
 export interface LinkUpstreamView {
   /** The upstream's clock minus this server's, in milliseconds (from `hello`). */
   clock_skew_ms?: number | null;
+  /** The upstream is another node of this server's cluster (implicit, keys from the
+   * cluster secret; task 15.4). */
+  cluster_node?: boolean;
   /** Descriptor requests since the start. */
   descriptor_fetches: number;
   /** The last error, when the state is not `up`. */
@@ -4515,6 +4553,61 @@ export interface SoftcamUser {
   stream: string;
 }
 
+/** `GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity
+ * servers, the other nodes of its cluster and its link upstreams together (task 15.4), for
+ * the new-stream wizard. Names streams and providers only: no URL, address or key. */
+export interface SourceCatalogue {
+  /** The kind of source (`gammity`). */
+  kind: string;
+  /** Every provider with its health, whatever the search. */
+  providers: SourceProvider[];
+  /** The streams that match the search, by name. */
+  sources: SourceEntry[];
+  /** More streams matched than are listed. */
+  truncated: boolean;
+}
+
+/** One stream of another gammity server. */
+export interface SourceEntry {
+  /** Category, when the provider shares it. */
+  category?: string | null;
+  /** Codecs of the video and audio tracks. */
+  codecs: string[];
+  /** Display name, when the provider shares it. */
+  name?: string | null;
+  /** On air at a provider that is up. */
+  on_air: boolean;
+  /** The cluster node or link upstream that offers it (what `from` names). */
+  provider: string;
+  /** `node` (another node of this cluster) or `upstream` (a link upstream). */
+  provider_kind: string;
+  /** The health of the provider (`up`, `down`, `suspect`, `connecting`, ...). */
+  provider_state: string;
+  /** The stage a cluster node runs it as (`local`, `ingest`, `transcode`). */
+  stage?: string | null;
+  /** The stream's state at a cluster node (`onair`, `idle`, `error`, ...). */
+  state?: string | null;
+  /** The id of the stream at the provider (what a `gammity` input names as `stream`). */
+  stream: string;
+  /** How it can be pulled: `cluster` (chosen automatically inside the cluster) or `http`
+   * (HTTP-TS over the link). */
+  transports: string[];
+}
+
+/** One provider of [`SourceCatalogue`]. */
+export interface SourceProvider {
+  /** Why its streams are not listed (without addresses). */
+  error?: string | null;
+  /** Node or upstream id. */
+  id: string;
+  /** `node` or `upstream`. */
+  kind: string;
+  /** Its health. */
+  state: string;
+  /** Streams it offers this server. */
+  streams: number;
+}
+
 /** The stable mode of an input: its delay buffer and, with redundant sources, the merge. */
 export interface StableInfo {
   /** Bytes held by the buffer. */
@@ -4650,8 +4743,9 @@ export interface StreamDvrInfo {
 /** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
  * events only; control words, ECM content and credentials never appear. */
 export interface StreamEcm {
-  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
-   * `cam_down`, ...), oldest first, at most 50. */
+  /** The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+   * most 50. */
   events: StreamEventInfo[];
   /** The inputs of the stream that descramble, in config order. */
   inputs: StreamEcmInput[];
@@ -4679,8 +4773,8 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-   * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-   * `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+   * `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
    * `rtmp_publish_end`. */

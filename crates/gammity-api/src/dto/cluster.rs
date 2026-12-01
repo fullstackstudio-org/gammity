@@ -279,6 +279,9 @@ pub struct CatalogueEntry {
     /// Generation of the stream's link descriptor (AD-72): a node that sees it move fetches
     /// the descriptor, so cluster nodes need no watch loop.
     pub link_generation: u64,
+    /// Codecs of the video and audio tracks (for stream pickers; task 15.4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub codecs: Vec<String>,
 }
 
 /// The DVR range table of a node (`GET /cluster/v1/dvr/ranges`).

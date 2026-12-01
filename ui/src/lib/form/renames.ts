@@ -54,3 +54,17 @@ export function pendingRenames(root: unknown, originals: WeakMap<object, string>
   }
   return out;
 }
+
+/**
+ * Remembers ids after the edits were put on a newer config: an entry whose id is the target of a
+ * pending rename is remembered under the id it had before, every other entry under its own id.
+ */
+export function restoreIds(root: unknown, originals: WeakMap<object, string>, renames: IdRename[]): void {
+  for (const [path, kind] of Object.entries(ID_LISTS)) {
+    for (const entry of listAt(root, path)) {
+      if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string') continue;
+      const hit = renames.find((r) => r.kind === kind && r.new === entry.id);
+      originals.set(entry, hit ? hit.old : entry.id);
+    }
+  }
+}

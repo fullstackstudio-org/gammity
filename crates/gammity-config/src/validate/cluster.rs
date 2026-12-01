@@ -246,6 +246,14 @@ impl Validator {
                     &format!("{base}.id"),
                     format!("id {:?} also appears in cluster.groups[{first}]", group.id),
                 );
+            } else if cluster.node(&group.id).is_some() {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "{:?} is also the id of a node: a gammity input's from could not tell which one it names",
+                        group.id
+                    ),
+                );
             }
             if group.nodes.is_empty() {
                 self.error(&format!("{base}.nodes"), "must name at least one node");
@@ -778,6 +786,16 @@ mod tests {
         assert!(
             !e.iter()
                 .any(|m| m.starts_with("cluster.groups[0].nodes[0]")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_cannot_have_the_id_of_a_node() {
+        let groups = r#""groups": [ { "id": "b", "nodes": ["a", "c"] } ],"#;
+        let e = errors(&issues(&three(groups), LISTENERS));
+        assert!(
+            e.iter().any(|m| m.starts_with("cluster.groups[0].id")),
             "{e:?}"
         );
     }

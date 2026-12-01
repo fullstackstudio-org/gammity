@@ -222,7 +222,7 @@ impl DvrProxy {
     }
 
     /// The upstreams that may provide catch-up of `stream` and its id there, best first.
-    fn candidates(&self, config: &Config, stream: &str) -> Vec<(String, String)> {
+    pub(crate) fn candidates(&self, config: &Config, stream: &str) -> Vec<(String, String)> {
         let Some(s) = config.stream(stream) else {
             return Vec::new();
         };
@@ -253,7 +253,7 @@ impl DvrProxy {
                     }
                 }
                 for g in &inputs {
-                    for p in g.providers(stream) {
+                    for p in g.providers_in(stream, config) {
                         push(p, g.upstream_stream(stream));
                     }
                 }
@@ -263,7 +263,7 @@ impl DvrProxy {
                     // The id at that upstream: what an input pulling from it names.
                     let at = inputs
                         .iter()
-                        .find(|g| g.providers(stream).contains(id))
+                        .find(|g| g.providers_in(stream, config).contains(id))
                         .map_or(stream, |g| g.upstream_stream(stream));
                     push(id.clone(), at);
                 }

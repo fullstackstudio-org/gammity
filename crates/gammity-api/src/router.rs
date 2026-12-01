@@ -309,6 +309,7 @@ pub fn router_with_api(
                         .delete(routes::transcoders::delete_overlay),
                 )
                 .route("/link", get(routes::link::get))
+                .route("/sources", get(routes::sources::list))
                 .route("/link/sessions/{id}", delete(routes::link::close))
                 .route(
                     "/link/upstreams/{id}/catalogue",

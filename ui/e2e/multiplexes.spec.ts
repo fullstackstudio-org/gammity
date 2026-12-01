@@ -29,7 +29,12 @@ test('create a multiplex from two streams, see it run and remove a service', asy
   await page.getByLabel('Channel number (LCN)').nth(1).fill('2');
   await expect(page.getByText('is already used')).toHaveCount(0);
 
+  // Creating goes through the review dialog too: the new multiplex as it will be written, then the confirm.
   await page.getByRole('button', { name: 'Create multiplex' }).click();
+  const review = page.getByRole('dialog', { name: 'Create multiplex' });
+  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"id": "e2e-mux"');
+  expect(multiplexesInFile().find((m) => m.id === 'e2e-mux'), 'nothing is written before the confirm').toBeUndefined();
+  await review.getByRole('button', { name: /^Create multiplex/ }).click();
   await expect(page.getByText('Multiplex e2e-mux created.')).toBeVisible();
   await expect(page).toHaveURL(/#\/multiplexes\/e2e-mux$/);
   const created = multiplexesInFile().find((m) => m.id === 'e2e-mux');
@@ -74,6 +79,11 @@ test('an external CI adapter has its own fields and sends no tuning', async ({ p
   await page.getByLabel(/^Device/).first().fill('1');
   await page.getByLabel(/^CA delay/).fill('3');
   await page.getByRole('button', { name: 'Create adapter' }).click();
+  // The review comes first; nothing is sent until it is confirmed.
+  const review = page.getByRole('dialog', { name: 'Create adapter' });
+  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"id": "ci-test"');
+  expect(sent).toBeNull();
+  await review.getByRole('button', { name: /^Create adapter/ }).click();
   await expect.poll(() => sent).not.toBeNull();
   const body = sent as unknown as Record<string, any>;
   expect(body.type).toBe('ci');

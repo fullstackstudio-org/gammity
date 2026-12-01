@@ -72,6 +72,17 @@ pub enum EcmFailureInfo {
     NoSoftcam,
 }
 
+/// Since when and why an input is served by a backup softcam instead of its primary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CamFailoverInfo {
+    /// When the input left its primary softcam, Unix milliseconds.
+    pub since_ms: u64,
+    /// The primary softcam (the first of `cams`).
+    pub primary: String,
+    /// Why the primary is not in charge (the kind of answer it gave).
+    pub reason: EcmFailureInfo,
+}
+
 /// Softcam numbers of one `cam` input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DescrambleEcmInfo {
@@ -91,8 +102,12 @@ pub struct DescrambleEcmInfo {
     pub ok: u64,
     /// Empty answers.
     pub empty: u64,
-    /// Requests that timed out.
+    /// Requests that timed out (in `parallel` mode: neither softcam answered).
     pub timeouts: u64,
+    /// `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+    /// count against that softcam, not as failed requests).
+    #[serde(default)]
+    pub leg_timeouts: u64,
     /// Requests lost to a connection that went down.
     pub failed: u64,
     /// ECMs without a connected softcam that fits.
@@ -168,6 +183,12 @@ pub struct DescrambleInfo {
     /// The softcams of a `cam` input, in order of preference.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub cams: Vec<String>,
+    /// The input asks the first two connected softcams at once (`mode: parallel`).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub parallel: bool,
+    /// Set while a backup softcam is in charge: since when, and why the primary is not.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub failover: Option<CamFailoverInfo>,
     /// Where the descrambling in force is set: `input` (its own `descramble`), `adapter` (the
     /// default of its adapter) or `global` (the top-level `descramble`).
     pub source: DescrambleSourceInfo,

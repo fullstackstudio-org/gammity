@@ -156,11 +156,12 @@ pub fn from_config(
             let provider: Arc<dyn KeyProvider> = match cam {
                 Some(ctx) => {
                     let p = ctx.service.provider(CamInputSpec {
-                        stream: ctx.stream.to_owned(),
-                        input: ctx.input.to_owned(),
-                        cams: c.cams.clone(),
                         skip_ecm: skip_ecm.min(100),
                         emm,
+                        mode: c.mode,
+                        fails_to_switch: c.failover_after,
+                        return_after: c.return_after_s.map(|s| Duration::from_secs(u64::from(s))),
+                        ..CamInputSpec::new(ctx.stream, ctx.input, c.cams.clone())
                     });
                     cam_stats = Some(Arc::clone(p.stats()));
                     p

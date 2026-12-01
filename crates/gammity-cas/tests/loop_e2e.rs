@@ -280,13 +280,7 @@ async fn newcamd() -> FakeNewcamdServer {
 
 /// The receiver pipeline: softcam descrambling of CAID [`CAID`].
 fn receiver(svc: &CamService) -> (ProcessorFactory, Arc<DescrambleStats>) {
-    let provider = svc.provider(CamInputSpec {
-        stream: "rx".into(),
-        input: "in".into(),
-        cams: vec!["cam1".into()],
-        skip_ecm: 0,
-        emm: false,
-    });
+    let provider = svc.provider(CamInputSpec::new("rx", "in", vec!["cam1".into()]));
     let stats = Arc::new(DescrambleStats::new());
     let input = InputDescramble {
         mode: DescrambleMode::Cam,

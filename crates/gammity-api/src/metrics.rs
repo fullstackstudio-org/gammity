@@ -409,7 +409,30 @@ pub fn render(api: &ApiState) -> String {
         let config = api.config().effective();
         render_dvr(&manager, &config.streams, &mut out);
     }
+    render_dvr_sync(&api.link().dvr_mirrors().all(), &mut out);
     out
+}
+
+/// Archive mirror families (task 15L.9), one sample per mirrored stream (label `stream`).
+fn render_dvr_sync(mirrors: &[(String, gammity_dvr::sync::MirrorStatus)], out: &mut String) {
+    let mut lag = gauge(
+        "gammity_dvr_sync_lag_seconds",
+        "How far the mirrored archive is behind its upstream's newest data, in seconds.",
+    );
+    let mut bytes = counter(
+        "gammity_dvr_sync_bytes_total",
+        "Archive bytes copied from the upstream since the mirror started.",
+    );
+    for (stream, s) in mirrors {
+        let l = [("stream", stream.as_str())];
+        if let Some(ms) = s.lag_ms {
+            lag.add(&l, format!("{:.3}", ms as f64 / 1000.0));
+        }
+        bytes.add(&l, s.bytes_total);
+    }
+    for family in [&lag, &bytes] {
+        family.render(out);
+    }
 }
 
 /// Link families (AD-72). Labels: `peer` (the ids of `link.peers`, bounded by the config),

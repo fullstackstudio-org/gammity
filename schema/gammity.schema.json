@@ -1277,6 +1277,21 @@
       "pattern": "^[0-9A-Fa-f]{4}$",
       "type": "string"
     },
+    "CamMode": {
+      "description": "How the softcams of a `cam` descrambling share the work.",
+      "oneOf": [
+        {
+          "const": "failover",
+          "description": "Ask the first connected softcam only; the next one takes over after `failover_after`\nfailures in a row or a lost connection, and an earlier one is used again once it has\nbeen healthy for `return_after_s`.",
+          "type": "string"
+        },
+        {
+          "const": "parallel",
+          "description": "Ask the first two connected softcams at once for every new ECM and use the first valid\ncontrol word: faster zaps, and a slow or silent server costs nothing. Both requests\ncount against the `max_ecm_per_s` cap of their connection. Failover rules still apply\nto the pair (a softcam that keeps failing drops out of it).",
+          "type": "string"
+        }
+      ]
+    },
     "Cas": {
       "additionalProperties": false,
       "description": "A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,\noptionally, its EMM generator.",
@@ -2181,7 +2196,7 @@
               "description": "Only use ECMs of this CAID. Default: the first CAID the softcams accept."
             },
             "cams": {
-              "description": "Ids of the softcams (`softcam[].id`) to ask, in order of preference.",
+              "description": "Ids of the softcams (`softcam[].id`) to ask, in order of preference: the first is the\nprimary softcam, the others are backups.",
               "items": {
                 "type": "string"
               },
@@ -2198,10 +2213,35 @@
                 "null"
               ]
             },
+            "failover_after": {
+              "description": "Failures in a row (time-outs or empty answers) after which the next softcam takes over.\nA lost connection switches at once. Default: 3.",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/CamMode",
+              "default": "failover",
+              "description": "`failover` (default): backups take over when the primary fails. `parallel`: the first\ntwo connected softcams are asked at once, the first valid control word wins."
+            },
             "on_missing_key": {
               "$ref": "#/$defs/OnMissingKey",
               "default": "drop",
               "description": "What to do with packets that cannot be descrambled. Default: `drop`."
+            },
+            "return_after_s": {
+              "description": "Seconds an earlier softcam must be connected and healthy before it takes over again\n(also how long a failing softcam is left out). Default: 30; at least 10, so a softcam\nthat keeps failing cannot flap the input back and forth.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 10,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "shift_ms": {
               "description": "Override the softcam's `shift_ms`.",
@@ -2427,6 +2467,16 @@
         "on_full": {
           "$ref": "#/$defs/DvrOnFull",
           "description": "What happens when the disk is full and nothing is old enough to delete."
+        },
+        "sync_mbps": {
+          "description": "Bandwidth cap in Mbit/s for copying archives from link upstreams\n(`streams[].dvr.sync.mode: \"mirror\"`), over all mirrored streams together. Default: no\ncap. At most 2 transfers run against one upstream at a time either way. Takes effect at\nonce (no restart).",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -2442,7 +2492,7 @@
         },
         "mode": {
           "$ref": "#/$defs/DvrSyncMode",
-          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive; `repair`: record locally and fill holes from the upstream.\nOnly `proxy` is available in this version."
+          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive and serve catch-up from it (needs `enabled: true` and the\nupstream's `dvr_mirror` share; this server does not record the stream itself);\n`repair`: record locally and fill holes from the upstream (not available yet)."
         }
       },
       "required": [
@@ -5667,6 +5717,13 @@
             },
             "publisher": {
               "description": "Inline form: the link id of the other server. Default: `inline`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stage": {
+              "description": "Inside a cluster, when `from` names nodes or groups: pull only from a node that runs\nthis stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own\nconfig), or from any node that has it (`any`, the default).",
               "type": [
                 "string",
                 "null"
@@ -12908,6 +12965,21 @@
         {
           "const": "buffer_underrun",
           "description": "The delay buffer of a stable input ran dry; the output holds until it refills.\n`input` names the input.",
+          "type": "string"
+        },
+        {
+          "const": "softcam_failover",
+          "description": "A softcam input switched to a backup softcam because the softcam in charge failed\n(time-outs, empty answers or a lost connection). `input` names the stream's input,\n`from` the softcam that failed, `reason` the new softcam and why.",
+          "type": "string"
+        },
+        {
+          "const": "softcam_recovered",
+          "description": "A softcam input is served by an earlier (preferred) softcam again after the softcam in\ncharge had failed. `input` names the stream's input, `from` the softcam that was in\ncharge, `reason` the softcam that took over again.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_sync_lag",
+          "description": "The mirrored archive of a stream (`dvr.sync.mode: \"mirror\"`) is more than 60 s behind\nits upstream; at most once per minute and stream. `input` names the upstream, `reason`\nthe lag.",
           "type": "string"
         }
       ]

@@ -248,6 +248,9 @@ test('two browsers editing one stream: the second gets the conflict message and 
   expect(streamsInFile().find((s) => s.id === 'demo')?.description).toBeUndefined();
 
   await second.getByRole('button', { name: 'Reload and re-apply' }).click();
+  // The review opens at once, against the latest version; the second browser looks at the form first.
+  await expect(second.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('Written by the second');
+  await second.getByRole('button', { name: 'Back to editing' }).click();
   await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Renamed by the first');
   await openAdvanced(second);
   await expect(second.getByLabel('Description', { exact: true })).toHaveValue('Written by the second');

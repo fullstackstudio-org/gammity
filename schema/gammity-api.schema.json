@@ -2050,6 +2050,31 @@
         }
       ]
     },
+    "CamFailoverInfo": {
+      "description": "Since when and why an input is served by a backup softcam instead of its primary.",
+      "properties": {
+        "primary": {
+          "description": "The primary softcam (the first of `cams`).",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/EcmFailureInfo",
+          "description": "Why the primary is not in charge (the kind of answer it gave)."
+        },
+        "since_ms": {
+          "description": "When the input left its primary softcam, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "since_ms",
+        "primary",
+        "reason"
+      ],
+      "type": "object"
+    },
     "CasSnapshot": {
       "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
       "properties": {
@@ -3716,6 +3741,13 @@
             "null"
           ]
         },
+        "leg_timeouts": {
+          "default": 0,
+          "description": "`parallel` mode: time-outs of one softcam of the pair while the other answered (they\ncount against that softcam, not as failed requests).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "no_cam": {
           "description": "ECMs without a connected softcam that fits.",
           "format": "uint64",
@@ -3747,7 +3779,7 @@
           "type": "integer"
         },
         "timeouts": {
-          "description": "Requests that timed out.",
+          "description": "Requests that timed out (in `parallel` mode: neither softcam answered).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3848,6 +3880,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CamFailoverInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while a backup softcam is in charge: since when, and why the primary is not."
+        },
         "hardware_verified": {
           "description": "Whether the mode was verified against real equipment (BISS mode E is not).",
           "type": "boolean"
@@ -3881,6 +3924,10 @@
         "mode": {
           "$ref": "#/$defs/DescrambleModeInfo",
           "description": "Mode."
+        },
+        "parallel": {
+          "description": "The input asks the first two connected softcams at once (`mode: parallel`).",
+          "type": "boolean"
         },
         "provisional_keys": {
           "description": "Key halves used provisionally (from the source of an already verified key).",
@@ -4527,12 +4574,52 @@
     "DvrSyncInfo": {
       "description": "Catch-up of a stream from link upstreams (`streams[].dvr.sync`).",
       "properties": {
+        "bytes_behind": {
+          "description": "For `mirror`: bytes still to copy.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diverged": {
+          "description": "For `mirror`: sealed byte-identical copies whose checksum differs from the\nupstream's (kept, never rewritten; should stay 0).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "For `mirror`: the last problem of the copy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lag_s": {
+          "description": "For `mirror`: how far the copy is behind the upstream's newest data, in seconds.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "mode": {
           "description": "`proxy`, `mirror` or `repair`.",
           "type": "string"
         },
         "provider": {
           "description": "The upstream catch-up comes from now, when one offers it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,\n`unavailable` or `error`).",
           "type": [
             "string",
             "null"
@@ -7224,6 +7311,13 @@
             "null"
           ]
         },
+        "codecs": {
+          "description": "Codecs of the video and audio tracks (with the `ts` share; for stream pickers).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "dvr": {
           "default": false,
           "description": "The peer may read the archive.",
@@ -7663,11 +7757,23 @@
     "LinkInputView": {
       "description": "One `gammity` input of a stream.",
       "properties": {
+        "bitrate_bps": {
+          "default": 0,
+          "description": "The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "bytes": {
           "description": "Bytes received.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "cluster_hop": {
+          "default": false,
+          "description": "The provider is another node of this server's cluster (a stage hop; task 15.4).",
+          "type": "boolean"
         },
         "generation": {
           "description": "The generation of the descriptor of the stream at the provider when the pull started.",
@@ -8382,6 +8488,11 @@
             "integer",
             "null"
           ]
+        },
+        "cluster_node": {
+          "default": false,
+          "description": "The upstream is another node of this server's cluster (implicit, keys from the\ncluster secret; task 15.4).",
+          "type": "boolean"
         },
         "descriptor_fetches": {
           "description": "Descriptor requests since the start.",
@@ -14757,6 +14868,154 @@
       ],
       "type": "object"
     },
+    "SourceCatalogue": {
+      "description": "`GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity\nservers, the other nodes of its cluster and its link upstreams together (task 15.4), for\nthe new-stream wizard. Names streams and providers only: no URL, address or key.",
+      "properties": {
+        "kind": {
+          "description": "The kind of source (`gammity`).",
+          "type": "string"
+        },
+        "providers": {
+          "description": "Every provider with its health, whatever the search.",
+          "items": {
+            "$ref": "#/$defs/SourceProvider"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "The streams that match the search, by name.",
+          "items": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More streams matched than are listed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "sources",
+        "providers",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "SourceEntry": {
+      "description": "One stream of another gammity server.",
+      "properties": {
+        "category": {
+          "description": "Category, when the provider shares it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codecs": {
+          "description": "Codecs of the video and audio tracks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Display name, when the provider shares it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_air": {
+          "description": "On air at a provider that is up.",
+          "type": "boolean"
+        },
+        "provider": {
+          "description": "The cluster node or link upstream that offers it (what `from` names).",
+          "type": "string"
+        },
+        "provider_kind": {
+          "description": "`node` (another node of this cluster) or `upstream` (a link upstream).",
+          "type": "string"
+        },
+        "provider_state": {
+          "description": "The health of the provider (`up`, `down`, `suspect`, `connecting`, ...).",
+          "type": "string"
+        },
+        "stage": {
+          "description": "The stage a cluster node runs it as (`local`, `ingest`, `transcode`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "The stream's state at a cluster node (`onair`, `idle`, `error`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "The id of the stream at the provider (what a `gammity` input names as `stream`).",
+          "type": "string"
+        },
+        "transports": {
+          "description": "How it can be pulled: `cluster` (chosen automatically inside the cluster) or `http`\n(HTTP-TS over the link).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream",
+        "provider",
+        "provider_kind",
+        "provider_state",
+        "on_air",
+        "codecs",
+        "transports"
+      ],
+      "type": "object"
+    },
+    "SourceProvider": {
+      "description": "One provider of [`SourceCatalogue`].",
+      "properties": {
+        "error": {
+          "description": "Why its streams are not listed (without addresses).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Node or upstream id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`node` or `upstream`.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Its health.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams it offers this server.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state",
+        "streams"
+      ],
+      "type": "object"
+    },
     "StableInfo": {
       "description": "The stable mode of an input: its delay buffer and, with redundant sources, the merge.",
       "properties": {
@@ -15179,7 +15438,7 @@
       "description": "Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and\nevents only; control words, ECM content and credentials never appear.",
       "properties": {
         "events": {
-          "description": "The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,\n`cam_down`, ...), oldest first, at most 50.",
+          "description": "The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at\nmost 50.",
           "items": {
             "$ref": "#/$defs/StreamEventInfo"
           },
@@ -15254,7 +15513,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
         "reason": {
@@ -17825,6 +18084,9 @@
     "softcam": {
       "$ref": "#/$defs/SoftcamInfo"
     },
+    "source_catalogue": {
+      "$ref": "#/$defs/SourceCatalogue"
+    },
     "stream_dvr": {
       "$ref": "#/$defs/StreamDvrInfo"
     },
@@ -17990,7 +18252,8 @@
     "link_descriptor",
     "link_catalogue",
     "link_watch",
-    "link_upstream_catalogue"
+    "link_upstream_catalogue",
+    "source_catalogue"
   ],
   "title": "gammity API",
   "type": "object"

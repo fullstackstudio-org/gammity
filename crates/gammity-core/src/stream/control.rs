@@ -95,6 +95,15 @@ pub enum StreamEventKind {
     MirrorDown,
     /// The delay buffer of a stable input ran dry.
     BufferUnderrun,
+    /// A softcam input switched to a backup softcam (`input` is the stream's input, `from` the
+    /// softcam that failed, `reason` names the new softcam and why).
+    SoftcamFailover,
+    /// A softcam input is served by an earlier softcam again (`input` is the stream's input,
+    /// `from` the softcam that was in charge).
+    SoftcamRecovered,
+    /// The mirrored archive of the stream fell more than 60 s behind its upstream (`input`
+    /// names the upstream, `reason` the lag).
+    DvrSyncLag,
 }
 
 impl StreamEventKind {
@@ -132,6 +141,9 @@ impl StreamEventKind {
             Self::ClusterJobUnplaced => "cluster_job_unplaced",
             Self::ClusterJobMoved => "cluster_job_moved",
             Self::ClusterNodeDown => "cluster_node_down",
+            Self::SoftcamFailover => "softcam_failover",
+            Self::SoftcamRecovered => "softcam_recovered",
+            Self::DvrSyncLag => "dvr_sync_lag",
         }
     }
 

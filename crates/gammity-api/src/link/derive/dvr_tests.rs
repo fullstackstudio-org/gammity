@@ -96,8 +96,9 @@ fn an_upstream_archive_adds_a_relayed_section_and_restarts_nothing() {
         .filter(|p| matches!(p.part, Part::Dvr(_)))
         .map(|p| p.stream.as_str())
         .collect();
-    // Only where the upstream shares catch-up, the input relays it and the stream runs.
-    assert_eq!(derived, vec!["ch1"]);
+    // Only where the upstream shares catch-up, the input relays (or mirrors) it and the
+    // stream runs.
+    assert_eq!(derived, vec!["ch1", "mirror"]);
 
     let e = effective::merge(&file, &overlay);
     let dvr = e.config.stream("ch1").unwrap().dvr.clone().unwrap();
@@ -108,7 +109,12 @@ fn an_upstream_archive_adds_a_relayed_section_and_restarts_nothing() {
     assert_eq!(sync.mode, DvrSyncMode::Proxy);
     assert!(e.config.stream("nodvr").unwrap().dvr.is_none());
     assert!(e.config.stream("optout").unwrap().dvr.is_none());
-    assert!(e.config.stream("mirror").unwrap().dvr.is_none());
+    // `mirror.dvr: "mirror"` keeps a copy here (task 15L.9): an archive of its own, filled by
+    // the mirror, kept a week when the upstream names no retention.
+    let mirror = e.config.stream("mirror").unwrap().dvr.clone().unwrap();
+    assert!(mirror.enabled && mirror.mirrors() && !mirror.records() && !mirror.proxies());
+    assert_eq!(mirror.retention_h, Some(MIRROR_RETENTION_H));
+    assert!(mirror.sync.unwrap().from.is_input());
     assert!(file.stream("ch1").unwrap().dvr.is_none(), "the file stays");
     // A new section is the only change: no stream restarts.
     let d = gammity_config::diff(&file, &e.config);
@@ -141,6 +147,33 @@ fn a_local_dvr_section_wins() {
     let e = run(&file, &snapshot(&[("ch1", described("ch1", true))]));
     let dvr = e.config.stream("ch1").unwrap().dvr.clone().unwrap();
     assert!(dvr.enabled && dvr.sync.is_none());
+}
+
+#[test]
+fn a_derived_mirror_keeps_what_the_upstream_keeps() {
+    let file = config(
+        "[]",
+        &format!(
+            r#"[{{ "id": "ch1", {} }}]"#,
+            input(r#", "mirror": { "dvr": "mirror" }"#)
+        ),
+    );
+    let mut d = (*described("ch1", true)).clone();
+    if let Some(b) = d.dvr.as_mut() {
+        b.retention_h = Some(48);
+        // Not shared as a raw archive: derived all the same (the mirror reports
+        // `not_shared` and never relays instead).
+        b.mirror = false;
+    }
+    let e = run(&file, &snapshot(&[("ch1", Arc::new(d))]));
+    let dvr = e.config.stream("ch1").unwrap().dvr.clone().unwrap();
+    assert!(dvr.mirrors() && dvr.enabled);
+    assert_eq!(dvr.retention_h, Some(48));
+    let issues = gammity_config::validate(&e.config);
+    assert!(
+        !gammity_config::has_errors(&issues),
+        "a derived mirror is a valid section: {issues:?}"
+    );
 }
 
 #[test]

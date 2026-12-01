@@ -117,6 +117,9 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await page.getByLabel('Symbol rate').fill('6875');
   await page.getByLabel('Modulation').selectOption('qam64');
   await page.getByRole('button', { name: 'Create adapter' }).click();
+  const adapterReview = page.getByRole('dialog', { name: 'Create adapter' });
+  await expect(adapterReview.getByRole('group', { name: 'Changes' })).toContainText('"id": "c1"');
+  await adapterReview.getByRole('button', { name: /^Create adapter/ }).click();
   await expect(page.getByRole('heading', { name: 'Cable demo' })).toBeVisible();
   expect(fileConfig().adapters?.some((a) => a.id === 'c1' && a.tune.system === 'dvbc')).toBe(true);
 

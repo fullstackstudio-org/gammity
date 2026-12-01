@@ -117,7 +117,7 @@
           {#each recent as e (`${e.at_ms}-${e.kind}-${e.input ?? ''}-${e.scte35?.seq ?? ''}`)}
             <li>
               <span class="num t-meta">{clockShort(e.at_ms)}</span>
-              <span class="kind" class:bad={BAD_EVENTS.has(e.kind)} class:ok={e.kind === 'input_up'}>{EVENT_TEXT[e.kind] ?? e.kind}</span>
+              <span class="kind" class:bad={BAD_EVENTS.has(e.kind)} class:ok={e.kind === 'input_up' || e.kind === 'softcam_recovered'}>{EVENT_TEXT[e.kind] ?? e.kind}</span>
               <span class="why">
                 {#if e.kind === 'input_switch' || e.kind === 'manual'}{e.from ? `${e.from} to ${e.input ?? '-'}` : (e.input ?? '')}: {:else if e.input}{e.input}: {/if}{e.reason}
               </span>

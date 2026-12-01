@@ -34,22 +34,27 @@
   } = $props();
 
   let revision = $state('');
+  /** The config the revision belongs to: the diff is measured against this read, not the live copy. */
+  let snapshot = $state.raw<unknown>(null);
   let saving = $state(false);
   let conflict = $state(false);
   let problem = $state<string | null>(null);
   /** The server refuses this edit already (an output clash, nothing matched): why. */
   let refused = $state<string | null>(null);
 
-  // The revision the review is based on: read when the dialog opens, sent as If-Match.
+  // The revision the review is based on: read when the dialog opens together with the config the
+  // diff is built from, and sent as If-Match.
   $effect(() => {
     if (!open) return;
     conflict = false;
     problem = null;
     let alive = true;
     api
-      .read('/config')
+      .read<{ config: unknown }>('/config')
       .then((r) => {
-        if (alive) revision = r.revision;
+        if (!alive) return;
+        revision = r.revision;
+        snapshot = r.data.config;
       })
       .catch((e) => {
         if (alive) problem = errorText(e);
@@ -60,11 +65,11 @@
   });
 
   const isEdit = $derived(body.action === 'edit');
-  const diff = $derived(isEdit ? { before: '', after: '' } : previewChange(live.configRaw, entity, body));
+  const diff = $derived(isEdit ? { before: '', after: '' } : previewChange(snapshot ?? live.configRaw, entity, body));
   // A bulk edit shows one diff per stream, collapsed with the number of changed lines.
   const perStream = $derived(
     isEdit
-      ? previewEdit(live.configRaw, body.ids, body.operations ?? []).map((p) => {
+      ? previewEdit(snapshot ?? live.configRaw, body.ids, body.operations ?? []).map((p) => {
           const lines = diffLines(p.before, p.after);
           return { ...p, ...changeCount(lines) };
         })

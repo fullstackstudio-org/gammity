@@ -294,7 +294,14 @@ async fn the_active_upstream_is_asked_before_the_first_one_with_a_picture() {
     assert_eq!(calls(&connector, "hq2"), 0);
 
     // The input fails over to `hq2`: from now on its picture is the one shown.
-    let stats = state.input_stats("ch1", "g", "ch1", &["hq".to_owned(), "hq2".to_owned()]);
+    let stats = state.input_stats(
+        "ch1",
+        "g",
+        "ch1",
+        &["hq".to_owned(), "hq2".to_owned()],
+        &["hq".to_owned(), "hq2".to_owned()],
+        None,
+    );
     stats.set_provider("hq2", None);
     tokio::time::advance(Duration::from_secs(11)).await;
     let (shown, _) = image(relay.fetch(&ch1()).await);

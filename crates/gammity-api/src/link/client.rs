@@ -235,6 +235,56 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
         file: &str,
         ask: &DvrAsk,
     ) -> Result<DvrAnswer, FetchError>;
+
+    /// `GET /link/v1/streams/{id}/dvr/extents?from=&to=` (Unix seconds, task 15L.9): the
+    /// signed status and body (at most [`EXTENTS_LIMIT`] bytes). A `5xx` is an error.
+    async fn dvr_extents(
+        &self,
+        _stream: &str,
+        _from_s: Option<i64>,
+        _to_s: Option<i64>,
+    ) -> Result<(u16, Bytes), FetchError> {
+        Err(FetchError::Unreachable(
+            "this upstream offers no archive copy".to_owned(),
+        ))
+    }
+
+    /// `GET /link/v1/streams/{id}/dvr/extents/{path}` with `Range: bytes={start}-{end}`
+    /// (`path` is `YYYY-MM-DD/HHMMSS.idx|ts`), `?wait=1` to long-poll an index for bytes
+    /// beyond `start`: the signed status and body. A `5xx` is an error.
+    async fn dvr_extent_range(
+        &self,
+        _stream: &str,
+        _path: &str,
+        _start: u64,
+        _end: u64,
+        _wait: bool,
+    ) -> Result<(u16, Bytes), FetchError> {
+        Err(FetchError::Unreachable(
+            "this upstream offers no archive copy".to_owned(),
+        ))
+    }
+}
+
+/// Largest extent list the link carries.
+pub const EXTENTS_LIMIT: usize = 8 * 1024 * 1024;
+/// How long an extent read may take to start (an index read long-polls up to 2 s).
+const EXTENTS_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an extent read may go without data.
+const EXTENTS_IDLE: Duration = Duration::from_secs(30);
+
+/// Reads a relayed body of at most `limit` bytes.
+async fn read_body(feed: &mut dyn TsFeed, limit: usize) -> Result<Bytes, FetchError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = feed.next_chunk().await? {
+        if out.len() + chunk.len() > limit {
+            return Err(FetchError::Unreachable(
+                "the answer is too large".to_owned(),
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(out))
 }
 
 /// Builds the [`UpstreamApi`] of an upstream entry. Called at every (re)connect, so a changed
@@ -242,6 +292,20 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
 pub trait Connector: Send + Sync + fmt::Debug {
     /// The api for `upstream`; the error is a message for people (never a key).
     fn connect(&self, upstream: &LinkUpstream) -> Result<Arc<dyn UpstreamApi>, String>;
+
+    /// The api for the implicit upstream of another cluster node (task 15.4), signed with
+    /// the cluster's link keys.
+    fn connect_node(
+        &self,
+        upstream: &LinkUpstream,
+        cluster: &crate::cluster::ClusterService,
+    ) -> Result<Arc<dyn UpstreamApi>, String> {
+        Ok(Arc::new(HttpUpstreamApi::for_node(
+            upstream,
+            cluster.link_keys(),
+            cluster.client().tls().cloned(),
+        )?))
+    }
 }
 
 /// Percent-encodes a stream id for a path segment (ids are plain in practice).
@@ -262,9 +326,9 @@ pub struct HttpUpstreamApi {
     client: PeerClient,
     base_url: String,
     audience: String,
-    keys: SigningKeys,
+    keys: Arc<SigningKeys>,
     /// The key before a rotation, tried once when the current one is refused.
-    previous: Option<SigningKeys>,
+    previous: Option<Arc<SigningKeys>>,
     /// The previous key is the one that works.
     use_previous: AtomicBool,
 }
@@ -319,8 +383,28 @@ impl HttpUpstreamApi {
             client,
             base_url: upstream.url.trim_end_matches('/').to_owned(),
             audience: upstream.audience().to_owned(),
-            keys: SigningKeys::single(LINK, key.as_bytes()),
-            previous: previous.map(|p| SigningKeys::single(LINK, p.as_bytes())),
+            keys: Arc::new(SigningKeys::single(LINK, key.as_bytes())),
+            previous: previous.map(|p| Arc::new(SigningKeys::single(LINK, p.as_bytes()))),
+            use_previous: AtomicBool::new(false),
+        })
+    }
+
+    /// The api of another node of this server's cluster (task 15.4): the request is signed
+    /// with the link keys of the cluster secret (`keys`, both secrets during a rotation are
+    /// accepted by the other side) to the node's id, over the cluster's mutual TLS when it
+    /// has one.
+    pub fn for_node(
+        upstream: &LinkUpstream,
+        keys: Arc<SigningKeys>,
+        tls: Option<crate::tls::TlsClientCert>,
+    ) -> Result<Self, String> {
+        let client = PeerClient::new(LINK, &upstream.peer, tls)?;
+        Ok(Self {
+            client,
+            base_url: upstream.url.trim_end_matches('/').to_owned(),
+            audience: upstream.audience().to_owned(),
+            keys,
+            previous: None,
             use_previous: AtomicBool::new(false),
         })
     }
@@ -495,6 +579,66 @@ impl UpstreamApi for HttpUpstreamApi {
             headers,
             body: Box::new(answer),
         })
+    }
+
+    async fn dvr_extents(
+        &self,
+        stream: &str,
+        from_s: Option<i64>,
+        to_s: Option<i64>,
+    ) -> Result<(u16, Bytes), FetchError> {
+        let mut path = format!("{PREFIX}/streams/{}/dvr/extents", segment(stream));
+        let mut sep = '?';
+        for (k, v) in [("from", from_s), ("to", to_s)] {
+            if let Some(v) = v {
+                path.push_str(&format!("{sep}{k}={v}"));
+                sep = '&';
+            }
+        }
+        let call = self.call(&path, 0, EXTENTS_TIMEOUT);
+        let mut answer = self
+            .client
+            .get_relay(&call, EXTENTS_IDLE, None, None, &[])
+            .await?;
+        let status = answer.status;
+        let body = read_body(&mut answer, EXTENTS_LIMIT).await?;
+        Ok((status, body))
+    }
+
+    async fn dvr_extent_range(
+        &self,
+        stream: &str,
+        path: &str,
+        start: u64,
+        end: u64,
+        wait: bool,
+    ) -> Result<(u16, Bytes), FetchError> {
+        // `path` was rendered from parsed numbers: digits, `-`, `/` and `.` only.
+        let mut url = format!("{PREFIX}/streams/{}/dvr/extents/{path}", segment(stream));
+        if wait {
+            url.push_str("?wait=1");
+        }
+        let call = self.call(&url, 0, EXTENTS_TIMEOUT);
+        let range = format!("bytes={start}-{end}");
+        let mut answer = self
+            .client
+            .get_relay(&call, EXTENTS_IDLE, Some(&range), None, &[])
+            .await?;
+        let status = answer.status;
+        if status == 206
+            && !answer
+                .header("content-range")
+                .is_some_and(|c| c.starts_with(&format!("bytes {start}-")))
+        {
+            return Err(FetchError::Unreachable(
+                "the answer covers another range".to_owned(),
+            ));
+        }
+        let limit = usize::try_from(end.saturating_sub(start))
+            .unwrap_or(usize::MAX)
+            .saturating_add(64 * 1024);
+        let body = read_body(&mut answer, limit).await?;
+        Ok((status, body))
     }
 
     async fn open_epg(

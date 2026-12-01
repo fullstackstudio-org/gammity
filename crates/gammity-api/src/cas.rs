@@ -7,7 +7,7 @@
 //!
 //! The hub task samples once per second: it keeps a minute of ECM response times per softcam,
 //! the EMM bitrate per CA system and EMM generator, and turns changes of the counters into
-//! `stream.event`s (`bad_key`, `cam_switch`, `cw_timeout`, `cam_down`, `ecmg_down`,
+//! `stream.event`s (`bad_key`, `cw_timeout`, `cam_down`, `ecmg_down`,
 //! `cp_extended`). Everything else is computed on request.
 //!
 //! Only counters, states, PIDs and CAIDs leave this module; keys, control words, ECM and EMM
@@ -30,14 +30,16 @@ use gammity_config::ConfigStore;
 use gammity_config::model::{
     CasFail, Config, DescrambleSource, EmmgProtocol, Scramble, SoftcamType,
 };
+use gammity_core::{StreamEvent, StreamEventKind, StreamEvents};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::dto::{
-    CaBadge, CasSnapshot, CasSystemInfo, CasUser, DescrambleEcmInfo, DescrambleInfo,
-    DescrambleModeInfo, DescrambleSourceInfo, DescrambleStateInfo, EcmFailureInfo, EcmgChannelInfo,
-    EcmgInfo, EcmgStateInfo, EmmgClientDto, EmmgInfo, KeyStateInfo, ScrambleCasInfo, ScrambleInfo,
-    ScrambleStateInfo, SoftcamEcmStats, SoftcamInfo, SoftcamState, SoftcamUser, StreamEventInfo,
+    CaBadge, CamFailoverInfo, CasSnapshot, CasSystemInfo, CasUser, DescrambleEcmInfo,
+    DescrambleInfo, DescrambleModeInfo, DescrambleSourceInfo, DescrambleStateInfo, EcmFailureInfo,
+    EcmgChannelInfo, EcmgInfo, EcmgStateInfo, EmmgClientDto, EmmgInfo, KeyStateInfo,
+    ScrambleCasInfo, ScrambleInfo, ScrambleStateInfo, SoftcamEcmStats, SoftcamInfo, SoftcamState,
+    SoftcamUser, StreamEventInfo,
 };
 
 /// Seconds of ECM response times kept per softcam.
@@ -129,6 +131,14 @@ pub fn descramble_info(input: &InputCas, before: bool, after: bool) -> Descrambl
         caid: cam.as_ref().and_then(|c| c.caid),
         active_cam: cam.as_ref().and_then(|c| c.active_cam.clone()),
         cams: input.cams.clone(),
+        parallel: cam.as_ref().is_some_and(|c| c.parallel),
+        failover: cam.as_ref().and_then(|c| {
+            c.failover.as_ref().map(|f| CamFailoverInfo {
+                since_ms: f.since_ms,
+                primary: f.primary.clone(),
+                reason: failure_info(f.reason),
+            })
+        }),
         source: match &input.source {
             DescrambleSource::Input => DescrambleSourceInfo::Input,
             DescrambleSource::Adapter(_) => DescrambleSourceInfo::Adapter,
@@ -147,6 +157,7 @@ pub fn descramble_info(input: &InputCas, before: bool, after: bool) -> Descrambl
             ok: c.ok,
             empty: c.empty,
             timeouts: c.timeouts,
+            leg_timeouts: c.leg_timeouts,
             failed: c.failed,
             no_cam: c.no_cam,
             cache_hits: c.cache_hits,
@@ -257,7 +268,6 @@ pub fn scramble_info(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct InputMarks {
     bad_key: u64,
-    switches: u64,
     timeouts: u64,
 }
 
@@ -651,23 +661,51 @@ impl CasHub {
         list
     }
 
-    /// Runs the sampling task until `cancel`.
-    pub fn spawn(&self, cancel: CancellationToken) {
+    /// Runs the sampling task until `cancel`. The softcam events of the stream event bus
+    /// `events` (`softcam_failover`, `softcam_recovered`, raised by the softcam service) are
+    /// kept with the descrambling events for `GET /streams/{id}/ecm`.
+    pub fn spawn(&self, events: &StreamEvents, cancel: CancellationToken) {
         let hub = self.clone();
+        let mut bus = events.subscribe();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut open = true;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
                     _ = tick.tick() => hub.sample(),
+                    e = bus.recv(), if open => match e {
+                        Ok(e) => hub.keep_softcam_event(&e),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => open = false,
+                    },
                 }
             }
         });
     }
 
-    /// The latest descrambling events of `stream` (`bad_key`, `cam_switch`, `cw_timeout`,
-    /// `cam_down`, `ecmg_down`, `cp_extended`), oldest first, at most `limit`.
+    /// Keeps a softcam event of the stream event bus in the event history. It is not relayed
+    /// again: the stream event bus reaches the clients itself.
+    fn keep_softcam_event(&self, e: &StreamEvent) {
+        if !matches!(
+            e.kind,
+            StreamEventKind::SoftcamFailover | StreamEventKind::SoftcamRecovered
+        ) {
+            return;
+        }
+        let mut state = self.state();
+        if state.events.len() >= EVENT_HISTORY {
+            state.events.pop_front();
+        }
+        state
+            .events
+            .push_back(Arc::new(crate::convert::stream_event(e)));
+    }
+
+    /// The latest descrambling events of `stream` (`bad_key`, `cw_timeout`, `cam_down`,
+    /// `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+    /// most `limit`.
     #[must_use]
     pub fn recent_events(&self, stream: &str, limit: usize) -> Vec<StreamEventInfo> {
         let state = self.state();
@@ -837,7 +875,6 @@ impl CasHub {
                     let cam = i.cam.as_ref().map(|c| c.snapshot());
                     let marks = InputMarks {
                         bad_key: snap.bad_key,
-                        switches: cam.as_ref().map_or(0, |c| c.cam_switches),
                         timeouts: cam.as_ref().map_or(0, |c| c.timeouts),
                     };
                     // An input seen for the first time reports what happened since it started.
@@ -852,19 +889,8 @@ impl CasHub {
                                 "The key does not descramble the stream; asking again".to_owned(),
                             ));
                         }
-                        if marks.switches > prev.switches {
-                            let to = cam
-                                .as_ref()
-                                .and_then(|c| c.active_cam.clone())
-                                .unwrap_or_default();
-                            events.push((
-                                stream.clone(),
-                                "cam_switch",
-                                i.input.clone(),
-                                None,
-                                format!("Softcam {to} took over"),
-                            ));
-                        }
+                        // A change of the softcam in charge is reported by the softcam service itself
+                        // (`softcam_failover`, `softcam_recovered` on the stream event bus).
                         if marks.timeouts > prev.timeouts {
                             events.push((
                                 stream.clone(),
