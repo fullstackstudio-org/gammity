@@ -114,6 +114,10 @@
     flex-wrap: wrap;
     gap: var(--s-2) var(--s-3);
   }
+  .dr :global(.seg) {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
   .custom {
     display: inline-flex;
     align-items: center;

@@ -3,6 +3,8 @@
   // condensed face, active input and a bitrate sparkline, the reason on an error.
   import type { StreamRow } from '../api-types';
   import { capital } from '../format';
+  import { markOf, statusOf, STATUS_WORD } from '../status';
+  import Lamp from './Lamp.svelte';
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
   import CaBadge from './CaBadge.svelte';
@@ -13,26 +15,18 @@
   // `wall`: only the picture and the name, for a multiviewer wall.
   let { row, wall = false }: { row: StreamRow; wall?: boolean } = $props();
 
-  const edge: Record<StreamRow['status'], string> = {
-    onair: 'var(--onair)',
-    starting: 'var(--caution)',
-    error: 'var(--alarm)',
-    off: 'var(--idle)',
-    idle: 'var(--idle)',
-  };
+  const key = $derived(statusOf(row));
 </script>
 
 <a
   class="tile"
   class:wall
-  class:error={row.status === 'error'}
   href={streamHref(row.id)}
-  aria-label="{row.name}, {row.status === 'onair' ? 'online' : row.status === 'error' ? 'error' : row.status === 'off' ? 'off' : row.status === 'idle' ? 'idle, starts on demand' : 'waiting'}"
+  aria-label="{row.name}, {row.status === 'idle' ? 'on demand, waiting for a viewer' : STATUS_WORD[key].toLowerCase()}"
 >
-  <span class="edge" style:background={edge[row.status]} aria-hidden="true"></span>
   <div class="body">
     <PreviewFrame {row} />
-    <div class="name display" title={row.name}>{row.name}{#if row.ca && row.ca !== 'clear'}<span class="ca"><CaBadge ca={row.ca} word={false} size={13} /></span>{/if}<span class="ca"><QualityBadge quality={row.quality} size={13} /></span></div>
+    <div class="name narrow" title={row.name}><span class="lamp"><Lamp state={markOf(row)} size={wall ? 10 : 11} /></span>{row.name}{#if row.ca && row.ca !== 'clear'}<span class="ca"><CaBadge ca={row.ca} word={false} size={13} /></span>{/if}<span class="ca"><QualityBadge quality={row.quality} size={13} /></span></div>
     {#if !wall}
     <div class="line">
       <span class="src">
@@ -69,21 +63,18 @@
     min-width: 0;
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 4px;
+    border-radius: var(--r-panel);
     color: var(--ink);
     text-decoration: none;
     overflow: hidden;
   }
   .tile:hover {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    border-color: var(--navy-edge);
   }
-  .tile.error {
-    border-color: var(--alarm);
-    animation: edge-pulse 0.9s ease-out 1;
-  }
-  .edge {
-    width: 4px;
-    flex-shrink: 0;
+  .lamp {
+    display: inline-grid;
+    margin-right: var(--s-2);
+    vertical-align: 1px;
   }
   .body {
     display: flex;
@@ -91,22 +82,22 @@
     min-width: 0;
     flex-direction: column;
     gap: 6px;
-    padding: 8px 10px 9px 8px;
+    padding: 8px 10px 9px;
   }
   .tile.wall .body {
     gap: 4px;
     padding-bottom: 7px;
   }
   .tile.wall .name {
-    font-size: 17px;
+    font-size: var(--t-body);
   }
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 21px;
+    font-size: var(--t-section);
     font-weight: 600;
-    line-height: 1.15;
+    line-height: 22px;
   }
   .line {
     display: flex;

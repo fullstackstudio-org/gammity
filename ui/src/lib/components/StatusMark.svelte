@@ -13,7 +13,14 @@
     status,
     word = true,
     size = 10,
-  }: { status: MarkState; word?: boolean; size?: number } = $props();
+    label,
+  }: {
+    status: MarkState;
+    word?: boolean;
+    size?: number;
+    /** Another word for the state ("Off air" for a stream; adapters and softcams keep "Error"). */
+    label?: string;
+  } = $props();
 
   const meta: Record<MarkState, { label: string; color: string }> = {
     onair: { label: 'Online', color: 'var(--onair)' },
@@ -43,7 +50,7 @@
       <rect x="0.5" y="4" width="9" height="2" rx="1" fill={m.color} />
     {/if}
   </svg>
-  {#if word}{m.label}{:else}<span class="sr-only">{m.label}</span>{/if}
+  {#if word}{label ?? m.label}{:else}<span class="sr-only">{label ?? m.label}</span>{/if}
 </span>
 
 <style>

@@ -12,7 +12,10 @@
     now,
     total,
     names,
+    title,
   }: {
+    /** A heading for the block; the legend sits at its right. */
+    title?: string;
     buckets: HistoryBucket[];
     now: number;
     /** Number of configured streams. */
@@ -81,12 +84,11 @@
   const axis = $derived(
     Array.from({ length: SLOTS }, (_, i) => i).filter((i) => i % 10 === 0),
   );
-  const legend: { level: 0 | 1 | 2 | 3 | 4; label: string }[] = [
+  // Three swatches say it all; the five levels differ by the strength of the same two colours.
+  const legend: { level: 0 | 2 | 4; label: string }[] = [
     { level: 0, label: 'No errors' },
-    { level: 1, label: 'Fewer than 10 CC errors' },
-    { level: 2, label: '10 or more CC errors' },
-    { level: 3, label: 'No signal, shorter than 30 s' },
-    { level: 4, label: 'No signal, 30 s or longer' },
+    { level: 2, label: 'CC errors' },
+    { level: 4, label: 'No signal' },
   ];
 </script>
 
@@ -99,6 +101,14 @@
 {/snippet}
 
 <div class="heat">
+  <div class="hd">
+    {#if title}<h2>{title}</h2>{/if}
+    <ul class="legend" aria-label="Legend">
+      {#each legend as l (l.level)}
+        <li>{@render swatch(l.level)}<span>{l.label}</span></li>
+      {/each}
+    </ul>
+  </div>
   {#if rows.length === 0}
     <p class="none">
       <strong>No errors in the last hour.</strong>
@@ -142,73 +152,73 @@
     {/if}
   {/if}
 
-  <div class="foot">
-    <ul class="legend">
-      {#each legend as l (l.level)}
-        <li>{@render swatch(l.level)}<span>{l.label}</span></li>
-      {/each}
-    </ul>
-    {#if total > 0 && rows.length > 0}
-      <span class="clean num">{int(clean)} {clean === 1 ? 'channel' : 'channels'} without errors, not shown</span>
-    {/if}
-  </div>
+  {#if total > 0 && rows.length > 0}
+    <p class="clean num">{int(clean)} {clean === 1 ? 'channel' : 'channels'} without errors, not shown.</p>
+  {/if}
 </div>
 
 <style>
   .heat {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--s-2);
+  }
+  .hd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-1) var(--s-5);
   }
   .none {
     margin: 0;
-    padding: 28px 8px;
-    text-align: center;
-    color: var(--muted);
-    border: 1px dashed var(--line);
-    border-radius: 6px;
+    padding: var(--s-4) 0;
+    color: var(--ink-2);
   }
   .none strong {
     color: var(--onair);
+    font-weight: 600;
     margin-right: 6px;
   }
   .grid {
     display: grid;
-    grid-template-columns: minmax(120px, 210px) minmax(0, 1fr) minmax(120px, 170px);
+    grid-template-columns: minmax(120px, 200px) minmax(0, 1fr) minmax(120px, 190px);
     align-items: center;
-    gap: 14px;
+    gap: var(--s-3);
   }
   .head {
-    height: 18px;
+    height: 16px;
   }
   .axis {
     position: relative;
-    height: 18px;
+    height: 16px;
   }
   .tick {
     position: absolute;
     transform: translateX(-50%);
-    font-size: 12px;
-    color: var(--muted);
+    font-size: var(--t-small);
+    color: var(--ink-2);
   }
   .rowsbox {
-    max-height: 560px;
+    max-height: 520px;
     overflow-y: auto;
   }
   .row {
-    padding: 3px 0;
+    padding: 2px var(--s-1);
+    margin: 0 calc(var(--s-1) * -1);
     text-decoration: none;
     color: var(--ink);
     border-radius: 4px;
   }
   .row:hover {
-    background: color-mix(in srgb, var(--accent) 5%, transparent);
+    background: var(--frame-bg);
   }
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
+    font-stretch: var(--w-narrow);
   }
   .cells {
     display: grid;
@@ -218,66 +228,62 @@
   .cell {
     display: grid;
     place-items: center;
-    height: 20px;
+    height: 12px;
     border-radius: 2px;
-    background: color-mix(in srgb, var(--line) 55%, var(--surface));
-    color: var(--on-accent);
+    background: #e9edf2;
+    color: var(--paper);
   }
   .cell.l1 {
-    background: color-mix(in srgb, var(--caution) 45%, var(--surface));
+    background: #e6b866;
   }
   .cell.l2 {
-    background: var(--caution);
+    background: var(--warn);
   }
   .cell.l3 {
-    background: color-mix(in srgb, var(--alarm) 72%, var(--surface));
+    background: #dd6a5f;
   }
   .cell.l4 {
     background: var(--alarm);
   }
   .sum {
-    font-size: 13px;
-    color: var(--muted);
+    font-size: var(--t-meta);
+    color: var(--ink-2);
     text-align: right;
     white-space: nowrap;
   }
   .more {
     align-self: flex-start;
   }
-  .foot {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px 24px;
-    padding-top: 6px;
-    border-top: 1px solid var(--line);
+  .clean {
+    margin: 0;
+    font-size: var(--t-meta);
+    color: var(--ink-3);
   }
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 18px;
+    gap: var(--s-1) var(--s-4);
     margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 13px;
+    font-size: var(--t-meta);
+    color: var(--ink-2);
   }
   .legend li {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
   }
   .legend .cell {
-    width: 18px;
-    height: 14px;
+    width: 14px;
+    height: 12px;
   }
-  .clean {
-    font-size: 13px;
-    color: var(--muted);
+  h2 {
+    font-size: var(--t-section);
   }
   @media (max-width: 900px) {
     .grid {
-      grid-template-columns: 110px minmax(0, 1fr);
+      grid-template-columns: 96px minmax(0, 1fr);
     }
     .grid .sum {
       display: none;

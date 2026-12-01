@@ -59,8 +59,20 @@ function seedSessions() {
   appendFileSync(join(dir, `${new Date().toISOString().slice(0, 10)}.jsonl`), `${lines.join('\n')}\n`);
 }
 
+// The totals are one line of figures; each has its label after it ("4 sessions").
 const tile = (page: Page, name: string) =>
-  page.getByLabel('Totals for the selected range').locator('.tile', { hasText: name }).locator('dd');
+  page
+    .getByLabel('Totals for the selected range')
+    .locator('.tot')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .locator('dd');
+
+/** The Filters popover: opens it when it is closed. */
+async function filters(page: Page) {
+  const button = page.getByRole('button', { name: /^Filters/ });
+  if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+  return page.getByRole('group', { name: 'Filters' });
+}
 
 test('statistics: open the tab, filter, group and download the CSV', async ({ page }) => {
   seedSessions();
@@ -73,11 +85,11 @@ test('statistics: open the tab, filter, group and download the CSV', async ({ pa
   await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Sessions', exact: true })).toHaveAttribute('aria-current', 'page');
 
   // Only the sessions of the two seeded users, so other tests cannot change the numbers.
-  await page.getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
-  await expect(tile(page, 'Sessions')).toHaveText('4');
-  await expect(tile(page, 'Unique users')).toHaveText('2');
-  await expect(tile(page, 'Watch time')).toHaveText('3 min');
-  await expect(tile(page, 'Peak viewers')).toHaveText('1');
+  await (await filters(page)).getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
+  await expect(tile(page, 'sessions')).toHaveText('4');
+  await expect(tile(page, 'users')).toHaveText('2');
+  await expect(tile(page, 'watched')).toHaveText('3 min');
+  await expect(tile(page, 'peak viewers')).toHaveText('1');
 
   // Group by stream instead of by day.
   const groupBy = page.getByRole('group', { name: 'Group by' });
@@ -94,19 +106,19 @@ test('statistics: open the tab, filter, group and download the CSV', async ({ pa
   await expect(summary.getByRole('row').nth(1)).toContainText('second');
 
   // A protocol filter narrows the totals and the sessions list.
-  await page.getByLabel('Protocol', { exact: true }).selectOption('hls');
-  await expect(tile(page, 'Sessions')).toHaveText('1');
+  await (await filters(page)).getByLabel('Protocol', { exact: true }).selectOption('hls');
+  await expect(tile(page, 'sessions')).toHaveText('1');
   const sessions = page.getByRole('region', { name: 'Sessions' });
   await expect(sessions.getByRole('row')).toHaveCount(2);
   await expect(sessions).toContainText('198.51.100.2');
   await expect(sessions).toContainText('Safari');
   await expect(sessions).toContainText('Idle timeout');
-  await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(tile(page, 'Sessions')).not.toHaveText('1');
+  await (await filters(page)).getByRole('button', { name: 'Clear filters' }).click();
+  await expect(tile(page, 'sessions')).not.toHaveText('1');
 
   // The CSV of the whole range: the formula in a player name is made plain text.
-  await page.getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
-  await expect(tile(page, 'Sessions')).toHaveText('4');
+  await (await filters(page)).getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
+  await expect(tile(page, 'sessions')).toHaveText('4');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Download CSV' }).click(),
@@ -119,14 +131,24 @@ test('statistics: open the tab, filter, group and download the CSV', async ({ pa
   expect(csv).not.toMatch(/,=cmd/);
 });
 
+test('statistics: an empty range is one empty state, not five empty components', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/sessions/statistics');
+  await (await filters(page)).getByLabel('User', { exact: true }).fill('nobody-has-this-name');
+  await expect(page.getByText('No sessions in this range.', { exact: true })).toHaveCount(1);
+  await expect(page.getByLabel('Totals for the selected range')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Summary' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Per day' })).toHaveCount(0);
+});
+
 test('statistics: an observer sees the numbers but no addresses and no export', async ({ browser }) => {
   seedSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
   await login(page, 'observer');
   await page.goto('/#/sessions/statistics');
-  await page.getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
-  await expect(tile(page, 'Sessions').first()).not.toHaveText('0');
+  await (await filters(page)).getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
+  await expect(tile(page, 'sessions').first()).not.toHaveText('0');
   await expect(page.getByRole('button', { name: 'Download CSV' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Sessions' })).toHaveCount(0);
   await expect(page.getByText(/only shown to operators and administrators/)).toBeVisible();

@@ -1,7 +1,7 @@
 // Per-viewer preferences kept in localStorage. Storage can be unavailable (private mode), so every
 // access is wrapped and the page works without it.
 
-import type { StreamState } from './api-types';
+import type { StatusKey } from './status';
 
 function read(key: string): string | null {
   try {
@@ -21,7 +21,8 @@ function write(key: string, value: string) {
 
 /** The stream list as a table (`lijst`), a one-line table (`compact`) or tiles (`raster`). */
 export type StreamView = 'lijst' | 'compact' | 'raster';
-export type StreamFilter = 'all' | StreamState;
+/** The stream list filter: one of the five states of the status board (lib/status.ts), or all. */
+export type StreamFilter = 'all' | StatusKey;
 /** Size of the tiles in the grid: more small ones or fewer big ones. */
 export type TileSize = 's' | 'm' | 'l';
 
@@ -37,7 +38,7 @@ function readView(): StreamView {
 
 class Prefs {
   streamView = $state<StreamView>(readView());
-  /** Not persisted: the Overview panel set it to jump to the faulty streams. */
+  /** Not persisted: the Overview sets it to jump to the streams of one state. */
   streamFilter = $state<StreamFilter>('all');
 
   tileSize = $state<TileSize>(readTileSize());
