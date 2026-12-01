@@ -11,9 +11,9 @@
 //! after which it is tried again. A request that fails moves to the next mirror at once, so
 //! one bad edge costs one attempt, not an input failover.
 //!
-//! A URL found in a playlist of one mirror (a segment, a variant) is moved to another mirror
-//! by its place under the mirror's URL: same directory structure, other host. A URL that
-//! points somewhere else entirely (another CDN host named in the playlist) stays as it is.
+//! A URL found in a playlist of one mirror is never sent to another: the HLS input asks another
+//! mirror by that mirror's own playlists (with its own query, after its own redirects), so a
+//! token of one host does not leak to another. Custom request headers do go to every mirror.
 //!
 //! # Addresses
 //!
@@ -185,35 +185,6 @@ impl Mirrors {
                 .collect(),
         );
     }
-
-    /// Moves `url`, found under the URL of mirror `from`, to the same place under mirror
-    /// `to`; see the module documentation.
-    pub(crate) fn rebase(&self, url: &Url, from: usize, to: usize) -> Url {
-        if from == to {
-            return url.clone();
-        }
-        rebase(url, self.url(from), self.url(to))
-    }
-}
-
-/// Moves `url` from under `from` to under `to`: the directory of `from` is replaced by the
-/// directory of `to`; a URL on the host of `from` outside that directory only changes host.
-pub(crate) fn rebase(url: &Url, from: &Url, to: &Url) -> Url {
-    if url.origin() != from.origin() {
-        return url.clone();
-    }
-    let dir = |u: &Url| {
-        let path = u.path();
-        path[..path.rfind('/').map_or(0, |i| i + 1)].to_owned()
-    };
-    let (from_dir, to_dir) = (dir(from), dir(to));
-    let mut out = to.clone();
-    match url.path().strip_prefix(&from_dir) {
-        Some(rest) => out.set_path(&format!("{to_dir}{rest}")),
-        None => out.set_path(url.path()),
-    }
-    out.set_query(url.query());
-    out
 }
 
 /// Resolves every address of a host and rotates their order per lookup; see the module
@@ -290,23 +261,12 @@ mod tests {
     }
 
     #[test]
-    fn urls_move_to_the_same_place_under_a_mirror() {
-        let a = u("http://a.test/live/ch1/index.m3u8");
-        let b = u("http://b.test:8080/edge/ch1/index.m3u8?tok=x");
+    fn labels_show_only_host_and_port() {
         assert_eq!(
-            rebase(&u("http://a.test/live/ch1/seg-5.ts?s=1"), &a, &b).as_str(),
-            "http://b.test:8080/edge/ch1/seg-5.ts?s=1"
+            label_of(&u("http://user:pw@b.test:8080/x?tok=1")),
+            "b.test:8080"
         );
-        assert_eq!(
-            rebase(&u("http://a.test/other/x.ts"), &a, &b).as_str(),
-            "http://b.test:8080/other/x.ts"
-        );
-        // Another host named in the playlist stays.
-        assert_eq!(
-            rebase(&u("http://cdn.test/x.ts"), &a, &b).as_str(),
-            "http://cdn.test/x.ts"
-        );
-        assert_eq!(label_of(&b), "b.test:8080");
+        assert_eq!(label_of(&u("https://c.test/x")), "c.test");
     }
 
     #[tokio::test(start_paused = true)]

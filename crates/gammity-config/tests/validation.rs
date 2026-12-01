@@ -1932,4 +1932,14 @@ fn stable_mode_is_checked() {
     let mut bad = c.clone();
     bad["streams"][0]["inputs"][0]["mirrors"] = json!(["ftp://x"]);
     assert_error(&bad, "streams[0].inputs[0].mirrors[0]", "");
+    let mut udp = c.clone();
+    udp["streams"][0]["inputs"][1] =
+        json!({ "id": "b", "type": "udp", "address": "239.255.0.1", "port": 1234 });
+    assert_warning(
+        &udp,
+        "streams[0].inputs[0].stable.redundant[0]",
+        "bound twice",
+    );
+    udp["streams"][0]["inputs"][1]["enabled"] = json!(false);
+    assert!(warnings(&udp).is_empty());
 }

@@ -1269,6 +1269,14 @@ impl Validator {
                             ),
                         );
                     }
+                    Some(other) if other.kind() == "udp" && other.enabled() => self.warn(
+                        &path,
+                        format!(
+                            "udp input {id:?} is also enabled on its own: when both run, the \
+                             same port is bound twice; set it to \"enabled\": false to use it \
+                             for the merge only"
+                        ),
+                    ),
                     Some(_) => {}
                 }
             }

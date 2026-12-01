@@ -458,6 +458,10 @@ pub struct HlsInput {
     /// up after a healthy minute. Off by default (the configured `variant` is kept).
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub abr: bool,
+    /// When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get
+    /// past a cache. Never done to a URL that has a query (it may be signed). Off by default.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub cache_buster: bool,
     /// Stable mode for an unstable source: a delay buffer between the input and the stream,
     /// paced by the source's PCR, and optionally redundant sources merged with this one. See
     /// docs/inputs.md, "Unstable internet sources".
@@ -467,6 +471,17 @@ pub struct HlsInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+}
+
+/// Refill level of a stable input after its buffer ran dry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StableRefill {
+    /// Half the delay.
+    #[default]
+    Half,
+    /// The whole delay.
+    Full,
 }
 
 /// Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,
@@ -506,6 +521,11 @@ pub struct StableMode {
     #[schemars(transform = d::stable_max_bitrate_mbps::schema)]
     #[schemars(range(min = 1, max = 200))]
     pub max_bitrate_mbps: u32,
+    /// How far the buffer refills after it ran dry before the output continues: `half` (half
+    /// the delay, a short pause) or `full` (the whole delay, full protection again).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<StableRefill>)]
+    pub refill: StableRefill,
     /// Other inputs of this stream (ids) with the same programme, fetched at the same time
     /// and merged with this one per GOP: the first complete, error-free GOP wins, so a loss
     /// on one source does not reach the output. Sources whose timestamps do not line up
@@ -521,6 +541,7 @@ impl Default for StableMode {
             max_delay_s: None,
             hold_s: d::stable_hold_s::get(),
             max_bitrate_mbps: d::stable_max_bitrate_mbps::get(),
+            refill: StableRefill::default(),
             redundant: Vec::new(),
         }
     }

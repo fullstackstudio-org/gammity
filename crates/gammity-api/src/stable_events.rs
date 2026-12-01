@@ -39,10 +39,16 @@ impl StableEvents {
                 if stable.is_none() && fetch.is_none() {
                     continue;
                 }
+                // The fetch reports of every source: the input's own and, for a stable input, those
+                // of its redundant partners too.
+                let fetches: Vec<_> = match &stable {
+                    Some(s) => s.members.iter().filter_map(|m| m.fetch.clone()).collect(),
+                    None => fetch.iter().cloned().collect(),
+                };
                 let now = Seen {
                     underruns: stable.as_ref().map_or(0, |s| s.underruns.get()),
                     stalls: stable.as_ref().map_or(0, |s| s.long_stalls.get()),
-                    mirror_down: fetch.as_ref().map_or(0, |f| f.mirror_down_events.get()),
+                    mirror_down: fetches.iter().map(|f| f.mirror_down_events.get()).sum(),
                 };
                 let key = (sid.as_str().to_owned(), input.id.clone());
                 alive.push(key.clone());
@@ -74,16 +80,12 @@ impl StableEvents {
                     );
                 }
                 if now.mirror_down > before.mirror_down {
-                    let down: Vec<String> = fetch
-                        .as_ref()
-                        .map(|f| {
-                            f.mirrors()
-                                .into_iter()
-                                .filter(|m| !m.up)
-                                .map(|m| m.label)
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let down: Vec<String> = fetches
+                        .iter()
+                        .flat_map(|f| f.mirrors())
+                        .filter(|m| !m.up)
+                        .map(|m| m.label)
+                        .collect();
                     send(
                         StreamEventKind::MirrorDown,
                         if down.is_empty() {

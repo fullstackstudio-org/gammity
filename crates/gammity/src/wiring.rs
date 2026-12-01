@@ -251,7 +251,11 @@ fn stable_factory(
         Duration::from_secs(u64::from(stable.max_delay_s())),
         Duration::from_secs(u64::from(stable.hold_s)),
         u64::from(stable.max_bitrate_mbps) * 1_000_000,
-    );
+    )
+    .with_refill(match stable.refill {
+        gammity_config::model::StableRefill::Half => gammity_core::stable::Refill::Half,
+        gammity_config::model::StableRefill::Full => gammity_core::stable::Refill::Full,
+    });
     Ok(Arc::new(gammity_core::stable::StableFactory::new(
         primary, redundant, settings,
     )))

@@ -59,6 +59,7 @@
         {#if stable.state === 'filling'}filling {(stable.buffer_ms / 1000).toFixed(1)} of {(stable.delay_ms / 1000).toFixed(0)} s{:else if stable.state === 'holding'}buffer empty, holding{:else}buffer {(stable.buffer_ms / 1000).toFixed(1)} s{/if}
       </span>
     {/if}
+    {#if stable?.capped}<span class="warn">· bit-rate cap limits the delay</span>{/if}
     {#if fetch}
       <span>· {perMin ?? 0} retries/min</span>
       {#if activeMirror}<span>· mirror {activeMirror.label}</span>{/if}

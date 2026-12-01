@@ -882,6 +882,10 @@ pub struct StableInfo {
     pub standby_switches: u64,
     /// Index into `sources` of the source of the GOP played last.
     pub chosen: u32,
+    /// The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay.
+    pub capped: bool,
+    /// Packets timed by the estimated bit rate because the source sent no usable PCR.
+    pub untimed_packets: u64,
     /// The sources: the input itself first, then its redundant partners.
     pub sources: Vec<StableSourceInfo>,
 }
@@ -902,6 +906,9 @@ pub struct StableSourceInfo {
     pub won: u64,
     /// Continuity errors on the way in.
     pub cc_errors: u64,
+    /// Fetch figures of this source (HLS or HTTP), including its mirrors.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fetch: Option<FetchInfo>,
 }
 
 /// Fetch figures of an HLS or HTTP input.

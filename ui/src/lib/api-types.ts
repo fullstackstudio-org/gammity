@@ -4149,6 +4149,8 @@ export interface StableInfo {
   buffer_bytes: number;
   /** Media held ahead of playout, in milliseconds (the current delay). */
   buffer_ms: number;
+  /** The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay. */
+  capped: boolean;
   /** Index into `sources` of the source of the GOP played last. */
   chosen: number;
   /** Damaged GOPs played because no source had a clean one. */
@@ -4171,6 +4173,8 @@ export interface StableInfo {
   state: StableState;
   /** Times the buffer ran dry while playing. */
   underruns: number;
+  /** Packets timed by the estimated bit rate because the source sent no usable PCR. */
+  untimed_packets: number;
 }
 
 /** One source of a stable input. */
@@ -4180,6 +4184,8 @@ export interface StableSourceInfo {
   alignment: string;
   /** Continuity errors on the way in. */
   cc_errors: number;
+  /** Fetch figures of this source (HLS or HTTP), including its mirrors. */
+  fetch?: FetchInfo | null;
   /** The source (URL without credentials). */
   label: string;
   /** The source delivers. */

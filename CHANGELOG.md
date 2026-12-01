@@ -22,7 +22,10 @@ All notable changes to gammity are documented in this file. The format is based 
   on 401/403/410 and (HLS, `abr: true`) an adaptive variant choice; HTTP-TS reconnects within 100 ms in stable mode.
   The stream page shows a status line per input, the API `inputs[].stable` and `inputs[].fetch`, Prometheus
   `gammity_input_stable_*`, `gammity_input_fetch_*` and `gammity_input_mirror_*`, and the events `input_stalled`,
-  `mirror_down` and `buffer_underrun`. See `docs/inputs.md`, "Unstable internet sources".
+  `mirror_down` and `buffer_underrun`. `stable.refill` (`half`/`full`) sets how far the buffer refills after
+  it ran dry; `cache_buster` (HLS, off by default) adds a query parameter to a stuck playlist URL without a query.
+  Sources without a usable PCR, with a misplaced PCR or with a changed PMT are handled within the memory bound.
+  See `docs/inputs.md`, "Unstable internet sources".
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
   working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
   that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on

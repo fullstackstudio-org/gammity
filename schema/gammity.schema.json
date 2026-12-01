@@ -4518,6 +4518,10 @@
               "description": "Adaptive variant choice: when segments download at less than 1.2 times real time for\nthree segments in a row, play the next lower variant of the master playlist; go back\nup after a healthy minute. Off by default (the configured `variant` is kept).",
               "type": "boolean"
             },
+            "cache_buster": {
+              "description": "When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get\npast a cache. Never done to a URL that has a query (it may be signed). Off by default.",
+              "type": "boolean"
+            },
             "descramble": {
               "anyOf": [
                 {
@@ -10007,9 +10011,29 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "refill": {
+          "$ref": "#/$defs/StableRefill",
+          "default": "half",
+          "description": "How far the buffer refills after it ran dry before the output continues: `half` (half\nthe delay, a short pause) or `full` (the whole delay, full protection again)."
         }
       },
       "type": "object"
+    },
+    "StableRefill": {
+      "description": "Refill level of a stable input after its buffer ran dry.",
+      "oneOf": [
+        {
+          "const": "half",
+          "description": "Half the delay.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "The whole delay.",
+          "type": "string"
+        }
+      ]
     },
     "StaticToken": {
       "additionalProperties": false,

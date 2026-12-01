@@ -1313,6 +1313,9 @@ export type Input = {
    * three segments in a row, play the next lower variant of the master playlist; go back
    * up after a healthy minute. Off by default (the configured `variant` is kept). */
   abr?: boolean;
+  /** When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get
+   * past a cache. Never done to a URL that has a query (it may be signed). Off by default. */
+  cache_buster?: boolean;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
@@ -3020,7 +3023,13 @@ export interface StableMode {
    * on one source does not reach the output. Sources whose timestamps do not line up
    * (different encoders) are used as a hot standby instead. */
   redundant?: string[];
+  /** How far the buffer refills after it ran dry before the output continues: `half` (half
+   * the delay, a short pause) or `full` (the whole delay, full protection again). */
+  refill?: StableRefill;
 }
+
+/** Refill level of a stable input after its buffer ran dry. */
+export type StableRefill = "half" | "full";
 
 /** A token of a static access backend. */
 export interface StaticToken {

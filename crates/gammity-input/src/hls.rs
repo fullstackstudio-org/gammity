@@ -19,7 +19,9 @@
 //! In stable mode (`stable` on the input, or as a redundant partner of one) the player does not
 //! pace and does not touch the packets: every segment is published as soon as it is
 //! downloaded, and the stable source ([`gammity_core::stable`]) paces on the PCR and keeps the
-//! output continuous.
+//! output continuous. A segment that does not continue the one before is preceded by a
+//! [`discontinuity_marker`](gammity_core::stable::cutter::discontinuity_marker), so the stable
+//! source cuts right at the segment start.
 //!
 //! # Following the live edge
 //!
@@ -30,16 +32,23 @@
 //!   status becomes `Failed` and the source starts over with exponential backoff. Segments
 //!   that are already queued keep playing meanwhile.
 //! - Stuck playlist: when the media sequence does not advance for 1.5 target durations, the
-//!   playlist is fetched again with `Cache-Control: no-cache`; when it is still stuck at the
-//!   next check, the mirror counts as failed and the next one is used.
+//!   playlist is fetched again with `Cache-Control: no-cache` (and, with `cache_buster`, a
+//!   `_gammity=<n>` query parameter on a playlist URL without a query of its own; a URL with a
+//!   query may be signed and is never changed); when it is still stuck at the next check, the
+//!   mirror counts as failed and the next one is used.
 //! - Sequence gap: when the playlist moved past the next wanted segment (we were too slow, or
 //!   the connection was down), the missing segments are counted in `segments_missed` and the
 //!   next segment is marked as a discontinuity. A playlist whose sequence jumped backwards
 //!   (an encoder restart) restarts at the live edge, also with a discontinuity.
 //! - A segment that cannot be downloaded is retried with backoff (on the next healthy mirror)
-//!   while it is still useful: within its own duration (1 to 4 s), or in stable mode within
-//!   60 % of the delay. Then it is skipped and counted in `segments_failed`; the following
-//!   segment is marked as a discontinuity.
+//!   while it is still useful. Every attempt may take up to `segment_timeout_s`; a new attempt
+//!   only starts within the retry budget: the segment's duration or `segment_timeout_s`,
+//!   whichever is longer, or in stable mode 60 % of the delay. Then it is skipped and counted in
+//!   `segments_failed`; the following segment is marked as a discontinuity.
+//! - Another mirror is asked for a segment by its own media playlist (loaded from that mirror,
+//!   through its own master playlist and with its own query), so redirects and per-mirror
+//!   tokens work. A refusal (401, 403, 410) from such a mirror counts as a failure of that
+//!   mirror; only a refusal from the mirror whose playlist is followed reloads the playlist.
 //! - Expiring URLs: a 401, 403 or 410 on a segment or the media playlist reloads the master
 //!   playlist right away (fresh tokens) and continues at the same media sequence.
 //! - Adaptive variant (`abr: true`): when segments download at less than 1.2 times real time
@@ -68,6 +77,7 @@
 //!
 //! Playlists are limited to 1 MiB, segments to 64 MiB, redirects to 5 per request.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -90,7 +100,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::fetch::{Failure, Mirrors, POOL_IDLE, RotatingResolver, TCP_KEEPALIVE};
 use crate::file::LoopFixer;
-use crate::hls_playlist::{self, Choice, MasterPlaylist, MediaPlaylist, Playlist, Variant};
+use crate::hls_playlist::{
+    self, Choice, MasterPlaylist, MediaPlaylist, MediaSegment, Playlist, Variant,
+};
 use crate::http_ts::{install_crypto_provider, resolve_headers};
 use crate::{AlignStats, AlignerSync, InputError};
 
@@ -262,6 +274,7 @@ fn key_of(url: &Url, mirrors: &[Url], input: &HlsInput) -> SourceKey {
         m.as_str().hash(&mut hasher);
     }
     input.abr.hash(&mut hasher);
+    input.cache_buster.hash(&mut hasher);
     // Stable mode changes what the driver publishes (unpaced, untouched).
     input.stable.as_ref().map(|s| s.delay_s).hash(&mut hasher);
     SourceKey::new(format!("{url} #{:016x}", hasher.finish()))
@@ -307,6 +320,10 @@ impl SourceFactory for HlsFactory {
                 ),
                 choice: self.choice,
                 abr: self.input.abr.then(Abr::default),
+                cache_buster: self.input.cache_buster,
+                busts: 0,
+                mirror_masters: HashMap::new(),
+                mirror_media: HashMap::new(),
                 live_edge: u64::from(self.input.live_edge_segments),
                 timeout,
                 stable,
@@ -424,11 +441,25 @@ struct Abr {
     last_change: Option<tokio::time::Instant>,
 }
 
+/// A media playlist loaded from a mirror other than the followed one.
+struct MirrorMedia {
+    loaded: tokio::time::Instant,
+    url: Url,
+    playlist: MediaPlaylist,
+}
+
 struct Fetcher {
     client: Client,
     mirrors: Mirrors,
     choice: Choice,
     abr: Option<Abr>,
+    /// Add a counter query parameter to a stuck playlist URL without a query.
+    cache_buster: bool,
+    busts: u64,
+    /// Master playlists of other mirrors (final URL, playlist).
+    mirror_masters: HashMap<usize, (Url, MasterPlaylist)>,
+    /// Media playlists of other mirrors.
+    mirror_media: HashMap<usize, MirrorMedia>,
     live_edge: u64,
     timeout: Duration,
     /// Delay of the stable mode: segments may be retried for longer.
@@ -647,12 +678,17 @@ impl Fetcher {
                     () = tokio::time::sleep(wait) => {}
                 }
                 let no_cache = stuck_checks > 0;
-                match self.get_playlist(&src.url, cancel, no_cache).await {
+                let reload = if no_cache {
+                    self.busted(&src.url)
+                } else {
+                    src.url.clone()
+                };
+                match self.get_playlist(&reload, cancel, no_cache).await {
                     Err(FetchError::Cancelled) => return Ended::Cancelled,
                     Err(FetchError::Failed(Failure::Denied(e))) => return Ended::Denied(e),
                     Err(FetchError::Failed(Failure::Other(e))) => {
                         failures += 1;
-                        self.move_mirror(&mut src);
+                        self.move_mirror(&mut src, cancel).await;
                         if failures >= MAX_RELOAD_FAILURES.max(self.mirrors.len() as u32) {
                             return Ended::Lost { reason: e, healthy };
                         }
@@ -710,25 +746,123 @@ impl Fetcher {
                 );
                 if stuck_checks >= 2 {
                     // The edge serves a stale copy: another mirror.
-                    self.move_mirror(&mut src);
+                    self.move_mirror(&mut src, cancel).await;
                 }
                 advanced_at = now;
             }
         }
     }
 
-    /// Follows the media playlist on another mirror (the best other one that is up).
-    fn move_mirror(&mut self, src: &mut Media) {
+    /// Follows the media playlist on another mirror (the best other one that is up): its own
+    /// media playlist, loaded through its own master playlist.
+    async fn move_mirror(&mut self, src: &mut Media, cancel: &CancellationToken) {
         let now = tokio::time::Instant::now();
         self.mirrors.failure(src.mirror, now);
         let next = self.mirrors.best_except(now, Some(src.mirror));
-        if next != src.mirror {
-            src.url = self.mirrors.rebase(&src.url, src.mirror, next);
-            if let Some((_, master_url, _)) = &mut src.master {
-                *master_url = self.mirrors.rebase(master_url, src.mirror, next);
-            }
-            src.mirror = next;
+        if next == src.mirror {
+            return;
         }
+        match self.media_url_on(next, src, cancel).await {
+            Ok(url) => {
+                if let Some((_, master_url, _)) = &mut src.master
+                    && let Some((m, _)) = self.mirror_masters.get(&next)
+                {
+                    *master_url = m.clone();
+                }
+                src.url = url;
+                src.mirror = next;
+                self.mirror_media.clear();
+            }
+            Err(_) => self.mirrors.failure(next, tokio::time::Instant::now()),
+        }
+    }
+
+    /// The URL of the followed media playlist on mirror `m`.
+    async fn media_url_on(
+        &mut self,
+        m: usize,
+        src: &Media,
+        cancel: &CancellationToken,
+    ) -> Result<Url, FetchError> {
+        if m == src.mirror {
+            return Ok(src.url.clone());
+        }
+        let Some((master, _, chosen)) = &src.master else {
+            return Ok(self.mirrors.url(m).clone());
+        };
+        let want = master.variants[*chosen].clone();
+        if !self.mirror_masters.contains_key(&m) {
+            let url = self.mirrors.url(m).clone();
+            let (final_url, text) = self.get_playlist(&url, cancel, false).await?;
+            let Ok(Playlist::Master(other)) = hls_playlist::parse(&text) else {
+                return Err(FetchError::failed("the mirror has no master playlist"));
+            };
+            self.mirror_masters.insert(m, (final_url, other));
+        }
+        let (base, other) = &self.mirror_masters[&m];
+        // The same variant: same URI, else same bandwidth, else same place.
+        let variant = other
+            .variants
+            .iter()
+            .find(|v| v.uri == want.uri)
+            .or_else(|| {
+                other
+                    .variants
+                    .iter()
+                    .find(|v| v.bandwidth == want.bandwidth)
+            })
+            .or_else(|| other.variants.get(*chosen))
+            .ok_or_else(|| FetchError::failed("the mirror lacks the variant"))?;
+        base.join(&variant.uri)
+            .map_err(|e| FetchError::failed(format!("invalid variant URI: {e}")))
+    }
+
+    /// The URL of segment `seq` on mirror `m`, from that mirror's own media playlist.
+    async fn segment_url_on(
+        &mut self,
+        m: usize,
+        src: &Media,
+        seg: &MediaSegment,
+        cancel: &CancellationToken,
+    ) -> Result<Url, FetchError> {
+        let lookup = |mm: &MirrorMedia| {
+            mm.playlist
+                .segments
+                .iter()
+                .find(|s| s.sequence == seg.sequence)
+                .and_then(|s| mm.url.join(&s.uri).ok())
+        };
+        if let Some(url) = self.mirror_media.get(&m).and_then(lookup) {
+            return Ok(url);
+        }
+        let media_url = self.media_url_on(m, src, cancel).await?;
+        let (final_url, text) = self.get_playlist(&media_url, cancel, false).await?;
+        let Ok(Playlist::Media(playlist)) = hls_playlist::parse(&text) else {
+            return Err(FetchError::failed(
+                "the mirror's media playlist is not usable",
+            ));
+        };
+        let mm = MirrorMedia {
+            loaded: tokio::time::Instant::now(),
+            url: final_url,
+            playlist,
+        };
+        let url = lookup(&mm);
+        self.mirror_media.insert(m, mm);
+        self.mirror_media
+            .retain(|_, mm| mm.loaded.elapsed() < Duration::from_secs(60));
+        url.ok_or_else(|| FetchError::failed("the mirror does not list the segment (yet)"))
+    }
+
+    /// `url` with a cache-busting query parameter, when allowed (see the module docs).
+    fn busted(&mut self, url: &Url) -> Url {
+        if !self.cache_buster || url.query().is_some() {
+            return url.clone();
+        }
+        self.busts += 1;
+        let mut out = url.clone();
+        out.set_query(Some(&format!("_gammity={}", self.busts)));
+        out
     }
 
     /// Chooses a variant of `master` and loads its media playlist.
@@ -865,7 +999,7 @@ impl Fetcher {
     fn retry_budget(&self, duration: Duration) -> Duration {
         match self.stable {
             Some(delay) => delay.mul_f64(0.6).max(duration),
-            None => duration.clamp(Duration::from_secs(1), Duration::from_secs(4)),
+            None => duration.max(self.timeout),
         }
     }
 
@@ -921,8 +1055,7 @@ impl Fetcher {
         for seg in media.segments.iter().filter(|s| s.sequence >= start) {
             let fetched = match src.url.join(&seg.uri) {
                 Ok(url) if matches!(url.scheme(), "http" | "https") => {
-                    self.fetch_segment(&url, src.mirror, seg.duration, &ctx.cancel)
-                        .await
+                    self.fetch_segment(&url, seg, src, &ctx.cancel).await
                 }
                 _ => Err(FetchError::failed("invalid segment URI")),
             };
@@ -980,28 +1113,32 @@ impl Fetcher {
 
     /// Downloads one segment (retrying on other mirrors within its budget) and aligns it to
     /// TS packets. Returns the packets and how long the successful download took.
+    ///
+    /// Every attempt may take up to `segment_timeout_s`; the budget only decides whether
+    /// another attempt starts.
     async fn fetch_segment(
         &mut self,
         url: &Url,
-        media_mirror: usize,
-        duration: Duration,
+        seg: &MediaSegment,
+        src: &Media,
         cancel: &CancellationToken,
     ) -> Result<(Vec<u8>, Duration), FetchError> {
-        let deadline = tokio::time::Instant::now() + self.retry_budget(duration);
+        let deadline = tokio::time::Instant::now() + self.retry_budget(seg.duration);
         let mut mirror = self.mirrors.best(tokio::time::Instant::now());
         let mut pause = SEGMENT_RETRY;
         loop {
-            let target = self.mirrors.rebase(url, media_mirror, mirror);
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let started = Instant::now();
-            let result = self
-                .get(
-                    &target,
-                    MAX_SEGMENT_BYTES,
-                    cancel,
-                    self.timeout.min(left).max(Duration::from_millis(100)),
-                )
-                .await;
+            let result = if mirror == src.mirror {
+                self.get(url, MAX_SEGMENT_BYTES, cancel, self.timeout).await
+            } else {
+                match self.segment_url_on(mirror, src, seg, cancel).await {
+                    Ok(other) => {
+                        self.get(&other, MAX_SEGMENT_BYTES, cancel, self.timeout)
+                            .await
+                    }
+                    Err(e) => Err(e),
+                }
+            };
             let error = match result {
                 Ok((_, raw)) => {
                     let took = started.elapsed();
@@ -1024,13 +1161,18 @@ impl Fetcher {
                     }
                 }
                 Err(FetchError::Cancelled) => return Err(FetchError::Cancelled),
-                Err(FetchError::Failed(f @ Failure::Denied(_))) => {
+                // Refused by the mirror whose playlist is followed: its tokens expired.
+                Err(FetchError::Failed(f @ Failure::Denied(_))) if mirror == src.mirror => {
                     return Err(FetchError::Failed(f));
                 }
+                // Refused by another mirror: that mirror fails, the next one is tried.
                 Err(FetchError::Failed(f)) => f,
             };
             let now = tokio::time::Instant::now();
             self.mirrors.failure(mirror, now);
+            if mirror != src.mirror {
+                self.mirror_media.remove(&mirror);
+            }
             if now + pause >= deadline {
                 return Err(FetchError::Failed(error));
             }
@@ -1185,11 +1327,15 @@ impl Player {
 
     /// Stable mode: publishes a segment at once, untouched.
     fn pass(&mut self, segment: Segment, ctx: &SourceCtx) -> bool {
+        let mut data = segment.data;
         if segment.discontinuity && !self.first {
             self.stats.discontinuities.inc();
+            // Tell the stable source that the data does not continue here.
+            let marker = gammity_core::stable::cutter::discontinuity_marker();
+            data.splice(0..0, marker);
         }
         self.first = false;
-        let mut data = Bytes::from(segment.data);
+        let mut data = Bytes::from(data);
         let now = Instant::now();
         while !data.is_empty() {
             let n = data.len().min(STABLE_PACKETS_PER_CHUNK * TS_PACKET_SIZE);
@@ -1349,6 +1495,10 @@ mod tests {
             mirrors: Mirrors::new(factory.url.clone(), Vec::new(), FetchReport::new()),
             choice: Choice::Highest,
             abr: Some(Abr::default()),
+            cache_buster: false,
+            busts: 0,
+            mirror_masters: HashMap::new(),
+            mirror_media: HashMap::new(),
             live_edge: 3,
             timeout: Duration::from_secs(1),
             stable: None,

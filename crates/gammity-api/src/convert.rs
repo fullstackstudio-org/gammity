@@ -457,6 +457,8 @@ pub fn stable_info(r: &gammity_core::stable::StableReport) -> crate::dto::Stable
         damaged: r.damaged_units.get(),
         standby_switches: r.standby_switches.get(),
         chosen: u32::try_from(r.chosen.get()).unwrap_or(0),
+        capped: r.capped(),
+        untimed_packets: r.rate_timed.get(),
         sources: r
             .members
             .iter()
@@ -472,6 +474,7 @@ pub fn stable_info(r: &gammity_core::stable::StableReport) -> crate::dto::Stable
                 units: m.units.get(),
                 won: m.won.get(),
                 cc_errors: m.cc_errors.get(),
+                fetch: m.fetch.as_deref().map(fetch_info),
             })
             .collect(),
     }

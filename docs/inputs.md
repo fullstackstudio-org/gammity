@@ -48,6 +48,7 @@ usable for a channel that must not stutter:
 | `max_delay_s` | 2 × `delay_s` | When the buffer holds more than this after an outage, it skips forward to `delay_s` at a keyframe. |
 | `hold_s` | 5 (1 to 60) | How long the output holds (no packets) when the buffer runs dry, before the input counts as failed and the normal failover takes over. |
 | `max_bitrate_mbps` | 20 (1 to 200) | Bit-rate cap that bounds the memory of the buffer. |
+| `refill` | `half` | After the buffer ran dry: play on once it holds half the delay (`half`, a short pause) or the whole delay again (`full`, a longer pause, full protection). |
 | `redundant` | none | Other inputs of the stream (ids) with the same programme, merged with this one. |
 
 How it works:
@@ -72,10 +73,19 @@ How it works:
   continue without a step and the PCR never goes backwards. PSI versions stay stable with the
   default `processing.psi.mode: regenerate`.
 
-**Memory.** The buffer holds at most `max_delay_s × max_bitrate_mbps` (with the defaults 30 s × 20
-Mbit/s = 75 MB per stable input); beyond that the oldest GOPs are dropped as described above. On top
-of that come one GOP being collected per source and, with redundant sources, the GOPs waiting for
-the comparison (at most `max_delay_s` of them per source).
+**Memory.** A stable input holds at most `max_delay_s × max_bitrate_mbps` in total (with the
+defaults 30 s × 20 Mbit/s = 75 MB): the delay buffer, the GOP being collected per source and, with
+redundant sources, the GOPs waiting for the comparison all count. The merge queue has a budget of a
+quarter of it (the oldest GOPs of unaligned sources go first) and a GOP is cut at a quarter of it at
+the latest; when the total is over the limit, the buffer drops its oldest GOPs as described above.
+Only the GOP being played comes on top. When the source's bit rate is above `max_bitrate_mbps`, the
+delay does not fit: the buffer starts playing once it is full, logs a warning and the stream page
+says "bit-rate cap limits the delay" (API `inputs[].stable.capped`). Raise the cap or lower the delay.
+
+**Awkward sources.** A source whose PMT names a PCR PID that carries no PCR is paced on the PID that
+does (after about a second); a source without any PCR is timed by its estimated bit rate (API
+`inputs[].stable.untimed_packets` counts those packets) so nothing piles up waiting for a clock. A
+changed PMT (other PIDs after an encoder restart) is followed.
 
 ### Robust fetching
 
@@ -85,19 +95,26 @@ mode:
 - **Mirrors** (`mirrors: [url, ...]` on `hls` and `http`): the same content on other hosts (other
   CDN edges). Every request goes to the best mirror that is up: a success raises its score, a
   failure halves it, two failures in a row put it down for a while (2 s, doubling up to 60 s). A
-  failing request moves to the next mirror at once, **per segment**, not per input. A segment or
-  variant URL from a playlist is moved to another mirror by its place under the mirror's URL (same
-  directory structure, other host). Event `mirror_down` when a mirror goes down.
+  failing request moves to the next mirror at once, **per segment**, not per input. Another mirror
+  is asked for a segment through its own playlists (its own master and media playlist, after its own
+  redirects, with the query of its own URL), so a token of one host never goes to another; a
+  refusal (401, 403, 410) by such a mirror only counts against that mirror. Custom `headers` and
+  the `user_agent` do go to every mirror (and to every host a playlist names). Event `mirror_down`
+  when a mirror goes down (also for the mirrors of redundant partners).
 - **Retries**: a segment that fails is retried with backoff (200 ms, doubling up to 2 s) on the next
-  healthy mirror while it is still useful: within its own duration (1 to 4 s), or in stable mode
-  within 60 % of the delay. Then it is skipped (a discontinuity downstream, or a gap the merge of
-  redundant sources may fill).
+  healthy mirror while it is still useful. Every attempt may take the full `segment_timeout_s`, so a
+  slow but working link is never cut short; a new attempt only starts within the retry budget: the
+  segment's duration or `segment_timeout_s`, whichever is longer, or in stable mode 60 % of the
+  delay. Then the segment is skipped (a discontinuity downstream, or a gap the merge of redundant
+  sources may fill).
 - **Every address of a host**: all A and AAAA records are used and their order rotates per lookup;
   a connect that fails tries the next address.
 - **Keep-alive**: connections are reused between requests (pool idle time 90 s, TCP keep-alive).
 - **Stuck playlist**: when the media sequence does not advance for 1.5 target durations, the
-  playlist is fetched again with `Cache-Control: no-cache`; when it is still stuck at the next check,
-  the mirror counts as failed and the next one is used.
+  playlist is fetched again with `Cache-Control: no-cache` (with `cache_buster: true` on `hls` also
+  with a `_gammity=<n>` query parameter, but never on a URL that already has a query: it may be
+  signed); when it is still stuck at the next check, the mirror counts as failed and the next one is
+  used.
 - **Expiring URLs**: a 401, 403 or 410 on a segment or a media playlist reloads the master playlist
   (fresh tokens) at once and continues at the same media sequence; when the fresh URL is refused
   as well, the input backs off like after any failure.

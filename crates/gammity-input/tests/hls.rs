@@ -35,6 +35,8 @@ struct Response {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// Wait this long before answering (a slow link).
+    delay: Duration,
 }
 
 impl Response {
@@ -43,6 +45,7 @@ impl Response {
             status: 200,
             headers: Vec::new(),
             body: body.into(),
+            delay: Duration::ZERO,
         }
     }
 
@@ -51,6 +54,7 @@ impl Response {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            delay: Duration::ZERO,
         }
     }
 
@@ -59,6 +63,7 @@ impl Response {
             status: 302,
             headers: vec![("Location".into(), to.into())],
             body: Vec::new(),
+            delay: Duration::ZERO,
         }
     }
 }
@@ -126,6 +131,7 @@ async fn start_server(
                 let request = Request { path, head };
                 let response = handler(&request);
                 log.lock().unwrap().push(request);
+                tokio::time::sleep(response.delay).await;
                 let mut out = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                     response.status,
@@ -934,4 +940,46 @@ async fn an_expired_token_reloads_the_master_playlist_and_continues() {
     assert_eq!(stats.segments_failed.get(), 0);
     assert!(masters.load(Ordering::SeqCst) >= 2);
     assert!(report.refetches.get() >= 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_but_working_link_plays_every_segment() {
+    // A 6 s segment that takes 5 s to arrive: slow, but in time. Every attempt may take the
+    // whole segment_timeout_s (10 s); the retry budget does not cut it short.
+    let pieces = Arc::new(pieces());
+    let server = {
+        let pieces = Arc::clone(&pieces);
+        start_server(move |r| match r.path.as_str() {
+            "/slow.m3u8" => Response::ok(playlist(
+                6,
+                0,
+                &[&extinf(6.0, "s0.ts"), &extinf(6.0, "s1.ts")],
+                true,
+            )),
+            p => match p.strip_prefix("/s").and_then(|s| s.strip_suffix(".ts")) {
+                Some(i) => {
+                    let mut r = Response::ok(pieces[i.parse::<usize>().unwrap()].clone());
+                    r.delay = Duration::from_secs(5);
+                    r
+                }
+                None => Response::status(404),
+            },
+        })
+        .await
+    };
+    let factory =
+        HlsFactory::new(&hls_input(server.url("/slow.m3u8"), serde_json::json!({}))).unwrap();
+    let stats = stats_of(&factory);
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let len = pieces[0].len();
+    // Five seconds to arrive, then paced over its six.
+    let (got, _, _) = collect(&mut sub, len, Duration::from_secs(14)).await;
+    assert_eq!(got.len(), len);
+    assert_eq!(stats.segments_failed.get(), 0);
+    assert_eq!(
+        server.count("/s0.ts"),
+        1,
+        "no retry of a download in progress"
+    );
 }

@@ -13701,6 +13701,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "capped": {
+          "description": "The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay.",
+          "type": "boolean"
+        },
         "chosen": {
           "description": "Index into `sources` of the source of the GOP played last.",
           "format": "uint32",
@@ -13765,6 +13769,12 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "untimed_packets": {
+          "description": "Packets timed by the estimated bit rate because the source sent no usable PCR.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -13780,6 +13790,8 @@
         "damaged",
         "standby_switches",
         "chosen",
+        "capped",
+        "untimed_packets",
         "sources"
       ],
       "type": "object"
@@ -13796,6 +13808,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "fetch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fetch figures of this source (HLS or HTTP), including its mirrors."
         },
         "label": {
           "description": "The source (URL without credentials).",

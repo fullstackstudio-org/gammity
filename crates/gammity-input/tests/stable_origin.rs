@@ -51,6 +51,22 @@ type FaultFn = dyn Fn(&str, u64, u32) -> Fault + Send + Sync;
 struct Origin {
     port: u16,
     attempts: Arc<Mutex<std::collections::HashMap<String, u32>>>,
+    /// Every request target (path and query), in order.
+    targets: Arc<Mutex<Vec<String>>>,
+}
+
+/// How an origin is set up besides its faults.
+#[derive(Debug, Clone, Default)]
+struct Opts {
+    /// Seconds (since the start) during which the playlist does not change.
+    stuck: Option<(f64, f64)>,
+    /// A path that answers with a redirect to the given target.
+    redirect: Option<(String, String)>,
+    /// Only paths under this prefix exist.
+    prefix: Option<String>,
+    /// Every request must carry `?tok=<token>` (else 403); playlists hand the query on to their
+    /// segments.
+    token: Option<String>,
 }
 
 impl Origin {
@@ -70,24 +86,48 @@ async fn start_origin(
     stuck: Option<(f64, f64)>,
     fault: Arc<FaultFn>,
 ) -> Origin {
+    start_origin_with(
+        segs,
+        Opts {
+            stuck,
+            ..Opts::default()
+        },
+        fault,
+    )
+    .await
+}
+
+async fn start_origin_with(segs: Arc<Vec<Vec<u8>>>, opts: Opts, fault: Arc<FaultFn>) -> Origin {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let start = Instant::now();
     let attempts = Arc::new(Mutex::new(std::collections::HashMap::new()));
-    let shared = Arc::clone(&attempts);
+    let targets = Arc::new(Mutex::new(Vec::new()));
+    let shared = (Arc::clone(&attempts), Arc::clone(&targets));
+    let opts = Arc::new(opts);
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
-            let (segs, fault, attempts) =
-                (Arc::clone(&segs), Arc::clone(&fault), Arc::clone(&shared));
+            let (segs, fault, opts) = (Arc::clone(&segs), Arc::clone(&fault), Arc::clone(&opts));
+            let (attempts, targets) = (Arc::clone(&shared.0), Arc::clone(&shared.1));
             tokio::spawn(async move {
-                serve(stream, start, segs, stuck, fault, attempts).await;
+                serve(stream, start, segs, &opts, fault, attempts, targets).await;
             });
         }
     });
-    Origin { port, attempts }
+    Origin {
+        port,
+        attempts,
+        targets,
+    }
+}
+
+async fn reply(stream: &mut TcpStream, status: u16, extra: &str) {
+    let head =
+        format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n{extra}Connection: close\r\n\r\n");
+    let _ = stream.write_all(head.as_bytes()).await;
 }
 
 async fn read_head(stream: &mut TcpStream) -> String {
@@ -102,14 +142,15 @@ async fn read_head(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&head).into_owned()
 }
 
-fn playlist(segs: usize, elapsed: f64) -> String {
+fn playlist(segs: usize, elapsed: f64, query: Option<&str>) -> String {
     let published = (elapsed.floor() as u64).min(segs as u64);
     let first = published.saturating_sub(WINDOW);
     let mut text = format!(
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
     for n in first..published {
-        text.push_str(&format!("#EXTINF:1.000,\nseg-{n}.ts\n"));
+        let q = query.map(|q| format!("?{q}")).unwrap_or_default();
+        text.push_str(&format!("#EXTINF:1.000,\nseg-{n}.ts{q}\n"));
     }
     text
 }
@@ -118,19 +159,43 @@ async fn serve(
     mut stream: TcpStream,
     start: Instant,
     segs: Arc<Vec<Vec<u8>>>,
-    stuck: Option<(f64, f64)>,
+    opts: &Opts,
     fault: Arc<FaultFn>,
     attempts: Arc<Mutex<std::collections::HashMap<String, u32>>>,
+    targets: Arc<Mutex<Vec<String>>>,
 ) {
     let head = read_head(&mut stream).await;
-    let path = head
+    let target = head
         .split_whitespace()
         .nth(1)
         .unwrap_or_default()
-        .split('?')
-        .next()
-        .unwrap_or_default()
         .to_owned();
+    targets.lock().unwrap().push(target.clone());
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_owned(), Some(q.to_owned())),
+        None => (target.clone(), None),
+    };
+    let stuck = opts.stuck;
+    if let Some((from, to)) = &opts.redirect
+        && *from == path
+    {
+        reply(&mut stream, 302, &format!("Location: {to}\r\n")).await;
+        return;
+    }
+    if opts
+        .prefix
+        .as_ref()
+        .is_some_and(|p| !path.starts_with(p.as_str()))
+    {
+        reply(&mut stream, 404, "").await;
+        return;
+    }
+    if let Some(token) = &opts.token
+        && query.as_deref() != Some(format!("tok={token}").as_str())
+    {
+        reply(&mut stream, 403, "").await;
+        return;
+    }
     let attempt = {
         let mut a = attempts.lock().unwrap();
         let n = a.entry(path.clone()).or_insert(0);
@@ -145,7 +210,10 @@ async fn serve(
         {
             elapsed = from;
         }
-        (Some(playlist(segs.len(), elapsed).into_bytes()), u64::MAX)
+        (
+            Some(playlist(segs.len(), elapsed, query.as_deref()).into_bytes()),
+            u64::MAX,
+        )
     } else if let Some(n) = path
         .rsplit('/')
         .next()
@@ -551,4 +619,146 @@ async fn ffmpeg_hls_from_two_lossy_origins_merges_into_a_clean_stream() {
     }
     assert_eq!(report.gaps.get(), 0);
     assert!(report.members[0].won.get() > 0 && report.members[1].won.get() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mirrors_work_after_a_redirect_and_keep_their_own_tokens() {
+    let segs = segments(40);
+    // The main host redirects its playlist elsewhere and fails every other segment.
+    let main = start_origin_with(
+        Arc::clone(&segs),
+        Opts {
+            redirect: Some((
+                "/a/live/index.m3u8".into(),
+                "/moved/x/index.m3u8?tok=a".into(),
+            )),
+            ..Opts::default()
+        },
+        Arc::new(|path: &str, n, _| {
+            if !path.ends_with(".m3u8") && n % 2 == 1 {
+                Fault::Status(500)
+            } else {
+                Fault::Ok
+            }
+        }),
+    )
+    .await;
+    // The mirror only knows its own paths and its own token.
+    let mirror = start_origin_with(
+        Arc::clone(&segs),
+        Opts {
+            prefix: Some("/b/".into()),
+            token: Some("b".into()),
+            ..Opts::default()
+        },
+        Arc::new(|_: &str, _, _| Fault::Ok),
+    )
+    .await;
+    let input = hls(
+        main.url("/a/live/index.m3u8?tok=a"),
+        serde_json::json!({ "mirrors": [mirror.url("/b/live/index.m3u8?tok=b")] }),
+    );
+    let hls = HlsFactory::new(&input).unwrap();
+    let fetch = hls.fetch_report().unwrap();
+    let factory = StableFactory::new(Arc::new(hls), Vec::new(), settings(4));
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let out = collect_for(&mut sub, Duration::from_secs(14)).await;
+    assert_gap_free(&out);
+    assert_eq!(fetch.segment_failures.get(), 0);
+    let seen = mirror.targets.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|t| t.starts_with("/b/live/seg-") && t.ends_with("?tok=b")),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|t| t.contains("tok=a")),
+        "a token of the main host reached the mirror"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mirror_that_refuses_is_skipped_without_ending_the_session() {
+    let segs = segments(40);
+    let main = start_origin(
+        Arc::clone(&segs),
+        None,
+        Arc::new(|path: &str, n, _| {
+            if !path.ends_with(".m3u8") && n % 2 == 1 {
+                Fault::Status(500)
+            } else {
+                Fault::Ok
+            }
+        }),
+    )
+    .await;
+    // The first mirror refuses everything (a wrong token); the second works.
+    let refusing = start_origin(
+        Arc::clone(&segs),
+        None,
+        Arc::new(|_: &str, _, _| Fault::Status(403)),
+    )
+    .await;
+    let good = start_origin(Arc::clone(&segs), None, Arc::new(|_: &str, _, _| Fault::Ok)).await;
+    let input = hls(
+        main.url("/live.m3u8"),
+        serde_json::json!({ "mirrors": [refusing.url("/live.m3u8"), good.url("/live.m3u8")] }),
+    );
+    let hls = HlsFactory::new(&input).unwrap();
+    let fetch = hls.fetch_report().unwrap();
+    let factory = StableFactory::new(Arc::new(hls), Vec::new(), settings(4));
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let out = collect_for(&mut sub, Duration::from_secs(14)).await;
+    assert_gap_free(&out);
+    assert_eq!(
+        fetch.refetches.get(),
+        0,
+        "a refusal by a mirror reloaded the playlist"
+    );
+    assert_eq!(fetch.segment_failures.get(), 0);
+    assert!(fetch.mirrors()[1].failures > 0);
+    assert!(fetch.mirrors()[2].successes > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_segment_lost_for_good_leaves_a_clean_single_source_output() {
+    let segs = segments(40);
+    let origin = start_origin(
+        Arc::clone(&segs),
+        None,
+        Arc::new(|path: &str, n, _| {
+            if !path.ends_with(".m3u8") && n == 6 {
+                Fault::Status(404)
+            } else {
+                Fault::Ok
+            }
+        }),
+    )
+    .await;
+    let hls = HlsFactory::new(&hls(origin.url("/live.m3u8"), serde_json::json!({}))).unwrap();
+    let fetch = hls.fetch_report().unwrap();
+    let factory = StableFactory::new(Arc::new(hls), Vec::new(), settings(4));
+    let report = report_of(&factory);
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let out = collect_for(&mut sub, Duration::from_secs(16)).await;
+    assert_eq!(fetch.segment_failures.get(), 1);
+    assert_eq!(
+        synth::cc_errors(&out),
+        0,
+        "continuity errors around the lost segment"
+    );
+    let pcrs = synth::pcrs(&out);
+    assert!(pcrs.len() > 100);
+    for w in pcrs.windows(2) {
+        let step = w[1].wrapping_sub(w[0]);
+        assert!(step > 0 && step < 27_000_000 / 2, "PCR step {step}");
+    }
+    // Exactly one second of frames is missing, nothing else.
+    let f = frames(&out);
+    let skips = f.windows(2).filter(|w| w[1] != (w[0] + 1) % 200).count();
+    assert_eq!(skips, 1, "{f:?}");
+    assert_eq!(report.underruns.get(), 0);
 }
