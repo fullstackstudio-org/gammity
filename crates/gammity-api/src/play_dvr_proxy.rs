@@ -58,6 +58,8 @@ use gammity_segment::cmaf::archive::track_name;
 
 /// A client that takes no piece for this long ends as a slow consumer.
 pub const STALL: Duration = Duration::from_secs(10);
+/// Largest relayed segment read whole to filter it by track (a segment is a few seconds).
+const MAX_FILTERED_SEGMENT: usize = 64 * 1024 * 1024;
 /// Close reason when the upstream failed during a relayed body.
 const REASON_UPSTREAM_ERROR: &str = "upstream_error";
 
@@ -539,6 +541,13 @@ impl ProxyRequest<'_> {
             return r;
         }
         let suffix = self.client.uri_suffix();
+        // A relayed segment obeys `?tracks=` / `?alang=` like an archived one (a malformed
+        // selection was refused before the request got here). The segment is read whole (it is
+        // one archive segment) and filtered, so its length is not the upstream's.
+        let filter = (matches!(file, DvrFile::Segment { .. }) && status == StatusCode::OK)
+            .then(|| gammity_output::tracks::parse_query(self.client.raw_query.as_deref()).ok())
+            .flatten()
+            .and_then(|selection| selection.filter());
         // Playlists and tracks are always checked and rewritten, also without a query.
         let rewrite = text_kind(file)
             .filter(|_| status == StatusCode::OK)
@@ -555,7 +564,7 @@ impl ProxyRequest<'_> {
         // that passes unchanged.
         for (name, value) in &relayed.headers {
             let keep = match *name {
-                "content-length" | "etag" => rewrite.is_none(),
+                "content-length" | "etag" => rewrite.is_none() && filter.is_none(),
                 "content-range" => true,
                 _ => false,
             };
@@ -598,6 +607,7 @@ impl ProxyRequest<'_> {
                 held,
                 session,
                 counter,
+                filter,
             )
         } else {
             Body::empty()
@@ -714,6 +724,7 @@ fn pump(
     held: Held,
     session: Option<Arc<Session>>,
     counter: Counter,
+    filter: Option<Arc<gammity_core::ComponentFilter>>,
 ) -> Body {
     let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(1);
     let cancel = session
@@ -730,6 +741,44 @@ fn pump(
     tokio::spawn(async move {
         // Owned here, so a client that stops reading frees them when the task ends.
         let _held = held;
+        if let Some(filter) = filter {
+            // A segment with a track selection: read whole (bounded), filtered, sent.
+            let mut all: Vec<u8> = Vec::new();
+            loop {
+                let piece = tokio::select! {
+                    () = cancel.cancelled() => return,
+                    p = pieces.next_piece() => p,
+                };
+                match piece {
+                    Ok(Some(bytes)) => {
+                        all.extend_from_slice(&bytes);
+                        if all.len() > MAX_FILTERED_SEGMENT {
+                            tracing::warn!(%stream, "a relayed segment is too large to filter");
+                            close(REASON_UPSTREAM_ERROR);
+                            let _ = tx.send(Err(io::Error::other("segment too large"))).await;
+                            return;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!(%stream, error = %e, "a relayed catch-up answer broke off");
+                        close(REASON_UPSTREAM_ERROR);
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                }
+            }
+            let parts = gammity_output::tracks::filter_segment(&[Bytes::from(all)], &filter, &[]);
+            for bytes in parts {
+                counter.sent(bytes.len());
+                match tokio::time::timeout(STALL, tx.send(Ok(bytes))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => close(REASON_CLIENT_CLOSED),
+                    Err(_) => close(REASON_SLOW_CONSUMER),
+                }
+            }
+            return;
+        }
         loop {
             // A place first, then a read: the client's pace is the upstream's.
             let place = tokio::select! {

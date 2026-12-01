@@ -44,6 +44,15 @@ impl Validator {
                 );
             }
         }
+        for (i, origin) in c.http.embed_origins.iter().enumerate() {
+            if !is_embed_origin(origin) {
+                self.error(
+                    &format!("http.embed_origins[{i}]"),
+                    "must be an origin: http:// or https://, a host (a leading `*.` allows every \
+                     subdomain) and an optional port, without a path or a trailing slash",
+                );
+            }
+        }
         if c.settings
             .data_dir
             .as_deref()
@@ -132,6 +141,53 @@ fn is_origin(value: &str) -> bool {
         && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// An origin that can stand in the `frame-ancestors` of the embeddable player: `http(s)://`, a
+/// host name made of letters, digits, `-` and `.` (or an `[IPv6]` address), where the name may
+/// start with `*.` to allow every subdomain (a CSP host-source), and an optional numeric port.
+/// The player page of `gammity-api` accepts exactly this form when it writes the policy, so a
+/// value that validates is never dropped there.
+#[must_use]
+pub fn is_embed_origin(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let (host_ok, port) = if let Some(v6) = rest.strip_prefix('[') {
+        let Some((addr, tail)) = v6.split_once(']') else {
+            return false;
+        };
+        let port = match tail {
+            "" => None,
+            t => match t.strip_prefix(':') {
+                Some(p) => Some(p),
+                None => return false,
+            },
+        };
+        (
+            !addr.is_empty() && addr.chars().all(|c| c.is_ascii_hexdigit() || c == ':'),
+            port,
+        )
+    } else {
+        let (host, port) = match rest.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (rest, None),
+        };
+        let name = host.strip_prefix("*.").unwrap_or(host);
+        (!name.is_empty() && name.split('.').all(label_ok), port)
+    };
+    host_ok
+        && port
+            .is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// An origin, optionally followed by a single `/`.
 pub(super) fn is_origin_like(value: &str) -> bool {
     is_origin(value.strip_suffix('/').unwrap_or(value))
@@ -151,5 +207,44 @@ mod tests {
         assert!(!is_origin("https://"));
         assert!(is_origin_like("https://dash.example.net/"));
         assert!(!is_origin_like("https://dash.example.net/api"));
+    }
+
+    #[test]
+    fn embed_origins_are_exactly_what_the_player_policy_can_carry() {
+        for ok in [
+            "https://www.example.net",
+            "http://127.0.0.1:8080",
+            "https://*.example.net",
+            "https://*.example.net:8443",
+            "http://[::1]:8000",
+            "http://[2001:db8::1]",
+            "http://localhost",
+        ] {
+            assert!(is_embed_origin(ok), "{ok}");
+        }
+        for bad in [
+            "https://example.net/",
+            "https://example.net/path",
+            "https://example.net:",
+            "https://example.net:80a",
+            "https://example.net:123456",
+            "https://*",
+            "https://*.",
+            "https://a.*.example.net",
+            "https://*example.net",
+            "https://exa_mple.net",
+            "https://-a.example.net",
+            "https://u:p@example.net",
+            "https://example.net; script-src *",
+            "https://exam ple.net",
+            "http://[::1",
+            "http://[]",
+            "http://[::1]x",
+            "ftp://example.net",
+            "https://",
+            "example.net",
+        ] {
+            assert!(!is_embed_origin(bad), "{bad}");
+        }
     }
 }

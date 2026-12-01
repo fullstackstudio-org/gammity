@@ -1,4 +1,5 @@
-//! Makes sure `ui/dist/index.html` exists so `cargo build` works without npm.
+//! Makes sure `ui/dist/index.html` and `ui/dist/embed/index.html` exist so `cargo build` works
+//! without npm.
 //!
 //! Cargo never calls npm: the real UI is built separately (`npm run build` in `ui/`).
 //! When the UI has not been built, a minimal placeholder page is written instead.
@@ -13,6 +14,21 @@ const PLACEHOLDER: &str = r#"<!doctype html>
 </head>
 <body>
 <p>gammity &mdash; UI not built, run npm run build in ui/</p>
+</body>
+</html>
+"#;
+
+/// The player page of a build without the UI: the template the play router fills in
+/// (`__TITLE__`, `__CONFIG__`), without a script.
+const EMBED_PLACEHOLDER: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+</head>
+<body>
+<div id="player" data-config="__CONFIG__"></div>
+<p>gammity player not built, run npm run build in ui/</p>
 </body>
 </html>
 "#;
@@ -32,5 +48,10 @@ fn main() {
     if !index.exists() {
         fs::create_dir_all(&dist).expect("create ui/dist");
         fs::write(&index, PLACEHOLDER).expect("write placeholder ui/dist/index.html");
+    }
+    let embed = dist.join("embed/index.html");
+    if !embed.exists() {
+        fs::create_dir_all(dist.join("embed")).expect("create ui/dist/embed");
+        fs::write(&embed, EMBED_PLACEHOLDER).expect("write placeholder ui/dist/embed/index.html");
     }
 }

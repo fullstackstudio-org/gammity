@@ -1106,3 +1106,109 @@ async fn the_fmp4_forms_are_relayed_under_their_canonical_names() {
         ]
     );
 }
+
+/// One segment with a PAT, a PMT (video 0x101, audio 0x102 and 0x103) and a packet per stream.
+fn two_audio_segment() -> Vec<u8> {
+    use gammity_ts::psi::pat::{Pat, PatEntry};
+    use gammity_ts::psi::pmt::PmtStream;
+    use gammity_ts::section::SectionPacketizer;
+    let stream = |stream_type, pid| PmtStream {
+        stream_type,
+        pid,
+        descriptors: vec![],
+    };
+    let pmt = gammity_ts::Pmt {
+        program_number: 1,
+        version: 1,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: 0x101,
+        program_descriptors: vec![],
+        streams: vec![
+            stream(0x1B, 0x101),
+            stream(0x0F, 0x102),
+            stream(0x0F, 0x103),
+        ],
+    };
+    let mut ts = Vec::new();
+    let pat = Pat::new(
+        1,
+        1,
+        vec![PatEntry {
+            program_number: 1,
+            pid: 0x100,
+        }],
+    );
+    SectionPacketizer::new(0)
+        .unwrap()
+        .packetize(&pat.to_section().unwrap(), 0, &mut ts);
+    SectionPacketizer::new(0x100)
+        .unwrap()
+        .packetize(&pmt.to_section().unwrap(), 0, &mut ts);
+    for pid in [0x101_u16, 0x102, 0x103] {
+        let mut p = [0xAA_u8; 188];
+        p[0] = 0x47;
+        p[1] = (pid >> 8) as u8;
+        p[2] = pid as u8;
+        p[3] = 0x10;
+        ts.extend_from_slice(&p);
+    }
+    ts
+}
+
+fn pids_of(ts: &[u8]) -> Vec<u16> {
+    ts.chunks(188)
+        .map(|p| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relayed_segment_obeys_a_track_selection() {
+    let rig = rig().await;
+    let segment = two_audio_segment();
+    rig.script(
+        "1796000000000.ts",
+        DvrReply {
+            status: 200,
+            headers: vec![
+                ("content-type", "video/mp2t".to_owned()),
+                ("content-length", segment.len().to_string()),
+            ],
+            chunks: vec![Bytes::from(segment.clone())],
+            endless: None,
+        },
+    );
+    // Without a selection the upstream's bytes pass as they are.
+    let r = rig.get("/dvr/ch1/1796000000000.ts?token=tok", &[]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let whole = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(whole.as_ref(), segment.as_slice());
+
+    // `tracks=a2` (and the percent-encoded form of `a2,v1`): only those streams reach the viewer.
+    for query in ["tracks=a2", "tracks=a2%2Cv1"] {
+        let r = rig
+            .get(&format!("/dvr/ch1/1796000000000.ts?token=tok&{query}"), &[])
+            .await;
+        assert_eq!(r.status(), StatusCode::OK, "{query}");
+        assert!(
+            r.headers().get(header::CONTENT_LENGTH).is_none(),
+            "the length is no longer the upstream's"
+        );
+        let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let pids = pids_of(&body);
+        assert!(
+            pids.contains(&0x103) && !pids.contains(&0x102),
+            "{query}: {pids:?}"
+        );
+        assert_eq!(pids.contains(&0x101), query.contains("v1"), "{query}");
+        assert!(body.len() < segment.len());
+    }
+    // A malformed selection is refused before anything is asked of the upstream.
+    let asks = rig.asks().len();
+    let r = rig
+        .get("/dvr/ch1/1796000000000.ts?token=tok&tracks=a0", &[])
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(rig.asks().len(), asks);
+}

@@ -1,0 +1,210 @@
+/* The embeddable player: calm, light controls over a dark picture, system fonts, nothing external. */
+:root {
+  --paper: #ffffff;
+  --ink: #16202e;
+  --ink-2: #566173;
+  --line: #e3e7ed;
+  --navy: #14325e;
+  --navy-hover: #0e2649;
+  --navy-tint: #eaf0f8;
+  --onair: #14804a;
+  --alarm: #c42f22;
+  --video: #0e1626;
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--video);
+  font: 13px/1.4 var(--font);
+  color: var(--ink);
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 120px;
+  overflow: hidden;
+  background: var(--video);
+  outline: none;
+}
+
+video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--video);
+  object-fit: contain;
+}
+
+/* Big play button and messages share the middle of the picture. */
+.centre {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  pointer-events: none;
+}
+
+.centre > * {
+  pointer-events: auto;
+}
+
+.big {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--paper);
+  color: var(--navy);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.big:hover {
+  background: var(--navy-tint);
+}
+
+.big svg {
+  width: 26px;
+  height: 26px;
+  margin-left: 3px;
+}
+
+.note {
+  max-width: 28em;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: center;
+}
+
+.note.bad {
+  border-left: 3px solid var(--alarm);
+  text-align: left;
+}
+
+.bar {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--paper);
+  transition:
+    opacity 0.15s ease-out,
+    transform 0.15s ease-out;
+}
+
+.stage.idle .bar,
+.stage.hide .bar {
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+}
+
+.bar button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bar button:hover {
+  background: var(--navy-tint);
+}
+
+.bar button svg {
+  width: 18px;
+  height: 18px;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--navy);
+  outline-offset: 1px;
+}
+
+.bar .live {
+  font-weight: 600;
+  color: var(--navy);
+}
+
+.badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--onair);
+}
+
+.badge::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--onair);
+}
+
+.seek {
+  flex: 1;
+  min-width: 40px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--navy);
+  cursor: pointer;
+}
+
+.clock {
+  flex: none;
+  min-width: 5.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.spacer {
+  flex: 1;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 420px) {
+  .clock {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    transition: none;
+  }
+}

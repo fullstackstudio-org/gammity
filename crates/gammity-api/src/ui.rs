@@ -81,6 +81,68 @@ pub fn csp_for(config: &gammity_config::model::Config) -> String {
     csp.replace("  ", " ").replace(" ;", ";")
 }
 
+/// Where the embeddable player's script and styles are served (`ui/dist/embed/`, built from
+/// `ui/embed/`). The page itself is `embed/index.html`, a template the play router fills in.
+pub(crate) const EMBED_ASSET_PREFIX: &str = "/embed-assets/";
+const EMBED_DIR: &str = "embed/";
+const EMBED_PAGE: &str = "embed/index.html";
+
+/// The template of the player page (`ui/embed/index.html` as built), or `None` while the UI
+/// has not been built (a plain `cargo build`).
+pub(crate) fn embed_template() -> Option<String> {
+    let file = Assets::get(EMBED_PAGE)?;
+    String::from_utf8(file.data.into_owned()).ok()
+}
+
+/// A file name of the player bundle: plain characters only, never a dot file or the page.
+fn embed_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "index.html"
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Serves one file of the player bundle (`/embed-assets/{name}`): hashed names, so cached for
+/// good. Open to everybody: it is the player's own code, the media stays behind the access
+/// check of the stream.
+pub(crate) fn serve_embed_asset(method: &Method, name: &str, headers: &HeaderMap) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return status(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    if !embed_name_ok(name) {
+        return status(StatusCode::NOT_FOUND);
+    }
+    let path = format!("{EMBED_DIR}{name}");
+    let Some(file) = Assets::get(&path) else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    let etag = etag_of(&file);
+    let builder = Response::builder()
+        .header(header::ETAG, etag.as_str())
+        .header(header::CACHE_CONTROL, IMMUTABLE)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if etag_matches(headers, &etag) {
+        return builder
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(file.data.into_owned())
+    };
+    builder
+        .header(header::CONTENT_TYPE, mime_for(&path))
+        .status(StatusCode::OK)
+        .body(body)
+        .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
 /// Cache-Control value for an embedded file path (without leading slash).
 fn cache_control(path: &str) -> &'static str {
     if path.starts_with("assets/") {

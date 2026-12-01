@@ -37,6 +37,7 @@ mod rtmp;
 mod simulcrypt;
 mod transcode;
 mod ui;
+pub use ui::is_embed_origin;
 
 /// Longest list of ids a "does not exist" problem still spells out.
 const LIST_IDS_UP_TO: usize = 10;

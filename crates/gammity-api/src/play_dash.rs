@@ -85,6 +85,21 @@ pub(super) async fn serve(
         Ok(client) => client,
         Err(response) => return Some(with_cors(state, *response)),
     };
+    // A track selection filters TS packets; DASH delivers fMP4 and refuses it (task 16.10).
+    match gammity_output::tracks::parse_query(uri.query()) {
+        Err(e) => return Some(with_cors(state, super::bad_tracks(&e))),
+        Ok(selection) if !selection.is_empty() => {
+            let mut r = (
+                StatusCode::BAD_REQUEST,
+                "tracks selection works on TS outputs only (HTTP-TS, HLS with TS segments)\n",
+            )
+                .into_response();
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Some(with_cors(state, r));
+        }
+        Ok(_) => {}
+    }
     let track = resource.track().unwrap_or("");
     let content_type = if track.starts_with("audio") {
         "audio/mp4"

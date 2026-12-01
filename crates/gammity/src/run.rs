@@ -263,6 +263,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let state = store.effective_state();
     let config = Arc::clone(&state.config);
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
+    play.set_embed_origins(config.http.embed_origins.clone());
     crate::wiring::configure_hls_keys(engine.play(), &config, store.path());
     crate::wiring::configure_drm(engine.play(), &config);
     engine.apply(Arc::clone(&config)).await;
@@ -321,6 +322,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     let state = store.effective_state();
                     let config = Arc::clone(&state.config);
                     play.set_trusted_proxies(config.http.trusted_proxies.clone());
+                    play.set_embed_origins(config.http.embed_origins.clone());
                     // Sessions of removed or disabled users end now (they are also refused
                     // per request).
                     api.auth().prune();

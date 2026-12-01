@@ -678,6 +678,14 @@ impl DvrPlay {
         }
     }
 
+    /// Whether `stream` has an archive that serves viewers (a `dvr` section that is on).
+    pub(crate) fn has_archive(&self, stream: &str) -> bool {
+        self.config
+            .effective()
+            .stream(stream)
+            .is_some_and(|s| s.dvr.as_ref().is_some_and(|d| d.serves()))
+    }
+
     /// The catch-up relay, set once.
     pub(crate) fn set_relay(&self, relay: Arc<crate::link::dvr_proxy::DvrProxy>) {
         let _ = self.relay.set(relay);
@@ -1165,6 +1173,29 @@ async fn serve_file(
             HeaderValue::from_static("GET, HEAD, OPTIONS"),
         );
         return r;
+    }
+    // `?tracks=` / `?alang=` (task 16.10) work on the HLS-TS playlists and segments; every other
+    // form refuses a selection instead of delivering everything.
+    if mode == Mode::Viewer {
+        match gammity_output::tracks::parse_query(uri.query()) {
+            Err(e) => return super::bad_tracks(&e),
+            Ok(selection)
+                if !selection.is_empty()
+                    && !matches!(
+                        file,
+                        DvrFile::Vod { .. }
+                            | DvrFile::Event { .. }
+                            | DvrFile::Sliding { .. }
+                            | DvrFile::Segment { .. }
+                    ) =>
+            {
+                return plain(
+                    StatusCode::BAD_REQUEST,
+                    "tracks selection works on the HLS playlists and segments of the archive only\n",
+                );
+            }
+            Ok(_) => {}
+        }
     }
     let stream_id = StreamId::new(stream.id.as_str());
     // The HTTP-TS forms are admitted like a live HTTP-TS client (a `HEAD` opens nothing).
@@ -1658,6 +1689,45 @@ impl Request<'_> {
         let Some(meta) = self.reader.segment_at_async(start_ms).await? else {
             return Ok(plain(StatusCode::NOT_FOUND, "no such segment\n"));
         };
+        // `?tracks=` / `?alang=` (task 16.10): the segment carries only the chosen streams.
+        let tracks = match gammity_output::tracks::parse_query(client.raw_query.as_deref()) {
+            Ok(selection) => selection.filter(),
+            Err(e) => return Ok(super::bad_tracks(&e)),
+        };
+        if let Some(filter) = tracks {
+            if self.encryption().is_some() {
+                return Ok(plain(
+                    StatusCode::BAD_REQUEST,
+                    "tracks cannot be combined with the encryption of this archive\n",
+                ));
+            }
+            let Some(data) = self.reader.read_async(meta).await? else {
+                return Ok(plain(StatusCode::NOT_FOUND, "no such segment\n"));
+            };
+            let parts = gammity_output::tracks::filter_segment(&[data], &filter, &[]);
+            let len = gammity_output::tracks::total_len(&parts);
+            let session = match self.touch(client) {
+                Ok(s) => s,
+                Err(r) => return Ok(*r),
+            };
+            let body = if self.head {
+                Body::empty()
+            } else {
+                if let Some(session) = &session {
+                    self.sessions.sent(session, len);
+                }
+                Body::from(parts.into_iter().next().unwrap_or_default())
+            };
+            let mut r = Response::new(body);
+            let h = r.headers_mut();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(SEGMENT_CACHE),
+            );
+            h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+            return Ok(r);
+        }
         let encrypted = match self.encryption() {
             Some(enc) => {
                 let deriver = match self.state.registry.hls_keys().deriver() {

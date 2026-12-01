@@ -29,6 +29,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
@@ -111,6 +112,49 @@ pub(super) async fn serve(
         Ok(client) => client,
         Err(response) => return Some(with_cors(state, *response)),
     };
+    // `?tracks=` / `?alang=`: the TS segments of this request carry only the chosen streams
+    // (the playlists keep the query on every segment URI, so the choice travels along).
+    let selection = match gammity_output::tracks::parse_query(uri.query()) {
+        Ok(selection) => selection,
+        Err(e) => return Some(with_cors(state, super::bad_tracks(&e))),
+    };
+    let tracks = selection.filter();
+    if tracks.is_some() && endpoint.cipher().is_some() {
+        return Some(with_cors(
+            state,
+            no_store(
+                StatusCode::BAD_REQUEST,
+                "tracks cannot be combined with the encryption of this output\n".to_owned(),
+            ),
+        ));
+    }
+    // An fMP4 output has no TS packets to filter: refuse at the first request (the playlist),
+    // not only at the first segment.
+    if tracks.is_some() && endpoint.cmaf_store().is_some() {
+        return Some(with_cors(
+            state,
+            no_store(
+                StatusCode::BAD_REQUEST,
+                "tracks selection works on TS segments only (not on fMP4 outputs)\n".to_owned(),
+            ),
+        ));
+    }
+    // The segment a low-latency part (not the first) belongs to, and the output that holds it:
+    // this one, or the variant of an ABR ladder that `v/{stream}/...` names.
+    let part_of = match &resource {
+        gammity_output::HlsResource::Part(sequence, index) if *index > 0 => {
+            Some((Arc::clone(&endpoint), *sequence))
+        }
+        gammity_output::HlsResource::Variant(variant, inner) => match &**inner {
+            gammity_output::HlsResource::Part(sequence, index) if *index > 0 => state
+                .registry
+                .hls()
+                .member(variant, gammity_config::model::HlsContainer::Ts)
+                .map(|member| (member, *sequence)),
+            _ => None,
+        },
+        _ => None,
+    };
     // An on-demand output starts its segmenter now and a playlist request waits for the
     // first segments (after the access check: a refused request starts nothing).
     endpoint.demand(&resource).await;
@@ -136,6 +180,21 @@ pub(super) async fn serve(
             r
         }
         HlsReply::Segment { parts, len } => {
+            let (parts, len) = match &tracks {
+                Some(filter) => {
+                    // A low-latency part after the first has no PAT or PMT of its own: the
+                    // programme is the one this output sends, read from the header of its
+                    // segment (the output's own `filter` has been applied to it).
+                    let seed = part_of
+                        .and_then(|(holder, seq)| holder.store().part(seq, 0))
+                        .map(|first| gammity_output::tracks::leading_psi(first.parts()))
+                        .unwrap_or_default();
+                    let parts = gammity_output::tracks::filter_segment(&parts, filter, &seed);
+                    let len = gammity_output::tracks::total_len(&parts);
+                    (parts, len)
+                }
+                None => (parts, len),
+            };
             let body = if head {
                 Body::empty()
             } else {
@@ -151,6 +210,10 @@ pub(super) async fn serve(
             h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
             r
         }
+        HlsReply::Mp4(_) if tracks.is_some() => no_store(
+            StatusCode::BAD_REQUEST,
+            "tracks selection works on TS segments only (not on fMP4 outputs)\n".to_owned(),
+        ),
         HlsReply::Mp4(data) => mp4_response(data, "video/mp4", head),
         HlsReply::WebVtt(text) => mp4_response(Bytes::from(text), "text/vtt; charset=utf-8", head),
         HlsReply::Srt(text) => srt_response(text, head),

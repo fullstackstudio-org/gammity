@@ -7,6 +7,21 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Embeddable player: `/embed/{stream}` (also `/{stream}/embed.html`) is a small light page with a `<video>` that
+  plays a stream's HLS output in a browser, for an `<iframe>` on any site. It takes `token`, `tracks`/`alang`,
+  `from` (plays the archive from that moment, with a seek bar), `mode=realtime` (WebRTC when the stream offers
+  it), `autoplay` and `muted`. It follows the access rules of a play request exactly, makes no third-party request
+  and can only be framed by its own origin, or by the origins in the new `http.embed_origins`. The script is a few
+  KiB; hls.js is loaded only where the browser has no native HLS.
+- Per-request track selection: `?tracks=v1a2` (video, audio and text streams counted from 1) and `?alang=nld` deliver
+  only the chosen streams, with a rewritten PAT and PMT and the original continuity counters, on HTTP-TS, on
+  HLS with TS segments and low-latency parts (the playlist keeps the selection on every segment URI) and on DVR
+  catch-up segments, also when relayed from another server. Indexes count over the programme the output sends.
+  RTMP play refuses a selection with an error instead of sending every track. `http.embed_origins` takes
+  `https://*.example.net` for every subdomain and refuses a value the player policy cannot carry.
+
 ## [0.6.0] - 2026-12-01
 
 ### Security

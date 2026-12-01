@@ -62,6 +62,7 @@ pub mod subtitle_insert;
 pub mod sync;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
+pub mod tracks;
 mod udp;
 
 use std::sync::Arc;
@@ -273,3 +274,5 @@ fn plain_factory(
 
 #[cfg(test)]
 mod ladder_tests;
+#[cfg(test)]
+mod tracks_tests;

@@ -622,3 +622,27 @@ async fn stopping_the_rtmp_server_ends_the_players() {
     env.cancel.cancel();
     env.task.await.unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_track_selection_is_refused_instead_of_sending_every_track() {
+    let env = setup(config(serde_json::json!({})), None).await;
+    let feeder = env.feed("h264_aac_spts.ts", 1000);
+    // RTMP carries one video and one audio track from a shared conversion: `tracks` and `alang`
+    // (also a malformed one) are refused with a status, never ignored.
+    for name in ["tv?tracks=a1", "tv?alang=nld", "tv?tracks=zz"] {
+        let mut p = Player::connect(env.port, name).await;
+        assert!(
+            p.pump_until(WAIT, |ev| ev
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Rejected { .. })))
+                .await,
+            "{name}"
+        );
+        assert!(env.sessions.snapshots().is_empty(), "{name}");
+    }
+    // The same stream without a selection plays.
+    let mut ok = Player::connect(env.port, "tv").await;
+    assert!(ok.pump_until(WAIT, |ev| media_count(ev) >= 5).await);
+    feeder.abort();
+    env.stop().await;
+}

@@ -675,6 +675,27 @@ holes, programme rows, ticks, keyboard steps, clip estimate) is unit tested in `
 (`npm run test:unit`). The tests need a built binary because `ui/dist` is embedded: `serve.mjs` runs
 `cargo build -p gammity`, and `npm run build` must have run after the last UI change.
 
+### The embeddable player and track selection (task 16.10)
+
+Rust tests: `crates/gammity-output/src/tracks.rs` and `tracks_tests.rs` (the selector syntax, and the filter on a TS
+segment: which PIDs survive, the rewritten PMT, byte-exact streams, continuity counters across the wrap, parts cut
+anywhere), `crates/gammity-api/tests/play_embed.rs` (the page and its headers, `http.embed_origins` at runtime, the
+access gate asked as for HLS and taking no slot, the bundle with hashed names and ETag, HLS segments and HTTP-TS
+with a selection) and the archive test in `play_dvr.rs`. `ui/test/embed.test.ts` covers the address handling of the
+page (`npm run test:unit`).
+
+`ui/e2e/embed.spec.ts` (Playwright, opt-in) starts a `gammity run` of its own on port 18090
+(`GAMMITY_E2E_EMBED_PORT`) with a looping stream, an HLS output and an archive, and checks in a real browser: the page
+plays the live stream and asks no other origin, the play button starts it, `tracks` and `token` reach the playlist and
+every segment, `from=` plays the archive with a seek bar, a malformed selection shows the refusal, and only the origin
+in `http.embed_origins` can put the player in a frame (the other gets `frame-ancestors` refused). Without a downloaded
+browser, `GAMMITY_E2E_CHANNEL=chrome npx playwright test embed.spec.ts` uses the installed Google Chrome.
+
+On Linux (the test VM, in your own directory, never against a running service): `scripts/embed-e2e.sh` generates a
+stream with video and a Dutch and an English audio track and checks with ffprobe and TSDuck that HTTP-TS, HLS and
+archive segments carry exactly the selected streams with continuous counters, that a selection is refused where it
+cannot be applied, and the headers of the player page.
+
 ### Manual smoke test: the Archive tab on the test VM
 
 1. Run a stream with `dvr` (`retention_h: 2`) on the VM and let it record for at least ten minutes.

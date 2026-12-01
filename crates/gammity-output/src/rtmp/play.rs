@@ -52,6 +52,12 @@ use tokio::time::MissedTickBehavior;
 use super::convert::{Converter, Readiness, Tag};
 use super::{MAX_PENDING, READ_BUF, RtmpOutputStats, SLOW_STALL, TICK, count, enqueue};
 
+/// The `onStatus` text of a player that asked for `tracks` or `alang`.
+const TRACKS_UNSUPPORTED: &str =
+    "a tracks or alang selection is not supported on RTMP play (use HTTP-TS or HLS)";
+/// The `onStatus` text of a player with a malformed `tracks` or `alang`.
+const TRACKS_INVALID: &str = "invalid tracks or alang value";
+
 /// Messages that may wait in the queue of one player.
 const CLIENT_QUEUE: usize = 512;
 /// Longest a refused player gets to read the refusal.
@@ -318,6 +324,28 @@ impl PlayTask {
             tracing::debug!(stream = %self.stream, output = %self.output, "RTMP player {remote} refused: the stream cannot be sent");
             refuse(client, "stream not found");
             return;
+        }
+        // RTMP carries one video and one audio track from a conversion that every player
+        // shares, so a track selection cannot be honoured: say so instead of sending all tracks.
+        let value = |key: &str| {
+            client
+                .access
+                .query
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        match crate::tracks::parse(value("tracks"), value("alang")) {
+            Ok(selection) if selection.is_empty() => {}
+            Ok(_) => {
+                tracing::debug!(stream = %self.stream, output = %self.output, "RTMP player {remote} refused: tracks selection");
+                refuse(client, TRACKS_UNSUPPORTED);
+                return;
+            }
+            Err(_) => {
+                refuse(client, TRACKS_INVALID);
+                return;
+            }
         }
         let raw_query = client
             .access
