@@ -7,6 +7,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Security
+
+- Transcoding: `encoder_options` keys are now checked against the way ffmpeg reads them. Every key takes exactly
+  one value, so options of the ffmpeg program itself (which ffmpeg reads with their own meaning), container
+  options and options that read or write files are refused, values can no longer name a file or a protocol, and
+  `x264-params`, `x265-params` and `svtav1-params` are checked key by key and merged with gammity's own. Before,
+  some of these keys passed validation and could make ffmpeg write files in the state directory or change the
+  output timing. A config that used such a key fails validation with the key named; the command builder checks
+  the keys again. Present since `encoder_options` was added.
+
 ### Added
 
 - DVB scan wizard: a `This transponder` (`current`) scan now lists the announced transponders of the NIT (actual
@@ -59,6 +69,23 @@ All notable changes to gammity are documented in this file. The format is based 
   `GET /api/v1/cluster/balancer` (weights, shares, counters, last decisions) and the metric
   `gammity_cluster_balancer_redirects_total{node,reason}`; see [docs/cluster.md](docs/cluster.md#the-balancer).
 
+- Transcoding: copy one track type and custom ffmpeg options. In the dashboard every rendition has **Video:
+  Transcode | Copy from source** and **Audio: Transcode | Copy from source** (the default audio and each mapped
+  audio track too; copying hides the encoder fields), subtitles and data tracks are Copy or Drop, and a ladder
+  that copies everything gets a hint (and a validation warning). Under Advanced: "Extra encoder options" (the
+  existing `encoder_options`, checked while typing with the allowed pattern in the help text) and the new
+  "Custom ffmpeg arguments". New `extra_args` on `video` and `audio`: separate ffmpeg arguments (never a shell
+  string) placed after gammity's own options in the stream's position, so they can override encoder settings
+  (`-bf 0`, `-tune zerolatency`, `-preset p4 -rc vbr` on NVENC). Only the tuning options of an allow-list are
+  accepted, each with a fixed arity and a value rule per track type and encoder family, so no item can become an
+  extra output or swallow gammity's next argument; the dashboard checks with the same table
+  (`gammity schema --extra-args`) and lists the options that apply. `-x264-params`, `-x265-params`,
+  `-svtav1-params` and `-flags` are merged key by key into gammity's own, so CBR signalling, interlacing and the
+  closed GOP stay. Keyframe and timestamp options (`-g`, `-force_key_frames`, `-sc_threshold`, `-copyts`, bitstream
+  filters, AD-36) are refused with a pointer to `gop_s`, as are file writers, preset files, devices, URLs and paths;
+  at most 32 arguments of 256 printable ASCII bytes. An option the encoder lacks (an NVENC option when `hw: "auto"`
+  falls back to the CPU) is left out with a note in the status. The effective command shows under "Counters and
+  command" and in the transcoder status. See docs/transcoding.md, "Copy one track type, custom options".
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
   `auth.remember_days` (new, default 30, `0` turns it off; Settings, Access) after its last visit, also across a
   restart of gammity. The server keeps only SHA-256 hashes of the random tokens in `<data_dir>/auth/remember.json`

@@ -44,8 +44,9 @@ other stream keeps running. ffmpeg installed later is found within a minute, or 
   failover, analyzer, outputs and access like any input. A transcoder must not read a stream that is fed by one
   of its own renditions, directly or through other transcoders (validation refuses the loop).
 
-There are no free-form argument strings: the ffmpeg command line is built from these typed fields only and is
-run without a shell. The one escape hatch is `encoder_options` (see below).
+There is no shell string anywhere: the ffmpeg command line is built from these typed fields and run without a
+shell. The two escape hatches are `encoder_options` and `extra_args` (see
+[Copy one track type, custom options](#copy-one-track-type-custom-options)).
 
 ## The matrix
 
@@ -69,7 +70,7 @@ row is accepted and validated now.
 | Bitrate control | `rc`: `cbr`, `vbr`, `crf`; `bitrate_kbps`, `max_bitrate_kbps`, `buffer_ms`, `crf` | 13.2 |
 | Profile, level, preset, refs, B-frames | `profile`, `level`, `preset`, `refs`, `b_frames` (checked per codec) | 13.2 |
 | 10-bit | `pix_fmt`: `yuv420p`, `nv12`, `yuv420p10le`, `p010le` | 13.2, 13.5 |
-| Extra encoder options | `encoder_options` | 13.2 |
+| Extra encoder options | `encoder_options` (key/value), `extra_args` (separate ffmpeg arguments, video and audio) | 13.2 |
 | Hardware | `hw`: `auto`, `none`, `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decode`: `auto`, `hw`, `sw` | 13.5 |
 | GPU selection and limits | `device`: `auto`, an index or a render node; `settings.transcoding.gpus[]`; `on_full`: `cpu`, `split`, `fail` | 13.6 |
 | Logo | `logo { file, when, position, offset, opacity }`, per rendition too ([Overlays](#overlays-logo-text-clock-and-subtitles-task-137)) | 13.7 |
@@ -93,11 +94,17 @@ row is accepted and validated now.
 - `open_gop` is refused with a hardware encoder (`hw` other than `auto` or `none`).
 - `logo.file` and `font` are relative paths below `<data_dir>/overlays/` and `<data_dir>/fonts/`; absolute
   paths, `..` and other extensions are refused.
-- `encoder_options` keys match `^[a-z0-9_-]{1,32}$` and are not on the deny list: options that write or read
-  files (`passlogfile`, `stats`, `qpfile`, ...), free-form parameter lists (`x264-params`, `x265-params`,
-  `svtav1-params`, ...), and options that change inputs, outputs, filters or the mapping (`i`, `f`, `map`,
-  `vf`, `filter_complex`, ...). Values use `A-Z a-z 0-9 _ . : + , -`, at most 64 characters. The options are
-  passed as separate arguments scoped to one output stream.
+- `encoder_options` keys match `^[a-z0-9_-]{1,32}$` and each takes exactly one value. Because ffmpeg reads its own
+  program options (`vstats`, `copyts`, `progress`, `map`, `stream_loop`, ...) with their own arity and meaning, every
+  program option is refused as a key, except `b`, `q`, `qscale`, `aq` and `profile`; so are container options
+  (`fflags`, `avoid_negative_ts`, `mpegts_*`, ...), options that read or write files (`passlogfile`, `stats`,
+  `qpfile`, `x265-stats`, ...), the keyframe and timestamp options `extra_args` refuses, and `flags` with `pass1` or
+  `pass2`. `x264-params`, `x265-params` and `svtav1-params` are checked key by key and merged like those of
+  `extra_args`. Values use `A-Z a-z 0-9 _ . : + , -`, at most 64 characters, and never start with `.` or a protocol
+  (`name:`). The options are passed as separate arguments scoped to one output stream.
+- `extra_args` are separate ffmpeg arguments with their own rules: see
+  [What `extra_args` refuses](#what-extra_args-refuses-and-why).
+- A transcoder whose renditions all copy both the video and the audio gets a warning: nothing is transcoded.
 - Audio: `copy` takes no other field; G.711 is 8 kHz mono at a fixed bitrate; `bitrate_kbps` has a range per
   codec; `channels` and `layout`, and `volume_db` and `volume`, exclude each other.
 
@@ -146,7 +153,8 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
   cannot write AV1 into MPEG-TS (the Ubuntu ffmpeg 8 build cannot, AD-64).
 - Output: `-f mpegts -mpegts_flags +resend_headers -pcr_period 40 -pat_period 0.1 -sdt_period 0.5` and the
   service name and provider as metadata, to `unix:<path>`. The caller gives the paths (at most 107 bytes).
-- `encoder_options` come last as `-<key>:v <value>`, so they can refine what the builder set.
+- `encoder_options` come last as `-<key>:v <value>`, so they can refine what the builder set; `extra_args` come
+  after them, with `:v` added to every option name (`-bf 0` is `-bf:v 0`).
 - Impossible combinations are typed errors (`BuildError`): a missing encoder or filter, interlaced AV1, `mbaff`
   outside H.264, `b_frames` or `refs` where the codec has none, 10-bit MPEG-2, `crf` for MPEG-2, `dar` without
   a size, a bad colour or ratio, a crop outside the source, a missing output.
@@ -166,7 +174,8 @@ The output streams of a rendition are always in this order: video, audio, subtit
   stream is stereo, else the encoder's own default. Sample rate: as set, else 48000 (G.711 8000). Encoders:
   `aac`, `mp2`, `ac3`, `eac3`, `libopus`, `pcm_alaw`, `pcm_mulaw`; `copy` passes the track through untouched.
   Limits are typed errors: MP2 two channels, AC-3 and E-AC-3 six, G.711 one; Opus, MP2, AC-3 and G.711 take only
-  their own sample rates. `encoder_options` (same rules as for video) are `-<key>:a:<n> <value>`.
+  their own sample rates. `encoder_options` (same rules as for video) are `-<key>:a:<n> <value>`, and `extra_args` follow them with the
+  same stream specifier (`-aac_coder fast` is `-aac_coder:a:0 fast`).
 - **Filters.** `layout` is an explicit `aformat=channel_layouts=...` (the 5.1 to stereo downmix of libswresample);
   `channels` is `-ac`; `volume_db` / `volume` is `volume`; `loudness` is a single-pass
   `loudnorm=I=<target_lufs>:TP=<true_peak_db>:LRA=<range_lu>` (defaults -23, -1, 7), in that order, after the
@@ -215,6 +224,154 @@ source with several tracks is built from `scripts/transcode-e2e-ancillary.py`. T
 real binary (A/V sync, drift, exact GOP and frame rate, field order, loudness, PIDs, continuity) is the transcoding
 matrix of `tests/e2e/tests/transcode_matrix.rs`, see [testing.md](testing.md); the CPU per rendition is in
 [perf.md](perf.md).
+
+## Copy one track type, custom options
+
+Each rendition decides for the video and for the audio on its own whether the track is transcoded or copied from
+the source. The dashboard shows it as **Video: Transcode | Copy from source** and **Audio: Transcode | Copy from
+source** per rendition (and **Default audio** for the transcoder and per mapped audio track); copying hides the
+encoder fields.
+
+Only the audio is transcoded, the video is passed through bit for bit (for example to turn MP2 into AAC):
+
+```json
+{ "transcoders": [{
+    "id": "aac-only", "source": "src",
+    "renditions": [{ "id": "out", "video": "copy",
+                     "audio": { "codec": "aac", "bitrate_kbps": 128 } }]
+}] }
+```
+
+Only the video is transcoded, the audio tracks are copied untouched (the default audio of the transcoder applies
+to every rendition that has none of its own):
+
+```json
+{ "transcoders": [{
+    "id": "small", "source": "src",
+    "audio": { "codec": "copy" },
+    "renditions": [{ "id": "out", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 600 } }]
+}] }
+```
+
+Per audio track, one copied and one transcoded: `"audio_tracks": [{ "index": 0, "audio": { "codec": "copy" } },
+{ "index": 1, "audio": { "codec": "aac", "bitrate_kbps": 64 } }]`. `subtitles` and `data` stay `copy` or `drop`.
+
+A copied video keeps its codec, size and keyframes, so an HLS or DASH ladder that needs aligned keyframes (AD-36)
+should encode the video. A transcoder whose renditions all copy both the video and the audio transcodes nothing:
+validation warns, and the dashboard shows the same hint above the ladder.
+
+### `encoder_options` or `extra_args`
+
+- `encoder_options` is a map of private options of the encoder, checked key by key: a name matching
+  `^[a-z0-9_-]{1,32}$` that is no ffmpeg program, container or file option (see the list of rules above), and a
+  value of 1 to 64 characters from `A-Z a-z 0-9 _ . : + , -`. Parameter lists (`x264-params`, ...) are merged.
+  Each becomes `-<key>:v <value>` (`-<key>:a:<n>` for audio). Use it for plain settings such as `tune`
+  `zerolatency` or `aq-mode` `3`. The dashboard shows it as "Extra encoder options" under Advanced, with the
+  allowed pattern in the help text and a message at the row that is wrong.
+- `extra_args` is a list of separate ffmpeg arguments for the output stream of a video (`video.extra_args`) or an
+  audio profile (`audio.extra_args`): an option, then its value, then the next option. Only the tuning options of
+  the allow-list below are accepted, each with exactly the value it takes. They are placed after every option
+  gammity sets, so they can override it (`-bf 0`, `-tune zerolatency`), and gammity adds the stream specifier
+  itself. They are never passed through a shell. The dashboard shows them as "Custom ffmpeg arguments" under
+  Advanced, checks them while typing with the same table and lists the options that apply to the codec.
+
+```json
+"video": { "codec": "h264", "bitrate_kbps": 1500, "extra_args": ["-bf", "0", "-x264-params", "ref=3:me=umh"] }
+```
+
+A rendition's `audio.extra_args` replaces the list of the default audio as a whole (an option and its value belong
+together, so lists do not merge); a rendition or track audio that sets another `codec` drops the inherited list, as
+its options belong to the other encoder. `encoder_options` still merge key by key. Neither is allowed with
+`codec: "copy"`. The effective command, with the arguments, is the `command` of `GET /api/v1/transcoders/{id}` and
+shows in the dashboard under "Counters and command".
+
+### How `extra_args` is read: an allow-list with arity
+
+ffmpeg reads its command line with its own option table. An option that takes no value followed by an item makes
+that item an output file (`-vstats no-signal.png` writes an extra MPEG-TS file), and an option that needs a value as
+the last item takes gammity's next argument and shifts the rest. A deny list cannot follow that table, so gammity
+accepts only the options it knows, each with a fixed arity and a value rule
+(`crates/gammity-config/src/extra_args.rs`; the dashboard reads the same table, exported with
+`gammity schema --extra-args`):
+
+- Every item that starts with `-` must be an option of the table for the track type (video or audio), written
+  plainly: no stream specifier (`-bf:v`), no `-no` negation, no options outside the table. The error says why:
+  "is not in the allowed set", or the reason for a known dangerous option.
+- An option takes exactly its value. A missing value (the option as the last item) is an error, and so is a value
+  that starts with `-`, unless it is a negative number of a numeric option (`-dialnorm -24`, `-deblock -1:-1`) or a
+  flag set (`-flags -loop`).
+- Values follow the option's rule: a number in a range, `0`/`1`, a bitrate (`4000k`, `8M`), one of a fixed set of
+  words, or two numbers. Values are printable ASCII, at most 256 bytes, and never contain `/` or `\`, start with
+  `.` or `@`, or start like a protocol (`name:`, `subfile,,...:`). At most 32 items.
+- An option is tied to encoder families. The validator refuses an option that none of the encoders the stream can
+  end up with has (`-x265-params` on H.264, `-aac_coder` on Opus). With `hw: "auto"` a stream can run on a GPU or on
+  the CPU: an option of the other family is then left out when the command is built, and the transcoder status
+  notes "`-rc` is not applied: libx264 has no such option".
+
+The allowed options (`-name` value):
+
+| Track | Encoders | Options |
+| --- | --- | --- |
+| video | every encoder | `-b`, `-maxrate`, `-minrate`, `-bufsize` (bitrate); `-bf` 0..16; `-refs` 1..16; `-threads` 0..64; `-slices` 0..64; `-qmin`, `-qmax` 0..69; `-qcomp` 0..1; `-flags` with `+cgop +low_delay +loop +mv4 +qpel +aic -low_delay -loop -mv4 -qpel -aic` (merged into gammity's `-flags`) |
+| video | libx264, libx265 | `-preset` ultrafast ... placebo; `-crf` 0..51 |
+| video | libx264 | `-tune` film, animation, grain, stillimage, psnr, ssim, fastdecode, zerolatency; `-profile` baseline, main, high, high10, high422, high444; `-coder` cavlc, cabac; `-motion-est`, `-me_method` dia, hex, umh, esa, tesa; `-me_range` 4..64; `-subq` 0..11; `-trellis` 0..2; `-aq-mode` 0..3; `-aq-strength` 0..3; `-psy-rd` two numbers 0..10; `-deblock` two numbers -6..6; `-weightp` 0..2; `-weightb`, `-mbtree`, `-8x8dct`, `-fast-pskip`, `-mixed-refs` 0/1; `-b-pyramid` none, strict, normal; `-x264-params` |
+| video | libx265 | `-tune` psnr, ssim, grain, zerolatency, fastdecode, animation; `-profile` main, main10, main444-8, main422-10, main444-10; `-x265-params` |
+| video | libsvtav1 | `-preset` 0..13; `-crf` 1..63; `-qp` 1..63; `-svtav1-params` |
+| video | mpeg2video | `-intra_vlc`, `-alternate_scan` 0/1; `-intra_dc_precision` 0..3 |
+| video | several | `-level` 1 ... 6.2 (libx264, NVENC); `-rc-lookahead` 0..250 (libx264, NVENC); `-qp` 0..51 (libx264, libx265, NVENC, VAAPI); `-b_strategy` 0..2 (libx264, mpeg2video, QSV); `-aud` 0/1 (libx264, VAAPI); `-a53cc` 0/1 (libx264, libx265, mpeg2video) |
+| video | NVENC | `-preset` p1 ... p7, slow, medium, fast, hq, ll, llhq, llhp, lossless; `-tune` hq, ll, ull, lossless; `-profile` baseline, main, high, high444p, main10, rext; `-rc` constqp, vbr, cbr; `-multipass` disabled, qres, fullres; `-spatial-aq`, `-temporal-aq`, `-zerolatency` 0/1; `-aq-strength` 1..15; `-cq` 0..51; `-delay` 0..32; `-surfaces` 0..64; `-b_ref_mode` disabled, each, middle |
+| video | QSV | `-preset` veryfast ... veryslow; `-look_ahead`, `-extbrc`, `-mbbrc` 0/1; `-look_ahead_depth` 0..100; `-low_power` 0/1 and `-async_depth` 1..64 (also VAAPI) |
+| video | VAAPI | `-rc_mode` CQP, CBR, VBR, ICQ, QVBR, AVBR; `-quality` 0..100 |
+| video | AMF | `-usage` transcoding, ultralowlatency, lowlatency, webcam, high_quality, lowlatency_high_quality; `-quality` speed, balanced, quality; `-rc` cqp, cbr, vbr_peak, vbr_latency, qvbr, hqvbr, hqcbr; `-preanalysis`, `-vbaq`, `-enforce_hrd` 0/1 |
+| audio | aac, libopus, ac3/eac3 | `-cutoff` 0..48000 |
+| audio | aac | `-aac_coder` twoloop, fast; `-aac_ms`, `-aac_is`, `-aac_pns`, `-aac_tns` 0/1; `-profile` aac_low, mpeg2_aac_low |
+| audio | libopus | `-application` voip, audio, lowdelay; `-frame_duration` 2.5, 5, 10, 20, 40, 60, 80, 100, 120; `-vbr` off, on, constrained; `-compression_level` 0..10; `-packet_loss` 0..100; `-fec`, `-apply_phase_inv` 0/1 |
+| audio | ac3/eac3 | `-dialnorm` -31..-1; `-dsur_mode` notindicated, on, off; `-stereo_rematrixing` 0/1 |
+
+A real-ffmpeg test runs every CPU entry of the table with an example value and checks that ffmpeg uses it and
+writes nothing but its one output (`crates/gammity/tests/transcode_extra_args_e2e.rs`).
+
+### Parameter lists are merged
+
+ffmpeg keeps only the last `-x264-params` (and `-x265-params`, `-svtav1-params`, `-flags`): an operator's list
+would silently replace the one gammity builds, and with it CBR signalling (`nal-hrd`), interlacing, the keyframe
+settings and SVT-AV1's closed GOP (`irefresh-type`). gammity therefore parses the operator's list (`key=value` items
+separated by `:`) and merges it into its own by key: a key gammity also sets from a typed field (`ref` from `refs`)
+takes the operator's value, other keys are appended, and one list is written. Each key must be in the list's own
+allow-list with a value rule (two numbers are written `a,b` inside a list, as `deblock=-1,-1`):
+
+- `-x264-params`: `ref`, `bframes`, `b-adapt`, `b-pyramid`, `me`, `merange`, `subme`, `trellis`, `aq-mode`,
+  `aq-strength`, `psy`, `psy-rd`, `deblock`, `rc-lookahead`, `mbtree`, `weightp`, `weightb`, `8x8dct`, `cabac`,
+  `direct`, `mixed-refs`, `fast-pskip`, `chroma-me`, `threads`, `lookahead-threads`, `sliced-threads`, `slices`,
+  `qcomp`, `nr`, `deadzone-inter`, `deadzone-intra`, `chroma-qp-offset`, `aud`.
+- `-x265-params`: `ref`, `bframes`, `b-adapt`, `b-pyramid`, `rc-lookahead`, `lookahead-slices`, `aq-mode`,
+  `aq-strength`, `psy-rd`, `psy-rdoq`, `rd`, `rdoq-level`, `me`, `subme`, `merange`, `ctu`, `min-cu-size`,
+  `tu-intra-depth`, `tu-inter-depth`, `sao`, `deblock`, `weightp`, `weightb`, `frame-threads`, `wpp`, `pmode`, `pme`,
+  `early-skip`, `rect`, `amp`, `limit-modes`, `rskip`, `strong-intra-smoothing`, `cutree`, `qcomp`, `aud`.
+- `-svtav1-params`: `tune`, `film-grain`, `film-grain-denoise`, `enable-overlays`, `enable-tf`, `enable-qm`,
+  `qm-min`, `qm-max`, `sharpness`, `lookahead`, `lp`, `tile-rows`, `tile-columns`, `enable-variance-boost`,
+  `variance-boost-strength`, `aq-mode`, `fast-decode`, `enable-cdef`, `enable-restoration`, `scm`.
+
+Keys gammity owns are refused with the reason: the keyframe keys (`keyint`, `min-keyint`, `scenecut`, `open-gop`,
+`intra-refresh`, x265 `scenecut-bias`, `hist-scenecut`, `radl`, SVT-AV1 `keyint`, `intra-period`, `irefresh-type`,
+`scd`), the rate control (`nal-hrd`, `bitrate`, `crf`, `qp`, `vbv-maxrate`, `vbv-bufsize`, x265 `strict-cbr`, `hrd`,
+SVT-AV1 `rc`, `tbr`, `mbr`, `pred-struct`), the level (x265 `level-idc`, SVT-AV1 `level`) and interlacing (`tff`,
+`bff`, `interlaced`, `pic-struct`, `fake-interlaced`, x265 `field`, `interlace`). No key can name a file: only listed
+keys pass, and their values are numbers and words.
+
+### Why keyframe and timestamp options are not allowed
+
+Every rendition of a ladder must cut at the same points on the source timeline, or an HLS or DASH player cannot
+switch between them (AD-36). gammity owns that grid: `-g`, `-keyint_min`, `-force_key_frames`, `-forced-idr`,
+`-sc_threshold`, `-strict_gop`, `-no-scenecut` and `-intra-refresh` are refused with a pointer to the typed `gop_s`
+(and `gop_frames`, `open_gop`). Timestamps are gammity's too: `-copyts`, `-nocopyts`, `-vsync`, `-fps_mode` and the
+bitstream filters (`-bsf`, `-absf`, `-vbsf`, which can rewrite timestamps after the encoder, such as `setts`) are
+refused. Options that write or read files (`-vstats`, `-vstats_file`, `-pass`, `-passlogfile`, `-flags +pass1`,
+the preset files `-pre`, `-fpre`, `-vpre`, `-apre`, `-spre`), change the container (`-target`, `-f`), the codec, the
+device (`-init_hw_device`, `-vaapi_device`, `-qsv_device`) or add inputs and outputs are simply not in the table.
+
+An argument that passes can still make ffmpeg fail (a combination the encoder refuses); then the transcoder shows
+`failed` with the ffmpeg message and retries like for any other error.
 
 ## Running transcoders (task 13.4)
 
@@ -941,7 +1098,9 @@ The dashboard has a **Transcoders** page (Streams, tab Transcoders; `#/transcode
 - **Capabilities and GPUs**: ffmpeg, the encoder tests per device, the AV1-in-TS check, and the GPU table (sessions,
   memory, use, degraded mark). The GPU table is also on System. "Probe again" refreshes the probe.
 
-The settings form groups the fields as Global, Video tracks, Audio tracks, Overlays and Advanced. The hardware, device
+The settings form groups the fields as Global, Video tracks, Audio and other tracks, Overlays and Advanced. Each
+rendition has a Video and an Audio choice (Transcode or Copy from source) and its own Advanced group with the encoder
+options and the custom ffmpeg arguments ([details](#copy-one-track-type-custom-options)). The hardware, device
 and codec choices are checked against the probe: an option that cannot work on this node is marked "not available
 here" with the reason. Every write (settings, profiles, a ladder) is added to one draft and shown in the review
 dialog with the diff and the plan of what it restarts; nothing is written before you confirm. The one exception is the

@@ -44,7 +44,12 @@ enum Command {
         verbose: bool,
     },
     /// Print the JSON schema of the configuration file.
-    Schema,
+    Schema {
+        /// Print the allow-list of the transcoder `extra_args` instead (the table the
+        /// dashboard checks with: ui/src/lib/transcode/extra-args.json).
+        #[arg(long)]
+        extra_args: bool,
+    },
     /// Hash a password for use in the configuration file.
     HashPassword,
     /// API tokens and signed play URLs.
@@ -411,7 +416,7 @@ fn main() -> ExitCode {
             }
         },
         Command::Check { path, verbose } => cli::check::run(&path, verbose),
-        Command::Schema => report(cli::schema::run().map_err(Into::into)),
+        Command::Schema { extra_args } => report(cli::schema::run(extra_args).map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),
         Command::Update(UpdateArgs {

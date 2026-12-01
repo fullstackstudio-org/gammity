@@ -118,6 +118,18 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
             args.push(format!("-{name}{scope}"));
             args.push(value.clone());
         }
+        // After gammity's own options, so the operator's arguments can override them.
+        if let Some(family) = gammity_config::extra_args::Family::audio(a.codec) {
+            let extra = super::resolve_extra(
+                r.id,
+                gammity_config::extra_args::Track::Audio,
+                family,
+                &a.extra,
+                &scope,
+            )?;
+            extra.apply(&mut args, &scope);
+            notes.extend(extra.notes);
+        }
         if wildcard {
             if let Some(l) = a.language.as_deref() {
                 args.extend(language_args(None, Some(l)));

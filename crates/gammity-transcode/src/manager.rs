@@ -2253,6 +2253,9 @@ fn note_text(note: &BuildNote) -> String {
              are not shifted by the encoding delay"
         ),
         BuildNote::Ignored { setting, reason } => format!("{setting} is not applied: {reason}"),
+        BuildNote::ExtraArgSkipped { option, encoder } => {
+            format!("{option} is not applied: {encoder} has no such option")
+        }
         BuildNote::OnCpu { reason } => format!("encoded on the CPU: {reason}"),
     }
 }

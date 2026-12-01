@@ -11,7 +11,9 @@ mod matrix;
 
 use std::fs;
 
-use gammity_transcode::{BuildError, BuildRequest, FieldOrder, Pipeline, SourceFacts, build};
+use gammity_transcode::{
+    BuildError, BuildNote, BuildRequest, FieldOrder, Pipeline, SourceFacts, build,
+};
 use serde_json::json;
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens/command.golden");
@@ -929,4 +931,294 @@ fn a_copied_scte35_track_is_named_so_gammity_can_restore_it() {
     unknown.tracks = None;
     let built = build_with(&with_audio(json!({})), &unknown, |_| {}).unwrap();
     assert!(built.renditions[0].scte35_pids.is_empty());
+}
+
+// ---- extra_args and copying one track type ---------------------------------------------------
+
+fn position(args: &[String], needle: &str) -> usize {
+    args.iter()
+        .position(|a| a == needle)
+        .unwrap_or_else(|| panic!("{needle} not in {args:?}"))
+}
+
+#[test]
+fn video_extra_args_follow_gammitys_own_options_in_the_video_stream_position() {
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
+                "encoder_options": { "tune": "zerolatency" },
+                "extra_args": ["-bf", "0", "-x264-params", "ref=3:me=umh"] } }
+        ]}),
+        &progressive(),
+    );
+    // Scoped to the video stream, one argument per item.
+    let bf = position(&args, "-bf:v");
+    assert_eq!(args[bf + 1], "0");
+    // After the encoder options, which come after everything gammity set.
+    assert!(bf > position(&args, "-tune:v"));
+    assert!(bf > position(&args, "-b:v"));
+    assert!(bf > position(&args, "-g:v"));
+    // Before the audio options and the output URL.
+    assert!(bf < position(&args, "-c:a"));
+    assert!(args.last().unwrap().starts_with("unix:"));
+    assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1);
+}
+
+#[test]
+fn a_parameter_list_is_merged_into_gammitys_own() {
+    // Golden: one `-x264-params:v`, gammity's keys first and kept, the operator's appended.
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "rc": "cbr", "bitrate_kbps": 1000,
+                "interlace": "tff", "extra_args": ["-x264-params", "ref=3:me=umh"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(
+        values(&args, "-x264-params:v"),
+        ["open-gop=0:nal-hrd=cbr:tff=1:pic-struct=1:ref=3:me=umh"]
+    );
+    // The keyframe options gammity owns stay as gammity set them.
+    assert_eq!(values(&args, "-sc_threshold:v"), ["0"]);
+    assert_eq!(values(&args, "-forced-idr:v"), ["1"]);
+
+    // libx265: an operator key gammity also sets (from `refs`) replaces gammity's value.
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "hevc", "bitrate_kbps": 1000, "refs": 2,
+                "extra_args": ["-x265-params", "ref=4:sao=0"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(
+        values(&args, "-x265-params:v"),
+        ["open-gop=0:scenecut=0:ref=4:sao=0"]
+    );
+
+    // MPEG-2 flags are merged too: ffmpeg would keep only the last `-flags`.
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "mpeg2", "bitrate_kbps": 4000,
+                "extra_args": ["-flags", "+low_delay"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(values(&args, "-flags:v"), ["+cgop+low_delay"]);
+}
+
+#[test]
+fn an_option_the_encoder_lacks_is_left_out_with_a_note() {
+    // `-rc vbr` is an NVENC option; on the CPU encoder it is dropped and the status says so.
+    let built = build_with(
+        &json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
+                "extra_args": ["-preset", "p4", "-rc", "vbr", "-bf", "0"] } }
+        ]}),
+        &progressive(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(!built.args.iter().any(|a| a == "-rc:v"));
+    assert_eq!(values(&built.args, "-bf:v"), ["0"]);
+    // gammity's own preset stays: `p4` is not a libx264 preset.
+    assert_eq!(values(&built.args, "-preset:v"), ["veryfast"]);
+    let notes = &built.renditions[0].notes;
+    for option in ["-preset", "-rc"] {
+        assert!(
+            notes.contains(&BuildNote::ExtraArgSkipped {
+                option: option.to_owned(),
+                encoder: "libx264",
+            }),
+            "{option}: {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn encoder_option_parameter_lists_are_merged_and_program_options_never_reach_ffmpeg() {
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "rc": "cbr", "bitrate_kbps": 1000,
+                "encoder_options": { "x264-params": "ref=3", "tune": "film" },
+                "extra_args": ["-x264-params", "me=umh"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(
+        values(&args, "-x264-params:v"),
+        ["open-gop=0:nal-hrd=cbr:ref=3:me=umh"]
+    );
+    assert_eq!(values(&args, "-tune:v"), ["film"]);
+    for (key, value) in [
+        ("vstats", "evil.ts"),
+        ("copyts", "1"),
+        ("fflags", "+genpts"),
+    ] {
+        let err = build_with(
+            &json!({ "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
+                    "encoder_options": { key: value } } }
+            ]}),
+            &progressive(),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, BuildError::EncoderOption { .. }),
+            "{key}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unvalidated_list_never_reaches_ffmpeg() {
+    // The builder reads the list with the allow-list again (the validator refuses it first).
+    for list in [
+        json!(["-vstats", "no-signal.png"]),
+        json!(["-bf"]),
+        json!(["-nocopyts"]),
+        json!(["-x264-params", "keyint=50"]),
+    ] {
+        let err = build_with(
+            &json!({ "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000, "extra_args": list } }
+            ]}),
+            &progressive(),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, BuildError::ExtraArgs { .. }), "{err:?}");
+    }
+}
+
+#[test]
+fn audio_extra_args_are_scoped_to_their_output_stream() {
+    // Tracks known: `-aac_coder:a:0`, after gammity's bitrate and sample rate.
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [{ "index": 1, "audio": {
+            "codec": "aac", "extra_args": ["-aac_coder", "twoloop", "-profile", "aac_low"]
+        } }]})),
+        &multi(),
+    );
+    let coder = position(&args, "-aac_coder:a:0");
+    assert_eq!(args[coder + 1], "twoloop");
+    assert!(coder > position(&args, "-b:a:0"));
+    assert!(coder > position(&args, "-ar:a:0"));
+    assert_eq!(values(&args, "-profile:a:0"), ["aac_low"]);
+    // The video stream gets none of them.
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "-aac_coder:v" || a == "-aac_coder")
+    );
+
+    // Tracks unknown: every audio stream of the output (`:a`).
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "aac", "extra_args": ["-aac_coder", "fast"] } })),
+        &progressive(),
+    );
+    assert_eq!(values(&args, "-aac_coder:a"), ["fast"]);
+    // Golden: the whole audio part of the wildcard map.
+    let at = position(&args, "0:a?");
+    let end = position(&args, "-aac_coder:a") + 2;
+    assert_eq!(
+        args[at..end],
+        [
+            "0:a?",
+            "-c:a",
+            "aac",
+            "-ar:a",
+            "48000",
+            "-aac_coder:a",
+            "fast"
+        ]
+    );
+}
+
+#[test]
+fn a_rendition_that_changes_the_audio_codec_drops_the_inherited_extra_args() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "extra_args": ["-aac_coder", "fast"] },
+            "audio_tracks": [{ "index": 1 }],
+            "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000 },
+                  "audio": { "codec": "opus" } }
+            ]
+        }),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-c:a:0"), ["libopus"]);
+    assert!(
+        !args.iter().any(|a| a.starts_with("-aac_coder")),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn a_rendition_audio_overrides_the_default_extra_args_as_a_list() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "extra_args": ["-aac_coder", "fast"] },
+            "audio_tracks": [{ "index": 1 }],
+            "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000 },
+                  "audio": { "extra_args": ["-aac_coder", "twoloop"] } }
+            ]
+        }),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-aac_coder:a:0"), ["twoloop"]);
+}
+
+#[test]
+fn copy_video_with_transcoded_audio_maps_the_video_untouched() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "bitrate_kbps": 96 },
+            "renditions": [{ "id": "a", "video": "copy" }]
+        }),
+        &progressive(),
+    );
+    let map = position(&args, "0:v:0");
+    assert_eq!(args[map - 1], "-map");
+    assert_eq!(&args[map + 1..map + 3], ["-c:v", "copy"]);
+    // No video graph, no video encoder options.
+    assert!(!args.iter().any(|a| a == "-filter_complex"));
+    assert!(!args.iter().any(|a| a == "-b:v" || a == "-preset:v"));
+    assert_eq!(values(&args, "-c:a"), ["aac"]);
+    assert_eq!(values(&args, "-b:a"), ["96k"]);
+}
+
+#[test]
+fn transcoded_video_with_copied_audio_copies_every_audio_track() {
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "copy" } })),
+        &progressive(),
+    );
+    assert_eq!(values(&args, "-c:a"), ["copy"]);
+    assert_eq!(values(&args, "-c:v"), ["libx264"]);
+    // A copy has no encoder options, and the operator's extra arguments have no encoder either.
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.starts_with("-b:a") || a.starts_with("-ar"))
+    );
+
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "copy", "extra_args": ["-aac_coder", "fast"] } })),
+        &progressive(),
+    );
+    assert!(!args.iter().any(|a| a.starts_with("-aac_coder")));
+
+    // Per track, with the tracks known: one copied, one transcoded.
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [
+            { "index": 0, "audio": { "codec": "copy" } },
+            { "index": 1, "audio": { "codec": "aac", "bitrate_kbps": 64 } },
+        ]})),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-c:a:0"), ["copy"]);
+    assert_eq!(values(&args, "-c:a:1"), ["aac"]);
 }

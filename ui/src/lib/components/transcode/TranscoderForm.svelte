@@ -11,10 +11,14 @@
   import PlacementForm from '../PlacementForm.svelte';
   import FormScope from '../../form/FormScope.svelte';
   import type { EncoderFamily } from '../../api-types';
+  import { copyHint } from '../../transcode/copy';
+  import AudioEditor from './AudioEditor.svelte';
+  import AudioTracksEditor from './AudioTracksEditor.svelte';
   import FlagSelect from './FlagSelect.svelte';
   import FpsInput from './FpsInput.svelte';
   import OverlaysSection from './OverlaysSection.svelte';
   import RenditionEditor from './RenditionEditor.svelte';
+  import Segmented from './Segmented.svelte';
 
   let {
     s,
@@ -93,6 +97,13 @@
     entry.renditions = (entry.renditions as Obj[]).filter((_, n) => n !== i);
   }
 
+  /** Shown above the ladder when every rendition copies both the video and the audio. */
+  const nothingTranscoded = $derived(copyHint(entry, profile));
+  const copyDrop = [
+    { value: 'copy', label: 'Copy' },
+    { value: 'drop', label: 'Drop' },
+  ];
+
   const renditionCount = $derived((entry.renditions as Obj[] | undefined)?.length ?? 0);
   const advancedOpen = $derived(
     ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop'].some((k) => entry[k] !== undefined && entry[k] !== null) ||
@@ -158,6 +169,7 @@
         <div class="panel-head">Video tracks <span class="t-small count">{renditionCount} {renditionCount === 1 ? 'rendition' : 'renditions'}</span></div>
         <div class="stack">
           <p class="t-small intro">Every rendition becomes a stream through a Transcoder rendition input. Keep the keyframe interval equal for ladders.</p>
+          {#if nothingTranscoded}<p class="warnnote" role="status">{nothingTranscoded}</p>{/if}
           {#if s.problemsUnder(`${base}.renditions`) > 0 && renditionCount === 0}
             <p class="err">{s.shown.find((i) => i.path.startsWith(`${base}.renditions`))?.message}</p>
           {/if}
@@ -183,12 +195,26 @@
       </section>
 
       <section class="panel" aria-label="Audio tracks">
-        <div class="panel-head">Audio tracks</div>
-        <div class="grid">
-          <Field node={nodes.audio} bind:value={entry.audio} path="{base}.audio" label="Default audio" />
-          <Field node={nodes.audio_tracks} bind:value={entry.audio_tracks} path="{base}.audio_tracks" label="Track mapping" />
-          <Field node={nodes.subtitles} bind:value={entry.subtitles} path="{base}.subtitles" label="Teletext and DVB subtitles" />
-          <Field node={nodes.data} bind:value={entry.data} path="{base}.data" label="Data tracks (SCTE-35)" />
+        <div class="panel-head">Audio and other tracks</div>
+        <div class="stack">
+          <AudioEditor bind:value={entry.audio} path="{base}.audio" label="Default audio" caps={caps} disabled={!s.editable} />
+          <AudioTracksEditor bind:value={entry.audio_tracks} path="{base}.audio_tracks" {caps} disabled={!s.editable} />
+          <div class="grid flat">
+            <Segmented
+              label="Teletext and DVB subtitles"
+              value={entry.subtitles ?? 'copy'}
+              options={copyDrop}
+              disabled={!s.editable}
+              onchange={(v) => (entry.subtitles = v === 'copy' ? undefined : v)}
+            />
+            <Segmented
+              label="Data tracks (SCTE-35)"
+              value={entry.data ?? 'copy'}
+              options={copyDrop}
+              disabled={!s.editable}
+              onchange={(v) => (entry.data = v === 'copy' ? undefined : v)}
+            />
+          </div>
         </div>
       </section>
 
@@ -230,6 +256,17 @@
   }
   .intro {
     margin: 0;
+  }
+  .flat {
+    padding: 0;
+  }
+  .warnnote {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--r-control, 6px);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-size: 13.5px;
   }
   .count {
     margin-left: auto;

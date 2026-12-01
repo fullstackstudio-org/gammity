@@ -50,6 +50,8 @@ pub(super) struct OutAudio {
     pub codec: AudioCodec,
     /// Options of the stream as `(name, value)`; written as `-<name>:a:<n> <value>`.
     pub options: Vec<(String, String)>,
+    /// The operator's `extra_args`, without the stream specifier (added when written).
+    pub extra: Vec<String>,
     /// Language to write on the stream.
     pub language: Option<String>,
     /// PID the operator configured for the stream.
@@ -134,6 +136,7 @@ type Layout = (&'static str, u32);
 struct Prepared {
     codec: AudioCodec,
     options: Vec<(String, String)>,
+    extra: Vec<String>,
     /// Filters in order, without the split.
     chain: Vec<String>,
     /// The layout to split into mono tracks.
@@ -383,6 +386,7 @@ pub(super) fn plan(ctx: &Context<'_>) -> Result<AudioPlan, BuildError> {
                     origin,
                     codec: job.prepared.codec,
                     options,
+                    extra: job.prepared.extra.clone(),
                     language: job.language.clone(),
                     out_pid: job.out_pid,
                     source_pid: if copy { source_pid } else { None },
@@ -481,6 +485,7 @@ fn prepare(
         return Ok(Prepared {
             codec,
             options: vec![("c".to_owned(), "copy".to_owned())],
+            extra: Vec::new(),
             chain: Vec::new(),
             split: None,
         });
@@ -573,9 +578,11 @@ fn prepare(
             options.push(("ac".to_owned(), "1".to_owned()));
         }
     }
-    for (key, value) in &eff.encoder_options {
-        options.push((key.clone(), value.clone()));
-    }
+    // Audio has no parameter lists: every key is plain (the validator refuses the rest).
+    let family = gammity_config::extra_args::Family::audio(codec)
+        .unwrap_or(gammity_config::extra_args::Family::Aac);
+    let resolved = super::resolve_encoder_options(rendition, family, &eff.encoder_options)?;
+    options.extend(resolved.plain);
 
     // Filters: the capture clock, layout (downmix first, so the loudness is measured on what
     // is encoded), volume, loudness.
@@ -607,6 +614,7 @@ fn prepare(
     Ok(Prepared {
         codec,
         options,
+        extra: eff.extra_args.clone(),
         chain,
         split: split_layout,
     })

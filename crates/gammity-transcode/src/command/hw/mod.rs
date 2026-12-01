@@ -92,6 +92,18 @@ impl HwFamily {
         }
     }
 
+    /// The encoder family of the `extra_args` allow-list.
+    #[must_use]
+    pub fn extra_family(self) -> gammity_config::extra_args::Family {
+        use gammity_config::extra_args::Family;
+        match self {
+            Self::Nvidia => Family::Nvenc,
+            Self::Qsv => Family::Qsv,
+            Self::Vaapi => Family::Vaapi,
+            Self::Amf => Family::Amf,
+        }
+    }
+
     /// The hardware encoder of `codec`, if the family has one this build enables. MPEG-2 runs
     /// on the CPU (AD-59); AV1 hardware encoders wait for task 13.10.
     #[must_use]
@@ -1149,9 +1161,20 @@ fn device_plan(
         HwFamily::Vaapi => vaapi::encode(&enc, &mut args, &mut notes)?,
         HwFamily::Amf => amf::encode(&enc, &mut args)?,
     }
-    for (key, value) in &v.encoder_options {
+    let options = super::resolve_encoder_options(id, family.extra_family(), &v.encoder_options)?;
+    for (key, value) in &options.plain {
         video::opt(&mut args, key, value);
     }
+    notes.extend(options.notes);
+    let extra = super::resolve_extra(
+        id,
+        gammity_config::extra_args::Track::Video,
+        family.extra_family(),
+        &v.extra_args,
+        ":v",
+    )?;
+    extra.apply(&mut args, ":v");
+    notes.extend(extra.notes);
     Ok(EncodePlan {
         ordinal,
         encoder,

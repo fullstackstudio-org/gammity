@@ -457,8 +457,15 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: keys match\n`^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or\nfilters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
+          "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: one value per key, keys\nmatch `^[a-z0-9_-]{1,32}$` and are no program, container or file options; values use\n`A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
           "type": "object"
+        },
+        "extra_args": {
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument: the audio\noptions of the allow-list (see the video `extra_args`). gammity adds the stream specifier\n(`-cutoff:a` for `-cutoff`) and places them after its own options. Not with\n`codec: \"copy\"`. A rendition's audio that sets them replaces the list of the default\naudio; one that changes the codec drops the inherited list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "layout": {
           "anyOf": [
@@ -13875,8 +13882,15 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Private options of the encoder, passed as separate arguments scoped to this output\nstream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add\ninputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.",
+          "description": "Private options of the encoder, passed as separate arguments scoped to this output\nstream, each with exactly one value. Keys match `^[a-z0-9_-]{1,32}$` and must not be\noptions of the ffmpeg program, container options or options that read or write files;\nvalues use `A-Z a-z 0-9 _ . : + , -` and name no file or protocol. `x264-params`,\n`x265-params` and `svtav1-params` are checked key by key and merged with gammity's.",
           "type": "object"
+        },
+        "extra_args": {
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. Only the tuning options of the\nallow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.\ngammity adds the stream specifier (`-bf:v`) and places them after its own options;\n`-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's\nown. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most\n32 items of at most 256 printable ASCII characters.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "fps": {
           "anyOf": [

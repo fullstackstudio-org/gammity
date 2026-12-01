@@ -74,6 +74,26 @@ export function codecChoice(caps: Caps, codec: string, hw: string | null | undef
   return base;
 }
 
+/** The ffmpeg encoder of each audio codec. */
+export const AUDIO_ENCODER: Record<string, string> = {
+  aac: 'aac',
+  mp2: 'mp2',
+  opus: 'libopus',
+  ac3: 'ac3',
+  eac3: 'eac3',
+  alaw: 'pcm_alaw',
+  mulaw: 'pcm_mulaw',
+};
+
+/** An audio encoder for `codec`: listed by this ffmpeg. */
+export function audioCodecChoice(caps: Caps, codec: string): Choice {
+  if (!caps) return OK;
+  if (ffmpegMissing(caps)) return { ok: false, reason: 'ffmpeg was not found on this node' };
+  const encoder = AUDIO_ENCODER[codec];
+  if (encoder && !caps.encoders.some((e) => e.name === encoder)) return { ok: false, reason: `this ffmpeg has no ${encoder}` };
+  return OK;
+}
+
 /** Devices to pick for `device`: `auto` and what the probe found, with the vendor. */
 export function deviceOptions(caps: Caps): { value: string; label: string }[] {
   const out = [{ value: 'auto', label: 'Automatic (GPU manager picks)' }];

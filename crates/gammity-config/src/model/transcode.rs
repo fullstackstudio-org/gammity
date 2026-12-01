@@ -3,8 +3,9 @@
 //!
 //! Every tunable of a transcoder or a profile is optional: an unset field inherits from the
 //! profile a transcoder names and then from the built-in default (documented per field). The
-//! command line is built from these typed fields only; there is no free-form argument string
-//! anywhere (the one escape hatch, `encoder_options`, is checked key by key).
+//! command line is built from these typed fields; there is no shell string anywhere (the escape
+//! hatches, `encoder_options` and `extra_args`, are checked key by key and
+//! argument by argument).
 
 use std::{borrow::Cow, collections::BTreeMap, fmt};
 
@@ -525,10 +526,21 @@ pub struct VideoEncode {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub burn: Vec<Burn>,
     /// Private options of the encoder, passed as separate arguments scoped to this output
-    /// stream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add
-    /// inputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.
+    /// stream, each with exactly one value. Keys match `^[a-z0-9_-]{1,32}$` and must not be
+    /// options of the ffmpeg program, container options or options that read or write files;
+    /// values use `A-Z a-z 0-9 _ . : + , -` and name no file or protocol. `x264-params`,
+    /// `x265-params` and `svtav1-params` are checked key by key and merged with gammity's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
+    /// Extra ffmpeg arguments for this output stream, one list item per argument (never a shell
+    /// string): an option such as `-bf`, then its value `0`. Only the tuning options of the
+    /// allow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.
+    /// gammity adds the stream specifier (`-bf:v`) and places them after its own options;
+    /// `-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's
+    /// own. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most
+    /// 32 items of at most 256 printable ASCII characters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
 }
 
 impl VideoEncode {
@@ -559,6 +571,7 @@ impl VideoEncode {
             logo: None,
             burn: Vec::new(),
             encoder_options: BTreeMap::new(),
+            extra_args: Vec::new(),
         }
     }
 }
@@ -684,11 +697,18 @@ pub struct AudioProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_channels: Option<bool>,
     /// Private options of the audio encoder, passed as separate arguments scoped to this
-    /// output stream. The same rules as the video `encoder_options`: keys match
-    /// `^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or
-    /// filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
+    /// output stream. The same rules as the video `encoder_options`: one value per key, keys
+    /// match `^[a-z0-9_-]{1,32}$` and are no program, container or file options; values use
+    /// `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
+    /// Extra ffmpeg arguments for this output stream, one list item per argument: the audio
+    /// options of the allow-list (see the video `extra_args`). gammity adds the stream specifier
+    /// (`-cutoff:a` for `-cutoff`) and places them after its own options. Not with
+    /// `codec: "copy"`. A rendition's audio that sets them replaces the list of the default
+    /// audio; one that changes the codec drops the inherited list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
 }
 
 /// One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.

@@ -1,0 +1,2765 @@
+{
+  "max_items": 32,
+  "max_bytes": 256,
+  "max_params": 32,
+  "families": [
+    {
+      "id": "x264",
+      "label": "libx264",
+      "track": "video"
+    },
+    {
+      "id": "x265",
+      "label": "libx265",
+      "track": "video"
+    },
+    {
+      "id": "svtav1",
+      "label": "libsvtav1",
+      "track": "video"
+    },
+    {
+      "id": "mpeg2",
+      "label": "mpeg2video",
+      "track": "video"
+    },
+    {
+      "id": "nvenc",
+      "label": "NVENC",
+      "track": "video"
+    },
+    {
+      "id": "qsv",
+      "label": "QSV",
+      "track": "video"
+    },
+    {
+      "id": "vaapi",
+      "label": "VAAPI",
+      "track": "video"
+    },
+    {
+      "id": "amf",
+      "label": "AMF",
+      "track": "video"
+    },
+    {
+      "id": "aac",
+      "label": "aac",
+      "track": "audio"
+    },
+    {
+      "id": "opus",
+      "label": "libopus",
+      "track": "audio"
+    },
+    {
+      "id": "ac3",
+      "label": "ac3/eac3",
+      "track": "audio"
+    },
+    {
+      "id": "mp2",
+      "label": "mp2",
+      "track": "audio"
+    },
+    {
+      "id": "g711",
+      "label": "G.711",
+      "track": "audio"
+    }
+  ],
+  "options": [
+    {
+      "name": "b",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "bitrate"
+      },
+      "help": "target bitrate, e.g. 4000k"
+    },
+    {
+      "name": "maxrate",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "bitrate"
+      },
+      "help": "peak bitrate"
+    },
+    {
+      "name": "minrate",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "bitrate"
+      },
+      "help": "lowest bitrate"
+    },
+    {
+      "name": "bufsize",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "bitrate"
+      },
+      "help": "rate control buffer size"
+    },
+    {
+      "name": "bf",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 16
+      },
+      "help": "B-frames between reference frames"
+    },
+    {
+      "name": "refs",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "int",
+        "min": 1,
+        "max": 16
+      },
+      "help": "reference frames"
+    },
+    {
+      "name": "threads",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 64
+      },
+      "help": "encoder threads (0: automatic)"
+    },
+    {
+      "name": "slices",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 64
+      },
+      "help": "slices per picture"
+    },
+    {
+      "name": "qmin",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 69
+      },
+      "help": "lowest quantiser"
+    },
+    {
+      "name": "qmax",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 69
+      },
+      "help": "highest quantiser"
+    },
+    {
+      "name": "qcomp",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "real",
+        "min": 0.0,
+        "max": 1.0
+      },
+      "help": "quantiser curve compression"
+    },
+    {
+      "name": "flags",
+      "track": "video",
+      "families": [],
+      "value": {
+        "kind": "flags",
+        "add": [
+          "cgop",
+          "low_delay",
+          "loop",
+          "mv4",
+          "qpel",
+          "aic"
+        ],
+        "remove": [
+          "low_delay",
+          "loop",
+          "mv4",
+          "qpel",
+          "aic"
+        ]
+      },
+      "help": "codec flags such as +low_delay, merged with gammity's"
+    },
+    {
+      "name": "preset",
+      "track": "video",
+      "families": [
+        "x264",
+        "x265"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "ultrafast",
+          "superfast",
+          "veryfast",
+          "faster",
+          "fast",
+          "medium",
+          "slow",
+          "slower",
+          "veryslow",
+          "placebo"
+        ]
+      },
+      "help": "speed and quality trade-off"
+    },
+    {
+      "name": "tune",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "film",
+          "animation",
+          "grain",
+          "stillimage",
+          "psnr",
+          "ssim",
+          "fastdecode",
+          "zerolatency"
+        ]
+      },
+      "help": "tuning for a kind of content"
+    },
+    {
+      "name": "tune",
+      "track": "video",
+      "families": [
+        "x265"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "psnr",
+          "ssim",
+          "grain",
+          "zerolatency",
+          "fastdecode",
+          "animation"
+        ]
+      },
+      "help": "tuning for a kind of content"
+    },
+    {
+      "name": "profile",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "baseline",
+          "main",
+          "high",
+          "high10",
+          "high422",
+          "high444"
+        ]
+      },
+      "help": "H.264 profile"
+    },
+    {
+      "name": "profile",
+      "track": "video",
+      "families": [
+        "x265"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "main",
+          "main10",
+          "main444-8",
+          "main422-10",
+          "main444-10"
+        ]
+      },
+      "help": "HEVC profile"
+    },
+    {
+      "name": "level",
+      "track": "video",
+      "families": [
+        "x264",
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "1",
+          "1b",
+          "1.1",
+          "1.2",
+          "1.3",
+          "2",
+          "2.1",
+          "2.2",
+          "3",
+          "3.1",
+          "3.2",
+          "4",
+          "4.1",
+          "4.2",
+          "5",
+          "5.1",
+          "5.2",
+          "6",
+          "6.1",
+          "6.2"
+        ]
+      },
+      "help": "codec level, e.g. 4.1"
+    },
+    {
+      "name": "crf",
+      "track": "video",
+      "families": [
+        "x264",
+        "x265"
+      ],
+      "value": {
+        "kind": "real",
+        "min": 0.0,
+        "max": 51.0
+      },
+      "help": "constant quality (lower is better)"
+    },
+    {
+      "name": "qp",
+      "track": "video",
+      "families": [
+        "x264",
+        "x265",
+        "nvenc",
+        "vaapi"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 51
+      },
+      "help": "constant quantiser"
+    },
+    {
+      "name": "b_strategy",
+      "track": "video",
+      "families": [
+        "x264",
+        "mpeg2",
+        "qsv"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 2
+      },
+      "help": "how B-frames are chosen"
+    },
+    {
+      "name": "coder",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "cavlc",
+          "cabac"
+        ]
+      },
+      "help": "entropy coder"
+    },
+    {
+      "name": "motion-est",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "dia",
+          "hex",
+          "umh",
+          "esa",
+          "tesa"
+        ]
+      },
+      "help": "motion estimation method"
+    },
+    {
+      "name": "me_method",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "dia",
+          "hex",
+          "umh",
+          "esa",
+          "tesa"
+        ]
+      },
+      "help": "motion estimation method"
+    },
+    {
+      "name": "me_range",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 4,
+        "max": 64
+      },
+      "help": "motion search range"
+    },
+    {
+      "name": "subq",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 11
+      },
+      "help": "sub-pixel motion quality"
+    },
+    {
+      "name": "trellis",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 2
+      },
+      "help": "trellis quantisation"
+    },
+    {
+      "name": "aq-mode",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 3
+      },
+      "help": "adaptive quantisation mode"
+    },
+    {
+      "name": "aq-strength",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "real",
+        "min": 0.0,
+        "max": 3.0
+      },
+      "help": "adaptive quantisation strength"
+    },
+    {
+      "name": "psy-rd",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "pair",
+        "min": 0.0,
+        "max": 10.0
+      },
+      "help": "psycho-visual rate distortion and trellis, e.g. 1.0:0.15"
+    },
+    {
+      "name": "deblock",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "pair",
+        "min": -6.0,
+        "max": 6.0
+      },
+      "help": "deblocking strength and threshold, e.g. -1:-1"
+    },
+    {
+      "name": "weightp",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 2
+      },
+      "help": "weighted prediction for P-frames"
+    },
+    {
+      "name": "weightb",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "weighted prediction for B-frames"
+    },
+    {
+      "name": "b-pyramid",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "none",
+          "strict",
+          "normal"
+        ]
+      },
+      "help": "B-frames as references"
+    },
+    {
+      "name": "mbtree",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "macroblock tree rate control"
+    },
+    {
+      "name": "8x8dct",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "adaptive 8x8 transform"
+    },
+    {
+      "name": "fast-pskip",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "early skip on P-frames"
+    },
+    {
+      "name": "mixed-refs",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "one reference per partition"
+    },
+    {
+      "name": "aud",
+      "track": "video",
+      "families": [
+        "x264",
+        "vaapi"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "access unit delimiters"
+    },
+    {
+      "name": "a53cc",
+      "track": "video",
+      "families": [
+        "x264",
+        "x265",
+        "mpeg2"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "pass on closed captions (A/53)"
+    },
+    {
+      "name": "x264-params",
+      "track": "video",
+      "families": [
+        "x264"
+      ],
+      "value": {
+        "kind": "params",
+        "list": "x264"
+      },
+      "help": "libx264 settings key=value:..., merged with gammity's"
+    },
+    {
+      "name": "x265-params",
+      "track": "video",
+      "families": [
+        "x265"
+      ],
+      "value": {
+        "kind": "params",
+        "list": "x265"
+      },
+      "help": "libx265 settings key=value:..., merged with gammity's"
+    },
+    {
+      "name": "preset",
+      "track": "video",
+      "families": [
+        "svtav1"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 13
+      },
+      "help": "speed (0 slowest, 13 fastest)"
+    },
+    {
+      "name": "crf",
+      "track": "video",
+      "families": [
+        "svtav1"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 1,
+        "max": 63
+      },
+      "help": "constant quality (lower is better)"
+    },
+    {
+      "name": "qp",
+      "track": "video",
+      "families": [
+        "svtav1"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 1,
+        "max": 63
+      },
+      "help": "constant quantiser"
+    },
+    {
+      "name": "svtav1-params",
+      "track": "video",
+      "families": [
+        "svtav1"
+      ],
+      "value": {
+        "kind": "params",
+        "list": "svtav1"
+      },
+      "help": "SVT-AV1 settings key=value:..., merged with gammity's"
+    },
+    {
+      "name": "intra_vlc",
+      "track": "video",
+      "families": [
+        "mpeg2"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "intra VLC table"
+    },
+    {
+      "name": "alternate_scan",
+      "track": "video",
+      "families": [
+        "mpeg2"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "alternate scan order"
+    },
+    {
+      "name": "intra_dc_precision",
+      "track": "video",
+      "families": [
+        "mpeg2"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 3
+      },
+      "help": "DC precision"
+    },
+    {
+      "name": "preset",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "p1",
+          "p2",
+          "p3",
+          "p4",
+          "p5",
+          "p6",
+          "p7",
+          "slow",
+          "medium",
+          "fast",
+          "hq",
+          "ll",
+          "llhq",
+          "llhp",
+          "lossless"
+        ]
+      },
+      "help": "speed and quality trade-off"
+    },
+    {
+      "name": "tune",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "hq",
+          "ll",
+          "ull",
+          "lossless"
+        ]
+      },
+      "help": "tuning: high quality, low latency, ..."
+    },
+    {
+      "name": "profile",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "baseline",
+          "main",
+          "high",
+          "high444p",
+          "main10",
+          "rext"
+        ]
+      },
+      "help": "codec profile"
+    },
+    {
+      "name": "rc",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "constqp",
+          "vbr",
+          "cbr"
+        ]
+      },
+      "help": "rate control mode"
+    },
+    {
+      "name": "multipass",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "disabled",
+          "qres",
+          "fullres"
+        ]
+      },
+      "help": "two-pass encoding within one frame"
+    },
+    {
+      "name": "rc-lookahead",
+      "track": "video",
+      "families": [
+        "x264",
+        "nvenc"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 250
+      },
+      "help": "frames to look ahead"
+    },
+    {
+      "name": "spatial-aq",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "spatial adaptive quantisation"
+    },
+    {
+      "name": "temporal-aq",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "temporal adaptive quantisation"
+    },
+    {
+      "name": "aq-strength",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 1,
+        "max": 15
+      },
+      "help": "adaptive quantisation strength"
+    },
+    {
+      "name": "cq",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "real",
+        "min": 0.0,
+        "max": 51.0
+      },
+      "help": "constant quality level"
+    },
+    {
+      "name": "zerolatency",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "no reordering delay"
+    },
+    {
+      "name": "delay",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 32
+      },
+      "help": "frames of output delay"
+    },
+    {
+      "name": "surfaces",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 64
+      },
+      "help": "concurrent surfaces"
+    },
+    {
+      "name": "b_ref_mode",
+      "track": "video",
+      "families": [
+        "nvenc"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "disabled",
+          "each",
+          "middle"
+        ]
+      },
+      "help": "B-frames as references"
+    },
+    {
+      "name": "preset",
+      "track": "video",
+      "families": [
+        "qsv"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "veryfast",
+          "faster",
+          "fast",
+          "medium",
+          "slow",
+          "slower",
+          "veryslow"
+        ]
+      },
+      "help": "speed and quality trade-off"
+    },
+    {
+      "name": "look_ahead",
+      "track": "video",
+      "families": [
+        "qsv"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "look-ahead rate control"
+    },
+    {
+      "name": "look_ahead_depth",
+      "track": "video",
+      "families": [
+        "qsv"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 100
+      },
+      "help": "frames to look ahead"
+    },
+    {
+      "name": "extbrc",
+      "track": "video",
+      "families": [
+        "qsv"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "extended bitrate control"
+    },
+    {
+      "name": "mbbrc",
+      "track": "video",
+      "families": [
+        "qsv"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "macroblock-level bitrate control"
+    },
+    {
+      "name": "low_power",
+      "track": "video",
+      "families": [
+        "qsv",
+        "vaapi"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "low-power encoding mode"
+    },
+    {
+      "name": "async_depth",
+      "track": "video",
+      "families": [
+        "qsv",
+        "vaapi"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 1,
+        "max": 64
+      },
+      "help": "parallel frames in flight"
+    },
+    {
+      "name": "rc_mode",
+      "track": "video",
+      "families": [
+        "vaapi"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "CQP",
+          "CBR",
+          "VBR",
+          "ICQ",
+          "QVBR",
+          "AVBR"
+        ]
+      },
+      "help": "rate control mode"
+    },
+    {
+      "name": "quality",
+      "track": "video",
+      "families": [
+        "vaapi"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 100
+      },
+      "help": "speed and quality trade-off"
+    },
+    {
+      "name": "usage",
+      "track": "video",
+      "families": [
+        "amf"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "transcoding",
+          "ultralowlatency",
+          "lowlatency",
+          "webcam",
+          "high_quality",
+          "lowlatency_high_quality"
+        ]
+      },
+      "help": "encoder usage"
+    },
+    {
+      "name": "quality",
+      "track": "video",
+      "families": [
+        "amf"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "speed",
+          "balanced",
+          "quality"
+        ]
+      },
+      "help": "speed and quality trade-off"
+    },
+    {
+      "name": "rc",
+      "track": "video",
+      "families": [
+        "amf"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "cqp",
+          "cbr",
+          "vbr_peak",
+          "vbr_latency",
+          "qvbr",
+          "hqvbr",
+          "hqcbr"
+        ]
+      },
+      "help": "rate control mode"
+    },
+    {
+      "name": "preanalysis",
+      "track": "video",
+      "families": [
+        "amf"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "pre-analysis"
+    },
+    {
+      "name": "vbaq",
+      "track": "video",
+      "families": [
+        "amf"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "variance based adaptive quantisation"
+    },
+    {
+      "name": "enforce_hrd",
+      "track": "video",
+      "families": [
+        "amf"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "enforce the HRD buffer model"
+    },
+    {
+      "name": "cutoff",
+      "track": "audio",
+      "families": [
+        "aac",
+        "opus",
+        "ac3"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 48000
+      },
+      "help": "low-pass cutoff in Hz"
+    },
+    {
+      "name": "aac_coder",
+      "track": "audio",
+      "families": [
+        "aac"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "twoloop",
+          "fast"
+        ]
+      },
+      "help": "AAC coding method"
+    },
+    {
+      "name": "aac_ms",
+      "track": "audio",
+      "families": [
+        "aac"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "mid/side stereo"
+    },
+    {
+      "name": "aac_is",
+      "track": "audio",
+      "families": [
+        "aac"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "intensity stereo"
+    },
+    {
+      "name": "aac_pns",
+      "track": "audio",
+      "families": [
+        "aac"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "perceptual noise substitution"
+    },
+    {
+      "name": "aac_tns",
+      "track": "audio",
+      "families": [
+        "aac"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "temporal noise shaping"
+    },
+    {
+      "name": "profile",
+      "track": "audio",
+      "families": [
+        "aac"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "aac_low",
+          "mpeg2_aac_low"
+        ]
+      },
+      "help": "AAC profile"
+    },
+    {
+      "name": "application",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "voip",
+          "audio",
+          "lowdelay"
+        ]
+      },
+      "help": "intended use"
+    },
+    {
+      "name": "frame_duration",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "2.5",
+          "5",
+          "10",
+          "20",
+          "40",
+          "60",
+          "80",
+          "100",
+          "120"
+        ]
+      },
+      "help": "frame length in ms"
+    },
+    {
+      "name": "vbr",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "off",
+          "on",
+          "constrained"
+        ]
+      },
+      "help": "variable bitrate mode"
+    },
+    {
+      "name": "compression_level",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 10
+      },
+      "help": "encoder complexity"
+    },
+    {
+      "name": "packet_loss",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 100
+      },
+      "help": "expected packet loss in %"
+    },
+    {
+      "name": "fec",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "in-band forward error correction"
+    },
+    {
+      "name": "apply_phase_inv",
+      "track": "audio",
+      "families": [
+        "opus"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "intensity stereo phase inversion"
+    },
+    {
+      "name": "dialnorm",
+      "track": "audio",
+      "families": [
+        "ac3"
+      ],
+      "value": {
+        "kind": "int",
+        "min": -31,
+        "max": -1
+      },
+      "help": "dialogue level in dBFS"
+    },
+    {
+      "name": "dsur_mode",
+      "track": "audio",
+      "families": [
+        "ac3"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "notindicated",
+          "on",
+          "off"
+        ]
+      },
+      "help": "Dolby Surround mode"
+    },
+    {
+      "name": "stereo_rematrixing",
+      "track": "audio",
+      "families": [
+        "ac3"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "stereo rematrixing"
+    }
+  ],
+  "refused": [
+    {
+      "name": "g",
+      "reason": "gammity owns the keyframe interval so every rendition cuts at the same points (AD-36): set gop_s"
+    },
+    {
+      "name": "keyint_min",
+      "reason": "gammity owns the keyframe interval so every rendition cuts at the same points (AD-36): set gop_s"
+    },
+    {
+      "name": "force_key_frames",
+      "reason": "gammity places the keyframes on a shared grid (AD-36): set gop_s"
+    },
+    {
+      "name": "forced-idr",
+      "reason": "gammity places the keyframes on a shared grid (AD-36): set gop_s"
+    },
+    {
+      "name": "sc_threshold",
+      "reason": "scene cuts would add keyframes off the shared grid (AD-36): set gop_s"
+    },
+    {
+      "name": "no-scenecut",
+      "reason": "scene cuts would add keyframes off the shared grid (AD-36): set gop_s"
+    },
+    {
+      "name": "strict_gop",
+      "reason": "gammity owns the keyframe interval (AD-36): set gop_s"
+    },
+    {
+      "name": "intra-refresh",
+      "reason": "periodic intra refresh replaces keyframes (AD-36): set gop_s"
+    },
+    {
+      "name": "nal-hrd",
+      "reason": "gammity sets the HRD signalling from the rate control: set rc"
+    },
+    {
+      "name": "bsf",
+      "reason": "a bitstream filter can rewrite timestamps after the encoder (AD-36)"
+    },
+    {
+      "name": "absf",
+      "reason": "a bitstream filter can rewrite timestamps after the encoder (AD-36)"
+    },
+    {
+      "name": "vbsf",
+      "reason": "a bitstream filter can rewrite timestamps after the encoder (AD-36)"
+    },
+    {
+      "name": "copyts",
+      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+    },
+    {
+      "name": "nocopyts",
+      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+    },
+    {
+      "name": "vsync",
+      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+    },
+    {
+      "name": "fps_mode",
+      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+    },
+    {
+      "name": "r",
+      "reason": "the frame rate is the typed setting fps"
+    },
+    {
+      "name": "s",
+      "reason": "the size is the typed settings width and height"
+    },
+    {
+      "name": "vf",
+      "reason": "filters are typed settings"
+    },
+    {
+      "name": "af",
+      "reason": "filters are typed settings"
+    },
+    {
+      "name": "filter",
+      "reason": "filters are typed settings"
+    },
+    {
+      "name": "filter_complex",
+      "reason": "filters are typed settings"
+    },
+    {
+      "name": "vstats",
+      "reason": "writes a statistics file"
+    },
+    {
+      "name": "vstats_file",
+      "reason": "writes a statistics file"
+    },
+    {
+      "name": "stats",
+      "reason": "writes a statistics file"
+    },
+    {
+      "name": "pass",
+      "reason": "writes a statistics file"
+    },
+    {
+      "name": "passlogfile",
+      "reason": "writes a statistics file"
+    },
+    {
+      "name": "x264opts",
+      "reason": "use -x264-params, which gammity merges key by key"
+    },
+    {
+      "name": "target",
+      "reason": "changes the container"
+    },
+    {
+      "name": "f",
+      "reason": "changes the container"
+    },
+    {
+      "name": "pre",
+      "reason": "reads a preset file"
+    },
+    {
+      "name": "fpre",
+      "reason": "reads a preset file"
+    },
+    {
+      "name": "vpre",
+      "reason": "reads a preset file"
+    },
+    {
+      "name": "apre",
+      "reason": "reads a preset file"
+    },
+    {
+      "name": "spre",
+      "reason": "reads a preset file"
+    },
+    {
+      "name": "i",
+      "reason": "adds an input"
+    },
+    {
+      "name": "map",
+      "reason": "changes which streams are written"
+    },
+    {
+      "name": "c",
+      "reason": "changes the codec gammity chose: set codec"
+    },
+    {
+      "name": "codec",
+      "reason": "changes the codec gammity chose: set codec"
+    },
+    {
+      "name": "vcodec",
+      "reason": "changes the codec gammity chose: set codec"
+    },
+    {
+      "name": "acodec",
+      "reason": "changes the codec gammity chose: set codec"
+    },
+    {
+      "name": "init_hw_device",
+      "reason": "changes the device gammity chose"
+    },
+    {
+      "name": "vaapi_device",
+      "reason": "changes the device gammity chose"
+    },
+    {
+      "name": "qsv_device",
+      "reason": "changes the device gammity chose"
+    },
+    {
+      "name": "gpu",
+      "reason": "changes the device gammity chose: set device"
+    }
+  ],
+  "param_lists": [
+    {
+      "id": "x264",
+      "option": "x264-params",
+      "keys": [
+        {
+          "name": "ref",
+          "rule": {
+            "kind": "int",
+            "min": 1,
+            "max": 16
+          }
+        },
+        {
+          "name": "bframes",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 16
+          }
+        },
+        {
+          "name": "b-adapt",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "b-pyramid",
+          "rule": {
+            "kind": "enum",
+            "values": [
+              "none",
+              "strict",
+              "normal"
+            ]
+          }
+        },
+        {
+          "name": "me",
+          "rule": {
+            "kind": "enum",
+            "values": [
+              "dia",
+              "hex",
+              "umh",
+              "esa",
+              "tesa"
+            ]
+          }
+        },
+        {
+          "name": "merange",
+          "rule": {
+            "kind": "int",
+            "min": 4,
+            "max": 64
+          }
+        },
+        {
+          "name": "subme",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 11
+          }
+        },
+        {
+          "name": "trellis",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "aq-mode",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 3
+          }
+        },
+        {
+          "name": "aq-strength",
+          "rule": {
+            "kind": "real",
+            "min": 0.0,
+            "max": 3.0
+          }
+        },
+        {
+          "name": "psy",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "psy-rd",
+          "rule": {
+            "kind": "pair",
+            "min": 0.0,
+            "max": 10.0
+          }
+        },
+        {
+          "name": "deblock",
+          "rule": {
+            "kind": "pair",
+            "min": -6.0,
+            "max": 6.0
+          }
+        },
+        {
+          "name": "rc-lookahead",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 250
+          }
+        },
+        {
+          "name": "mbtree",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "weightp",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "weightb",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "8x8dct",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "cabac",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "direct",
+          "rule": {
+            "kind": "enum",
+            "values": [
+              "none",
+              "spatial",
+              "temporal",
+              "auto"
+            ]
+          }
+        },
+        {
+          "name": "mixed-refs",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "fast-pskip",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "chroma-me",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "threads",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 64
+          }
+        },
+        {
+          "name": "lookahead-threads",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 16
+          }
+        },
+        {
+          "name": "sliced-threads",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "slices",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 32
+          }
+        },
+        {
+          "name": "qcomp",
+          "rule": {
+            "kind": "real",
+            "min": 0.0,
+            "max": 1.0
+          }
+        },
+        {
+          "name": "nr",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2000
+          }
+        },
+        {
+          "name": "deadzone-inter",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 32
+          }
+        },
+        {
+          "name": "deadzone-intra",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 32
+          }
+        },
+        {
+          "name": "chroma-qp-offset",
+          "rule": {
+            "kind": "int",
+            "min": -12,
+            "max": 12
+          }
+        },
+        {
+          "name": "aud",
+          "rule": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "owned": [
+        {
+          "name": "keyint",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "min-keyint",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "scenecut",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "open-gop",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "intra-refresh",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "nal-hrd",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "bitrate",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "crf",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "qp",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "vbv-maxrate",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "vbv-bufsize",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "tff",
+          "reason": "interlacing is the typed setting interlace"
+        },
+        {
+          "name": "bff",
+          "reason": "interlacing is the typed setting interlace"
+        },
+        {
+          "name": "interlaced",
+          "reason": "interlacing is the typed setting interlace"
+        },
+        {
+          "name": "pic-struct",
+          "reason": "interlacing is the typed setting interlace"
+        },
+        {
+          "name": "fake-interlaced",
+          "reason": "interlacing is the typed setting interlace"
+        }
+      ]
+    },
+    {
+      "id": "x265",
+      "option": "x265-params",
+      "keys": [
+        {
+          "name": "ref",
+          "rule": {
+            "kind": "int",
+            "min": 1,
+            "max": 16
+          }
+        },
+        {
+          "name": "bframes",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 16
+          }
+        },
+        {
+          "name": "b-adapt",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "b-pyramid",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "rc-lookahead",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 250
+          }
+        },
+        {
+          "name": "lookahead-slices",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 16
+          }
+        },
+        {
+          "name": "aq-mode",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 4
+          }
+        },
+        {
+          "name": "aq-strength",
+          "rule": {
+            "kind": "real",
+            "min": 0.0,
+            "max": 3.0
+          }
+        },
+        {
+          "name": "psy-rd",
+          "rule": {
+            "kind": "real",
+            "min": 0.0,
+            "max": 5.0
+          }
+        },
+        {
+          "name": "psy-rdoq",
+          "rule": {
+            "kind": "real",
+            "min": 0.0,
+            "max": 50.0
+          }
+        },
+        {
+          "name": "rd",
+          "rule": {
+            "kind": "int",
+            "min": 1,
+            "max": 6
+          }
+        },
+        {
+          "name": "rdoq-level",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "me",
+          "rule": {
+            "kind": "enum",
+            "values": [
+              "dia",
+              "hex",
+              "umh",
+              "star",
+              "sea",
+              "full"
+            ]
+          }
+        },
+        {
+          "name": "subme",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 7
+          }
+        },
+        {
+          "name": "merange",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 1024
+          }
+        },
+        {
+          "name": "ctu",
+          "rule": {
+            "kind": "enum",
+            "values": [
+              "16",
+              "32",
+              "64"
+            ]
+          }
+        },
+        {
+          "name": "min-cu-size",
+          "rule": {
+            "kind": "enum",
+            "values": [
+              "8",
+              "16",
+              "32"
+            ]
+          }
+        },
+        {
+          "name": "tu-intra-depth",
+          "rule": {
+            "kind": "int",
+            "min": 1,
+            "max": 4
+          }
+        },
+        {
+          "name": "tu-inter-depth",
+          "rule": {
+            "kind": "int",
+            "min": 1,
+            "max": 4
+          }
+        },
+        {
+          "name": "sao",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "deblock",
+          "rule": {
+            "kind": "pair",
+            "min": -6.0,
+            "max": 6.0
+          }
+        },
+        {
+          "name": "weightp",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "weightb",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "frame-threads",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 16
+          }
+        },
+        {
+          "name": "wpp",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "pmode",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "pme",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "early-skip",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "rect",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "amp",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "limit-modes",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "rskip",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "strong-intra-smoothing",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "cutree",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "qcomp",
+          "rule": {
+            "kind": "real",
+            "min": 0.5,
+            "max": 1.0
+          }
+        },
+        {
+          "name": "aud",
+          "rule": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "owned": [
+        {
+          "name": "keyint",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "min-keyint",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "scenecut",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "scenecut-bias",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "hist-scenecut",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "open-gop",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "radl",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "intra-refresh",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "bitrate",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "crf",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "qp",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "vbv-maxrate",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "vbv-bufsize",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "strict-cbr",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "hrd",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "level-idc",
+          "reason": "the level is the typed setting level"
+        },
+        {
+          "name": "field",
+          "reason": "interlacing is the typed setting interlace"
+        },
+        {
+          "name": "interlace",
+          "reason": "interlacing is the typed setting interlace"
+        }
+      ]
+    },
+    {
+      "id": "svtav1",
+      "option": "svtav1-params",
+      "keys": [
+        {
+          "name": "tune",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "film-grain",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 50
+          }
+        },
+        {
+          "name": "film-grain-denoise",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "enable-overlays",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "enable-tf",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "enable-qm",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "qm-min",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 15
+          }
+        },
+        {
+          "name": "qm-max",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 15
+          }
+        },
+        {
+          "name": "sharpness",
+          "rule": {
+            "kind": "int",
+            "min": -7,
+            "max": 7
+          }
+        },
+        {
+          "name": "lookahead",
+          "rule": {
+            "kind": "int",
+            "min": -1,
+            "max": 120
+          }
+        },
+        {
+          "name": "lp",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 64
+          }
+        },
+        {
+          "name": "tile-rows",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 6
+          }
+        },
+        {
+          "name": "tile-columns",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 6
+          }
+        },
+        {
+          "name": "enable-variance-boost",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "variance-boost-strength",
+          "rule": {
+            "kind": "int",
+            "min": 1,
+            "max": 4
+          }
+        },
+        {
+          "name": "aq-mode",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "fast-decode",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        },
+        {
+          "name": "enable-cdef",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "enable-restoration",
+          "rule": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "scm",
+          "rule": {
+            "kind": "int",
+            "min": 0,
+            "max": 2
+          }
+        }
+      ],
+      "owned": [
+        {
+          "name": "keyint",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "intra-period",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "irefresh-type",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "scd",
+          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+        },
+        {
+          "name": "rc",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "tbr",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "mbr",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "crf",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "qp",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "pred-struct",
+          "reason": "rate control is the typed settings rc, bitrate_kbps and crf"
+        },
+        {
+          "name": "level",
+          "reason": "the level is the typed setting level"
+        }
+      ]
+    }
+  ],
+  "encoder_options": {
+    "tool_options": [
+      "L",
+      "ab",
+      "abort_on",
+      "absf",
+      "ac",
+      "accurate_seek",
+      "acodec",
+      "af",
+      "aframes",
+      "an",
+      "apad",
+      "apply_cropping",
+      "apre",
+      "aq",
+      "ar",
+      "aspect",
+      "async",
+      "atag",
+      "attach",
+      "auto_conversion_filters",
+      "autorotate",
+      "autoscale",
+      "b",
+      "benchmark",
+      "benchmark_all",
+      "bitexact",
+      "bits_per_raw_sample",
+      "bsf",
+      "bsfs",
+      "buildconf",
+      "c",
+      "canvas_size",
+      "ch_layout",
+      "channel_layout",
+      "chroma_intra_matrix",
+      "codec",
+      "codecs",
+      "colors",
+      "content_light",
+      "copy_unknown",
+      "copyinkf",
+      "copypriorss",
+      "copytb",
+      "copyts",
+      "cpucount",
+      "cpuflags",
+      "dbsf",
+      "dc",
+      "dcodec",
+      "debug_ts",
+      "decoders",
+      "deinterlace",
+      "demuxers",
+      "devices",
+      "dframes",
+      "discard",
+      "display_hflip",
+      "display_rotation",
+      "display_vflip",
+      "disposition",
+      "dispositions",
+      "dn",
+      "drop_changed",
+      "dts_delta_threshold",
+      "dts_error_threshold",
+      "dump",
+      "dump_attachment",
+      "enc_time_base",
+      "encoders",
+      "f",
+      "filter",
+      "filter_buffered_frames",
+      "filter_complex",
+      "filter_complex_script",
+      "filter_complex_threads",
+      "filter_hw_device",
+      "filter_script",
+      "filter_threads",
+      "filters",
+      "find_stream_info",
+      "fix_sub_duration",
+      "fix_sub_duration_heartbeat",
+      "force_fps",
+      "force_key_frames",
+      "formats",
+      "fpre",
+      "fps_mode",
+      "fpsmax",
+      "frame_drop_threshold",
+      "frames",
+      "fs",
+      "guess_layout_max",
+      "h",
+      "help",
+      "hex",
+      "hide_banner",
+      "hwaccel",
+      "hwaccel_device",
+      "hwaccel_output_format",
+      "hwaccels",
+      "ignore_unknown",
+      "init_hw_device",
+      "inter_matrix",
+      "intra",
+      "intra_matrix",
+      "isync",
+      "itsoffset",
+      "itsscale",
+      "lavfi",
+      "layouts",
+      "license",
+      "loglevel",
+      "map",
+      "map_channel",
+      "map_chapters",
+      "map_metadata",
+      "mastering_display",
+      "max_alloc",
+      "max_error_rate",
+      "max_muxing_queue_size",
+      "metadata",
+      "muxdelay",
+      "muxers",
+      "muxing_queue_data_threshold",
+      "muxpreload",
+      "n",
+      "pass",
+      "passlogfile",
+      "pix_fmt",
+      "pix_fmts",
+      "pre",
+      "print_graphs",
+      "print_graphs_file",
+      "print_graphs_format",
+      "profile",
+      "program",
+      "progress",
+      "protocols",
+      "psnr",
+      "q",
+      "qphist",
+      "qscale",
+      "qsv_device",
+      "r",
+      "rc_override",
+      "re",
+      "readrate",
+      "readrate_catchup",
+      "readrate_initial_burst",
+      "recast_media",
+      "reinit_filter",
+      "report",
+      "s",
+      "sample_fmt",
+      "sample_fmts",
+      "sbsf",
+      "scodec",
+      "sdp_file",
+      "seek_timestamp",
+      "shortest",
+      "shortest_buf_duration",
+      "sinks",
+      "sn",
+      "sources",
+      "spre",
+      "ss",
+      "sseof",
+      "stag",
+      "start_at_zero",
+      "stats",
+      "stats_enc_post",
+      "stats_enc_post_fmt",
+      "stats_enc_pre",
+      "stats_enc_pre_fmt",
+      "stats_mux_pre",
+      "stats_mux_pre_fmt",
+      "stats_period",
+      "stdin",
+      "stream_group",
+      "stream_loop",
+      "streamid",
+      "t",
+      "tag",
+      "target",
+      "thread_queue_size",
+      "time_base",
+      "timecode",
+      "timelimit",
+      "timestamp",
+      "to",
+      "top",
+      "tvstd",
+      "v",
+      "vaapi_device",
+      "vbsf",
+      "vc",
+      "vcodec",
+      "vdt",
+      "version",
+      "vf",
+      "vframes",
+      "vn",
+      "vpre",
+      "vstats",
+      "vstats_file",
+      "vstats_version",
+      "vsync",
+      "vtag",
+      "xerror",
+      "y"
+    ],
+    "tool_options_kept": [
+      "aq",
+      "b",
+      "profile",
+      "q",
+      "qscale"
+    ],
+    "container_options": [
+      "analyzeduration",
+      "audio_preload",
+      "avioflags",
+      "avoid_negative_ts",
+      "chunk_duration",
+      "chunk_size",
+      "codec_whitelist",
+      "correct_ts_overflow",
+      "cryptokey",
+      "dump_separator",
+      "duration_probesize",
+      "f_err_detect",
+      "f_strict",
+      "fdebug",
+      "fflags",
+      "flush_packets",
+      "format_whitelist",
+      "formatprobesize",
+      "fpsprobesize",
+      "indexmem",
+      "max_delay",
+      "max_interleave_delta",
+      "max_probe_packets",
+      "max_streams",
+      "max_ts_probe",
+      "metadata_header_padding",
+      "mpegts_copyts",
+      "mpegts_flags",
+      "mpegts_m2ts_mode",
+      "mpegts_original_network_id",
+      "mpegts_pmt_start_pid",
+      "mpegts_service_id",
+      "mpegts_service_type",
+      "mpegts_start_pid",
+      "mpegts_transport_stream_id",
+      "muxrate",
+      "nit_period",
+      "omit_video_pes_length",
+      "output_ts_offset",
+      "packetsize",
+      "pat_period",
+      "pcr_period",
+      "pes_payload_size",
+      "probesize",
+      "protocol_blacklist",
+      "protocol_whitelist",
+      "rtbufsize",
+      "sdt_period",
+      "seek2any",
+      "skip_estimate_duration_from_pts",
+      "skip_initial_bytes",
+      "start_time_realtime",
+      "tables_version",
+      "use_wallclock_as_timestamps"
+    ],
+    "file_options": [
+      "analysis-load",
+      "analysis-save",
+      "csv",
+      "dump_extra",
+      "log-file",
+      "log_file",
+      "multi-pass-opt-analysis",
+      "multi-pass-opt-distortion",
+      "qpfile",
+      "stats_enc",
+      "stats_file",
+      "temporal-layers-file",
+      "x264opts",
+      "x265-stats",
+      "aom-params",
+      "rav1e-params"
+    ]
+  }
+}
