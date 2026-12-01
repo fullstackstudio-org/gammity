@@ -1,0 +1,8 @@
+Input #0, video4linux2,v4l2, from '/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0':
+  Duration: N/A, start: 1764587500.000100, bitrate: N/A
+  Stream #0:0: Video: mjpeg (Baseline), yuvj422p(pc, bt470bg/unknown), 1920x1080, 25 fps, 25 tbr, 1000k tbn
+Stream mapping:
+  Stream #0:0 -> #0:0 (mjpeg (native) -> h264 (libx264))
+Press [q] to stop, [?] for help
+Output #0, mpegts, to 'unix:/run/gammity/transcode/1a2b/0.sock':
+  Stream #0:0: Video: h264 (libx264), yuv420p(tv, progressive), 1920x1080, q=-1--1, 4000 kb/s, 25 fps, 90k tbn

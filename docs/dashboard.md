@@ -145,10 +145,11 @@ Streams derived by the gammity link cannot be edited in bulk.
 **Duplicate** in the menu of a stream) opens the wizard. It writes nothing itself: the last step is the review dialog,
 and only its **Create stream** button saves.
 
-1. **Source.** One picker with four tabs: DVB services (name, program number, scrambled or not, the adapter and its
+1. **Source.** One picker with five tabs: DVB services (name, program number, scrambled or not, the adapter and its
    lock), Network (an address with the protocol's settings and, when the server can, a **Probe** that reads what the
-   source carries), File, and Other gammity servers (the channels a link upstream offers). **+ Add backup source** adds
-   a second input that takes over when the first fails.
+   source carries), File, Capture device (the webcams and capture cards of the server with their format, size, frame
+   rate and the sound card behind the same USB device; see [capture.md](capture.md)), and Other gammity servers (the
+   channels a link upstream offers). **+ Add backup source** adds a second input that takes over when the first fails.
 2. **Outputs.** Per protocol the key fields with sensible defaults; a UDP output and an SRT listener get a free address
    or port suggested.
 3. **Name & guide.** Name, id (checked for clashes), category and tags (suggestions from the existing ones), the EPG

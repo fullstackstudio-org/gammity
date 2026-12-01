@@ -10,7 +10,8 @@ export type TranscoderState =
   | 'backoff'
   | 'failed'
   | 'unavailable'
-  | 'disabled';
+  | 'disabled'
+  | 'waiting_for_device';
 
 export interface TcProgress {
   frame?: number | null;
@@ -86,6 +87,7 @@ export const STATE_META: Record<TranscoderState, { label: string; tone: 'ok' | '
   failed: { label: 'Failed', tone: 'bad' },
   unavailable: { label: 'Unavailable', tone: 'bad' },
   disabled: { label: 'Disabled', tone: 'muted' },
+  waiting_for_device: { label: 'Waiting for the device', tone: 'bad' },
 };
 
 /** What `idle` means, for people who wonder why nothing runs. */

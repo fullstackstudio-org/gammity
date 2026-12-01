@@ -843,6 +843,89 @@ pub struct InputInfo {
     /// Fetch figures of an HLS or HTTP input (segments, retries, mirrors).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub fetch: Option<FetchInfo>,
+    /// The device state of a `capture` input (AD-74).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub capture: Option<CaptureInfo>,
+}
+
+/// The state and figures of a `capture` input (AD-74): the device, what it negotiated and how
+/// the worker is doing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureInfo {
+    /// `idle` (no demand, the device is not opened), `queued`, `starting`, `running`,
+    /// `backoff`, `failed`, `unavailable`, `disabled`, or `waiting_for_device`: the device is
+    /// missing or held by something else and is looked for every second.
+    pub state: String,
+    /// Why the input is in this state.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reason: Option<String>,
+    /// The configured video device.
+    pub video_device: String,
+    /// The node a by-id path points at.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub resolved_device: Option<String>,
+    /// The kernel's name for the device.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub device_name: Option<String>,
+    /// The configured ALSA device.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub audio_device: Option<String>,
+    /// The negotiated video format; known after the first start.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub video: Option<CaptureVideoInfo>,
+    /// The negotiated audio format.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub audio: Option<CaptureAudioInfo>,
+    /// Frames dropped since the worker started (it could not keep up with the device).
+    pub dropped_frames: u64,
+    /// Frames duplicated since the worker started.
+    pub duplicated_frames: u64,
+    /// How far the audio and video timestamps moved apart since the worker started, in
+    /// milliseconds (positive: the audio runs ahead).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub av_drift_ms: Option<i64>,
+    /// Worker starts after the first one.
+    pub restarts: u64,
+    /// The video encoder (`null` for a passthrough).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub encoder: Option<String>,
+    /// The hardware pipeline of the encode (`nvenc`, `qsv`, `vaapi`, `amf`), if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hw: Option<String>,
+    /// When the next attempt is due, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub retry_at_ms: Option<u64>,
+}
+
+/// The video format a capture device negotiated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureVideoInfo {
+    /// `yuyv`, `mjpeg`, `nv12`, `h264` or ffmpeg's name of another format.
+    pub format: String,
+    /// Width in pixels.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub width: Option<u32>,
+    /// Height in pixels.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub height: Option<u32>,
+    /// Frames per second.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fps: Option<f64>,
+}
+
+// `fps` is a finite number read from ffmpeg's log, never NaN.
+impl Eq for CaptureVideoInfo {}
+impl Eq for CaptureInfo {}
+
+/// The audio format of the ALSA device of a capture input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureAudioInfo {
+    /// Sample rate in Hz.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sample_rate: Option<u32>,
+    /// Number of channels.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub channels: Option<u32>,
 }
 
 /// Playout state of a stable input.
@@ -3553,6 +3636,7 @@ struct ApiTypes {
     multicast_suggestion: MulticastSuggestion,
     net_interfaces: NetInterfaces,
     transcoding_capabilities: TranscodingCapabilities,
+    capture_devices: gammity_transcode::capture::discovery::CaptureDevices,
     cluster: ClusterOverview,
     cluster_jobs: ClusterJobs,
     cluster_moves: ClusterMoves,

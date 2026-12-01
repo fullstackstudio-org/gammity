@@ -1,0 +1,25 @@
+Input #0, video4linux2,v4l2, from '/dev/video0':
+  Duration: N/A, start: 1764587421.123456, bitrate: 147456 kb/s
+  Stream #0:0: Video: rawvideo (YUY2 / 0x32595559), yuyv422, 1280x720, 147456 kb/s, 30 fps, 30 tbr, 1000k tbn
+Input #1, alsa, from 'hw:1,0':
+  Duration: N/A, start: 1764587421.456789, bitrate: 1536 kb/s
+  Stream #1:0: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (libx264))
+  Stream #1:0 -> #0:1 (pcm_s16le (native) -> aac (native))
+Press [q] to stop, [?] for help
+[libx264 @ 0x55d3a1c0] using SAR=1/1
+[libx264 @ 0x55d3a1c0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2 AVX FMA3 BMI2 AVX2
+[libx264 @ 0x55d3a1c0] profile High, level 3.1, 4:2:0, 8-bit
+[video4linux2,v4l2 @ 0x55d3a0c0] Dequeued v4l2 buffer contains corrupted data (0 bytes).
+Output #0, mpegts, to 'unix:/run/gammity/transcode/1a2b/0.sock':
+  Metadata:
+    encoder         : Lavf61.7.100
+  Stream #0:0: Video: h264 (libx264), yuv420p(tv, progressive), 1280x720, q=-1--1, 4000 kb/s, 30 fps, 90k tbn
+    Metadata:
+      encoder         : Lavc61.19.101 libx264
+    Side data:
+      cpb: bitrate max/min/avg: 0/0/4000000 buffer size: 0 vbv_delay: N/A
+  Stream #0:1: Audio: aac (LC), 48000 Hz, stereo, fltp, 128 kb/s
+    Metadata:
+      encoder         : Lavc61.19.101 aac

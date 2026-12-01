@@ -1,0 +1,445 @@
+### raw_yuyv_audio_cpu
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format yuyv422
+-video_size 640x480
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-filter_complex [0:v:0]scale=w=trunc(iw*sar/2)*2:h=ih,setsar=sar=1/1,format=yuv420p[v0]
+-map [v0]
+-c:v libx264
+-preset:v veryfast
+-b:v 4000k
+-sc_threshold:v 0
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x264-params:v open-gop=0
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### mjpeg_audio_cpu
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format mjpeg
+-video_size 1920x1080
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:CARD=Link,DEV=0
+-filter_complex [0:v:0]scale=w=trunc(iw*sar/2)*2:h=ih,scale=w=-2:h=720,setsar=sar=1/1,format=yuv420p[v0]
+-map [v0]
+-c:v libx264
+-preset:v veryfast
+-b:v 4000k
+-sc_threshold:v 0
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x264-params:v open-gop=0
+-map 1:a?
+-c:a aac
+-b:a 96k
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### mjpeg_no_audio_cpu
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format mjpeg
+-video_size 1280x720
+-framerate 25
+-i /dev/video0
+-filter_complex [0:v:0]scale=w=trunc(iw*sar/2)*2:h=ih,setsar=sar=1/1,format=yuv420p[v0]
+-map [v0]
+-c:v libx264
+-preset:v veryfast
+-b:v 4000k
+-sc_threshold:v 0
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x264-params:v open-gop=0
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### auto_format_defaults_cpu
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i plughw:1,0
+-filter_complex [0:v:0]scale=w=trunc(iw*sar/2)*2:h=ih,setsar=sar=1/1,format=yuv420p[v0]
+-map [v0]
+-c:v libx264
+-preset:v veryfast
+-b:v 4000k
+-sc_threshold:v 0
+-g:v 481
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x264-params:v open-gop=0
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### h264_passthrough_audio
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format h264
+-video_size 1920x1080
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-map 0:v:0
+-c:v copy
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### h264_passthrough_no_audio
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format h264
+-video_size 1280x720
+-framerate 30
+-i /dev/video0
+-map 0:v:0
+-c:v copy
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### h264_reencode_cpu
+# hw=none device=- decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format h264
+-video_size 1920x1080
+-framerate 30
+-i /dev/video0
+-filter_complex [0:v:0]scale=w=trunc(iw*sar/2)*2:h=ih,scale=w=-2:h=720,setsar=sar=1/1,format=yuv420p[v0]
+-map [v0]
+-c:v libx264
+-preset:v veryfast
+-b:v 2500k
+-sc_threshold:v 0
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x264-params:v open-gop=0
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### raw_nvenc
+# hw=nvenc device=nvidia:0 decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format yuyv422
+-video_size 1280x720
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-filter_complex [0:v:0]format=nv12,hwupload,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=-2:h=720:format=nv12,setsar=sar=1/1[v0]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v vbr
+-b:v 4000k
+-no-scenecut:v 1
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### mjpeg_qsv
+# hw=qsv device=/dev/dri/renderD128 decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format mjpeg
+-video_size 1280x720
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-filter_complex [0:v:0]format=nv12,hwupload=extra_hw_frames=64,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=trunc(720*iw/ih/2)*2:h=720:format=nv12,setsar=sar=1/1[v0]
+-map [v0]
+-c:v h264_qsv
+-preset:v medium
+-b:v 4000k
+-adaptive_i:v 0
+-adaptive_b:v 0
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced_idr:v 1
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### mjpeg_vaapi
+# hw=vaapi device=/dev/dri/renderD128 decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-init_hw_device vaapi=hw:/dev/dri/renderD128
+-filter_hw_device hw
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format mjpeg
+-video_size 1280x720
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-filter_complex [0:v:0]format=nv12,hwupload,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=-2:h=720:format=nv12,setsar=sar=1/1[v0]
+-map [v0]
+-c:v h264_vaapi
+-rc_mode:v VBR
+-b:v 4000k
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### raw_amf
+# hw=amf device=/dev/dri/renderD129 decoder=software
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format nv12
+-video_size 1280x720
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-filter_complex [0:v:0]scale=w=trunc(iw*sar/2)*2:h=ih,scale=w=-2:h=720,setsar=sar=1/1,format=nv12[v0]
+-map [v0]
+-c:v h264_amf
+-rc:v vbr_latency
+-b:v 4000k
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced_idr:v 1
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock
+### h264_decoded_and_encoded_on_nvidia
+# hw=nvenc device=nvidia:0 decoder=cuda
+-hide_banner
+-nostdin
+-nostats
+-loglevel info
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-thread_queue_size 512
+-use_wallclock_as_timestamps 1
+-f v4l2
+-input_format h264
+-video_size 1920x1080
+-framerate 30
+-i /dev/video0
+-thread_queue_size 1024
+-use_wallclock_as_timestamps 1
+-f alsa
+-i hw:1,0
+-filter_complex [0:v:0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=-2:h=720:format=nv12,setsar=sar=1/1[v0]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v vbr
+-b:v 2500k
+-no-scenecut:v 1
+-g:v 61
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 1:a?
+-c:a aac
+-ar:a 48000
+-filter:a aresample=async=1
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=cam unix:/run/gammity/transcode/1/0.sock

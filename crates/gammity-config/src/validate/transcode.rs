@@ -1204,3 +1204,283 @@ impl Validator {
         }
     }
 }
+
+/// Whether `path` is a V4L2 device path gammity accepts: `/dev/videoN`, or one entry below
+/// `/dev/v4l/by-id/` or `/dev/v4l/by-path/` (stable names; the udev rules make them symlinks).
+fn valid_video_device(path: &str) -> bool {
+    if let Some(n) = path.strip_prefix("/dev/video") {
+        return !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit());
+    }
+    ["/dev/v4l/by-id/", "/dev/v4l/by-path/"]
+        .iter()
+        .find_map(|p| path.strip_prefix(p))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name.len() <= 200
+                && name != "."
+                && name != ".."
+                && name.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'+')
+                })
+        })
+}
+
+/// Whether `name` is an ALSA PCM name gammity passes to ffmpeg: letters, digits and `_ : , = . -`
+/// (`hw:1,0`, `plughw:CARD=Device,DEV=0`), not starting with `-` (it would read as an option).
+fn valid_alsa_device(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && !name.starts_with('-')
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b',' | b'=' | b'.' | b'-')
+        })
+}
+
+impl Validator {
+    /// Validates every `capture` input of every stream (AD-74), and that no device feeds two
+    /// inputs.
+    pub(super) fn capture_inputs(&mut self, c: &Config) {
+        self.capture_inputs_for(c, cfg!(target_os = "linux"));
+    }
+
+    /// [`Validator::capture_inputs`] with the platform as a parameter, so the rules can be
+    /// tested on any host.
+    pub(super) fn capture_inputs_for(&mut self, c: &Config, linux: bool) {
+        let mut video: HashMap<&str, String> = HashMap::new();
+        let mut audio: HashMap<&str, String> = HashMap::new();
+        for (si, s) in c.streams.iter().enumerate() {
+            for (ii, input) in s.inputs.iter().enumerate() {
+                let Input::Capture(i) = input else { continue };
+                let base = format!("streams[{si}].inputs[{ii}]");
+                if !i.enabled {
+                    continue;
+                }
+                if !linux {
+                    self.error(
+                        &format!("{base}.type"),
+                        "capture inputs need Linux (V4L2 and ALSA)",
+                    );
+                    continue;
+                }
+                if !valid_video_device(&i.video_device) {
+                    self.error(
+                        &format!("{base}.video_device"),
+                        "must be /dev/videoN, or a path below /dev/v4l/by-id/ or /dev/v4l/by-path/",
+                    );
+                } else if let Some(first) = video.insert(&i.video_device, base.clone()) {
+                    self.error(
+                        &format!("{base}.video_device"),
+                        format!(
+                            "{:?} is already used by {first}: one device feeds one input",
+                            i.video_device
+                        ),
+                    );
+                }
+                if let Some(a) = i.audio_device.as_deref() {
+                    if !valid_alsa_device(a) {
+                        self.error(
+                            &format!("{base}.audio_device"),
+                            "must be an ALSA device name such as hw:1,0 or plughw:CARD=Device,DEV=0",
+                        );
+                    } else if let Some(first) = audio.insert(a, base.clone()) {
+                        self.error(
+                            &format!("{base}.audio_device"),
+                            format!("{a:?} is already used by {first}: one device feeds one input"),
+                        );
+                    }
+                }
+                if i.width.is_some() != i.height.is_some() {
+                    self.error(
+                        &format!("{base}.height"),
+                        "width and height are set together or not at all",
+                    );
+                }
+                for (name, value) in [("width", i.width), ("height", i.height)] {
+                    if let Some(n) = value
+                        && (!(16..=8192).contains(&n) || n % 2 != 0)
+                    {
+                        self.error(
+                            &format!("{base}.{name}"),
+                            format!("must be an even number between 16 and 8192 (got {n})"),
+                        );
+                    }
+                }
+                if let Some(fps) = i.fps {
+                    self.range(&format!("{base}.fps"), fps.into(), 1, 120);
+                }
+                if let Some(profile) = &i.profile
+                    && c.transcode_profile(profile).is_none()
+                {
+                    let ids: Vec<&str> =
+                        c.transcode_profiles.iter().map(|p| p.id.as_str()).collect();
+                    let message = super::unknown_reference(
+                        profile,
+                        "a transcode profile",
+                        "Transcode profiles",
+                        &ids,
+                    );
+                    self.error(&format!("{base}.profile"), message);
+                }
+                if let Some(device) = i.device.as_deref()
+                    && !valid_device(device)
+                {
+                    self.error(
+                        &format!("{base}.device"),
+                        "must be `auto`, a GPU index such as 0 or a render node such as /dev/dri/renderD128",
+                    );
+                }
+                self.real(&format!("{base}.gop_s"), i.gop_s, 0.1, 20.0);
+                let transcoder = i.as_transcoder(&s.id, c);
+                if let Some(a) = &i.audio {
+                    self.audio_profile(&format!("{base}.audio"), a);
+                    if a.codec == Some(AudioCodec::Copy) {
+                        self.error(
+                            &format!("{base}.audio.codec"),
+                            "a capture device delivers raw PCM, which cannot be copied into MPEG-TS: pick an encoder",
+                        );
+                    }
+                }
+                match transcoder.renditions.first().map(|r| &r.video) {
+                    Some(Video::Encode(v)) => self.video(&format!("{base}.video"), v),
+                    Some(Video::Copy(_)) if i.format != crate::model::CaptureFormat::H264 => {
+                        self.error(
+                            &format!("{base}.video"),
+                            "\"copy\" needs format \"h264\": raw and MJPEG frames cannot be copied into MPEG-TS",
+                        );
+                    }
+                    _ => {}
+                }
+                self.effective_checks(c, &base, &transcoder);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::needless_pass_by_value)]
+mod capture_tests {
+    use super::*;
+    use crate::{Issue, parse_value};
+    use serde_json::json;
+
+    fn config(inputs: &serde_json::Value) -> Config {
+        parse_value(&json!({
+            "version": 1,
+            "streams": [{
+                "id": "cam",
+                "inputs": inputs,
+                "outputs": [{ "id": "o", "type": "http_ts" }]
+            }]
+        }))
+        .expect("parses")
+    }
+
+    fn errors(inputs: serde_json::Value) -> Vec<(String, String)> {
+        let c = config(&inputs);
+        let mut v = Validator::default();
+        v.capture_inputs_for(&c, true);
+        v.issues
+            .into_iter()
+            .filter(Issue::is_error)
+            .map(|i| (i.path, i.message))
+            .collect()
+    }
+
+    fn has(found: &[(String, String)], suffix: &str) -> bool {
+        found.iter().any(|(p, _)| p.ends_with(suffix))
+    }
+
+    #[test]
+    fn a_plain_capture_input_is_valid() {
+        let found = errors(json!([{
+            "id": "c", "type": "capture",
+            "video_device": "/dev/v4l/by-id/usb-Elgato_Cam_Link_4K-video-index0",
+            "audio_device": "hw:CARD=Link,DEV=0",
+            "format": "mjpeg", "width": 1280, "height": 720, "fps": 30
+        }]));
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn devices_are_checked_for_shape() {
+        for device in [
+            "/dev/video",
+            "/dev/video0x",
+            "/dev/sda",
+            "video0",
+            "/dev/v4l/by-id/",
+            "/dev/v4l/by-id/..",
+        ] {
+            let found = errors(json!([{ "id": "c", "type": "capture", "video_device": device }]));
+            assert!(has(&found, "video_device"), "{device}: {found:?}");
+        }
+        for device in ["-f", "hw:1,0;x", "", "a b"] {
+            let found = errors(json!([{
+                "id": "c", "type": "capture", "video_device": "/dev/video0", "audio_device": device
+            }]));
+            assert!(has(&found, "audio_device"), "{device:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn size_comes_in_pairs_and_is_even() {
+        let found = errors(json!([{
+            "id": "c", "type": "capture", "video_device": "/dev/video0", "width": 1280
+        }]));
+        assert!(has(&found, ".height"), "{found:?}");
+        let found = errors(json!([{
+            "id": "c", "type": "capture", "video_device": "/dev/video0",
+            "width": 1281, "height": 720, "fps": 0
+        }]));
+        assert!(has(&found, ".width"), "{found:?}");
+        assert!(has(&found, ".fps"), "{found:?}");
+    }
+
+    #[test]
+    fn copy_needs_an_h264_device_and_audio_cannot_be_copied() {
+        let found = errors(json!([{
+            "id": "c", "type": "capture", "video_device": "/dev/video0", "video": "copy"
+        }]));
+        assert!(has(&found, ".video"), "{found:?}");
+        let found = errors(json!([{
+            "id": "c", "type": "capture", "video_device": "/dev/video0",
+            "format": "h264", "video": "copy", "audio": { "codec": "copy" }
+        }]));
+        assert!(!has(&found, ".video"), "{found:?}");
+        assert!(has(&found, "audio.codec"), "{found:?}");
+    }
+
+    #[test]
+    fn one_device_feeds_one_input() {
+        let found = errors(json!([
+            { "id": "a", "type": "capture", "video_device": "/dev/video0", "audio_device": "hw:1,0" },
+            { "id": "b", "type": "capture", "video_device": "/dev/video0", "audio_device": "hw:1,0" }
+        ]));
+        assert!(has(&found, "inputs[1].video_device"), "{found:?}");
+        assert!(has(&found, "inputs[1].audio_device"), "{found:?}");
+    }
+
+    #[test]
+    fn the_profile_must_exist_and_other_platforms_refuse() {
+        let found = errors(json!([{
+            "id": "c", "type": "capture", "video_device": "/dev/video0", "profile": "nope"
+        }]));
+        assert!(has(&found, ".profile"), "{found:?}");
+        let c = config(&json!([{ "id": "c", "type": "capture", "video_device": "/dev/video0" }]));
+        let mut v = Validator::default();
+        v.capture_inputs_for(&c, false);
+        assert!(
+            v.issues
+                .iter()
+                .any(|i| i.is_error() && i.path.ends_with(".type"))
+        );
+    }
+
+    #[test]
+    fn a_disabled_input_is_not_checked() {
+        let found = errors(json!([{
+            "id": "c", "type": "capture", "video_device": "nonsense", "enabled": false
+        }]));
+        assert!(found.is_empty(), "{found:?}");
+    }
+}

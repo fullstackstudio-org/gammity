@@ -1,11 +1,12 @@
 <script lang="ts">
   // One picker for "where does the signal come from": the services a DVB adapter sees, a network
-  // address (UDP, SRT, HTTP, HLS, RTSP, RTMP), a file, or a stream another gammity server offers
-  // over the link. It returns the config of one input. The new stream wizard uses it for its first
+  // address (UDP, SRT, HTTP, HLS, RTSP, RTMP), a file, a capture device (a webcam or capture card
+  // on this server) or a stream another gammity server offers over the link. It returns the config of one input. The new stream wizard uses it for its first
   // step and for a backup source; the Inputs tab uses it for "Add input". It reads nothing it
   // does not show and writes nothing: the caller puts the input in its draft.
   import { onMount, untrack } from 'svelte';
-  import type { AdapterRow, AdapterServicesInfo, SourceCatalogue, SourceEntry } from '../api-types';
+  import type { AdapterRow, AdapterServicesInfo, CaptureDevices, SourceCatalogue, SourceEntry, VideoDevice } from '../api-types';
+  import { COMMON_FPS, formatsOf, deviceDetail, loadCaptureDevices, sizeText, sizesOf, suggestedFormat, videoPath, audioChoices } from '../capture';
   import { serviceTypeLabel } from '../adapters';
   import { api, errorText } from '../api';
   import type { InputConfig } from '../prefill';
@@ -17,7 +18,7 @@
   import StatusMark from './StatusMark.svelte';
   import TestResult, { type TestOutcome } from './TestResult.svelte';
 
-  type Tab = 'dvb' | 'network' | 'file' | 'gammity';
+  type Tab = 'dvb' | 'network' | 'file' | 'capture' | 'gammity';
   type Obj = Record<string, unknown>;
 
   let {
@@ -37,6 +38,7 @@
     { key: 'dvb', label: 'DVB services' },
     { key: 'network', label: 'Network' },
     { key: 'file', label: 'File' },
+    { key: 'capture', label: 'Capture device' },
     { key: 'gammity', label: 'Other gammity servers' },
   ];
 
@@ -169,6 +171,76 @@
   $effect(() => {
     if (tab !== 'file') return;
     value = path.trim() === '' ? null : ({ type: 'file', id: freeId('file'), path: path.trim(), loop } as InputConfig);
+  });
+
+  // ---- capture device -----------------------------------------------------------------------
+  // The V4L2 devices and ALSA capture devices of this server (`GET /capture/devices`), a
+  // format, size and frame rate to ask the device for, and the sound card of the same USB
+  // device. The result is one `capture` input; ffmpeg encodes it (an H.264 camera is passed
+  // through).
+
+  let capDevices = $state<CaptureDevices | null>(null);
+  let capError = $state<string | null>(null);
+  let capLoading = $state(false);
+  let capVideo = $state<VideoDevice | null>(null);
+  let capFormat = $state('auto');
+  let capSize = $state('auto');
+  let capFps = $state('');
+  let capAudio = $state<string | undefined>(undefined);
+
+  $effect(() => {
+    if (tab !== 'capture') return;
+    let alive = true;
+    capLoading = true;
+    capError = null;
+    loadCaptureDevices(true)
+      .then((d) => alive && (capDevices = d))
+      .catch((e: unknown) => alive && (capError = errorText(e)))
+      .finally(() => alive && (capLoading = false));
+    return () => {
+      alive = false;
+    };
+  });
+
+  const capFormats = $derived(capVideo ? formatsOf(capVideo) : []);
+  const capSizes = $derived(sizesOf(capFormats.find((f) => f.config_format === capFormat)));
+  const capAudioOptions = $derived(audioChoices(capDevices, ''));
+
+  function pickDevice(d: VideoDevice) {
+    capVideo = d;
+    // Start from what the device sends best, at the largest size up to full HD, and the sound
+    // card behind the same USB device when there is one.
+    const format = suggestedFormat(d);
+    capFormat = format?.config_format ?? 'auto';
+    const first = sizesOf(format).find((z) => z.width <= 1920 && z.height <= 1080);
+    capSize = first ? sizeText(first) : 'auto';
+    capFps = '';
+    capAudio = d.audio_hint ?? undefined;
+  }
+  function pickFormat(f: string) {
+    capFormat = f;
+    // The sizes belong to a format: keep the size when the new format has it.
+    const sizes = sizesOf(formatsOf(capVideo!).find((x) => x.config_format === f)).map(sizeText);
+    if (capSize !== 'auto' && !sizes.includes(capSize)) capSize = 'auto';
+  }
+
+  function captureInput(): InputConfig | null {
+    if (!capVideo) return null;
+    const o: Obj = { type: 'capture', id: freeId('capture'), video_device: videoPath(capVideo) };
+    if (capAudio) o.audio_device = capAudio;
+    if (capFormat !== 'auto') o.format = capFormat;
+    if (capSize !== 'auto') {
+      const [w, h] = capSize.split('x').map(Number);
+      o.width = w;
+      o.height = h;
+    }
+    if (capFps !== '') o.fps = Number(capFps);
+    return o as InputConfig;
+  }
+  // The input follows the form while the capture tab is open.
+  $effect(() => {
+    if (tab !== 'capture') return;
+    value = captureInput();
   });
 
   // ---- other gammity servers ----------------------------------------------------------------
@@ -321,6 +393,64 @@
       <label class="inl"><input type="checkbox" bind:checked={loop} /> Play in a loop</label>
     </div>
     <p class="t-meta pad">A transport stream file on the server, played at its own pace.</p>
+  {:else if tab === 'capture'}
+    {#if capError}
+      <p class="t-meta pad err">Could not list the capture devices: {capError}</p>
+    {:else if capDevices && !capDevices.supported}
+      <EmptyState title="Capture devices need Linux." text="Webcams and capture cards are read through V4L2 and ALSA, which only Linux has." />
+    {:else if capLoading && !capDevices}
+      <p class="t-meta pad" aria-busy="true">Looking for capture devices.</p>
+    {:else if capDevices && capDevices.video.length === 0}
+      <EmptyState title="No capture device found." text="Plug in a webcam or capture card. The gammity user needs the video and audio groups (see the service unit) and the V4L2 driver of the device must be loaded.">
+        <button type="button" class="btn" onclick={() => void loadCaptureDevices(true).then((d) => (capDevices = d))}>Look again</button>
+      </EmptyState>
+    {:else if capDevices}
+      <div class="list" role="group" aria-label="Capture devices">
+        {#each capDevices.video as d (d.path)}
+          <button type="button" class="row c" class:on={capVideo?.path === d.path} aria-pressed={capVideo?.path === d.path} disabled={!!d.in_use_by} onclick={() => pickDevice(d)}>
+            <span class="name">{d.name}</span>
+            <span class="meta mono">{videoPath(d)}</span>
+            <span class="used t-meta">{deviceDetail(d) || 'Free'}{d.error ? ` · ${d.error}` : ''}</span>
+          </button>
+        {/each}
+      </div>
+      {#each capDevices.warnings as w (w)}<p class="t-meta pad">{w}</p>{/each}
+      {#if capVideo}
+        <div class="form">
+          <div class="f">
+            <span class="t-label">Format</span>
+            <select class="field" aria-label="Format" value={capFormat} onchange={(e) => pickFormat(e.currentTarget.value)}>
+              <option value="auto">Let the device choose</option>
+              {#each capFormats as f (f.name)}
+                <option value={f.config_format}>{f.description}{f.kind === 'compressed' ? '' : ' (raw)'}{f.emulated ? ' (emulated)' : ''}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="f">
+            <span class="t-label">Size</span>
+            <select class="field" aria-label="Size" bind:value={capSize}>
+              <option value="auto">Let the device choose</option>
+              {#each capSizes as z (sizeText(z))}<option value={sizeText(z)}>{sizeText(z)}</option>{/each}
+            </select>
+          </div>
+          <div class="f">
+            <span class="t-label">Frame rate</span>
+            <select class="field" aria-label="Frame rate" bind:value={capFps}>
+              <option value="">Let the device choose</option>
+              {#each COMMON_FPS as n (n)}<option value={String(n)}>{n} fps</option>{/each}
+            </select>
+          </div>
+          <div class="f">
+            <span class="t-label">Audio device</span>
+            <SearchableSelect id="{uid}-audio" label="Audio device" options={capAudioOptions} bind:value={capAudio} clearable noneLabel="No audio" placeholder="No audio" free mono />
+          </div>
+        </div>
+        <p class="t-meta pad">
+          {#if capFormat === 'h264'}This device encodes H.264 itself: gammity passes it through without encoding again.{:else}ffmpeg encodes the picture to H.264 (and the sound to AAC). Hardware encoders are chosen under the input's settings afterwards.{/if}
+          The device opens only while someone watches the stream.
+        </p>
+      {/if}
+    {/if}
   {:else}
     {#if sources && sources.providers.length === 0}
       <EmptyState title="No other gammity servers yet." text="Add a link upstream, or make this server a node of a cluster, under Settings, Link & cluster.">
@@ -404,8 +534,13 @@
     border-bottom: 1px solid var(--line);
     cursor: pointer;
   }
-  .row.g {
+  .row.g,
+  .row.c {
     grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .row:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
   }
   .row:last-child {
     border-bottom: 0;
@@ -483,7 +618,8 @@
   }
   @media (max-width: 640px) {
     .row,
-    .row.g {
+    .row.g,
+    .row.c {
       grid-template-columns: minmax(0, 1fr);
       gap: 2px;
     }

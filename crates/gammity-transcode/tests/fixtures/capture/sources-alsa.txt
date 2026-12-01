@@ -1,0 +1,6 @@
+Auto-detected sources for alsa:
+* default [Default Audio Device]
+  sysdefault:CARD=PCH [HDA Intel PCH, ALC3246 Analog]
+  hw:CARD=PCH,DEV=0 [HDA Intel PCH, ALC3246 Analog]
+  hw:CARD=Link,DEV=0 [Cam Link 4K, USB Audio]
+  plughw:CARD=Link,DEV=0 [Cam Link 4K, USB Audio]
