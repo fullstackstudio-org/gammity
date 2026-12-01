@@ -296,6 +296,8 @@ struct Inner {
     default_hashes: Mutex<HashMap<String, bool>>,
     /// [`AuthState::note_forwarding`] warned already.
     forwarding_warned: AtomicBool,
+    /// [`AuthState::note_remember_cookie`] warned already.
+    remember_insecure_warned: AtomicBool,
 }
 
 /// Login sessions, the login rate limit and credential checks. Cheap to clone; clones share
@@ -313,20 +315,29 @@ impl AuthState {
     /// Authentication over the users and tokens of `config`.
     #[must_use]
     pub fn new(config: ConfigStore) -> Self {
-        let path = gammity_config::history::data_dir(&config.config(), config.path())
+        let current = config.config();
+        let path = gammity_config::history::data_dir(&current, config.path())
             .join("auth")
             .join("remember.json");
+        let remember = remember::RememberStore::open(Some(path));
+        // Users removed while gammity was not running take their remembered logins with them.
+        let dropped = remember.drop_users(|name| current.users.iter().any(|u| u.name == name));
+        if dropped > 0 {
+            tracing::info!(count = dropped, "remembered logins of removed users ended");
+        }
+        drop(current);
         Self {
             inner: Arc::new(Inner {
                 config,
                 sessions: session::SessionStore::default(),
                 limiter: rate_limit::LoginLimiter::default(),
                 password_limiter: rate_limit::LoginLimiter::default(),
-                remember: remember::RememberStore::open(Some(path)),
+                remember,
                 remember_limiter: rate_limit::LoginLimiter::default(),
                 two_factor: Mutex::new(TwoFactorState::default()),
                 default_hashes: Mutex::new(HashMap::new()),
                 forwarding_warned: AtomicBool::new(false),
+                remember_insecure_warned: AtomicBool::new(false),
             }),
         }
     }
@@ -741,32 +752,20 @@ impl AuthState {
         }
         let config = self.inner.config.config();
         let ttl = Duration::from_secs(u64::from(config.auth.session_ttl_s));
+        let client = client_of(key, headers);
         let exchanged = self.inner.remember.exchange(
             token,
+            &client,
             remember::now_ms(),
             self.remember_lifetime_ms(),
             |record| {
-                let Some(user) = active_user(&config, &record.user) else {
-                    return remember::Admit::Invalid("user removed or disabled");
+                let user = match self.check_remembered(&config, record, ip) {
+                    Ok(user) => user,
+                    Err(refusal) => return refusal,
                 };
-                let fingerprint = credential_fingerprint(user);
-                if !record.has_fingerprint(&fingerprint) {
-                    return remember::Admit::Invalid("credentials changed");
-                }
-                // The fingerprint covers the TOTP secret: a token stands for the second factor
-                // only while the user still has the one they had when it was issued.
-                if record.two_factor != user.totp.is_some() {
-                    return remember::Admit::Invalid("second factor changed");
-                }
-                if record.required_2fa != config.auth.require_2fa.applies_to(user.role) {
-                    return remember::Admit::Invalid("auth.require_2fa changed");
-                }
-                if !allowed_from(&user.allow, ip) {
-                    return remember::Admit::Refused;
-                }
                 match self.inner.sessions.create_linked(
                     &user.name,
-                    fingerprint,
+                    credential_fingerprint(user),
                     ttl,
                     now,
                     Some(record.selector().to_owned()),
@@ -816,8 +815,10 @@ impl AuthState {
                 login,
                 token,
             } => {
-                // Only while the session of the first exchange still counts.
-                let live = self.inner.sessions.peek(&login.token, now).is_some();
+                // Only while the session of the first exchange still counts and the remembered
+                // login is still valid for the user as they are now.
+                let live = self.inner.sessions.peek(&login.token, now).is_some()
+                    && self.check_remembered(&config, &record, ip).is_ok();
                 let principal = if live {
                     principal_of(&record.user, &login)
                 } else {
@@ -865,6 +866,72 @@ impl AuthState {
             }
         };
         Some(outcome)
+    }
+
+    /// The user a remembered login brings in, when it is still valid for them under `config`
+    /// and from `ip`; otherwise what to do with it.
+    fn check_remembered<'a>(
+        &self,
+        config: &'a Config,
+        record: &remember::Record,
+        ip: Option<IpAddr>,
+    ) -> Result<&'a User, remember::Admit> {
+        let Some(user) = active_user(config, &record.user) else {
+            return Err(remember::Admit::Invalid("user removed or disabled"));
+        };
+        if !record.has_fingerprint(&credential_fingerprint(user)) {
+            return Err(remember::Admit::Invalid("credentials changed"));
+        }
+        // The fingerprint covers the TOTP secret: a token stands for the second factor only
+        // while the user still has the one they had when it was issued.
+        if record.two_factor != user.totp.is_some() {
+            return Err(remember::Admit::Invalid("second factor changed"));
+        }
+        if record.required_2fa != config.auth.require_2fa.applies_to(user.role) {
+            return Err(remember::Admit::Invalid("auth.require_2fa changed"));
+        }
+        if !allowed_from(&user.allow, ip) {
+            return Err(remember::Admit::Refused);
+        }
+        // The default password only counts from local networks; neither does a remembered
+        // login of an account that still has it (none is issued, but be safe).
+        let default = lock(&self.inner.default_hashes)
+            .get(&user.password_hash)
+            .copied()
+            .unwrap_or(false);
+        if default && !ip.is_some_and(is_local_network) {
+            return Err(remember::Admit::Refused);
+        }
+        Ok(user)
+    }
+
+    /// Waits until every change of the remembered logins is in the file. Blocking; call at
+    /// shutdown (and in tests before reading the file).
+    pub fn flush_remembered(&self) {
+        self.inner.remember.flush();
+    }
+
+    /// Shortens the grace period of a replaced remember token (tests).
+    #[doc(hidden)]
+    pub fn set_remember_grace(&self, grace: Duration) {
+        self.inner.remember.set_grace(grace);
+    }
+
+    /// Warns once that a remember cookie went out without `Secure` (plain HTTP): on such a
+    /// connection it can be read on the way.
+    pub(crate) fn note_remember_cookie(&self, secure: bool) {
+        if !secure
+            && !self
+                .inner
+                .remember_insecure_warned
+                .swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(
+                "a \"Keep me signed in\" cookie was sent over plain HTTP (no Secure flag): anybody on \
+                 the way can copy it; serve the dashboard over HTTPS (a TLS listener, or a proxy \
+                 in http.trusted_proxies that sends X-Forwarded-Proto: https)"
+            );
+        }
     }
 
     /// The live remembered logins of `user`, most recently used first.
@@ -1066,15 +1133,29 @@ pub fn session_cookie(headers: &HeaderMap) -> Option<&str> {
 /// The value of the remember cookie, if the request has one.
 #[must_use]
 pub fn remember_cookie(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == remember::REMEMBER_COOKIE)
-        .map(|(_, value)| value.trim())
-        .filter(|v| !v.is_empty())
+    let find = |wanted: &str| {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .find(|(name, _)| *name == wanted)
+            .map(|(_, value)| value.trim())
+            .filter(|v| !v.is_empty())
+    };
+    find(remember::REMEMBER_COOKIE_SECURE).or_else(|| find(remember::REMEMBER_COOKIE))
+}
+
+/// What identifies a client for the repeated answer of a rotation: its address bucket and its
+/// `User-Agent`, hashed.
+fn client_of(bucket: IpAddr, headers: &HeaderMap) -> [u8; 32] {
+    let mut data = bucket.to_string().into_bytes();
+    data.push(0);
+    if let Some(agent) = headers.get(header::USER_AGENT) {
+        data.extend_from_slice(agent.as_bytes());
+    }
+    crypto::sha256(&data)
 }
 
 /// The session (and remembered login) that replaced the caller's own after an own change.

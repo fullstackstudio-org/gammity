@@ -42,6 +42,11 @@ fn hash(password: &str) -> String {
 /// `ann` (admin), `otto` (operator), `olga` (observer), `tom` (operator with 2FA) and an admin
 /// API token; `auth` is merged into the `auth` section.
 fn config(auth: &Value) -> String {
+    config_with(auth, &json!({}))
+}
+
+/// [`config`] with an `http` section.
+fn config_with(auth: &Value, http: &Value) -> String {
     let mut section = json!({ "login_rate_limit": 50 });
     if let (Some(a), Some(extra)) = (section.as_object_mut(), auth.as_object()) {
         for (k, v) in extra {
@@ -51,6 +56,7 @@ fn config(auth: &Value) -> String {
     let h = hash(PASSWORD);
     json!({
         "version": 1,
+        "http": http,
         "auth": section,
         "users": [
             { "name": "ann", "role": "admin", "password_hash": h },
@@ -163,10 +169,17 @@ async fn send_from(
     extra: &[(&str, &str)],
     body: Option<Value>,
 ) -> Reply {
-    let mut builder = Request::builder().method(method).uri(uri).header(
-        header::USER_AGENT,
-        "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0",
-    );
+    let mut builder = Request::builder().method(method).uri(uri);
+    // A browser of its own, unless the test names another one.
+    if !extra
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+    {
+        builder = builder.header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0",
+        );
+    }
     if let Some(b) = browser {
         if let Some(cookie) = b.cookie_header() {
             builder = builder.header(header::COOKIE, cookie);
@@ -292,6 +305,14 @@ async fn audit_actions(s: &Server) -> Vec<Value> {
         .collect()
 }
 
+/// Waits until the remembered logins are in the file (they are written by a thread).
+async fn flush(s: &Server) {
+    let auth = s.api.auth().clone();
+    tokio::task::spawn_blocking(move || auth.flush_remembered())
+        .await
+        .unwrap();
+}
+
 async fn wait_for_revision(s: &Server, before: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while s.revision() == before {
@@ -329,6 +350,7 @@ async fn a_remembered_login_survives_a_restart_and_is_rotated() {
     ann.absorb(&r);
 
     // Only hashes are stored, in a private file under the data directory.
+    flush(&s).await;
     let file = s.dir.join("data").join("auth").join("remember.json");
     let text = std::fs::read_to_string(&file).unwrap();
     let verifier = ann.remember.as_ref().unwrap().split('.').nth(1).unwrap();
@@ -616,6 +638,7 @@ async fn any_change_of_the_user_ends_remembered_logins_and_sessions() {
     is_refused(&s, &tom, "CLI reset-2fa").await;
 
     // The remembered logins that a prune found invalid are gone from the file as well.
+    flush(&s).await;
     let text =
         std::fs::read_to_string(s.dir.join("data").join("auth").join("remember.json")).unwrap();
     let stored: Value = serde_json::from_str(&text).unwrap();
@@ -818,8 +841,8 @@ async fn a_remembered_login_stands_in_for_the_second_factor_it_was_issued_with()
     wait_for_revision(&s, &before).await;
     is_refused(&s, &otto, "require_2fa without a second factor").await;
     is_refused(&s, &tom, "require_2fa changed").await;
-    // A fresh login of otto is pending the setup, as before.
-    let otto = login(&s, "otto", true, None).await;
+    // A fresh login of otto is pending the setup, as before (and gets no remember cookie).
+    let otto = login(&s, "otto", false, None).await;
     let r = send(&s, Method::GET, "/api/v1/auth/me", Some(&otto), &[], None).await;
     assert_eq!(
         r.body["data"]["two_factor_setup_required"], true,
@@ -897,4 +920,253 @@ async fn turning_the_option_off_ends_remembered_logins() {
     s.write_config(&serde_json::to_string_pretty(&file).unwrap());
     wait_for_revision(&s, &before).await;
     is_refused(&s, &ann, "remember_days 0").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_requests_never_exchange() {
+    let s = Server::start(
+        "remember-cross-site",
+        &config_with(
+            &json!({}),
+            &json!({ "cors_origins": ["https://other.example"] }),
+        ),
+    )
+    .await;
+    let ann = login(&s, "ann", true, None).await;
+    let b = ann.reopened();
+    let cases: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "Sec-Fetch-Site cross-site",
+            &[("sec-fetch-site", "cross-site")],
+        ),
+        (
+            "Sec-Fetch-Site same-site",
+            &[("sec-fetch-site", "same-site")],
+        ),
+        ("a foreign Origin", &[("origin", "https://evil.example")]),
+        (
+            "an Origin of http.cors_origins",
+            &[("origin", "https://other.example")],
+        ),
+        (
+            "a navigation to another API path",
+            &[("sec-fetch-mode", "navigate"), ("sec-fetch-site", "none")],
+        ),
+    ];
+    for (what, headers) in cases {
+        let uri = if what.starts_with("a navigation") {
+            "/api/v1/streams"
+        } else {
+            "/api/v1/auth/me"
+        };
+        let r = send(&s, Method::GET, uri, Some(&b), headers, None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{what}: {}", r.body);
+        assert!(
+            r.set_cookies.iter().all(|c| !c.contains("gammity_")),
+            "{what}: {:?}",
+            r.set_cookies
+        );
+    }
+    // The WebSocket never exchanges either.
+    let r = send(
+        &s,
+        Method::GET,
+        "/api/v1/ws",
+        Some(&b),
+        &[
+            ("connection", "upgrade"),
+            ("upgrade", "websocket"),
+            ("sec-websocket-version", "13"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("origin", "http://localhost"),
+        ],
+        None,
+    )
+    .await;
+    assert!(r.set_cookies.is_empty(), "ws: {:?}", r.set_cookies);
+    // The token is untouched: a same-origin request of the dashboard still comes back in,
+    // as does the browser opening the dashboard (a navigation to /auth/me is allowed).
+    let r = send(
+        &s,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&b),
+        &[
+            ("sec-fetch-site", "same-origin"),
+            ("sec-fetch-mode", "cors"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_repeated_answer_is_bound_to_the_client_and_a_late_reuse_revokes() {
+    let s = Server::start("remember-grace", &config(&json!({}))).await;
+    let first = login(&s, "otto", true, None).await;
+    let rotated = comes_back_as(&s, &first, "otto").await;
+    // The old token from another browser within the grace period: no answer, no revocation.
+    let b = first.reopened();
+    let r = send(
+        &s,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&b),
+        &[("user-agent", "curl/8.0")],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert!(r.set_cookies.is_empty(), "{:?}", r.set_cookies);
+    let r = send_from(
+        &s,
+        "198.51.100.20",
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&b),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert!(r.set_cookies.is_empty(), "{:?}", r.set_cookies);
+    // The rotated token still works.
+    let newest = comes_back_as(&s, &rotated, "otto").await;
+    // After the grace period the old token is a reuse.
+    s.api.auth().set_remember_grace(Duration::from_millis(50));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    is_refused(&s, &rotated, "a late reuse").await;
+    is_refused(&s, &newest, "every device after a reuse").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_remembered_login_while_a_step_is_pending_or_in_loopback_mode() {
+    let s = Server::start(
+        "remember-pending",
+        &config_with(&json!({}), &json!({ "trusted_proxies": ["192.0.2.0/24"] })),
+    )
+    .await;
+    // A user who must change the password first gets no remember cookie.
+    let r = admin(
+        &s,
+        Method::POST,
+        "/api/v1/users/otto/password",
+        Some(json!({ "password": PASSWORD, "must_change_password": true })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let body = json!({ "user": "otto", "password": PASSWORD, "remember": true });
+    let r = send(
+        &s,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        &[],
+        Some(body),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body["data"]["must_change_password"] == true);
+    assert!(
+        r.cookie("gammity_remember").is_none(),
+        "{:?}",
+        r.set_cookies
+    );
+
+    // Over HTTPS (a trusted proxy says so) the cookie is Secure and __Host- prefixed.
+    let body = json!({ "user": "ann", "password": PASSWORD, "remember": true });
+    let r = send(
+        &s,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        &[("x-forwarded-proto", "https")],
+        Some(body),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let cookie = r
+        .set_cookie("__Host-gammity_remember")
+        .expect("a __Host- cookie")
+        .to_owned();
+    assert!(
+        cookie.contains("; Secure") && cookie.contains("Path=/"),
+        "{cookie}"
+    );
+    assert!(!cookie.contains("Domain"), "{cookie}");
+    let secure = Browser {
+        remember: Some(cookie.split(';').next().unwrap().to_owned()),
+        ..Browser::default()
+    };
+    let r = send(
+        &s,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&secure),
+        &[("x-forwarded-proto", "https")],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(
+        r.set_cookie("__Host-gammity_remember").is_some(),
+        "{:?}",
+        r.set_cookies
+    );
+
+    // Without users the API only serves loopback clients and nothing is exchanged.
+    let olga = login(&s, "olga", true, None).await;
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&s.path).unwrap()).unwrap();
+    file["users"] = json!([]);
+    let before = s.revision();
+    s.write_config(&serde_json::to_string_pretty(&file).unwrap());
+    wait_for_revision(&s, &before).await;
+    let b = olga.reopened();
+    let bearer = format!("Bearer {TOKEN}");
+    let _ = bearer;
+    let r = send_from(
+        &s,
+        "127.0.0.1",
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&b),
+        &[],
+        None,
+    )
+    .await;
+    assert!(
+        r.set_cookies.iter().all(|c| !c.contains("gammity_")),
+        "loopback mode: {:?}",
+        r.set_cookies
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editing_the_own_user_through_put_config_ends_the_own_device() {
+    let s = Server::start("remember-put-config", &config(&json!({}))).await;
+    let ann = login(&s, "ann", true, None).await;
+    let r = admin(&s, Method::GET, "/api/v1/config", None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut config = r.body["data"]["config"].clone();
+    for user in config["users"].as_array_mut().unwrap() {
+        if user["name"] == "ann" {
+            user["allow"] = json!(["192.0.2.0/24"]);
+        }
+    }
+    let revision = s.revision();
+    let r = send(
+        &s,
+        Method::PUT,
+        "/api/v1/config",
+        Some(&ann),
+        &[("origin", "http://localhost"), ("if-match", &revision)],
+        Some(config),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Not an own credential change: the session and the remembered login end like any other.
+    let r = send(&s, Method::GET, "/api/v1/streams", Some(&ann), &[], None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    is_refused(&s, &ann, "PUT /config of the own user").await;
 }

@@ -561,6 +561,27 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
     is_loopback_name(&host_name(&authority))
 }
 
+/// Whether a request may exchange a remember cookie: it comes from the dashboard itself. The
+/// remember cookie is `SameSite=Lax`, so a browser also sends it on a top-level navigation from
+/// another site; the session cookie is `Strict` on purpose, and an exchange must not undo that.
+/// Refused: `Sec-Fetch-Site` other than `same-origin` or `none` (a browser that does not send
+/// the header passes), an `Origin` that fails the same-host check, and a navigation
+/// (`Sec-Fetch-Mode: navigate`) to anything but `GET /auth/me`.
+fn same_site_request(headers: &HeaderMap, path: &str) -> bool {
+    let value = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase())
+    };
+    let site_ok =
+        value("sec-fetch-site").is_none_or(|site| site == "same-origin" || site == "none");
+    let origin_ok = !headers.contains_key(header::ORIGIN) || origin_allowed(headers);
+    let navigation_ok =
+        value("sec-fetch-mode").is_none_or(|mode| mode != "navigate") || path == "/auth/me";
+    site_ok && origin_ok && navigation_ok
+}
+
 /// Paths of the guarded API router; it is nested under `/api/v1`, which axum strips.
 const HEALTH_PATH: &str = "/health";
 const WS_PATH: &str = "/ws";
@@ -640,6 +661,7 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         && matches!(*request.method(), Method::GET | Method::HEAD)
         && !request.headers().contains_key(header::AUTHORIZATION)
         && !loopback
+        && same_site_request(request.headers(), &path)
         && let Some(outcome) = api.auth().exchange_remember(request.headers(), client)
     {
         let secure = request
@@ -655,13 +677,14 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
             ));
         }
         if let Some(token) = &outcome.remember {
+            api.auth().note_remember_cookie(secure);
             cookies.push(auth::handlers::remember_cookie_value(
                 token,
                 api.auth().remember_lifetime_ms(),
                 secure,
             ));
         } else if outcome.clear_remember {
-            cookies.push(auth::handlers::clear_remember_cookie());
+            cookies.extend(auth::handlers::clear_remember_cookies());
         }
         if let Some(event) = &outcome.event {
             record_remember_event(&api, event, outcome.principal.as_ref(), client);

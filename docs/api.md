@@ -42,16 +42,25 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
   session of the user ends. (So a second login with the default password cannot wait until the owner set a new
   one.)
 - "Keep me signed in": a login with `"remember": true` also sets the `gammity_remember` cookie (`HttpOnly`,
-  `SameSite=Lax`, `Path=/`, `Secure` like the session cookie, `Max-Age` of `auth.remember_days`, default 30; `0`
-  turns the option off, and `GET /auth/options`, public, says which). The cookie holds a random split token
-  `<selector>.<verifier>` (16 and 32 bytes, hex). A `GET`/`HEAD` API request without a valid session but with
-  that cookie gets a fresh session (new `gammity_session` cookie and CSRF token, so the dashboard just loads
-  `GET /auth/me`) and a new verifier in the cookie: every exchange rotates the token. The previous verifier keeps
-  working for 30 seconds (the answer of the first exchange is repeated, for parallel requests of one browser);
-  after that, presenting it, or any older verifier of that login, counts as a copied cookie: every remembered
-  login and every session of that user end, and the reuse is recorded (`auth.remember_reuse`). Mutating
-  requests, cross-origin requests and requests with an API token are never exchanged; failed exchanges count per
-  client address like failed logins (`auth.login_rate_limit`). The token stands for the whole login, second factor
+  `SameSite=Lax`, `Path=/`, `Max-Age` of `auth.remember_days`, default 30; `0` turns the option off, and
+  `GET /auth/options`, public, says which). When the session cookie is `Secure` it is `__Host-gammity_remember`
+  with `Secure` (the prefix keeps sibling hosts from planting or widening it); over plain HTTP gammity warns
+  once in the log. A login that must first change its password or set up the second factor, and a login with
+  the default password, get no remember cookie. The cookie holds a random split token
+  `<selector>.<verifier>` (16 and 32 bytes, hex). A `GET`/`HEAD` API request of the dashboard itself without a
+  valid session but with that cookie gets a fresh session (new `gammity_session` cookie and CSRF token, so the dashboard just loads
+  `GET /auth/me`) and a new verifier in the cookie: every exchange rotates the token. For 30 seconds the previous
+  verifier gets the answer of the first exchange again, but only from the same client (address, IPv6 per /64,
+  and `User-Agent`; others get no answer and nothing is revoked), for parallel requests of one browser, and only
+  while the login is still valid for the user; after that, presenting it, or any older verifier of that login,
+  counts as a copied cookie: every remembered login and every session of that user end, and the reuse is
+  recorded (`auth.remember_reuse`). Never exchanged: mutating requests, the WebSocket, requests with an API
+  token, requests from an origin of `http.cors_origins`, requests whose `Sec-Fetch-Site` is not `same-origin`
+  or `none` or whose `Origin` is another host (the remember cookie is `Lax`, so a browser sends it along on a
+  link from another site, and an exchange must not undo the `Strict` session cookie), top-level navigations
+  to anything but `GET /auth/me`, and the loopback-only mode without users. Failed exchanges count per client
+  address like failed logins (`auth.login_rate_limit`); while the file cannot be written nothing is exchanged
+  (a rotation that never reached the disk would make the browser's cookie a reuse after a restart). The token stands for the whole login, second factor
   included, because the fingerprint (above) covers the TOTP secret; it ends when it was not used for
   `auth.remember_days`, at logout (`POST /auth/logout` deletes it), with any change of the user's fingerprint,
   when `auth.require_2fa` starts or stops to apply to the user, and when it is signed out. A user's own password
@@ -63,7 +72,8 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
   session of a user with `DELETE /users/{name}/devices`. These are sign-outs, not config writes (no revision).
 
   Design: the remembered logins are kept on the server, in `<data_dir>/auth/remember.json` (mode 0600 in a 0700
-  directory, replaced atomically with a synced temporary file), one entry per login with the selector, the
+  directory, replaced atomically with a synced temporary file by a writer thread of its own, never on the
+  request path; gammity waits for it at shutdown), one entry per login with the selector, the
   SHA-256 of the current (and previous) verifier, the user, created / last used / expiry times, the label, the
   user's fingerprint and whether the login had the second factor. The verifier itself is never stored or logged,
   so the file cannot be turned into a cookie, and lookups and hash comparisons are constant-time. A server-side

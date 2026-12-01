@@ -79,6 +79,10 @@ impl Server {
     /// directory as they are now), like a restart of `gammity run`.
     pub async fn restart(mut self, tag: &str) -> Self {
         self.keep_files = true;
+        let auth = self.api.auth().clone();
+        tokio::task::spawn_blocking(move || auth.flush_remembered())
+            .await
+            .expect("flush");
         let auto_auth = self.auto_auth;
         drop(self);
         tokio::time::sleep(Duration::from_millis(200)).await;

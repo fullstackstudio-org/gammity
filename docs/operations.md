@@ -227,7 +227,15 @@ copied cookie) signs that user out everywhere and is recorded in the audit log (
 `auth.remember_created`, `auth.remember_used` and `auth.remember_revoked`). Users see and sign out their browsers
 under the user menu, Signed-in devices; an admin signs out every browser of a user from Settings, Access, Users.
 The file follows the data directory: a backup of `data/` keeps the remembered logins, a fresh data directory
-forgets them.
+forgets them. Users that are missing from the config when gammity starts lose their remembered logins then; a
+user removed and added again with the same password hash while gammity was not running is not noticed (sign
+them out from Users after such an edit).
+
+`auth.remember_reuse` is not always an attack. Every visit replaces the token, and the browser has to store the
+new cookie from that answer; when the answer never arrives (the connection drops, the laptop sleeps mid-request,
+a proxy or an extension eats the `Set-Cookie`), the browser keeps the old token, and presenting it more than 30
+seconds later looks exactly like a copied cookie. gammity then signs the user out everywhere, which is safe; the
+user signs in again. Repeated reuse records for one user from different addresses are worth a look.
 
 A read-only config (`--read-only-config` or `settings.config_writable: false`) gets no default account: the new
 password could never be stored there. gammity logs a warning; add a user to the file yourself (`gammity

@@ -329,6 +329,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .finish_all(gammity_core::session::REASON_SHUTDOWN);
     api.session_stats().shutdown().await;
     api.audit().shutdown().await;
+    // The remembered logins ("Keep me signed in") are written by a thread of their own.
+    let auth = api.auth().clone();
+    let _ = tokio::task::spawn_blocking(move || auth.flush_remembered()).await;
     tracker.close();
     if tokio::time::timeout(FINAL_GRACE, tracker.wait())
         .await

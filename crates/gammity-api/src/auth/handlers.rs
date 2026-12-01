@@ -396,7 +396,11 @@ pub(crate) async fn login(
             serde_json::json!({ "id": old.id, "label": old.label, "reason": "new login" }),
         );
     }
-    let issued = if request.remember {
+    // No remembered login for a session that must first change its password or set up the
+    // second factor, nor for an account that signed in with the default password: it would
+    // outlive the step the session is waiting for.
+    let pending_now = pending_of(&auth.config().config(), &user).is_some();
+    let issued = if request.remember && !pending_now && !default_password {
         let agent = headers
             .get(header::USER_AGENT)
             .and_then(|v| v.to_str().ok());
@@ -433,6 +437,7 @@ pub(crate) async fn login(
         &session_cookie_value(&login.token, ttl, secure),
     );
     if let Some(issued) = issued {
+        auth.note_remember_cookie(secure);
         tracing::info!(user = %user.name, client = ?ip, "remembered login created");
         api.audit().remember(
             &crate::audit::Who::of(Some(&principal), ip),
@@ -445,7 +450,7 @@ pub(crate) async fn login(
             &remember_cookie_value(&issued.token, auth.remember_lifetime_ms(), secure),
         );
     } else if super::remember_cookie(&headers).is_some() {
-        set_cookie(&mut response, &clear_remember_cookie());
+        clear_remember(&mut response);
     }
     response
 }
@@ -462,22 +467,42 @@ fn remember_detail<'a>(
     serde_json::json!({ "id": id, "label": label })
 }
 
-/// The `Set-Cookie` value of a remember cookie that lives `lifetime_ms`.
+/// The `Set-Cookie` value of a remember cookie that lives `lifetime_ms`: `__Host-` prefixed
+/// when it is `Secure`.
 pub(crate) fn remember_cookie_value(token: &str, lifetime_ms: u64, secure: bool) -> String {
-    format!(
-        "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
-        super::remember::REMEMBER_COOKIE,
-        lifetime_ms / 1000,
-        if secure { "; Secure" } else { "" }
-    )
+    if secure {
+        format!(
+            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}; Secure",
+            super::remember::REMEMBER_COOKIE_SECURE,
+            lifetime_ms / 1000,
+        )
+    } else {
+        format!(
+            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+            super::remember::REMEMBER_COOKIE,
+            lifetime_ms / 1000,
+        )
+    }
 }
 
-/// The `Set-Cookie` value that removes the remember cookie.
-pub(crate) fn clear_remember_cookie() -> String {
-    format!(
-        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-        super::remember::REMEMBER_COOKIE
-    )
+/// The `Set-Cookie` values that remove the remember cookie, under both of its names.
+pub(crate) fn clear_remember_cookies() -> [String; 2] {
+    [
+        format!(
+            "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+            super::remember::REMEMBER_COOKIE
+        ),
+        format!(
+            "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+            super::remember::REMEMBER_COOKIE_SECURE
+        ),
+    ]
+}
+
+fn clear_remember(response: &mut Response) {
+    for cookie in clear_remember_cookies() {
+        set_cookie(response, &cookie);
+    }
 }
 
 /// The `Set-Cookie` value that removes the session cookie.
@@ -521,6 +546,7 @@ pub(crate) fn complete_own_change(
             &session_cookie_value(&rotated.login.token, api.auth().session_ttl(), secure),
         );
         if let Some(remember) = rotated.remember {
+            api.auth().note_remember_cookie(secure);
             set_cookie(
                 &mut response,
                 &remember_cookie_value(&remember, api.auth().remember_lifetime_ms(), secure),
@@ -589,7 +615,7 @@ pub(crate) async fn logout(
     let mut response = ok(&api, &serde_json::json!({ "logged_out": true }));
     set_cookie(&mut response, &clear_session_cookie());
     if super::remember_cookie(&headers).is_some() {
-        set_cookie(&mut response, &clear_remember_cookie());
+        clear_remember(&mut response);
     }
     response.into_response()
 }
@@ -722,7 +748,7 @@ pub(crate) async fn revoke_devices(
         },
     );
     set_cookie(&mut response, &clear_session_cookie());
-    set_cookie(&mut response, &clear_remember_cookie());
+    clear_remember(&mut response);
     response
 }
 
@@ -764,7 +790,7 @@ pub(crate) async fn revoke_user_devices(
         p.user.as_deref() == Some(name.as_str()) && matches!(p.via, Via::Session { .. })
     }) {
         set_cookie(&mut response, &clear_session_cookie());
-        set_cookie(&mut response, &clear_remember_cookie());
+        clear_remember(&mut response);
     }
     response
 }
