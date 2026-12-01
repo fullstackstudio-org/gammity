@@ -23,6 +23,9 @@
 //!   of another stream after a fold still lands at or before that stream's own last output
 //!   (audio that ran a little longer than the video before a loop), the offset is moved on so
 //!   it continues too; the streams already past the fold only see a small gap forward.
+//!   When a stream jumped alone (the PCR went on without a jump), the PCR lands ahead by the
+//!   fold afterwards; that move of the reference is not counted as elapsed time for the
+//!   samples taken between the fold and that PCR, so they do not fold again.
 //! - A natural wrap of the 33-bit clock is not a jump: distances are taken the short way
 //!   around the wrap.
 //! - `discontinuity_indicator` is cleared on output: after the rewrite there is no
@@ -105,6 +108,15 @@ struct Clock {
     step: u64,
     /// The program reference (latest PCR output) when the last sample was taken.
     ref_at: Option<u64>,
+    /// How much further the offset of `last_out` had moved than the offset `ref_at` was
+    /// taken with (27 MHz, signed): non-zero for a sample taken after a fold and before the
+    /// next PCR.
+    ref_lag: i64,
+    /// The offset (90 kHz) `last_out` was taken with.
+    offset_at: u64,
+    /// PCR samples, and PCR samples whose input jumped, when the last sample was taken.
+    pcr_samples: u64,
+    pcr_input_jumps: u64,
     /// Folds done when the last sample was taken.
     epoch: u64,
 }
@@ -213,6 +225,11 @@ pub struct TimelineRewriter {
     pids: HashMap<u16, PidState>,
     /// Latest PCR output, 27 MHz (the program reference).
     reference: Option<u64>,
+    /// The offset `reference` was taken with (90 kHz).
+    reference_offset: u64,
+    /// PCR samples taken, and how many of them jumped in the input.
+    pcr_samples: u64,
+    pcr_input_jumps: u64,
     jumps: u64,
 }
 
@@ -415,6 +432,22 @@ impl TimelineRewriter {
     fn sample(&mut self, pid: u16, kind: Kind, input: u64) -> u64 {
         let reference = self.reference;
         let epoch = self.jumps;
+        let (pcr_samples, pcr_input_jumps) = (self.pcr_samples, self.pcr_input_jumps);
+        // How far the offset moved since the latest PCR was taken (27 MHz, signed): folds that
+        // other streams triggered in between.
+        let offset_now = self.offset;
+        let since = move |then: u64| {
+            let d = (offset_now + TS_WRAP - then) % TS_WRAP;
+            let d = if d > TS_WRAP / 2 {
+                d as i64 - TS_WRAP as i64
+            } else {
+                d as i64
+            };
+            d * TICKS_PER_90K as i64
+        };
+        let moved = since(self.reference_offset);
+        // Whether this PCR sample jumped in the input (before any fold).
+        let mut input_jumped = false;
         let shifted = |offset: u64| (input + offset * TICKS_PER_90K) % PCR_WRAP;
         let mut out = shifted(self.offset);
         let state = self.pids.entry(pid).or_default();
@@ -432,14 +465,47 @@ impl TimelineRewriter {
                 // cannot be told (the first PCR came after this stream's last sample).
                 let elapsed = match (kind, reference, clock.ref_at) {
                     (Kind::Pes, Some(now), Some(then)) => {
-                        Some(signed(now, then).max(0).unsigned_abs())
+                        let mut e = signed(now, then);
+                        // A sample taken after a fold and before the next PCR has its output
+                        // on the new offset and its reference on the old one. When the PCR
+                        // then went on without jumping itself, the reference moved by the
+                        // fold as well: that is no elapsed time.
+                        if pcr_samples != clock.pcr_samples
+                            && pcr_input_jumps == clock.pcr_input_jumps
+                        {
+                            e -= clock.ref_lag;
+                        }
+                        Some(e.max(0).unsigned_abs())
                     }
                     (Kind::Pes, Some(_), None) => None,
                     _ => Some(0),
                 };
-                let expected = elapsed.map(|e| (clock.last_out + e) % PCR_WRAP);
+                let mut expected = elapsed.map(|e| (clock.last_out + e) % PCR_WRAP);
+                if kind == Kind::Pcr {
+                    input_jumped = is_jump(signed(input, clock.last_in), flagged);
+                    // A PCR that goes on in the input after another stream folded lands ahead
+                    // (or behind) by that fold: expected there, not a jump of its own (else a
+                    // stream that jumped alone by more than the limits folds again and again).
+                    if !input_jumped {
+                        expected = Some(
+                            (clock.last_out as i64 + moved).rem_euclid(PCR_WRAP as i64) as u64,
+                        );
+                    }
+                }
+                // A PES stream that did not jump itself lands ahead by the folds other streams
+                // made since its last sample (and since the latest PCR, when the reference
+                // already moved with the folds before): no jump either.
+                let extra = match kind {
+                    Kind::Pes if pcr_samples != clock.pcr_samples => moved,
+                    Kind::Pes => since(clock.offset_at),
+                    Kind::Pcr => 0,
+                };
+                let without_folds =
+                    expected.map(|e| (e as i64 + extra).rem_euclid(PCR_WRAP as i64) as u64);
                 if let Some(expected) = expected
                     && is_jump(signed(out, expected), flagged)
+                    && (extra == 0
+                        || without_folds.is_none_or(|w| is_jump(signed(out, w), flagged)))
                 {
                     target = Some((expected + clock.step) % PCR_WRAP);
                 } else if clock.epoch != epoch && signed(out, clock.last_out) <= 0 {
@@ -457,6 +523,7 @@ impl TimelineRewriter {
                 }
             }
             None => {
+                input_jumped = kind == Kind::Pcr;
                 // A new PCR PID is checked against the PCR of the rest of the stream.
                 if kind == Kind::Pcr
                     && let Some(now) = reference
@@ -481,16 +548,31 @@ impl TimelineRewriter {
             Kind::Pes => &mut state.pes,
         };
         let step = slot.map_or(DEFAULT_STEP, |c| c.step);
+        let lag = (self.offset + TS_WRAP - self.reference_offset) % TS_WRAP;
+        let lag = if lag > TS_WRAP / 2 {
+            lag as i64 - TS_WRAP as i64
+        } else {
+            lag as i64
+        };
         *slot = Some(Clock {
             last_in: input,
             last_out: out,
             step,
             ref_at: reference,
+            ref_lag: lag * TICKS_PER_90K as i64,
+            offset_at: self.offset,
+            pcr_samples,
+            pcr_input_jumps,
             epoch: self.jumps,
         });
         if kind == Kind::Pcr {
             state.flagged = false;
             self.reference = Some(out);
+            self.reference_offset = self.offset;
+            self.pcr_samples += 1;
+            if input_jumped {
+                self.pcr_input_jumps += 1;
+            }
         }
         if target.is_some() && !nudge {
             // One source event, one fold: flags on other PIDs belong to the same event.
@@ -920,6 +1002,54 @@ mod tests {
         ));
         assert_eq!(rw.jumps(), 1);
         assert!(signed(pcr * 300, out[9].0 * 300) > 0);
+    }
+
+    #[test]
+    fn a_jump_of_one_stream_alone_is_folded_once_and_not_again_and_again() {
+        for back_s in [3, 9, 15, 20] {
+            one_stream_jumps_alone(back_s);
+        }
+    }
+
+    fn one_stream_jumps_alone(back_s: u64) {
+        // The audio jumps back on its own; video and PCR go on (a source whose tracks do not
+        // jump together, as at a failover after the audio of the old input looped). The fold
+        // shifts every stream: the PCR then lands ahead by the fold, and a video picture
+        // sampled between the fold and that PCR must not take that for elapsed time (which
+        // made it fold again, and every following picture after it).
+        let mut rw = TimelineRewriter::new();
+        let start = 30 * SECOND;
+        let out = feed(&mut rw, start, 50, false);
+        let mut t = start + 50 * 3600;
+        let back = back_s * SECOND;
+        let (audio, _) = pes_of(&run(&mut rw, pes_packet(0x101, t + 54_000 - back, None)));
+        assert_eq!(rw.jumps(), 1, "{back_s} s");
+        assert!(signed(audio * 300, out[49].2 * 300) > 0);
+        let offset = rw.offset_90khz();
+        // A picture right after the fold, before the next PCR.
+        let (_, dts) = pes_of(&run(
+            &mut rw,
+            pes_packet(0x100, t + 52_200, Some(t + 45_000)),
+        ));
+        let mut last_dts = dts.unwrap();
+        for _ in 0..100 {
+            t += 3600;
+            run(&mut rw, pcr_packet(0x100, t, false));
+            let (_, dts) = pes_of(&run(
+                &mut rw,
+                pes_packet(0x100, t + 52_200, Some(t + 45_000)),
+            ));
+            run(&mut rw, pes_packet(0x101, t + 54_000 - back, None));
+            let dts = dts.unwrap();
+            assert_eq!(
+                signed(dts * 300, last_dts * 300),
+                3600 * 300,
+                "{back_s} s: video steps on"
+            );
+            last_dts = dts;
+        }
+        assert_eq!(rw.jumps(), 1, "{back_s} s: folded again");
+        assert_eq!(rw.offset_90khz(), offset, "{back_s} s");
     }
 
     #[test]

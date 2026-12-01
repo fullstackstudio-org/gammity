@@ -24,7 +24,8 @@
 //! second behind the video), so the switch lets the new input's audio start up to 1.5 s before
 //! the keyframe ([`crate::Pipeline::audio_lead`]) and this stage drops the new audio frames
 //! (whole PES) until the first one that starts where the old audio ended. For inputs carrying
-//! the same programme that makes the audio gapless across the switch.
+//! the same programme that makes the audio gapless across the switch. Audio the old input
+//! sent before its own timeline jumped back (a looping file) trims nothing.
 //!
 //! SCTE-35 sections that start and end in one packet get their `pts_adjustment` shifted by
 //! the same offset ([`gammity_ts::scte35::adjust_pts`]), so splice times stay right. Subtitle
@@ -50,6 +51,9 @@ use crate::stream::{PacketStage, StageCtx};
 const DEFAULT_FRAME: u64 = 3600;
 /// DTS steps above this (100 ms) are not frame durations.
 const MAX_FRAME: u64 = 9000;
+/// The clock stream going back more than this (90 kHz, 1 s) is a jump of the input's
+/// timeline, not reordering.
+const CLOCK_JUMP_BACK: i64 = 90_000;
 /// A decoder buffer delay outside 0..=10 s is not believed.
 const MAX_DELAY_27: i64 = 10 * 27_000_000;
 
@@ -122,6 +126,8 @@ struct AudioTrack {
     last_pts: Option<u64>,
     /// PTS step between two PES (the duration of one).
     step: u64,
+    /// `clock_epoch` of the stage when `last_pts` was sent.
+    epoch: u64,
     /// After a switch: new PES that start before this are dropped.
     trim_until: Option<u64>,
     /// The PES being dropped.
@@ -153,6 +159,9 @@ pub struct Timeline {
     audio: Vec<AudioTrack>,
     /// Last DTS (or PTS) of the clock stream sent.
     last_dts: Option<u64>,
+    /// Counts the times the clock stream of the input on air jumped back (a looping file
+    /// starting over).
+    clock_epoch: u64,
     max_pts: Option<u64>,
     frame: u64,
     /// Packets seen (position for the PCR estimate).
@@ -191,6 +200,7 @@ impl Timeline {
             scte35_pids: Vec::new(),
             audio: Vec::new(),
             last_dts: None,
+            clock_epoch: 0,
             max_pts: None,
             frame: DEFAULT_FRAME,
             position: 0,
@@ -237,6 +247,7 @@ impl Timeline {
                         pid: s.pid,
                         last_pts: None,
                         step: 0,
+                        epoch: 0,
                         trim_until: None,
                         dropping: false,
                     })
@@ -247,6 +258,7 @@ impl Timeline {
     /// Follows an audio packet; returns false when it is dropped (new audio from before the
     /// end of the old audio, after a switch). `pts`: its rebased PTS when it starts a PES.
     fn keep_audio(&mut self, k: usize, pusi: bool, pts: Option<u64>) -> bool {
+        let epoch = self.clock_epoch;
         let a = &mut self.audio[k];
         if pusi {
             if let Some(until) = a.trim_until {
@@ -268,6 +280,7 @@ impl Timeline {
                     }
                 }
                 a.last_pts = Some(p);
+                a.epoch = epoch;
             }
         }
         !a.dropping
@@ -377,6 +390,9 @@ impl Timeline {
             if step > 0 && step <= MAX_FRAME as i64 {
                 self.frame = step as u64;
             }
+            if step < -CLOCK_JUMP_BACK {
+                self.clock_epoch += 1;
+            }
         }
         self.last_dts = Some(clock);
         self.max_pts = Some(match self.max_pts {
@@ -466,7 +482,12 @@ impl PacketStage for Timeline {
             delay: self.delay,
         };
         for a in &mut self.audio {
-            a.trim_until = a.last_pts.map(|p| pts_add(p, a.step as i64));
+            // Audio sent before the old input's timeline jumped back (a loop) is on the old
+            // timeline: trimming up to it would drop seconds of the new input's audio.
+            a.trim_until = a
+                .last_pts
+                .filter(|_| a.epoch == self.clock_epoch)
+                .map(|p| pts_add(p, a.step as i64));
             a.dropping = false;
         }
         match ctx.splice.as_ref().and_then(|s| splice_offsets(&old, s)) {
@@ -495,6 +516,11 @@ mod tests {
     const SCTE: u16 = 0x1F0;
 
     fn ctx() -> StageCtx {
+        ctx_with(false)
+    }
+
+    /// A context for a program of video, audio and SCTE-35, or of audio only.
+    fn ctx_with(audio_only: bool) -> StageCtx {
         let mut c = StageCtx::new(Instant::now(), 0);
         let pmt = Pmt {
             program_number: 1,
@@ -522,6 +548,11 @@ mod tests {
                 },
             ],
         };
+        let mut pmt = pmt;
+        if audio_only {
+            pmt.streams.retain(|st| st.pid == AUDIO);
+            pmt.pcr_pid = AUDIO;
+        }
         c.program = Some(Arc::new(ProgramPlan {
             generation: 1,
             mode: PsiMode::Passthrough,
@@ -821,5 +852,90 @@ mod tests {
             .collect();
         // 845_760 and 847_680 would repeat audio the old input played (it ends at 847_920).
         assert_eq!(audio_pts, vec![849_600, 851_520]);
+    }
+
+    #[test]
+    fn audio_only_input_that_looped_still_trims_its_own_audio() {
+        let mut s = Timeline::new();
+        // An audio-only program: the audio is the clock.
+        let mut c = ctx_with(true);
+        // The old input loops: its audio goes back 5 s and goes on.
+        run(
+            &mut s,
+            &mut c,
+            &[
+                audio(898_000),
+                audio(899_920),
+                audio(450_000),
+                audio(451_920),
+            ],
+        );
+        c.splice = Some(SpliceInfo {
+            pts: Some(100_000),
+            dts: None,
+            pcr: None,
+            aligned: true,
+        });
+        s.on_input_switch(&mut c);
+        c.splice = None;
+        // The new input starts one frame after the old audio (offset 353_840); its frame
+        // before that would repeat the old input's last frame and is trimmed.
+        let out = run(
+            &mut s,
+            &mut c,
+            &[audio(98_080), audio(100_000), audio(101_920)],
+        );
+        let pts: Vec<u64> = out.iter().filter_map(|p| times(p).0).collect();
+        assert_eq!(pts, vec![453_840, 455_760]);
+    }
+
+    #[test]
+    fn audio_from_before_a_loop_of_the_old_input_trims_nothing() {
+        let mut s = Timeline::new();
+        let mut c = ctx();
+        // Old input: a looping file. Its last audio frame went out before the loop (PTS about
+        // 10 s); after the loop only pictures (PTS about 5 s) went out before the switch.
+        run(
+            &mut s,
+            &mut c,
+            &[
+                video(903_600, 896_400, None),
+                audio(898_000),
+                video(907_200, 900_000, None),
+                video(453_600, 446_400, None),
+                video(457_200, 450_000, None),
+            ],
+        );
+        c.splice = Some(SpliceInfo {
+            pts: Some(103_600),
+            dts: Some(100_000),
+            pcr: None,
+            aligned: true,
+        });
+        s.on_input_switch(&mut c);
+        c.splice = None;
+        // The new input's keyframe is shown right after the old input's last shown picture
+        // (PTS 457_200), so its DTS is 457_200; its audio starts with it.
+        let out = run(
+            &mut s,
+            &mut c,
+            &[
+                audio(103_600),
+                video(103_600, 100_000, None),
+                audio(105_520),
+            ],
+        );
+        let picture = out
+            .iter()
+            .find(|p| TsPacket::new(p).pid() == VIDEO)
+            .expect("the keyframe");
+        assert_eq!(times(picture).1, Some(457_200));
+        let audio_pts: Vec<u64> = out
+            .iter()
+            .filter(|p| TsPacket::new(p).pid() == AUDIO)
+            .filter_map(|p| times(p).0)
+            .collect();
+        // Trimmed up to the audio of the old pass (898_000), seconds of new audio were lost.
+        assert_eq!(audio_pts.len(), 2, "{audio_pts:?}");
     }
 }
