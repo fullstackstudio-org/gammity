@@ -41,9 +41,10 @@ const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the head of a catch-up answer may take (a VOD playlist of many hours is read from
 /// the index first).
 pub const DVR_HEAD_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a catch-up answer may go without data (paced forms deliver at least one chunk a
-/// segment).
-pub const DVR_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a catch-up answer may go without data: paced forms deliver at least one chunk a
+/// segment, and a segment is at most 30 s long (twice that, for a segment that ends late at a
+/// keyframe).
+pub const DVR_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a catalogue page may take.
 const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(20);
 /// What a watch may take beyond the wait it asks for.

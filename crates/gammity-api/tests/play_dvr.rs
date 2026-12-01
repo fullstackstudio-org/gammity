@@ -1006,6 +1006,7 @@ async fn peer_get(f: &Fixture, stream: &str, file: &str, peer: &str) -> (u16, St
             file,
             peer,
             0,
+            1000,
             &axum::http::Method::GET,
             &axum::http::HeaderMap::new(),
         )
@@ -1076,6 +1077,7 @@ async fn peer_exports_are_counted_per_peer() {
                 &file,
                 peer,
                 0,
+                1000,
                 &axum::http::Method::GET,
                 &axum::http::HeaderMap::new(),
             )
@@ -1094,4 +1096,50 @@ async fn peer_exports_are_counted_per_peer() {
     let r = get(f.addr, &format!("/dvr/news/{file}")).await;
     assert_eq!(r.status, 200, "{}", r.text());
     drop((a1, a2, b1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_peer_loses_its_timeshift_stream_and_streams_are_bounded() {
+    use http_body_util::BodyExt;
+    let f = fixture("dvr-peer-revoke").await;
+    let open = |peer: &'static str, max_streams: u32| {
+        let play = f.play.clone();
+        async move {
+            play.serve_dvr_peer(
+                "news",
+                "timeshift_rel-60.ts",
+                peer,
+                0,
+                max_streams,
+                &axum::http::Method::GET,
+                &axum::http::HeaderMap::new(),
+            )
+            .await
+        }
+    };
+    let edge = open("edge", 1).await;
+    assert_eq!(edge.status().as_u16(), 200);
+    // `max_streams` of the peer bounds its timeshift streams (not the request permits).
+    assert_eq!(open("edge", 1).await.status().as_u16(), 503);
+    let other = open("other", 1).await;
+    assert_eq!(other.status().as_u16(), 200);
+    // The grant of "edge" is revoked: its stream ends with `grant_revoked`, the other stays.
+    let ended = f.play.close_dvr_peer_streams(|peer, _| peer == "edge");
+    assert_eq!(ended, 1);
+    let mut body = edge.into_body();
+    let err = loop {
+        match tokio::time::timeout(WAIT, body.frame())
+            .await
+            .expect("the body ends")
+        {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => break e.to_string(),
+            None => panic!("the stream ended without an error"),
+        }
+    };
+    assert!(err.contains("grant_revoked"), "{err}");
+    assert_eq!(f.play.close_dvr_peer_streams(|peer, _| peer == "edge"), 0);
+    // A place of "edge" is free again; the other peer's stream still runs.
+    assert_eq!(open("edge", 1).await.status().as_u16(), 200);
+    drop(other);
 }

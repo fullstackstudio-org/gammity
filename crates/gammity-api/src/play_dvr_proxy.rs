@@ -53,7 +53,7 @@ use super::ts::ExportSlot;
 use super::{DvrFile, DvrPlay, Mode, PlayState, now_ms, parse_file, plain};
 use crate::auth::play_policy::DVR_OUTPUT;
 use crate::link::client::DvrAsk;
-use crate::link::dvr_proxy::{DvrProxy, Pieces, Relayed, Rewriter};
+use crate::link::dvr_proxy::{DvrProxy, Pieces, Relayed, Rewriter, TextKind};
 
 /// A client that takes no piece for this long ends as a slow consumer.
 pub const STALL: Duration = Duration::from_secs(10);
@@ -106,13 +106,27 @@ pub(crate) fn window(file: DvrFile, now_ms: i64) -> Option<(i64, i64)> {
     }
 }
 
-/// Whether `ranges` hold `[a, b)` in one piece; `slack_ms` past the end of a range counts as
-/// recorded (the segment being written is not indexed yet).
-fn covers(ranges: &[(i64, i64)], (a, b): (i64, i64), slack_ms: i64) -> bool {
-    ranges
-        .iter()
-        .any(|r| r.0 <= a && b <= r.1.saturating_add(slack_ms))
+/// `ranges` with the end of the last one moved `slack_ms` on when it lies within `slack_ms`
+/// of `now_ms`: the archive is still growing there (the segment being written is not indexed
+/// yet, an upstream's ranges move only every few seconds). No other range is stretched.
+fn live_edge(ranges: &[(i64, i64)], slack_ms: i64, now_ms: i64) -> Vec<(i64, i64)> {
+    let mut out = ranges.to_vec();
+    if let Some(last) = out.last_mut()
+        && now_ms.saturating_sub(last.1) <= slack_ms
+    {
+        last.1 = last.1.saturating_add(slack_ms);
+    }
+    out
 }
+
+/// Whether `ranges` hold `[a, b)` in one piece.
+fn covers(ranges: &[(i64, i64)], (a, b): (i64, i64)) -> bool {
+    ranges.iter().any(|r| r.0 <= a && b <= r.1)
+}
+
+/// How long a remote range lags behind the upstream's recording: its descriptor moves the
+/// ranges at most every 10 s, in whole seconds.
+const REMOTE_LAG_MS: i64 = 11_000;
 
 /// Whether `file` is answered from the upstream: the local archive (`reader`) does not cover
 /// its time and the upstreams' `remote` ranges overlap it; everything when there is no local
@@ -143,8 +157,46 @@ pub(super) async fn wants_remote(
         .iter()
         .map(|r| (r.start_ms, r.end_ms))
         .collect();
+    let now = now_ms();
     let slack_ms = (i64::from(dvr.segment_s) + 2) * 2000;
-    Ok(!covers(&local, w, slack_ms) && remote.iter().any(|r| r.0 < w.1 && w.0 < r.1))
+    let local = live_edge(&local, slack_ms, now);
+    let remote = live_edge(remote, slack_ms + REMOTE_LAG_MS, now);
+    Ok(!covers(&local, w) && remote.iter().any(|r| r.0 < w.1 && w.0 < r.1))
+}
+
+/// The `Content-Type` and `Cache-Control` of a relayed `file`, set here exactly as the local
+/// archive sets them: nothing of the upstream's headers decides how a client reads a body.
+fn local_type(file: DvrFile) -> (&'static str, &'static str) {
+    match file {
+        DvrFile::Vod { .. } | DvrFile::Event { .. } | DvrFile::Sliding { .. } => {
+            ("application/vnd.apple.mpegurl", "no-cache")
+        }
+        DvrFile::Segment { .. } => ("video/mp2t", super::SEGMENT_CACHE),
+        DvrFile::TsAbs { .. } | DvrFile::TsRel { .. } | DvrFile::Export { .. } => {
+            ("video/mp2t", "no-store")
+        }
+        DvrFile::Thumb(ThumbFile::Jpg { .. }) => ("image/jpeg", "private, max-age=3600"),
+        DvrFile::Thumb(ThumbFile::Mp4 { .. }) => ("video/mp4", "private, max-age=3600"),
+        DvrFile::Thumb(ThumbFile::Vtt { .. }) => ("text/vtt; charset=utf-8", "no-cache"),
+        DvrFile::Status | DvrFile::Key { .. } => ("application/octet-stream", "no-store"),
+    }
+}
+
+/// The `Cache-Control` of an archived segment (for tests).
+#[cfg(test)]
+pub(crate) fn segment_cache() -> &'static str {
+    super::SEGMENT_CACHE
+}
+
+/// The text kind of `file`, when its body is a playlist or a thumbnail track.
+fn text_kind(file: DvrFile) -> Option<TextKind> {
+    match file {
+        DvrFile::Vod { .. } | DvrFile::Event { .. } | DvrFile::Sliding { .. } => {
+            Some(TextKind::Playlist)
+        }
+        DvrFile::Thumb(ThumbFile::Vtt { .. }) => Some(TextKind::Vtt),
+        _ => None,
+    }
 }
 
 /// The answer to a request over a local limit, if it is one.
@@ -204,7 +256,7 @@ type Opened = (Counter, Option<SessionGuard>, Option<Arc<Session>>);
 
 /// What a relayed request occupies until its body ends.
 struct Held {
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
     _slot: Option<ExportSlot>,
     _guard: Option<SessionGuard>,
 }
@@ -244,6 +296,23 @@ impl ProxyRequest<'_> {
             Mode::Viewer => 1,
             Mode::Peer { hops, .. } => hops.saturating_add(1),
         };
+        if self.head && file.is_ts_stream() {
+            // Answered here: a `HEAD` never starts a stream or an export at the upstream.
+            return self.head_of_stream(relay, file);
+        }
+        if let (
+            Mode::Peer {
+                peer, max_streams, ..
+            },
+            DvrFile::TsAbs { .. } | DvrFile::TsRel { .. },
+        ) = (self.mode, file)
+            && self.dvr.peer_streams(peer) >= max_streams as usize
+        {
+            let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many streams\n");
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return r;
+        }
         let slot = if matches!(file, DvrFile::Export { .. }) && !self.head {
             let max = self.dvr.config.config().settings.dvr.max_exports;
             let slot = match self.mode.peer() {
@@ -260,7 +329,11 @@ impl ProxyRequest<'_> {
         } else {
             None
         };
-        let ask = DvrAsk::from_viewer(self.headers, hops);
+        let mut ask = DvrAsk::from_viewer(self.headers, hops);
+        if text_kind(file).is_some() {
+            // A rewritten text has no entity tag of the upstream's to match.
+            ask.if_none_match = None;
+        }
         let relayed = match relay
             .open(self.stream, &name, window(file, now_ms()), &ask)
             .await
@@ -272,6 +345,33 @@ impl ProxyRequest<'_> {
             }
         };
         self.respond(relayed, file, slot)
+    }
+
+    /// The head of a TS form (timeshift, export) without asking the upstream: what a local
+    /// archive answers, `404` when the upstreams have nothing at that time.
+    fn head_of_stream(&self, relay: &DvrProxy, file: DvrFile) -> Response {
+        let remote = relay.remote(self.stream);
+        let has = window(file, now_ms()).is_some_and(|w| {
+            live_edge(&remote.ranges, REMOTE_LAG_MS, now_ms())
+                .iter()
+                .any(|r| r.0 < w.1 && w.0 < r.1)
+        });
+        if !has {
+            return plain(StatusCode::NOT_FOUND, "nothing recorded in this range\n");
+        }
+        let disposition = match file {
+            DvrFile::Export { from_s, duration_s } => Some(format!(
+                "attachment; filename=\"{}-{from_s}-{duration_s}.ts\"",
+                self.stream
+            )),
+            _ => None,
+        };
+        let mut r = super::ts::ts_response(Body::empty(), None, disposition.as_deref());
+        r.headers_mut().insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        r
     }
 
     /// The local answer for the upstream's `relayed`.
@@ -294,17 +394,25 @@ impl ProxyRequest<'_> {
             return r;
         }
         let suffix = self.client.uri_suffix();
-        let content_type = relayed.header("content-type").unwrap_or("");
-        let rewrite = (status == StatusCode::OK
-            && !suffix.is_empty()
-            && (content_type.contains("mpegurl") || content_type.starts_with("text/vtt")))
-        .then(|| Rewriter::new(suffix));
+        // Playlists and tracks are always checked and rewritten, also without a query.
+        let rewrite = text_kind(file)
+            .filter(|_| status == StatusCode::OK)
+            .map(|kind| Rewriter::new(kind, suffix));
+        let (content_type, cache) = local_type(file);
         let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        headers.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        // Of the upstream's headers only the length, the range and the entity tag of a body
+        // that passes unchanged.
         for (name, value) in &relayed.headers {
             let keep = match *name {
-                "content-length" => rewrite.is_none(),
-                "content-disposition" | "location" => false,
-                _ => true,
+                "content-length" | "etag" => rewrite.is_none(),
+                "content-range" => true,
+                _ => false,
             };
             if keep
                 && let (Ok(n), Ok(v)) = (
@@ -314,9 +422,6 @@ impl ProxyRequest<'_> {
             {
                 headers.insert(n, v);
             }
-        }
-        if !headers.contains_key(header::CACHE_CONTROL) {
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
         if let DvrFile::Export { from_s, duration_s } = file
             && relayed.header("content-disposition").is_some()
@@ -337,8 +442,11 @@ impl ProxyRequest<'_> {
             Err(r) => return *r,
         };
         let body = if with_body {
+            // A link peer's paced streams and exports are bounded by its `max_streams` and its
+            // export places, not by the request permit (which they would hold for hours).
+            let peer_stream = self.mode.peer().is_some() && file.is_ts_stream();
             let held = Held {
-                _permit: self.permit,
+                _permit: (!peer_stream).then_some(self.permit),
                 _slot: slot,
                 _guard: guard,
             };
@@ -594,11 +702,25 @@ mod tests {
     #[test]
     fn a_covered_time_stays_local() {
         let local = [(100_000, 200_000)];
-        assert!(covers(&local, (100_000, 200_000), 0));
-        assert!(!covers(&local, (90_000, 150_000), 0));
-        assert!(!covers(&local, (150_000, 210_000), 0));
-        assert!(covers(&local, (150_000, 210_000), 12_000), "the slack");
-        assert!(!covers(&[(0, 10), (10, 20)], (5, 15), 0), "in one piece");
+        assert!(covers(&local, (100_000, 200_000)));
+        assert!(!covers(&local, (90_000, 150_000)));
+        assert!(!covers(&local, (150_000, 210_000)));
+        assert!(!covers(&[(0, 10), (10, 20)], (5, 15)), "in one piece");
+    }
+
+    #[test]
+    fn only_a_last_range_at_the_live_edge_is_stretched() {
+        let ranges = [(0, 50_000), (100_000, 200_000)];
+        // The last range ends 5 s before now: it is still growing.
+        let live = live_edge(&ranges, 12_000, 205_000);
+        assert_eq!(live, vec![(0, 50_000), (100_000, 212_000)]);
+        assert!(covers(&live, (150_000, 210_000)));
+        // A hole that ended long ago is not stretched: the time after it is not recorded.
+        assert!(!covers(&live, (40_000, 60_000)));
+        // The last range ended a minute ago: nothing is stretched.
+        let old = live_edge(&ranges, 12_000, 260_000);
+        assert_eq!(old, ranges.to_vec());
+        assert!(!covers(&old, (150_000, 210_000)));
     }
 
     #[test]

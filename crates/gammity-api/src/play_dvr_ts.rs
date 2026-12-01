@@ -54,6 +54,8 @@ pub(super) struct TsRequest<'a> {
     pub(super) head: bool,
     /// The link peer, in peer mode.
     pub(super) peer: Option<&'a str>,
+    /// The peer's `max_streams` (peer mode).
+    pub(super) max_streams: u32,
 }
 
 /// What a session streams.
@@ -97,6 +99,9 @@ impl TsRequest<'_> {
         };
         if self.head {
             return Ok(ts_response(Body::empty(), None, None));
+        }
+        if let Some(r) = self.peer_streams_full() {
+            return Ok(r);
         }
         let feed = Feed::Timeshift(first);
         Ok(self.start(reader.clone(), feed, None, None))
@@ -158,6 +163,18 @@ impl TsRequest<'_> {
         ))
     }
 
+    /// For a link peer at its `max_streams` of catch-up TS streams: the `503` to answer.
+    fn peer_streams_full(&self) -> Option<Response> {
+        let peer = self.peer?;
+        if self.dvr.peer_streams(peer) < self.max_streams as usize {
+            return None;
+        }
+        let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many streams\n");
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        Some(r)
+    }
+
     /// Opens the session and starts the feed task; returns the streaming response.
     fn start(
         self,
@@ -207,7 +224,9 @@ impl TsRequest<'_> {
             let session = Arc::clone(&session);
             let stats = Arc::clone(&stats);
             let stream = self.stream.to_owned();
-            let permit = self.permit;
+            // A link peer's paced streams and exports are bounded by its `max_streams` and
+            // its export places, not by the request permit (which they would hold for hours).
+            let permit = self.peer.is_none().then_some(self.permit);
             tokio::spawn(async move {
                 // The feed task owns what the client occupies (session, request slot, export
                 // slot), so it is freed when the feed ends, also for a client that stopped
@@ -371,6 +390,16 @@ impl DvrPlay {
             peer.map(str::to_owned),
             Arc::downgrade(session),
         ));
+    }
+
+    /// Running catch-up TS streams of link peer `peer`.
+    pub(super) fn peer_streams(&self, peer: &str) -> usize {
+        lock(&self.live)
+            .iter()
+            .filter(|(_, p, s)| {
+                p.as_deref() == Some(peer) && s.upgrade().is_some_and(|s| !s.is_closed())
+            })
+            .count()
     }
 
     /// Ends the TS sessions of streams without a `dvr` section.

@@ -70,16 +70,23 @@ pub enum RelayError {
     NoProvider(String),
     /// Every upstream that offers it failed; the text is for people and the log.
     Unavailable(String),
+    /// The upstreams that offer it are busy (`429`, `503`): try again shortly.
+    Busy(String),
     /// The request already took [`MAX_HOPS`] link hops.
     TooManyHops,
 }
 
 impl RelayError {
     /// The answer for the viewer: `502 upstream_unavailable` (the reason only goes to the
-    /// log: it may name an upstream), or `508` for a chain that is too long.
+    /// log: it may name an upstream), `503` with `Retry-After` for a busy upstream, or `508`
+    /// for a chain that is too long.
     #[must_use]
     pub fn response(&self) -> Response {
         let (status, text) = match self {
+            Self::Busy(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "upstream_busy: the archive of this stream is busy, try again shortly\n",
+            ),
             Self::TooManyHops => (
                 StatusCode::LOOP_DETECTED,
                 "too_many_hops: the catch-up request passed too many servers\n",
@@ -92,6 +99,10 @@ impl RelayError {
         let mut r = (status, text).into_response();
         r.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if matches!(self, Self::Busy(_)) {
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        }
         r
     }
 }
@@ -329,25 +340,36 @@ impl DvrProxy {
         if let Some(w) = window {
             offering.sort_by_key(|o| !o.ranges.iter().any(|r| overlaps(*r, w)));
         }
-        let mut why = String::new();
+        let mut last = RelayError::Unavailable(String::new());
         for Offer { upstream, at, .. } in offering {
             let Some(api) = self.state.upstream(&upstream).and_then(|u| u.api()) else {
-                why = format!("the upstream \"{upstream}\" is not connected");
+                last = RelayError::Unavailable(format!(
+                    "the upstream \"{upstream}\" is not connected"
+                ));
                 continue;
             };
+            let why = |e: &FetchError| format!("the upstream \"{upstream}\": {}", describe(e));
             match api.open_dvr(&at, file, ask).await {
-                Ok(answer) => return accept(answer, upstream),
-                Err(e) => {
-                    why = format!("the upstream \"{upstream}\": {}", describe(&e));
-                }
+                Ok(answer) => match accept(answer, &upstream) {
+                    Err(e @ RelayError::Busy(_)) => last = e,
+                    other => return other,
+                },
+                Err(e @ FetchError::Busy) => last = RelayError::Busy(why(&e)),
+                Err(e) => last = RelayError::Unavailable(why(&e)),
             }
         }
-        Err(RelayError::Unavailable(why))
+        Err(last)
     }
 }
 
 /// The relayed answer of `upstream`, or the error for a status that does not travel on.
-fn accept(answer: DvrAnswer, upstream: String) -> Result<Relayed, RelayError> {
+fn accept(answer: DvrAnswer, upstream: &str) -> Result<Relayed, RelayError> {
+    if matches!(answer.status, 429 | 503) {
+        return Err(RelayError::Busy(format!(
+            "the upstream \"{upstream}\" answered HTTP {}",
+            answer.status
+        )));
+    }
     let status = StatusCode::from_u16(answer.status)
         .ok()
         .filter(|s| {
@@ -374,7 +396,7 @@ fn accept(answer: DvrAnswer, upstream: String) -> Result<Relayed, RelayError> {
             .filter(|(n, _)| DVR_PASSED_HEADERS.contains(n))
             .collect(),
         body: answer.body,
-        provider: upstream,
+        provider: upstream.to_owned(),
     })
 }
 
@@ -388,59 +410,99 @@ fn describe(e: &FetchError) -> String {
 
 // ---- bodies ----------------------------------------------------------------------------
 
-/// Rewrites the URI lines of a relayed playlist or thumbnail track: a line that is exactly a
-/// catch-up file name gets the viewer's query string appended (so its token travels along),
-/// every other line is left alone. Works on a stream of chunks, holding at most one line.
+/// What a relayed text body is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextKind {
+    /// An HLS playlist.
+    Playlist,
+    /// A WebVTT thumbnail track.
+    Vtt,
+}
+
+/// Checks and rewrites a relayed playlist or thumbnail track line by line. A gammity archive
+/// writes only file names of its own catch-up routes as URIs, so that is all that may pass:
+///
+/// - a line that is exactly a catch-up file name gets the viewer's query string appended (so
+///   its token travels along to the segments, as on a local archive);
+/// - a playlist tag without a `URI=` attribute and, in a track, `WEBVTT`, a cue timing line
+///   and an empty line pass unchanged;
+/// - anything else (another URI, an address of another host, a tag with a `URI=` such as
+///   `EXT-X-KEY` or `EXT-X-MAP`) ends the body with an error: nothing of a foreign address
+///   reaches the viewer, and a player sees an incomplete file instead of a wrong one.
+///
+/// Works on a stream of chunks, holding at most one line.
 #[derive(Debug)]
 pub struct Rewriter {
+    kind: TextKind,
     suffix: String,
     carry: Vec<u8>,
 }
 
+/// Whether `line` is a cue timing line of a WebVTT track (`00:00:00.000 --> 00:00:10.000`).
+fn cue_timing(line: &str) -> bool {
+    line.contains("-->")
+        && line
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.' | b' ' | b'-' | b'>'))
+}
+
 impl Rewriter {
-    /// A rewriter that appends `suffix` (`?...`, not empty).
+    /// A rewriter of a text of `kind` that appends `suffix` (`?...`, or empty) to its file
+    /// names.
     #[must_use]
-    pub fn new(suffix: String) -> Self {
+    pub fn new(kind: TextKind, suffix: String) -> Self {
         Self {
+            kind,
             suffix,
             carry: Vec::new(),
         }
     }
 
-    fn line(&self, line: &[u8], out: &mut Vec<u8>) {
+    fn line(&self, line: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         let (text, cr) = match line.strip_suffix(b"\r") {
             Some(t) => (t, true),
             None => (line, false),
         };
+        let refuse = || {
+            io::Error::other("the upstream's text holds something that is not a catch-up file name")
+        };
+        let text_str = std::str::from_utf8(text).map_err(|_| refuse())?;
+        let file = crate::play::dvr::parse_file(text_str).is_some();
+        let plain = match self.kind {
+            TextKind::Playlist => {
+                text_str.is_empty() || (text_str.starts_with('#') && !text_str.contains("URI="))
+            }
+            TextKind::Vtt => text_str.is_empty() || text_str == "WEBVTT" || cue_timing(text_str),
+        };
+        if !file && !plain {
+            return Err(refuse());
+        }
         out.extend_from_slice(text);
-        if std::str::from_utf8(text)
-            .ok()
-            .and_then(crate::play::dvr::parse_file)
-            .is_some()
-        {
+        if file {
             out.extend_from_slice(self.suffix.as_bytes());
         }
         if cr {
             out.push(b'\r');
         }
+        Ok(())
     }
 
     /// The rewritten complete lines of `chunk` (the rest waits for the next chunk).
     ///
     /// # Errors
     ///
-    /// A line longer than 8 KiB: not a playlist.
+    /// A line longer than 8 KiB, or a line that may not pass (see the type).
     pub fn feed(&mut self, chunk: &[u8]) -> io::Result<Bytes> {
         let mut out = Vec::with_capacity(chunk.len() + 64);
         let mut rest = chunk;
         while let Some(i) = rest.iter().position(|b| *b == b'\n') {
             let (line, tail) = rest.split_at(i);
             if self.carry.is_empty() {
-                self.line(line, &mut out);
+                self.line(line, &mut out)?;
             } else {
                 let mut joined = std::mem::take(&mut self.carry);
                 joined.extend_from_slice(line);
-                self.line(&joined, &mut out);
+                self.line(&joined, &mut out)?;
             }
             out.push(b'\n');
             rest = &tail[1..];
@@ -453,14 +515,18 @@ impl Rewriter {
     }
 
     /// The last line, when the body did not end with a line break.
-    pub fn finish(&mut self) -> Bytes {
+    ///
+    /// # Errors
+    ///
+    /// The line may not pass.
+    pub fn finish(&mut self) -> io::Result<Bytes> {
         if self.carry.is_empty() {
-            return Bytes::new();
+            return Ok(Bytes::new());
         }
         let carry = std::mem::take(&mut self.carry);
         let mut out = Vec::with_capacity(carry.len() + self.suffix.len());
-        self.line(&carry, &mut out);
-        Bytes::from(out)
+        self.line(&carry, &mut out)?;
+        Ok(Bytes::from(out))
     }
 }
 
@@ -519,7 +585,7 @@ impl Pieces {
                 Ok(None) => {
                     self.done = true;
                     if let Some(r) = self.rewrite.as_mut() {
-                        self.pending = r.finish();
+                        self.pending = r.finish()?;
                     }
                 }
                 Err(e) => {

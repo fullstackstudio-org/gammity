@@ -615,8 +615,9 @@ and relayed from the upstream.
 [DVR](dvr.md#catch-up-over-hls): playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) with
 its normal archive code in a *peer mode*: no play policy (the peer's grant is the policy), no viewer session, never
 encrypted (no `EXT-X-KEY`, no key route; the subscriber encrypts or refuses on its own side), no Flussonic alias.
-The limits stay: `max_clip_h` and `max_event_h` of the stream, at most `settings.dvr.max_exports` clip exports and 8
-requests at a time **per peer**. A stream outside the peer's grant is a 404, a stream without catch-up `no_dvr`, a
+The limits stay, counted **per peer**: `max_clip_h` and `max_event_h` of the stream, at most
+`settings.dvr.max_exports` clip exports, at most the peer's `max_streams` timeshift streams, and 8 requests at a time
+for playlists, segments and thumbnails (a running timeshift stream or export does not hold one of these 8). A stream outside the peer's grant is a 404, a stream without catch-up `no_dvr`, a
 peer without the `dvr` share `not_shared` (403). The descriptor's `dvr` block lists the recorded ranges (moved at
 most every 10 s).
 
@@ -651,15 +652,23 @@ What a relayed request goes through, in this order:
    a single plain `Range` and `If-None-Match`. Never the viewer's query string, cookies, `Authorization`,
    `X-Forwarded-For` or anything else. The hop counter `X-Gammity-Link-Hops` counts servers in a chain (A → B → C);
    more than 4 are refused (`508`).
-4. The answer: status and `Content-Type`, `Content-Length`, `Content-Range`, `ETag`, `Cache-Control`; a clip's
-   `Content-Disposition` is rendered again with your stream id. Playlists and thumbnail tracks get the viewer's
-   query string on their file names (so a token travels along to the segments, as on a local archive); a redirect
-   to a thumbnail's keyframe is rendered again below the viewer's own path. The viewer never sees the link key, an
-   upstream address or a link path.
+4. The answer: the upstream's status, `Content-Length`, `Content-Range` and `ETag`; `Content-Type` and
+   `Cache-Control` are set here from the kind of file, exactly as for a local archive, with
+   `X-Content-Type-Options: nosniff`, and a clip's `Content-Disposition` is rendered again with your stream id.
+   Playlists and thumbnail tracks are checked line by line: a catch-up file name gets the viewer's query string (so
+   a token travels along to the segments, as on a local archive), tags and cue timings pass, and anything else (an
+   address, another host, a tag with a `URI=` such as `EXT-X-KEY` or `EXT-X-MAP`) cuts the body off; their
+   `If-None-Match` and `ETag` are not relayed. A redirect to a thumbnail's keyframe is rendered again below the
+   viewer's own path (anything but a plain file name is a `502`). The viewer never sees the link key, an upstream
+   address or a link path.
 5. The local session is opened or continued exactly as for a local file (HLS session for playlists, segments and
    thumbnails, an HTTP-TS session for the TS forms, all with output `dvr`).
 
-An upstream that cannot be reached is a `502` (`upstream_unavailable`); its `404` and `416` pass. The body is moved
+An upstream that cannot be reached is a `502` (`upstream_unavailable`), a busy one (`429`, `503`) a `503` with
+`Retry-After`; its `404` and `416` pass. A `HEAD` of a timeshift or clip export is answered here from the
+upstream's ranges and never starts a stream or an export there. A growing playlist (`index-{from}-now`,
+`timeshift_rel-{s}.m3u8`) keeps the source (here or upstream) it started with while the viewer keeps asking. The
+body is moved
 at the viewer's pace, at most 64 KiB at a time: a viewer that stops reading holds one piece, the upstream connection
 backs up, and after 10 s the request ends as a slow consumer. The paced forms (`timeshift_*.ts`) arrive as the
 publisher sends them.

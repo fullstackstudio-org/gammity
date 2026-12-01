@@ -113,6 +113,9 @@ pub(crate) enum Mode<'a> {
         peer: &'a str,
         /// Link hops of the request so far.
         hops: u32,
+        /// Most catch-up TS streams (timeshift) the peer may run at once (its
+        /// `max_streams`).
+        max_streams: u32,
     },
 }
 
@@ -341,6 +344,10 @@ pub(crate) struct DvrPlay {
     peer_stats: Arc<OutputStats>,
     /// Running clip exports per link peer.
     peer_exports: Mutex<HashMap<String, Arc<AtomicUsize>>>,
+    /// Whether a growing playlist (EVENT, sliding) of a client came from a link upstream:
+    /// one source per client for as long as it keeps asking, so the segment names of its
+    /// playlist never jump between two archives. Key: stream, file, client.
+    sticky: Mutex<HashMap<String, (bool, Instant)>>,
 }
 
 impl Drop for DvrPlay {
@@ -370,6 +377,7 @@ impl DvrPlay {
             peer_sessions: SessionRegistry::new(),
             peer_stats: Arc::new(OutputStats::default()),
             peer_exports: Mutex::default(),
+            sticky: Mutex::default(),
         }
     }
 
@@ -431,6 +439,7 @@ impl DvrPlay {
 
     fn sweep(&self, now: Instant) {
         let config = self.config.effective();
+        lock(&self.sticky).retain(|_, (_, at)| now.saturating_duration_since(*at) < STICKY_FOR);
         self.peer_exports
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -464,21 +473,57 @@ impl DvrPlay {
     /// A permit for one more archive request of `client` (of the link peer, in peer mode),
     /// or `None` when it has [`MAX_PER_CLIENT`] running.
     fn permit(&self, client: &SegmentClient, mode: Mode<'_>) -> Option<OwnedSemaphorePermit> {
-        let key = match (&client.token, mode.peer()) {
-            (_, Some(peer)) => format!("p:{peer}"),
-            (Some(t), None) => format!("t:{t}"),
-            (None, None) => format!(
-                "a:{:?}|{}",
-                client.remote.map(|a| a.ip()),
-                client.user_agent.as_deref().unwrap_or("")
-            ),
-        };
+        let key = client_key(client, mode);
         let sem = Arc::clone(
             lock(&self.limits)
                 .entry(key)
                 .or_insert_with(|| Arc::new(Semaphore::new(MAX_PER_CLIENT))),
         );
         sem.try_acquire_owned().ok()
+    }
+}
+
+/// The key of a client for the per-client limits: its token, else address and
+/// `User-Agent`; in peer mode the peer.
+fn client_key(client: &SegmentClient, mode: Mode<'_>) -> String {
+    match (&client.token, mode.peer()) {
+        (_, Some(peer)) => format!("p:{peer}"),
+        (Some(t), None) => format!("t:{t}"),
+        (None, None) => format!(
+            "a:{:?}|{}",
+            client.remote.map(|a| a.ip()),
+            client.user_agent.as_deref().unwrap_or("")
+        ),
+    }
+}
+
+/// How long a client keeps the source of its growing playlist after its last request.
+const STICKY_FOR: Duration = Duration::from_secs(60);
+/// Most remembered sources.
+const STICKY_CAPACITY: usize = 10_000;
+
+impl DvrPlay {
+    /// The source `key` used last, refreshed.
+    fn sticky_get(&self, key: &str, now: Instant) -> Option<bool> {
+        let mut map = lock(&self.sticky);
+        let entry = map.get_mut(key)?;
+        if now.saturating_duration_since(entry.1) >= STICKY_FOR {
+            map.remove(key);
+            return None;
+        }
+        entry.1 = now;
+        Some(entry.0)
+    }
+
+    fn sticky_put(&self, key: String, remote: bool, now: Instant) {
+        let mut map = lock(&self.sticky);
+        if map.len() >= STICKY_CAPACITY {
+            map.retain(|_, (_, at)| now.saturating_duration_since(*at) < STICKY_FOR);
+            if map.len() >= STICKY_CAPACITY {
+                return;
+            }
+        }
+        map.insert(key, (remote, now));
     }
 }
 
@@ -556,13 +601,15 @@ impl PlayState {
     /// (`GET /link/v1/streams/{id}/dvr/<file>`, task 15L.8) in peer mode: no access gate,
     /// no viewer session, never encrypted, no key route; the limits stay, counted per peer. The
     /// caller has checked the peer's grant and share. `hops` is the link hop count of the
-    /// request.
+    /// request, `max_streams` the most timeshift streams the peer may run at once.
+    #[allow(clippy::too_many_arguments)]
     pub async fn serve_dvr_peer(
         &self,
         stream: &str,
         file: &str,
         peer: &str,
         hops: u32,
+        max_streams: u32,
         method: &Method,
         headers: &HeaderMap,
     ) -> Response {
@@ -590,7 +637,11 @@ impl PlayState {
             &Uri::from_static("/"),
             headers,
             None,
-            Mode::Peer { peer, hops },
+            Mode::Peer {
+                peer,
+                hops,
+                max_streams,
+            },
         )
         .await
     }
@@ -711,7 +762,18 @@ async fn serve_file(
         && !matches!(file, DvrFile::Key { .. })
     {
         let remote = relay.remote(&stream.id);
-        match proxy::wants_remote(file, reader.as_ref(), &remote.ranges, stream_dvr).await {
+        // A growing playlist keeps the source it started with, for as long as the client asks.
+        let sticky = matches!(file, DvrFile::Event { .. } | DvrFile::Sliding { .. })
+            .then(|| format!("{}|{file:?}|{}", stream.id, client_key(&client, mode)));
+        let now = Instant::now();
+        let decided = match sticky.as_deref().and_then(|k| dvr.sticky_get(k, now)) {
+            Some(remote) => Ok(remote),
+            None => proxy::wants_remote(file, reader.as_ref(), &remote.ranges, stream_dvr).await,
+        };
+        if let (Some(key), Ok(remote)) = (sticky, &decided) {
+            dvr.sticky_put(key, *remote, now);
+        }
+        match decided {
             Ok(true) => {
                 let request = proxy::ProxyRequest {
                     state,
@@ -747,6 +809,10 @@ async fn serve_file(
             permit,
             head,
             peer: mode.peer(),
+            max_streams: match mode {
+                Mode::Peer { max_streams, .. } => max_streams,
+                Mode::Viewer => u32::MAX,
+            },
         };
         return request.serve(reader, file).await.unwrap_or_else(|e| {
             tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");

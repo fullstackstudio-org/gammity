@@ -93,6 +93,7 @@ pub(crate) async fn serve(
         Admission::Serve { hops } => hops,
         Admission::Refuse(r) => return r,
     };
+    let max_streams = config.link.peer(&sender.0).map_or(0, |p| p.max_streams);
     let Some(play) = api.link().play() else {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -105,6 +106,7 @@ pub(crate) async fn serve(
         &file,
         &sender.0,
         hops,
+        max_streams,
         request.method(),
         request.headers(),
     )

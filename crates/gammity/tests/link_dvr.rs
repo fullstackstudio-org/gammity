@@ -85,8 +85,30 @@ fn fetch_limited(addr: SocketAddr, path: &str, limit: usize) -> Reply {
     }
 }
 
+/// A whole answer, with a chunked body decoded.
 fn fetch(addr: SocketAddr, path: &str) -> Reply {
-    fetch_limited(addr, path, usize::MAX)
+    let mut reply = fetch_limited(addr, path, usize::MAX);
+    if reply.header("transfer-encoding") == Some("chunked") {
+        reply.body = dechunk(&reply.body);
+    }
+    reply
+}
+
+/// The data of a chunked body.
+fn dechunk(mut raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(end) = raw.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&raw[..end])
+            .ok()
+            .and_then(|t| usize::from_str_radix(t.split(';').next().unwrap_or("").trim(), 16).ok())
+            .unwrap_or(0);
+        if size == 0 || raw.len() < end + 2 + size {
+            break;
+        }
+        out.extend_from_slice(&raw[end + 2..end + 2 + size]);
+        raw = &raw[(end + 4 + size).min(raw.len())..];
+    }
+    out
 }
 
 /// An executable that reads its input and prints [`PICTURE`], like `ffmpeg -f mjpeg pipe:1`.

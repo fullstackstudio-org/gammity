@@ -68,23 +68,22 @@ fn ranges_merge_into_sorted_disjoint_ones() {
 
 #[test]
 fn playlist_uris_get_the_query_and_nothing_else_changes() {
-    let mut r = Rewriter::new("?token=t1".to_owned());
+    let mut r = Rewriter::new(TextKind::Playlist, "?token=t1".to_owned());
     let mut out = Vec::new();
     for chunk in [
         &b"#EXTM3U\r\n#EXTINF:6.0,\r\n17960400"[..],
-        &b"00000.ts\r\n#EXT-X-DISCONTINUITY\nhttps://elsewhere.example/1796040006000.ts\n"[..],
-        &b"1796040006000.ts?already=1\n1796040012000.ts"[..],
+        &b"00000.ts\r\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-11-30T12:00:00Z\n"[..],
+        &b"\n1796040012000.ts"[..],
     ] {
         out.extend_from_slice(&r.feed(chunk).unwrap());
     }
-    out.extend_from_slice(&r.finish());
+    out.extend_from_slice(&r.finish().unwrap());
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "#EXTM3U\r\n#EXTINF:6.0,\r\n1796040000000.ts?token=t1\r\n#EXT-X-DISCONTINUITY\n\
-         https://elsewhere.example/1796040006000.ts\n1796040006000.ts?already=1\n\
-         1796040012000.ts?token=t1"
+         #EXT-X-PROGRAM-DATE-TIME:2026-11-30T12:00:00Z\n\n1796040012000.ts?token=t1"
     );
-    let mut vtt = Rewriter::new("?token=t1".to_owned());
+    let mut vtt = Rewriter::new(TextKind::Vtt, "?token=t1".to_owned());
     let text = vtt
         .feed(b"WEBVTT\n\n00:00:00.000 --> 00:00:10.000\n1796040000-preview.jpg\n\n")
         .unwrap();
@@ -92,8 +91,49 @@ fn playlist_uris_get_the_query_and_nothing_else_changes() {
         String::from_utf8_lossy(&text).contains("\n1796040000-preview.jpg?token=t1\n"),
         "{text:?}"
     );
-    let mut long = Rewriter::new("?t".to_owned());
-    assert!(long.feed(&vec![b'a'; 9000]).is_err());
+    // Without a query the names pass as they are, still checked.
+    let mut bare = Rewriter::new(TextKind::Playlist, String::new());
+    assert_eq!(
+        &bare.feed(b"1796040000000.ts\n").unwrap()[..],
+        b"1796040000000.ts\n"
+    );
+    let mut long = Rewriter::new(TextKind::Playlist, "?t".to_owned());
+    assert!(long.feed(&vec![b'#'; 9000]).is_err());
+}
+
+#[test]
+fn no_foreign_address_or_uri_tag_reaches_the_viewer() {
+    for line in [
+        "https://elsewhere.example/1796040006000.ts",
+        "//elsewhere.example/1796040006000.ts",
+        "1796040006000.ts?already=1",
+        "../other/1796040006000.ts",
+        "/link/v1/streams/up/dvr/1796040006000.ts",
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/k\"",
+        "#EXT-X-MAP:URI=\"init.mp4\"",
+        "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"a.m3u8\"",
+        "index.m3u8",
+    ] {
+        let mut r = Rewriter::new(TextKind::Playlist, "?token=t1".to_owned());
+        let text = format!("#EXTM3U\n{line}\n");
+        assert!(r.feed(text.as_bytes()).is_err(), "{line}");
+        let mut r = Rewriter::new(TextKind::Playlist, String::new());
+        assert!(
+            r.feed(line.as_bytes()).is_ok() && r.finish().is_err(),
+            "{line} at the end"
+        );
+    }
+    for line in [
+        "https://elsewhere.example/1796040000-preview.jpg",
+        "NOTE x",
+        "<b>x</b>",
+    ] {
+        let mut r = Rewriter::new(TextKind::Vtt, String::new());
+        assert!(
+            r.feed(format!("WEBVTT\n\n{line}\n").as_bytes()).is_err(),
+            "{line}"
+        );
+    }
 }
 
 /// A feed of the given chunks.
@@ -134,6 +174,7 @@ struct Rig {
     play: crate::PlayState,
     connector: Arc<FakeConnector>,
     sessions: SessionRegistry,
+    store: ConfigStore,
     _state: LinkState,
 }
 
@@ -198,6 +239,8 @@ async fn rig() -> Rig {
                     {{ "id": "hq", "url": "https://hq.example.net", "peer": "edge", "key": "{KEY}" }} ] }},
                 "streams": [ {{ "id": "ch1", "play": {{ "backend": "list" }},
                     "dvr": {{ "enabled": false, "sync": {{ "mode": "proxy" }} }},
+                    "inputs": [ {{ "type": "gammity", "id": "g", "from": ["hq"], "stream": "up" }} ] }},
+                    {{ "id": "enc",
                     "inputs": [ {{ "type": "gammity", "id": "g", "from": ["hq"], "stream": "up" }} ] }} ] }}"#,
             dir.join("data").display()
         ),
@@ -236,13 +279,14 @@ async fn rig() -> Rig {
         SupervisorConfig::default(),
     );
     let play = crate::PlayState::new(PlayRegistry::new(sessions.clone()), sup.view())
-        .with_dvr(DvrHandle::new(), store)
+        .with_dvr(DvrHandle::new(), store.clone())
         .with_dvr_relay(proxy);
     Rig {
         router: crate::router_with_play(Some(play.clone())),
         play,
         connector,
         sessions,
+        store,
         _state: state,
     }
 }
@@ -251,7 +295,8 @@ fn playlist() -> DvrReply {
     DvrReply {
         status: 200,
         headers: vec![
-            ("content-type", "application/vnd.apple.mpegurl".to_owned()),
+            // Whatever the upstream says, the type is set here.
+            ("content-type", "text/html".to_owned()),
             ("content-length", "64".to_owned()),
         ],
         chunks: vec![Bytes::from_static(
@@ -282,6 +327,11 @@ async fn the_upstream_sees_only_the_file_name_range_and_tag() {
         r.headers().get(header::CONTENT_LENGTH).is_none(),
         "rewritten"
     );
+    assert_eq!(
+        r.headers()[header::CONTENT_TYPE],
+        "application/vnd.apple.mpegurl"
+    );
+    assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache");
     let body = text(r).await;
     // The client's query travels along to the segments, exactly as on a local archive.
     assert!(
@@ -299,7 +349,8 @@ async fn the_upstream_sees_only_the_file_name_range_and_tag() {
         ask,
         &DvrAsk {
             range: None,
-            if_none_match: Some("\"p1\"".to_owned()),
+            // A playlist is rewritten: its tag is not the upstream's.
+            if_none_match: None,
             hops: 1,
         }
     );
@@ -339,7 +390,9 @@ async fn ranges_pass_both_ways_and_exports_are_named_locally() {
         DvrReply {
             status: 206,
             headers: vec![
-                ("content-type", "video/mp2t".to_owned()),
+                ("content-type", "text/html".to_owned()),
+                ("cache-control", "public, max-age=99999999".to_owned()),
+                ("etag", "\"s1\"".to_owned()),
                 ("content-range", "bytes 0-187/376".to_owned()),
                 ("content-length", "188".to_owned()),
                 ("x-upstream-secret", "never".to_owned()),
@@ -351,15 +404,23 @@ async fn ranges_pass_both_ways_and_exports_are_named_locally() {
     let r = rig
         .get(
             "/dvr/ch1/1796000000000.ts?token=tok",
-            &[("range", "bytes=0-187")],
+            &[("range", "bytes=0-187"), ("if-none-match", "\"s0\"")],
         )
         .await;
     assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "video/mp2t");
+    assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        r.headers()[header::CACHE_CONTROL],
+        crate::play::dvr::proxy::segment_cache()
+    );
+    assert_eq!(r.headers()[header::ETAG], "\"s1\"");
     assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 0-187/376");
     assert_eq!(r.headers()[header::CONTENT_LENGTH], "188");
     assert!(r.headers().get("x-upstream-secret").is_none());
     assert_eq!(text(r).await.len(), 188);
     assert_eq!(rig.asks()[0].2.range.as_deref(), Some("bytes=0-187"));
+    assert_eq!(rig.asks()[0].2.if_none_match.as_deref(), Some("\"s0\""));
 
     rig.script(
         "archive-1796000000-60.ts",
@@ -438,6 +499,7 @@ async fn the_hop_counter_stops_a_long_chain() {
             "index-1796000000-60.m3u8",
             "downstream",
             3,
+            1000,
             &Method::GET,
             &headers,
         )
@@ -453,6 +515,7 @@ async fn the_hop_counter_stops_a_long_chain() {
             "index-1796000000-60.m3u8",
             "downstream",
             4,
+            1000,
             &Method::GET,
             &headers,
         )
@@ -462,7 +525,15 @@ async fn the_hop_counter_stops_a_long_chain() {
     // A peer never gets a key.
     let r = rig
         .play
-        .serve_dvr_peer("ch1", "key/1.key", "downstream", 0, &Method::GET, &headers)
+        .serve_dvr_peer(
+            "ch1",
+            "key/1.key",
+            "downstream",
+            0,
+            1000,
+            &Method::GET,
+            &headers,
+        )
         .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
@@ -531,4 +602,217 @@ async fn a_reading_client_gets_the_body_in_pieces() {
         }
     }
     assert_eq!(sizes, vec![CHUNK, CHUNK, CHUNK, 1000]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_demands_encryption_is_never_answered_from_the_upstream() {
+    let rig = rig().await;
+    rig.script("index-1796000000-60.m3u8", playlist());
+    // Validation refuses `encryption` with `proxy`; an overlay does not pass validation.
+    let dvr: gammity_config::model::StreamDvr = serde_json::from_str(
+        r#"{ "enabled": false, "sync": { "mode": "proxy" }, "encryption": { "method": "aes-128" } }"#,
+    )
+    .unwrap();
+    rig.store.set_overlay(gammity_config::Overlay {
+        parts: vec![gammity_config::DerivedPart {
+            stream: "enc".to_owned(),
+            part: gammity_config::Part::Dvr(dvr),
+            origin: gammity_config::Origin::link("test".to_owned(), vec!["hq".to_owned()], None),
+        }],
+        ..gammity_config::Overlay::default()
+    });
+    assert!(
+        rig.store
+            .effective()
+            .stream("enc")
+            .unwrap()
+            .dvr
+            .as_ref()
+            .unwrap()
+            .encryption
+            .is_some()
+    );
+    for path in [
+        "/dvr/enc/index-1796000000-60.m3u8",
+        "/dvr/enc/1796000000000.ts",
+        "/dvr/enc/archive-1796000000-60.ts",
+    ] {
+        let r = rig.get(path, &[]).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    assert!(rig.asks().is_empty(), "nothing was asked of the upstream");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_redirect_is_rendered_below_the_viewers_path_or_refused() {
+    let rig = rig().await;
+    let redirect = |location: &str| DvrReply {
+        status: 302,
+        headers: vec![("location", location.to_owned())],
+        chunks: Vec::new(),
+        endless: None,
+    };
+    for (location, expected) in [
+        (
+            "1796000002-preview.mp4",
+            Some("/dvr/ch1/1796000002-preview.mp4?token=tok"),
+        ),
+        (
+            "https://evil.example/x/1796000002-preview.mp4",
+            Some("/dvr/ch1/1796000002-preview.mp4?token=tok"),
+        ),
+        ("https://evil.example/", None),
+        ("//evil.example/x", None),
+        ("1796000002-preview.mp4?steal=1", None),
+        ("1796000002-preview.mp4/../../admin", None),
+        ("javascript:alert(1)", None),
+        ("", None),
+    ] {
+        rig.script("1796000001-preview.mp4", redirect(location));
+        let r = rig
+            .get("/dvr/ch1/1796000001-preview.mp4?token=tok", &[])
+            .await;
+        match expected {
+            Some(path) => {
+                assert_eq!(r.status(), StatusCode::FOUND, "{location}");
+                assert_eq!(r.headers()[header::LOCATION], path, "{location}");
+            }
+            None => {
+                assert_eq!(r.status(), StatusCode::BAD_GATEWAY, "{location}");
+                assert!(r.headers().get(header::LOCATION).is_none(), "{location}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_peer_has_eight_requests_at_a_time_and_another_peer_is_not_affected() {
+    let rig = rig().await;
+    rig.script(
+        "1796000000000.ts",
+        DvrReply {
+            status: 200,
+            headers: Vec::new(),
+            chunks: Vec::new(),
+            endless: Some(Arc::new(EndlessCounter::default())),
+        },
+    );
+    let ask = |peer: &'static str| {
+        let play = rig.play.clone();
+        async move {
+            play.serve_dvr_peer(
+                "ch1",
+                "1796000000000.ts",
+                peer,
+                0,
+                1000,
+                &Method::GET,
+                &HeaderMap::new(),
+            )
+            .await
+        }
+    };
+    // Eight segments whose bodies nobody reads hold the eight places of peer "c".
+    let mut held = Vec::new();
+    for _ in 0..crate::play::dvr::MAX_PER_CLIENT {
+        let r = ask("c").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        held.push(r);
+    }
+    let r = ask("c").await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let r = ask("d").await;
+    assert_eq!(
+        r.status(),
+        StatusCode::OK,
+        "another peer has places of its own"
+    );
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_head_never_starts_a_stream_or_an_export_at_the_upstream() {
+    let rig = rig().await;
+    rig.script("index-1796000000-60.m3u8", playlist());
+    let head = |path: &'static str| {
+        let router = rig.router.clone();
+        async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method(Method::HEAD)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let r = head("/dvr/ch1/archive-1796000000-60.ts?token=tok").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "video/mp2t");
+    assert_eq!(
+        r.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"ch1-1796000000-60.ts\""
+    );
+    assert!(text(r).await.is_empty());
+    // A time the upstream has nothing of.
+    let r = head("/dvr/ch1/archive-1796100000-60.ts?token=tok").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = head("/dvr/ch1/timeshift_rel-60.ts?token=tok").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(rig.asks().is_empty(), "no stream, no export upstream");
+    assert_eq!(rig.sessions.len(), 0, "a HEAD opens no session");
+    // A playlist is small: its HEAD asks the upstream and sends no body.
+    let r = head("/dvr/ch1/index-1796000000-60.m3u8?token=tok").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(text(r).await.is_empty());
+    assert_eq!(rig.asks().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_upstream_is_a_503_with_retry_after() {
+    let rig = rig().await;
+    for status in [429, 503] {
+        rig.script(
+            "index-1796000000-60.m3u8",
+            DvrReply {
+                status,
+                ..DvrReply::default()
+            },
+        );
+        let r = rig
+            .get("/dvr/ch1/index-1796000000-60.m3u8?token=tok", &[])
+            .await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "{status}");
+        assert_eq!(r.headers()[header::RETRY_AFTER], "5");
+    }
+    rig.connector.fake("hq").script.lock().unwrap().dvr_error = Some(FetchError::Busy);
+    let r = rig
+        .get("/dvr/ch1/index-1796000000-60.m3u8?token=tok", &[])
+        .await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hostile_playlist_ends_the_body_instead_of_reaching_the_viewer() {
+    let rig = rig().await;
+    rig.script(
+        "index-1796000000-60.m3u8",
+        DvrReply {
+            status: 200,
+            headers: Vec::new(),
+            chunks: vec![Bytes::from_static(
+                b"#EXTM3U\n#EXTINF:6.0,\nhttps://evil.example/1796000000000.ts\n",
+            )],
+            endless: None,
+        },
+    );
+    let r = rig
+        .get("/dvr/ch1/index-1796000000-60.m3u8?token=tok", &[])
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(r.into_body(), 1 << 20).await;
+    assert!(body.is_err(), "the body is cut, not finished");
 }
