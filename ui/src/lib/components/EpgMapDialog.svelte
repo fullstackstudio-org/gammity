@@ -49,12 +49,23 @@
   );
 
   const patch = $derived(target ? { epg: { source: target.source, channel: target.channel } } : null);
-  const current = $derived(streamId ? live.streamConfig[streamId]?.epg : undefined);
+  /** The stream's guide setting and the revision, read when the review opens: the diff and the write share them. */
+  let current = $state.raw<Record<string, unknown> | undefined>();
+  let reviewRevision = '';
+  // The merge patch keeps the other guide settings of the stream: the diff shows the merged result.
   const before = $derived(stableJson(current ? { epg: current } : {}, 2));
-  const after = $derived(stableJson(patch ?? {}, 2));
+  const after = $derived(stableJson(patch ? { epg: { ...(current ?? {}), ...patch.epg } } : {}, 2));
 
-  function review() {
+  async function review() {
     if (!streamId) return;
+    try {
+      const reply = await api.read<{ epg?: Record<string, unknown> | null }>(`/streams/${encodeURIComponent(streamId)}`);
+      current = reply.data.epg ?? undefined;
+      reviewRevision = reply.revision;
+    } catch (e) {
+      toasts.show('bad', errorText(e), 8000);
+      return;
+    }
     picking = false;
     reviewing = true;
   }
@@ -68,9 +79,7 @@
     if (!target || !streamId) return;
     saving = true;
     try {
-      const path = `/streams/${encodeURIComponent(streamId)}`;
-      const current = await api.read<unknown>(path);
-      await api.change('PATCH', path, current.revision, patch);
+      await api.change('PATCH', `/streams/${encodeURIComponent(streamId)}`, reviewRevision, patch);
       toasts.show('ok', `${target.name} is now the guide of ${streamId}.`);
       reviewing = false;
       saving = false;
@@ -78,6 +87,13 @@
       onsaved?.();
     } catch (e) {
       saving = false;
+      if (e instanceof ApiFailure && e.code === 'revision_conflict') {
+        // Nothing was written: read the stream again and show the change against what it is now.
+        toasts.show('warn', 'The configuration changed while you were reviewing. Nothing was saved; review the change again.', 8000);
+        reviewing = false;
+        await review();
+        return;
+      }
       toasts.show('bad', e instanceof ApiFailure && e.code === 'derived_stream' ? 'This stream comes from another server and cannot be changed here.' : errorText(e), 8000);
     }
   }
@@ -91,7 +107,7 @@
   </div>
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (picking = false)}>Cancel</button>
-    <button type="button" class="btn primary" disabled={!streamId} onclick={review}>Review</button>
+    <button type="button" class="btn primary" disabled={!streamId} onclick={() => void review()}>Review</button>
   {/snippet}
 </Modal>
 

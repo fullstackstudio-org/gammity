@@ -41,11 +41,14 @@ export async function setMuxEnabled(id: string, name: string, enabled: boolean):
   }
 }
 
-/** Removes a multiplex from the config; returns whether it worked. */
-export async function deleteMux(id: string, name: string): Promise<boolean> {
+/**
+ * Removes a multiplex from the config; returns whether it worked. `revision` is the one a review
+ * was opened at: a config that moved on meanwhile answers 409 and nothing is removed.
+ */
+export async function deleteMux(id: string, name: string, revision?: string): Promise<boolean> {
   try {
-    const revision = await currentRevision(id);
-    await api.change<MuxWrite>('DELETE', `/multiplexes/${encodeURIComponent(id)}`, revision);
+    const rev = revision ?? (await currentRevision(id));
+    await api.change<MuxWrite>('DELETE', `/multiplexes/${encodeURIComponent(id)}`, rev);
     toasts.show('ok', `Multiplex ${name} deleted.`);
     return true;
   } catch (e) {

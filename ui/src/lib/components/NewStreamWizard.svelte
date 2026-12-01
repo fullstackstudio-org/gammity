@@ -33,7 +33,6 @@
 
   // svelte-ignore state_referenced_locally
   const s = new EditSession(streamKind, 'new', null, from);
-  s.reviewNew = true;
 
   let open = $state(true);
   let step = $state(0);
@@ -334,6 +333,14 @@
                   {/each}
                 </ul>
               {/if}
+              {#if s.conflict}
+                <div class="conflict" role="alert">
+                  <p>
+                    <b>The configuration changed while you were creating this stream.</b> Nothing was saved. Reload the latest version and review again.
+                  </p>
+                  <button type="button" class="btn primary" onclick={() => void s.reapplyAndReview()}>Reload and try again</button>
+                </div>
+              {/if}
               {#if s.general}<p class="err" role="alert">{s.general}</p>{/if}
               <p class="t-meta">Nothing is saved yet. The next dialog shows the new stream as it will be written and what it does to the running channels.</p>
             </div>
@@ -446,6 +453,20 @@
     margin: var(--s-2) 0 0;
     color: var(--warn);
     font-size: var(--t-meta);
+  }
+  .conflict {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-2);
+    padding: var(--s-3);
+    border: 1px solid var(--warn);
+    border-radius: var(--r-control);
+    background: var(--warn-tint);
+    font-size: var(--t-body);
+  }
+  .conflict p {
+    margin: 0;
   }
   .err {
     margin: 4px 0 0;
