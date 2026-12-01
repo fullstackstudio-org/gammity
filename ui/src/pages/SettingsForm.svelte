@@ -455,7 +455,7 @@
         {#if ks.length > 0 && model}
           {@const single = ks.length === 1}
           {@const one = single ? model.shape(propsOf(group)[ks[0]]) : null}
-          {@const bare = single && one?.kind === 'object'}
+          {@const bare = single && one?.kind === 'object' && !one.nullable}
           {@const entries = single && one?.kind === 'array' && !!one.item && ['object', 'union'].includes(model.shape(one.item).kind)}
           {@const scalar = single && !bare && !entries}
           <section class="group" aria-label={group.title ?? section.title}>
@@ -475,7 +475,7 @@
                   label={(scalar && group.title && !group.intro) || (entries && group.title) ? group.title : undefined}
                   captionless={scalar && !!group.title && !!group.intro}
                   headless={entries && !!group.title}
-                  bare={single && one?.kind === 'object'}
+                  bare={bare}
                 />
               {/each}
             </div>
