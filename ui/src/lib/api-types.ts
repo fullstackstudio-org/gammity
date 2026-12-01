@@ -854,6 +854,30 @@ export interface ChangePlan {
   validation: ValidationResult;
 }
 
+/** A setting the config leaves out whose default changed in a release (`GET /config/changed-defaults`). */
+export interface ChangedDefaultView {
+  /** What the change means for a config that leaves the setting out. */
+  effect: string;
+  /** The default before the change, as written in the config. */
+  from: string;
+  /** The finding as one sentence, with how to keep the old value. */
+  message: string;
+  /** The setting, with list positions: `settings.update.api`. */
+  path: string;
+  /** The release that changed it. */
+  since: string;
+  /** The default now. */
+  to: string;
+}
+
+/** `GET /config/changed-defaults`: the settings the config file leaves out although their default
+ * changed in a release. Setting a value (the old one to keep the old behaviour, or the new one)
+ * ends the finding. */
+export interface ChangedDefaultsView {
+  /** The findings; empty when the config is not exposed to a changed default. */
+  changed: ChangedDefaultView[];
+}
+
 /** What happens to one program in the CI module. */
 export type CiProgramStateInfo = "waiting" | "descrambling" | "ci_limit";
 
