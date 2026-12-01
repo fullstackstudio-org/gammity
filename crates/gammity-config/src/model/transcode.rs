@@ -923,6 +923,20 @@ pub struct TranscodingSettings {
     #[schemars(transform = d::transcode_nice::schema)]
     #[schemars(range(max = 19))]
     pub nice: u32,
+    /// How long a hardware worker may take to start, in seconds: until its first output (at
+    /// most this long) the stdin stall and the other watchdogs do not fire, so a slow GPU
+    /// initialisation is not taken for a hang. Software workers get 5 s.
+    #[serde(skip_serializing_if = "d::transcode_start_grace_s::is")]
+    #[schemars(transform = d::transcode_start_grace_s::schema)]
+    #[schemars(range(min = 1, max = 300))]
+    pub start_grace_s: u32,
+    /// Most workers per GPU in their start phase at once (launched, not delivering yet); on
+    /// the CPU at least one per core. A cold start of many transcoders then does not
+    /// initialise every GPU context at once.
+    #[serde(skip_serializing_if = "d::transcode_max_concurrent_starts::is")]
+    #[schemars(transform = d::transcode_max_concurrent_starts::schema)]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_concurrent_starts: u32,
     /// Limits and switches per GPU. A GPU without an entry gets the limits the probe finds.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<GpuLimit>,
@@ -933,6 +947,8 @@ impl Default for TranscodingSettings {
         Self {
             max_processes: d::transcode_max_processes::get(),
             nice: d::transcode_nice::get(),
+            start_grace_s: d::transcode_start_grace_s::get(),
+            max_concurrent_starts: d::transcode_max_concurrent_starts::get(),
             gpus: Vec::new(),
         }
     }

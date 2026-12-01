@@ -36,6 +36,8 @@ fn timing() -> Timing {
         slow_after: Duration::from_millis(600),
         slow_speed: 0.95,
         tick: Duration::from_millis(40),
+        start_grace_software: Duration::from_millis(600),
+        start_spacing: Duration::from_millis(10),
     }
 }
 
@@ -1403,5 +1405,206 @@ async fn a_capture_worker_that_delivers_nothing_is_restarted_by_the_watchdog() {
         r.mgr.status(CAPTURE_ID).unwrap().stats.output_stalls >= 1
     })
     .await;
+    rig.finish().await;
+}
+
+// ---- Cold starts of many workers (start grace, start pacing, jittered restarts) ----
+
+fn herd_config(n: usize, transcoding: Value) -> Config {
+    let transcoders: Vec<Value> = (0..n)
+        .map(|i| {
+            let mut t = transcoder(&format!("t{i}"), 3000);
+            t["hw"] = json!("nvenc");
+            t
+        })
+        .collect();
+    let mut settings = json!({ "max_processes": 64 });
+    for (k, v) in transcoding.as_object().unwrap() {
+        settings[k] = v.clone();
+    }
+    parse_value(&json!({
+        "version": 1,
+        "settings": { "transcoding": settings },
+        "streams": [{
+            "id": "src",
+            "inputs": [{ "id": "i", "type": "udp", "address": "239.255.1.1", "port": 5000 }],
+            "outputs": [{ "id": "o", "type": "http_ts" }]
+        }],
+        "transcoders": transcoders
+    }))
+    .unwrap()
+}
+
+fn herd_rig(mode: FakeMode) -> Rig {
+    Rig::with_opts(
+        mode,
+        timing(),
+        testing::nvidia_capabilities(2, 64_000),
+        Some(GpuManager::with_degrade_for(Duration::from_secs(60))),
+    )
+}
+
+/// The office build server's bug: many NVENC workers initialise CUDA at once, none reads its
+/// stdin for longer than the stall limit, the stall watchdog kills them and the herd restarts
+/// in a loop. With the start grace they all come up without a single kill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_herd_of_slow_initialising_gpu_workers_starts_without_stall_kills() {
+    let n = 12;
+    let rig = herd_rig(FakeMode::SlowInit { ms: 1200 });
+    // No pacing: the whole herd initialises at once, as before the fix; the grace alone must
+    // carry it.
+    rig.apply(&herd_config(
+        n,
+        json!({ "start_grace_s": 5, "max_concurrent_starts": 64 }),
+    ));
+    let _leases: Vec<_> = (0..n)
+        .map(|i| rig.mgr.subscribe(&format!("t{i}"), "hd").unwrap())
+        .collect();
+    rig.until("every worker running", |r| {
+        (0..n).all(|i| r.state(&format!("t{i}")) == TranscoderState::Running)
+    })
+    .await;
+    for i in 0..n {
+        let s = rig.mgr.status(&format!("t{i}")).unwrap();
+        assert_eq!(
+            s.stats.stdin_stalls, 0,
+            "t{i} was killed by the stall watchdog"
+        );
+        assert_eq!(
+            s.stats.output_stalls, 0,
+            "t{i} was killed by the output watchdog"
+        );
+        assert_eq!(s.stats.failures, 0, "t{i} failed: {:?}", s.log);
+        assert_eq!(s.restarts, 0, "t{i} restarted");
+    }
+    assert_eq!(rig.launcher.launches().len(), n);
+    rig.finish().await;
+}
+
+/// Most `[launched, ready)` intervals of `device` that overlap at one moment.
+fn max_overlap(history: &[testing::LaunchRecord], device: &str) -> usize {
+    let mut edges: Vec<(std::time::Instant, i32)> = Vec::new();
+    for r in history
+        .iter()
+        .filter(|r| r.cuda_device().as_deref() == Some(device))
+    {
+        edges.push((r.launched, 1));
+        edges.push((r.ready.expect("every worker initialised"), -1));
+    }
+    // An end before a start at the same instant.
+    edges.sort_by_key(|&(t, d)| (t, d));
+    let (mut now, mut most) = (0_i32, 0_i32);
+    for (_, d) in edges {
+        now += d;
+        most = most.max(now);
+    }
+    usize::try_from(most).unwrap()
+}
+
+/// A cold start of many hardware workers is paced per GPU: at most
+/// `max_concurrent_starts` initialise on a device at once, `start_spacing` apart, and they
+/// still all come up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_start_is_paced_per_gpu() {
+    let n = 12;
+    let spacing = Duration::from_millis(100);
+    let rig = Rig::with_opts(
+        FakeMode::SlowInit { ms: 500 },
+        Timing {
+            start_spacing: spacing,
+            ..timing()
+        },
+        testing::nvidia_capabilities(2, 64_000),
+        Some(GpuManager::with_degrade_for(Duration::from_secs(60))),
+    );
+    rig.apply(&herd_config(
+        n,
+        json!({ "start_grace_s": 5, "max_concurrent_starts": 2 }),
+    ));
+    let _leases: Vec<_> = (0..n)
+        .map(|i| rig.mgr.subscribe(&format!("t{i}"), "hd").unwrap())
+        .collect();
+    // While the first ones initialise, the rest wait for a start and say why.
+    rig.until("a worker waiting to start", |r| {
+        (0..n).any(|i| {
+            let s = r.mgr.status(&format!("t{i}")).unwrap();
+            s.state == TranscoderState::Queued
+                && s.reason
+                    .as_deref()
+                    .is_some_and(|w| w.contains("max_concurrent_starts"))
+        })
+    })
+    .await;
+    rig.until("every worker running", |r| {
+        (0..n).all(|i| r.state(&format!("t{i}")) == TranscoderState::Running)
+    })
+    .await;
+    let history = rig.launcher.history();
+    assert_eq!(history.len(), n, "one launch each, no restarts");
+    for device in ["0", "1"] {
+        let on_device: Vec<_> = history
+            .iter()
+            .filter(|r| r.cuda_device().as_deref() == Some(device))
+            .collect();
+        assert!(!on_device.is_empty(), "nothing started on GPU {device}");
+        let most = max_overlap(&history, device);
+        assert!(
+            most <= 2,
+            "{most} workers initialised on GPU {device} at once"
+        );
+        for w in on_device.windows(2) {
+            let gap = w[1].launched.duration_since(w[0].launched);
+            assert!(
+                gap + Duration::from_millis(5) >= spacing,
+                "two starts on GPU {device} only {gap:?} apart"
+            );
+        }
+    }
+    for i in 0..n {
+        let s = rig.mgr.status(&format!("t{i}")).unwrap();
+        assert_eq!(s.stats.failures, 0, "t{i} failed: {:?}", s.log);
+    }
+    rig.finish().await;
+}
+
+/// Workers that fail together do not restart together: the backoff delays are spread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_that_fail_together_restart_apart() {
+    let n = 8;
+    let rig = Rig::new(
+        FakeMode::Exit(1),
+        Timing {
+            backoff: RestartPolicy {
+                initial: Duration::from_secs(4),
+                max: Duration::from_secs(4),
+                reset_after: Duration::from_secs(30),
+            },
+            ..timing()
+        },
+    );
+    let transcoders: Vec<Value> = (0..n).map(|i| transcoder(&format!("t{i}"), 3000)).collect();
+    rig.apply(&config(&transcoders, 64));
+    let _leases: Vec<_> = (0..n)
+        .map(|i| rig.mgr.subscribe(&format!("t{i}"), "hd").unwrap())
+        .collect();
+    rig.until("every worker in backoff", |r| {
+        (0..n).all(|i| r.state(&format!("t{i}")) == TranscoderState::Backoff)
+    })
+    .await;
+    // Each delay is between 2 s and 4 s after its failure; the failures lie within a
+    // fraction of a second, the restarts must not.
+    let mut retry: Vec<(u64, u64)> = (0..n)
+        .map(|i| {
+            let s = rig.mgr.status(&format!("t{i}")).unwrap();
+            (s.since_ms, s.retry_at_ms.unwrap())
+        })
+        .collect();
+    for &(since, at) in &retry {
+        let delay = at - since;
+        assert!((1_900..=4_100).contains(&delay), "delay {delay} ms");
+    }
+    retry.sort_by_key(|&(_, at)| at);
+    let spread = retry.last().unwrap().1 - retry.first().unwrap().1;
+    assert!(spread >= 300, "the restarts lie within {spread} ms");
     rig.finish().await;
 }

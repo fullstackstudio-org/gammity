@@ -13328,6 +13328,14 @@
           },
           "type": "array"
         },
+        "max_concurrent_starts": {
+          "default": 4,
+          "description": "Most workers per GPU in their start phase at once (launched, not delivering yet); on\nthe CPU at least one per core. A cold start of many transcoders then does not\ninitialise every GPU context at once.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
         "max_processes": {
           "default": 8,
           "description": "Most ffmpeg processes at the same time on this node.",
@@ -13342,6 +13350,14 @@
           "format": "uint32",
           "maximum": 19,
           "minimum": 0,
+          "type": "integer"
+        },
+        "start_grace_s": {
+          "default": 30,
+          "description": "How long a hardware worker may take to start, in seconds: until its first output (at\nmost this long) the stdin stall and the other watchdogs do not fire, so a slow GPU\ninitialisation is not taken for a hang. Software workers get 5 s.",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 1,
           "type": "integer"
         }
       },

@@ -34,6 +34,15 @@
 //!   and memory (`device: "auto"`, `on_full`) and reserves its sessions; they are released when
 //!   the worker has exited. A worker that dies with a device error marks the GPU `degraded`
 //!   (event `gpu_degraded`) and is restarted on another GPU or on the CPU (task 13.6, AD-61).
+//! - **Cold starts.** A worker that has not delivered yet is in its start phase: until its first
+//!   output, at most `settings.transcoding.start_grace_s` (hardware pipelines; CUDA, VAAPI or
+//!   QSV can take seconds to come up when many workers initialise at once) or
+//!   [`Timing::start_grace_software`] (the CPU), the stdin stall, the output watchdog, the
+//!   source-idle check and the accept timeout do not fire. Starts are paced per device:
+//!   at most `settings.transcoding.max_concurrent_starts` workers per GPU are in their start
+//!   phase at once (on the CPU at least one per core), [`Timing::start_spacing`] apart.
+//!   Restart delays carry jitter (between half and all of the backoff delay), so a herd that
+//!   failed together does not come back together.
 //! - **Containment.** A panic in a transcoder's supervisor is caught; its worker is killed
 //!   with it and the supervisor starts again after a short pause.
 
@@ -132,6 +141,12 @@ pub struct Timing {
     pub slow_speed: f64,
     /// How often a supervisor looks at its worker.
     pub tick: Duration,
+    /// The start grace of a software worker (a hardware worker gets
+    /// `settings.transcoding.start_grace_s`): until its first output, at most this long, the
+    /// stdin stall and the other watchdogs do not fire.
+    pub start_grace_software: Duration,
+    /// Least time between two worker starts on the same device.
+    pub start_spacing: Duration,
 }
 
 impl Default for Timing {
@@ -148,6 +163,8 @@ impl Default for Timing {
             slow_after: Duration::from_secs(30),
             slow_speed: 0.95,
             tick: Duration::from_millis(250),
+            start_grace_software: Duration::from_secs(5),
+            start_spacing: Duration::from_millis(250),
         }
     }
 }
@@ -386,6 +403,149 @@ impl Drop for SlotGuard {
     }
 }
 
+/// The device key of the CPU in the [`StartPacer`].
+const CPU_DEVICE: &str = "cpu";
+
+/// Start pacing (`settings.transcoding.max_concurrent_starts`): how many workers per device
+/// are in their start phase (launched, not delivering yet) and when the last one started.
+/// A cold start of many hardware workers would otherwise initialise CUDA (or VAAPI, QSV) many
+/// times at once, which takes so long that the workers stall and restart in a loop.
+#[derive(Debug)]
+struct StartPacer {
+    state: Mutex<PacerState>,
+}
+
+#[derive(Debug)]
+struct PacerState {
+    /// Starting workers per GPU.
+    gpu_limit: usize,
+    /// Starting workers on the CPU.
+    cpu_limit: usize,
+    /// Per device: `(starting workers, the latest start)`.
+    devices: HashMap<String, (usize, Option<Instant>)>,
+}
+
+impl StartPacer {
+    fn new(limit: usize) -> Self {
+        let pacer = Self {
+            state: Mutex::new(PacerState {
+                gpu_limit: 1,
+                cpu_limit: 1,
+                devices: HashMap::new(),
+            }),
+        };
+        pacer.set_limit(limit);
+        pacer
+    }
+
+    fn lock(&self) -> MutexGuard<'_, PacerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `limit` workers per GPU; on the CPU at least one per core.
+    fn set_limit(&self, limit: usize) {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let mut s = self.lock();
+        s.gpu_limit = limit.max(1);
+        s.cpu_limit = limit.max(cores).max(1);
+    }
+
+    /// A start on every device of `devices` (none: the CPU), or the device that is busy: it
+    /// has its limit of starting workers, or started one less than `spacing` ago.
+    fn try_acquire(
+        self: &Arc<Self>,
+        devices: &[String],
+        spacing: Duration,
+    ) -> Result<StartPermit, String> {
+        let keys: Vec<String> = if devices.is_empty() {
+            vec![CPU_DEVICE.to_owned()]
+        } else {
+            devices.to_vec()
+        };
+        let mut s = self.lock();
+        for key in &keys {
+            let limit = if key == CPU_DEVICE {
+                s.cpu_limit
+            } else {
+                s.gpu_limit
+            };
+            if let Some((starting, last)) = s.devices.get(key)
+                && (*starting >= limit || last.is_some_and(|t| t.elapsed() < spacing))
+            {
+                return Err(key.clone());
+            }
+        }
+        let now = Instant::now();
+        for key in &keys {
+            let entry = s.devices.entry(key.clone()).or_insert((0, None));
+            entry.0 += 1;
+            entry.1 = Some(now);
+        }
+        Ok(StartPermit {
+            pacer: Arc::clone(self),
+            keys,
+        })
+    }
+}
+
+/// A worker's place in the [`StartPacer`]; given back on drop (when the worker delivers, its
+/// start grace is over or the run ends).
+#[derive(Debug)]
+struct StartPermit {
+    pacer: Arc<StartPacer>,
+    keys: Vec<String>,
+}
+
+impl Drop for StartPermit {
+    fn drop(&mut self) {
+        let mut s = self.pacer.lock();
+        for key in &self.keys {
+            if let Some(entry) = s.devices.get_mut(key) {
+                entry.0 = entry.0.saturating_sub(1);
+            }
+        }
+    }
+}
+
+/// A small pseudo-random source for the restart jitter (splitmix64), seeded per supervisor.
+#[derive(Debug)]
+struct Jitter(u64);
+
+impl Jitter {
+    fn new(id: &str) -> Self {
+        use std::hash::{BuildHasher, Hasher};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write(id.as_bytes());
+        h.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        Self(h.finish())
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Between half of `delay` and all of it, evenly spread ("equal jitter"): never longer
+    /// than the backoff asks for, and workers that failed together restart apart.
+    fn spread(&mut self, delay: Duration) -> Duration {
+        let half = delay / 2;
+        let span = u64::try_from(delay.saturating_sub(half).as_nanos()).unwrap_or(u64::MAX);
+        if span == 0 {
+            return delay;
+        }
+        half + Duration::from_nanos(self.next() % span.saturating_add(1))
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     shared: Arc<Shared>,
@@ -412,6 +572,11 @@ struct Inner {
     ffmpeg_path: Mutex<Option<String>>,
     entries: Mutex<HashMap<String, Entry>>,
     slots: Arc<Slots>,
+    /// Start pacing per device (`settings.transcoding.max_concurrent_starts`).
+    pacer: Arc<StartPacer>,
+    /// `settings.transcoding.start_grace_s` in milliseconds: the start grace of a hardware
+    /// worker.
+    start_grace_hw_ms: AtomicU64,
     /// Runtime directories already cleaned by this manager.
     cleaned: Mutex<Vec<PathBuf>>,
     seq: AtomicU64,
@@ -486,6 +651,8 @@ impl TranscoderManager {
                 slots: Arc::new(Slots {
                     state: Mutex::new((0, 8)),
                 }),
+                pacer: Arc::new(StartPacer::new(4)),
+                start_grace_hw_ms: AtomicU64::new(30_000),
                 cleaned: Mutex::new(Vec::new()),
                 seq: AtomicU64::new(0),
                 locks: DeviceLocks::default(),
@@ -634,6 +801,13 @@ impl TranscoderManager {
         self.inner
             .slots
             .set_limit(usize::try_from(t.max_processes).unwrap_or(usize::MAX));
+        self.inner
+            .pacer
+            .set_limit(usize::try_from(t.max_concurrent_starts).unwrap_or(usize::MAX));
+        self.inner.start_grace_hw_ms.store(
+            u64::from(t.start_grace_s).saturating_mul(1000),
+            Ordering::Relaxed,
+        );
         *self
             .inner
             .ffmpeg_path
@@ -1242,6 +1416,7 @@ async fn run_loop(
     cancel: CancellationToken,
 ) {
     let mut backoff = Backoff::new(inner.timing.backoff);
+    let mut jitter = Jitter::new(&shared.id);
     loop {
         if cancel.is_cancelled() {
             return;
@@ -1300,7 +1475,7 @@ async fn run_loop(
                     None => (
                         TranscoderState::Backoff,
                         reason,
-                        backoff.next_delay(ran_for),
+                        jitter.spread(backoff.next_delay(ran_for)),
                     ),
                 }
             }
@@ -1339,19 +1514,23 @@ async fn run_loop(
                         devices.join(", "),
                         kind.as_str()
                     ),
-                    backoff.next_delay(ran_for),
+                    jitter.spread(backoff.next_delay(ran_for)),
                 )
             }
             Outcome::Permanent(reason) => {
                 tracing::error!(transcoder = %shared.id, "transcoder cannot run: {reason}");
-                (TranscoderState::Failed, reason, inner.timing.retry_failed)
+                (
+                    TranscoderState::Failed,
+                    reason,
+                    jitter.spread(inner.timing.retry_failed),
+                )
             }
             Outcome::Unavailable(reason) => {
                 tracing::warn!(transcoder = %shared.id, "transcoder unavailable: {reason}");
                 (
                     TranscoderState::Unavailable,
                     reason,
-                    inner.timing.retry_failed,
+                    jitter.spread(inner.timing.retry_failed),
                 )
             }
         };
@@ -1502,6 +1681,42 @@ async fn attempt(
         Err(e) => return Outcome::Permanent(format!("cannot build the ffmpeg command: {e}")),
     };
 
+    // Start pacing: wait for a start on the devices of the pipeline (the CPU without one).
+    let devices: Vec<String> = cmd
+        .pipeline
+        .device
+        .iter()
+        .chain(cmd.pipeline.split_device.iter())
+        .cloned()
+        .collect();
+    let permit = loop {
+        match inner
+            .pacer
+            .try_acquire(&devices, inner.timing.start_spacing)
+        {
+            Ok(permit) => break permit,
+            Err(device) => {
+                shared.set_state(
+                    TranscoderState::Queued,
+                    Some(format!(
+                        "waiting to start: other workers are starting on {device} \
+                         (settings.transcoding.max_concurrent_starts)"
+                    )),
+                );
+                match wait(inner, shared, desired, cancel, inner.timing.tick).await {
+                    Wake::Cancelled => return Outcome::Cancelled,
+                    Wake::Now | Wake::NoDemand => return Outcome::Planned,
+                    Wake::Elapsed => {}
+                }
+            }
+        }
+    };
+    let grace = if devices.is_empty() {
+        inner.timing.start_grace_software
+    } else {
+        Duration::from_millis(inner.start_grace_hw_ms.load(Ordering::Relaxed))
+    };
+
     let run = WorkerRun {
         inner,
         shared,
@@ -1521,6 +1736,8 @@ async fn attempt(
             .as_ref()
             .map(|(run, _)| Normalizer::new(run.clone(), rendered)),
         layout: layout.map(|(_, canonical)| canonical),
+        start_permit: Some(permit),
+        grace,
     };
     // The run releases the GPU sessions once the worker has exited.
     let outcome = run.run(desired, cancel).await;
@@ -1728,8 +1945,8 @@ async fn render_silence(
 /// A signal from a worker's helper tasks to its supervisor.
 #[derive(Debug)]
 enum Signal {
-    /// ffmpeg stopped reading its stdin.
-    Stall,
+    /// ffmpeg stopped reading its stdin (for this long).
+    Stall(Duration),
     /// A rendition socket was not connected in time, or accept failed.
     NoConnection(String),
 }
@@ -1760,6 +1977,11 @@ struct WorkerRun<'a> {
     normalizer: Option<Normalizer>,
     /// The layout of the renditions (the main's program).
     layout: Option<Layout>,
+    /// This worker's place in the start pacing; given back once it delivers, its start grace
+    /// is over or the run ends.
+    start_permit: Option<StartPermit>,
+    /// The start grace: until the first output, at most this long, the watchdogs wait.
+    grace: Duration,
 }
 
 /// Why the watch loop of a running worker ended.
@@ -1849,6 +2071,8 @@ impl WorkerRun<'_> {
         let permanent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let fault: Arc<Mutex<Option<(FaultKind, String)>>> = Arc::new(Mutex::new(None));
         let last_input = Arc::new(AtomicU64::new(0));
+        // Set once the worker delivers: its start phase is over.
+        let warm = Arc::new(AtomicBool::new(false));
         // Set by the feeder when the normalizer cannot hide a change from ffmpeg.
         let restart_why: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         // The overlay planes are drawn by their own thread and reach ffmpeg through the feed.
@@ -1882,7 +2106,12 @@ impl WorkerRun<'_> {
                 stdin,
                 Arc::clone(shared),
                 Arc::clone(&last_input),
-                timing.stdin_stall,
+                StallLimit {
+                    stall: timing.stdin_stall,
+                    started,
+                    grace: self.grace,
+                    warm: Arc::clone(&warm),
+                },
                 sig_tx.clone(),
                 token.clone(),
             ));
@@ -1913,7 +2142,7 @@ impl WorkerRun<'_> {
                 Arc::clone(&slot.stats),
                 slot.id.clone(),
                 path.clone(),
-                timing.accept_timeout,
+                timing.accept_timeout.max(self.grace),
                 sig_tx.clone(),
                 token.clone(),
                 command.scte35_pids.clone(),
@@ -1932,8 +2161,10 @@ impl WorkerRun<'_> {
                 started_ms,
                 &last_input,
                 &restart_why,
+                &warm,
             )
             .await;
+        drop(self.start_permit.take());
 
         // Stop: SIGTERM, grace, SIGKILL, always await.
         let exit = stop_process(&mut *process, timing.stop_grace).await;
@@ -2016,7 +2247,7 @@ impl WorkerRun<'_> {
     /// Watches the running worker until something ends the run.
     #[allow(clippy::too_many_arguments)]
     async fn watch(
-        &self,
+        &mut self,
         process: &mut dyn WorkerProcess,
         desired: &mut watch::Receiver<Arc<Desired>>,
         cancel: &CancellationToken,
@@ -2025,6 +2256,7 @@ impl WorkerRun<'_> {
         started_ms: u64,
         last_input: &AtomicU64,
         restart_why: &Mutex<Option<String>>,
+        warm: &AtomicBool,
     ) -> Stop {
         let inner = self.inner;
         let shared = self.shared;
@@ -2048,11 +2280,11 @@ impl WorkerRun<'_> {
                     };
                 }
                 signal = signals.recv() => match signal {
-                    Some(Signal::Stall) => {
+                    Some(Signal::Stall(waited)) => {
                         shared.stats.stdin_stalls.inc();
                         return Stop::Failed(format!(
                             "ffmpeg stopped reading its input for {} ms",
-                            timing.stdin_stall.as_millis()
+                            waited.as_millis()
                         ));
                     }
                     Some(Signal::NoConnection(why)) => return Stop::Failed(why),
@@ -2076,6 +2308,9 @@ impl WorkerRun<'_> {
             // Running once a rendition delivered.
             if !running && self.delivered_since(started_ms) {
                 running = true;
+                warm.store(true, Ordering::Relaxed);
+                // Delivering: the next worker may start on this device.
+                drop(self.start_permit.take());
                 shared.set_state(TranscoderState::Running, None);
                 tracing::info!(transcoder = %shared.id, "transcoder running");
                 inner.emit(
@@ -2096,6 +2331,20 @@ impl WorkerRun<'_> {
                 no_demand_since = None;
             }
 
+            // A worker that has not delivered within its start grace gives its start back.
+            if !running && started.elapsed() >= self.grace {
+                drop(self.start_permit.take());
+            }
+            // Until the first output the watchdogs wait at least the start grace.
+            let (output_watchdog, source_idle) = if running {
+                (timing.output_watchdog, timing.source_idle)
+            } else {
+                (
+                    timing.output_watchdog.max(self.grace),
+                    timing.source_idle.max(self.grace),
+                )
+            };
+
             // Watchdogs. Input "flows" when a chunk was written within the last second.
             let capture = self.want.capture.is_some();
             let input = last_input.load(Ordering::Relaxed);
@@ -2103,8 +2352,8 @@ impl WorkerRun<'_> {
             let input_flows = capture || (input > 0 && now.saturating_sub(input) <= 1000);
             let reference = self.last_output().max(started_ms);
             if input_flows
-                && now.saturating_sub(reference) >= millis(timing.output_watchdog)
-                && started.elapsed() >= timing.output_watchdog
+                && now.saturating_sub(reference) >= millis(output_watchdog)
+                && started.elapsed() >= output_watchdog
             {
                 shared.stats.output_stalls.inc();
                 return Stop::Failed(format!(
@@ -2112,7 +2361,7 @@ impl WorkerRun<'_> {
                     timing.output_watchdog.as_secs_f32()
                 ));
             }
-            if !capture && now.saturating_sub(input.max(started_ms)) >= millis(timing.source_idle) {
+            if !capture && now.saturating_sub(input.max(started_ms)) >= millis(source_idle) {
                 return Stop::Planned("the source stream delivers nothing");
             }
 
@@ -2363,14 +2612,38 @@ async fn pump(
     }
 }
 
-/// Writes the queue to ffmpeg's stdin. A write that does not finish within `stall` means
-/// ffmpeg stopped reading.
+/// How long a stdin write may take before ffmpeg counts as stalled.
+struct StallLimit {
+    /// The limit of a worker that delivers (`Timing::stdin_stall`).
+    stall: Duration,
+    /// When the worker was launched.
+    started: Instant,
+    /// The start grace: before the first output, a write may wait until this long after the
+    /// launch (ffmpeg initialising its GPU does not read its input).
+    grace: Duration,
+    /// Set once the worker delivers.
+    warm: Arc<AtomicBool>,
+}
+
+impl StallLimit {
+    /// The limit of a write that starts now.
+    fn now(&self) -> Duration {
+        if self.warm.load(Ordering::Relaxed) {
+            return self.stall;
+        }
+        self.stall
+            .max(self.grace.saturating_sub(self.started.elapsed()))
+    }
+}
+
+/// Writes the queue to ffmpeg's stdin. A write that does not finish within the stall limit
+/// (longer in the start phase) means ffmpeg stopped reading.
 async fn write_stdin(
     mut queue: mpsc::Receiver<TsChunk>,
     mut stdin: crate::worker::WorkerStdin,
     shared: Arc<Shared>,
     last_input: Arc<AtomicU64>,
-    stall: Duration,
+    limit: StallLimit,
     signals: mpsc::Sender<Signal>,
     token: CancellationToken,
 ) {
@@ -2382,6 +2655,7 @@ async fn write_stdin(
                 None => return,
             },
         };
+        let stall = limit.now();
         let write = tokio::select! {
             () = token.cancelled() => return,
             w = tokio::time::timeout(stall, stdin.write_all(chunk.data())) => w,
@@ -2400,7 +2674,7 @@ async fn write_stdin(
             // The pipe broke: ffmpeg is exiting, which the supervisor sees.
             Ok(Err(_)) => return,
             Err(_) => {
-                let _ = signals.try_send(Signal::Stall);
+                let _ = signals.try_send(Signal::Stall(stall));
                 return;
             }
         }
@@ -2607,6 +2881,81 @@ impl fmt::Display for TranscoderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pacer_limits_starts_per_gpu_and_gives_them_back() {
+        let pacer = Arc::new(StartPacer::new(2));
+        let gpu0 = vec!["nvidia:0".to_owned()];
+        let gpu1 = vec!["nvidia:1".to_owned()];
+        let a = pacer.try_acquire(&gpu0, Duration::ZERO).unwrap();
+        let _b = pacer.try_acquire(&gpu0, Duration::ZERO).unwrap();
+        assert_eq!(
+            pacer.try_acquire(&gpu0, Duration::ZERO).unwrap_err(),
+            "nvidia:0"
+        );
+        // Another GPU has its own limit.
+        let _c = pacer.try_acquire(&gpu1, Duration::ZERO).unwrap();
+        // A split pipeline needs a start on both of its devices.
+        let both = vec!["nvidia:1".to_owned(), "nvidia:0".to_owned()];
+        assert_eq!(
+            pacer.try_acquire(&both, Duration::ZERO).unwrap_err(),
+            "nvidia:0"
+        );
+        drop(a);
+        let d = pacer.try_acquire(&both, Duration::ZERO).unwrap();
+        // The refused attempt took nothing: GPU 1 now has two starting workers.
+        assert!(pacer.try_acquire(&gpu1, Duration::ZERO).is_err());
+        drop(d);
+        assert!(pacer.try_acquire(&gpu1, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn the_pacer_spaces_starts_on_a_device() {
+        let pacer = Arc::new(StartPacer::new(8));
+        let gpu = vec!["nvidia:0".to_owned()];
+        let spacing = Duration::from_millis(80);
+        let _a = pacer.try_acquire(&gpu, spacing).unwrap();
+        assert!(pacer.try_acquire(&gpu, spacing).is_err(), "too soon");
+        std::thread::sleep(spacing + Duration::from_millis(10));
+        assert!(pacer.try_acquire(&gpu, spacing).is_ok());
+    }
+
+    #[test]
+    fn the_cpu_allows_at_least_one_start_per_core() {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let pacer = Arc::new(StartPacer::new(1));
+        let permits: Vec<_> = (0..cores)
+            .map(|_| pacer.try_acquire(&[], Duration::ZERO).unwrap())
+            .collect();
+        assert_eq!(
+            pacer.try_acquire(&[], Duration::ZERO).unwrap_err(),
+            CPU_DEVICE
+        );
+        drop(permits);
+        assert!(pacer.try_acquire(&[], Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn jitter_spreads_a_delay_over_its_second_half() {
+        let delay = Duration::from_secs(1);
+        let mut a = Jitter::new("t1");
+        let mut b = Jitter::new("t1");
+        let xs: Vec<Duration> = (0..200).map(|_| a.spread(delay)).collect();
+        for x in &xs {
+            assert!(*x >= delay / 2 && *x <= delay, "{x:?}");
+        }
+        let mut distinct = xs.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert!(distinct.len() > 150, "{} distinct delays", distinct.len());
+        // Two supervisors (even of the same id, across a restart) draw different delays.
+        let ys: Vec<Duration> = (0..20).map(|_| b.spread(delay)).collect();
+        assert_ne!(xs[..20], ys[..]);
+        // Both halves are reached.
+        assert!(xs.iter().any(|x| *x < Duration::from_millis(600)));
+        assert!(xs.iter().any(|x| *x > Duration::from_millis(900)));
+        assert_eq!(a.spread(Duration::ZERO), Duration::ZERO);
+    }
 
     #[test]
     fn socket_paths_fit_even_for_a_long_data_dir() {

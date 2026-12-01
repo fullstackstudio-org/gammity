@@ -58,6 +58,9 @@ export const PRIMARY: Record<string, string[]> = {
   'Descramble:cam': ['cams', 'mode', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
   Processing: ['set_pnr', 'set_tsid', 'set_onid', 'service', 'pid_layout', 'pid_map', 'drop_pids', 'keep_pids', 'languages', 'psi'],
   StreamEpg: ['source', 'channel', 'xmltv_id'],
+  // settings.transcoding: the process limit, nice and the GPUs first; the cold-start tuning
+  // (start_grace_s, max_concurrent_starts, docs/transcoding.md) under "More options".
+  TranscodingSettings: ['max_processes', 'nice', 'gpus'],
   PlayPolicy: ['require', 'allow', 'backend'],
   Psi: ['mode', 'cat', 'nit', 'eit', 'tdt'],
   MuxNit: ['mode', 'scope', 'lcn', 'descriptors'],

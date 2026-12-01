@@ -275,6 +275,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- Transcoding: a cold start of many hardware transcoders no longer ends in a restart loop. When gammity started,
+  restarted or reloaded its config, every NVENC worker initialised CUDA at the same moment; none read its stdin for
+  about 2 s, the stdin stall watchdog killed them and the whole herd restarted together after the same backoff. On
+  the office build server (2x GTX 1080 Ti) 40 NVENC 1080p transcoders levelled off at 22 to 24 running channels
+  whatever the number of GPUs, with the encoders 20 to 80 % busy. Now a worker that has not delivered yet is in a
+  start grace (`settings.transcoding.start_grace_s`, default 30 s for hardware pipelines, 5 s on the CPU) during
+  which the stdin stall, the output watchdog, the source-idle check and the socket accept timeout do not fire; its
+  first output ends the grace. Starts are paced per device: at most `settings.transcoding.max_concurrent_starts`
+  (default 4) workers per GPU are starting at once, 250 ms apart (on the CPU at least one per core); a waiting
+  worker is `queued` with the reason. Restart delays are drawn between half of the backoff delay and all of it, so
+  workers that failed together restart apart. See "Cold starts" in docs/transcoding.md.
 - Values you write stay written. A setting written down in the config file (also one equal to its default, such as
   a pinned `settings.flush_ms: 5` or a new entry prefilled with the defaults) is kept through every change: `PUT
   /config`, the entity routes (`PUT`, `PATCH`, `POST`, `DELETE`), bulk edit, renames, restoring a version, user
