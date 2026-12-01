@@ -52,6 +52,8 @@ pub struct Server {
     /// The config came without users and tokens: the harness adds the test token to it and
     /// sends it with every request (there is no anonymous access).
     pub auto_auth: bool,
+    /// Keep the directory when dropped ([`Server::restart`]).
+    keep_files: bool,
     _watcher: gammity_config::ConfigWatcher,
 }
 
@@ -70,28 +72,46 @@ impl Reply {
 impl Server {
     /// Starts gammity with `text` as its config file.
     pub async fn start(tag: &str, text: &str) -> Self {
-        Self::start_inner(tag, text, false).await
+        Self::start_inner(tag, text, false, false).await
+    }
+
+    /// Stops this server and starts a new one on the same directory (config file and data
+    /// directory as they are now), like a restart of `gammity run`.
+    pub async fn restart(mut self, tag: &str) -> Self {
+        self.keep_files = true;
+        let auth = self.api.auth().clone();
+        tokio::task::spawn_blocking(move || auth.flush_remembered())
+            .await
+            .expect("flush");
+        let auto_auth = self.auto_auth;
+        drop(self);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut server = Self::start_inner(tag, "", false, true).await;
+        server.auto_auth = auto_auth;
+        server
     }
 
     /// Like [`Server::start`], with the EPG running (sources of the config are loaded, the API
     /// and the play routes read the guide) and the DVR routes on the play router, as the real
     /// binary wires them.
     pub async fn start_with_guide(tag: &str, text: &str) -> Self {
-        Self::start_inner(tag, text, true).await
+        Self::start_inner(tag, text, true, false).await
     }
 
-    async fn start_inner(tag: &str, text: &str, guide: bool) -> Self {
+    async fn start_inner(tag: &str, text: &str, guide: bool, reuse: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("gammity-p53-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("gammity.json");
-        let auto_auth = test_auth::needs_token(text);
-        let text = if auto_auth {
-            test_auth::with_token(text)
-        } else {
-            text.to_owned()
-        };
-        std::fs::write(&path, &text).expect("write config");
+        let auto_auth = !reuse && test_auth::needs_token(text);
+        if !reuse {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("dir");
+            let text = if auto_auth {
+                test_auth::with_token(text)
+            } else {
+                text.to_owned()
+            };
+            std::fs::write(&path, &text).expect("write config");
+        }
         let store = ConfigStore::open(&path).expect("open config");
         let tracker = TaskTracker::new();
         let mut engine = Engine::new(store.boot_settings(), tracker.clone());
@@ -188,6 +208,7 @@ impl Server {
             sources,
             runtime,
             auto_auth,
+            keep_files: false,
             _watcher: watcher,
         }
     }
@@ -386,6 +407,8 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.cancel.cancel();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if !self.keep_files {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }

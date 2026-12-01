@@ -486,6 +486,7 @@ impl Validator {
         let a = &c.auth;
         self.min("auth.session_ttl_s", a.session_ttl_s, 1);
         self.min("auth.login_rate_limit", a.login_rate_limit, 1);
+        self.range("auth.remember_days", u64::from(a.remember_days), 0, 365);
         self.stream_ids = c.streams.iter().map(|s| s.id.clone()).collect();
         self.backends(&a.backends);
         self.play_policy("auth.play", &a.play);

@@ -182,6 +182,11 @@ export interface Auth {
   /** Default access policy for senders that publish to SRT listener inputs; an input can
    * override it with its own `publish`. Only `allow` and `backend` apply. */
   publish?: PlayPolicy;
+  /** How many days "Keep me signed in" keeps a dashboard login, counted from its last use:
+   * a browser that comes back within that time gets a new session without the password
+   * (and without the second factor it gave at the login). `0` turns the option off and
+   * ends every remembered login at its next use. */
+  remember_days?: number;
   /** Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is
    * forced; everyone may set it up), `"admins"` or `"all"`. A user who must but has not
    * set it up yet can only set it up after logging in. */

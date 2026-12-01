@@ -124,6 +124,12 @@ pub fn router_with_api(
                 .route("/auth/login", post(auth::handlers::login))
                 .route("/auth/logout", post(auth::handlers::logout))
                 .route("/auth/me", get(auth::handlers::me))
+                .route("/auth/options", get(auth::handlers::options))
+                .route(
+                    "/auth/devices",
+                    get(auth::handlers::devices).delete(auth::handlers::revoke_devices),
+                )
+                .route("/auth/devices/{id}", delete(auth::handlers::revoke_device))
                 .route("/auth/password", post(routes::users::change_own))
                 .route("/auth/2fa/setup", post(auth::two_factor::setup))
                 .route("/auth/2fa/confirm", post(auth::two_factor::confirm))
@@ -213,6 +219,10 @@ pub fn router_with_api(
                 )
                 .route("/users/{name}/password", post(routes::users::set_password))
                 .route("/users/{name}/2fa/reset", post(auth::two_factor::reset))
+                .route(
+                    "/users/{name}/devices",
+                    delete(auth::handlers::revoke_user_devices),
+                )
                 .route("/streams/{id}/status", get(stream_status))
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
@@ -551,6 +561,27 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
     is_loopback_name(&host_name(&authority))
 }
 
+/// Whether a request may exchange a remember cookie: it comes from the dashboard itself. The
+/// remember cookie is `SameSite=Lax`, so a browser also sends it on a top-level navigation from
+/// another site; the session cookie is `Strict` on purpose, and an exchange must not undo that.
+/// Refused: `Sec-Fetch-Site` other than `same-origin` or `none` (a browser that does not send
+/// the header passes), an `Origin` that fails the same-host check, and a navigation
+/// (`Sec-Fetch-Mode: navigate`) to anything but `GET /auth/me`.
+fn same_site_request(headers: &HeaderMap, path: &str) -> bool {
+    let value = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase())
+    };
+    let site_ok =
+        value("sec-fetch-site").is_none_or(|site| site == "same-origin" || site == "none");
+    let origin_ok = !headers.contains_key(header::ORIGIN) || origin_allowed(headers);
+    let navigation_ok =
+        value("sec-fetch-mode").is_none_or(|mode| mode != "navigate") || path == "/auth/me";
+    site_ok && origin_ok && navigation_ok
+}
+
 /// Paths of the guarded API router; it is nested under `/api/v1`, which axum strips.
 const HEALTH_PATH: &str = "/health";
 const WS_PATH: &str = "/ws";
@@ -613,14 +644,115 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
             );
         }
     };
-    let principal = if cross_origin {
+    let mut principal = if cross_origin {
         // Never a cookie session from another origin: only an API token proves who is
         // calling.
         principal.filter(|p| matches!(p.via, Via::ApiToken))
     } else {
         principal
     };
-    let level = roles::required(request.method(), &path);
+    // "Keep me signed in": a browser without a valid session but with a remember cookie gets a
+    // fresh session here (on reads only, so the client can pick up the new CSRF token from the
+    // answer of `GET /auth/me` before it writes anything).
+    let mut cookies: Vec<String> = Vec::new();
+    if principal.is_none()
+        && !cross_origin
+        && !is_ws
+        && matches!(*request.method(), Method::GET | Method::HEAD)
+        && !request.headers().contains_key(header::AUTHORIZATION)
+        && !loopback
+        && same_site_request(request.headers(), &path)
+        && let Some(outcome) = api.auth().exchange_remember(request.headers(), client)
+    {
+        let secure = request
+            .extensions()
+            .get::<crate::tls::ListenerTls>()
+            .is_some()
+            || api.auth().forwarded_https(peer, request.headers());
+        if let Some(session) = &outcome.session {
+            cookies.push(auth::handlers::session_cookie_value(
+                session,
+                api.auth().session_ttl(),
+                secure,
+            ));
+        }
+        if let Some(token) = &outcome.remember {
+            api.auth().note_remember_cookie(secure);
+            cookies.push(auth::handlers::remember_cookie_value(
+                token,
+                api.auth().remember_lifetime_ms(),
+                secure,
+            ));
+        } else if outcome.clear_remember {
+            cookies.extend(auth::handlers::clear_remember_cookies());
+        }
+        if let Some(event) = &outcome.event {
+            record_remember_event(&api, event, outcome.principal.as_ref(), client);
+        }
+        principal = outcome.principal;
+    }
+    let mut response = authorize(api, request, next, principal, client, &path, safe).await;
+    for cookie in cookies {
+        if let Ok(value) = header::HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
+/// Records what an exchange of a remember cookie did in the audit log.
+fn record_remember_event(
+    api: &ApiState,
+    event: &auth::RememberEvent,
+    principal: Option<&Principal>,
+    client: Option<IpAddr>,
+) {
+    match event {
+        auth::RememberEvent::Used { user, id, label } => {
+            tracing::info!(user = %user, client = ?client, "login with a remembered login");
+            api.audit().remember(
+                &crate::audit::Who::of(principal, client),
+                "auth.remember_used",
+                user,
+                json!({ "id": id, "label": label }),
+            );
+        }
+        auth::RememberEvent::Revoked {
+            user,
+            id,
+            label,
+            reason,
+        } => {
+            tracing::info!(user = %user, client = ?client, reason, "remembered login refused and deleted");
+            api.audit().remember(
+                &crate::audit::Who::of(None, client),
+                "auth.remember_revoked",
+                user,
+                json!({ "id": id, "label": label, "reason": reason }),
+            );
+        }
+        auth::RememberEvent::Reuse { user, count } => {
+            api.audit().remember(
+                &crate::audit::Who::of(None, client),
+                "auth.remember_reuse",
+                user,
+                json!({ "revoked": count }),
+            );
+        }
+    }
+}
+
+/// The part of the guard after the caller is known: roles, CSRF, pending sessions, audit.
+async fn authorize(
+    api: ApiState,
+    mut request: Request,
+    next: Next,
+    principal: Option<Principal>,
+    client: Option<IpAddr>,
+    path: &str,
+    safe: bool,
+) -> Response {
+    let level = roles::required(request.method(), path);
     if level != roles::Level::Public {
         let Some(p) = &principal else {
             return fail(
@@ -656,7 +788,7 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         // A session that must change its password or set up two-factor authentication
         // first may only do that step (and the public routes: me, logout).
         if let Some(pending) = p.pending
-            && !pending.allows(request.method(), &path)
+            && !pending.allows(request.method(), path)
         {
             return fail(
                 StatusCode::FORBIDDEN,

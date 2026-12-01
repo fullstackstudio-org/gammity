@@ -2385,6 +2385,54 @@ pub struct LoginRequest {
     /// `401 two_factor_required` (only when the password is right).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// "Keep me signed in": the login also gets a remember cookie that brings the browser back
+    /// in without the password for `auth.remember_days` after its last use, also after a
+    /// restart. Ignored while `auth.remember_days` is 0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remember: bool,
+}
+
+/// `GET /auth/options`: what the login page offers (public).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthOptions {
+    /// `auth.remember_days`: how long "Keep me signed in" keeps a login after its last use;
+    /// 0 when the option is off.
+    pub remember_days: u32,
+}
+
+/// One remembered login ("Keep me signed in") of the user, in `GET /auth/devices`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RememberedDevice {
+    /// Id, for `DELETE /auth/devices/{id}`.
+    pub id: String,
+    /// Browser and system, from the `User-Agent` of the login (for example "Firefox on Linux").
+    pub label: String,
+    /// When the login was made (Unix milliseconds).
+    pub created_ms: u64,
+    /// When the browser last came back with it (Unix milliseconds).
+    pub last_used_ms: u64,
+    /// When it ends unless used before (Unix milliseconds).
+    pub expires_ms: u64,
+    /// It is the browser that asked.
+    pub current: bool,
+}
+
+/// `GET /auth/devices`: the remembered logins of the user, most recently used first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RememberedDevices {
+    /// The remembered logins.
+    pub devices: Vec<RememberedDevice>,
+    /// `auth.remember_days` (0: "Keep me signed in" is off).
+    pub remember_days: u32,
+}
+
+/// `DELETE /auth/devices[/{id}]` and `DELETE /users/{name}/devices`: what was signed out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DevicesRevoked {
+    /// The user.
+    pub user: String,
+    /// How many remembered logins were signed out.
+    pub revoked: usize,
 }
 
 /// `GET /auth/me` and `POST /auth/login`: who the client is.
@@ -3570,6 +3618,9 @@ struct ApiTypes {
     epg_export: EpgExportStatus,
     select_input: SelectInputRequest,
     login_request: LoginRequest,
+    auth_options: AuthOptions,
+    remembered_devices: RememberedDevices,
+    devices_revoked: DevicesRevoked,
     me: MeInfo,
     user_info: UserInfo,
     create_user: CreateUserRequest,

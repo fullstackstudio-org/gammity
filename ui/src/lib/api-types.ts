@@ -456,8 +456,8 @@ export interface AuditChange {
 export interface AuditRecord {
   /** What was done, dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`,
    * `stream.rename`, `stream.enable`, `multiplex.update`, `adapter.restart`, `user.create`,
-   * `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `config.reload`
-   * (an edit of the file), ... */
+   * `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `auth.remember_*`,
+   * `config.reload` (an edit of the file), ... */
   action: string;
   /** Who or what did it. */
   actor: AuditActor;
@@ -508,6 +508,13 @@ export interface AuditStatus {
   writable: boolean;
   /** Records written since gammity started. */
   written: number;
+}
+
+/** `GET /auth/options`: what the login page offers (public). */
+export interface AuthOptions {
+  /** `auth.remember_days`: how long "Keep me signed in" keeps a login after its last use;
+   * 0 when the option is off. */
+  remember_days: number;
 }
 
 /** Whether AV1 can be muxed into MPEG-TS (AD-64). */
@@ -1406,6 +1413,14 @@ export interface DeviceTest {
 
 /** What a device test checked. */
 export type DeviceTestKind = "decode" | "filter";
+
+/** `DELETE /auth/devices[/{id}]` and `DELETE /users/{name}/devices`: what was signed out. */
+export interface DevicesRevoked {
+  /** How many remembered logins were signed out. */
+  revoked: number;
+  /** The user. */
+  user: string;
+}
 
 /** One archive in `GET /dvr`. */
 export interface DvrArchiveEntry {
@@ -2929,6 +2944,10 @@ export interface LoginRequest {
   code?: string | null;
   /** Password. */
   password: string;
+  /** "Keep me signed in": the login also gets a remember cookie that brings the browser back
+   * in without the password for `auth.remember_days` after its last use, also after a
+   * restart. Ignored while `auth.remember_days` is 0. */
+  remember?: boolean;
   /** User name. */
   user: string;
 }
@@ -3952,6 +3971,30 @@ export interface ReloadResponse {
 
 /** What `POST /config/reload` did. */
 export type ReloadResult = "unchanged" | "changed";
+
+/** One remembered login ("Keep me signed in") of the user, in `GET /auth/devices`. */
+export interface RememberedDevice {
+  /** When the login was made (Unix milliseconds). */
+  created_ms: number;
+  /** It is the browser that asked. */
+  current: boolean;
+  /** When it ends unless used before (Unix milliseconds). */
+  expires_ms: number;
+  /** Id, for `DELETE /auth/devices/{id}`. */
+  id: string;
+  /** Browser and system, from the `User-Agent` of the login (for example "Firefox on Linux"). */
+  label: string;
+  /** When the browser last came back with it (Unix milliseconds). */
+  last_used_ms: number;
+}
+
+/** `GET /auth/devices`: the remembered logins of the user, most recently used first. */
+export interface RememberedDevices {
+  /** The remembered logins. */
+  devices: RememberedDevice[];
+  /** `auth.remember_days` (0: "Keep me signed in" is off). */
+  remember_days: number;
+}
 
 /** One finding of an import. */
 export interface ReportItem {

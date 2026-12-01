@@ -29,7 +29,13 @@ The shared components are in `ui/src/lib/components` and `ui/src/lib/form`. A pa
 A narrow light icon rail on the left holds the sections; it is as wide on every page. The hamburger at its top expands
 it to show the labels; the choice is remembered in the browser. On a narrow screen the rail is a drawer that the
 hamburger of the page header opens. Settings, Help and the signed-in user are at the bottom of the rail. The user menu
-has Change password, Two-factor authentication (an authenticator app, when the server supports it) and Sign out.
+has Change password, Two-factor authentication (an authenticator app, when the server supports it), Signed-in
+devices and Sign out. The sign-in page has **Keep me signed in** (when `auth.remember_days` is not 0): that
+browser then stays signed in for that many days after its last visit, also across a restart of the server.
+Signed-in devices lists those browsers (name of the browser and system, when it signed in and was last used, which
+one is this browser) with Sign out for each and Sign out everywhere (every browser and session, this one too);
+these are sign-outs, so there is no review dialog. On Settings, Access, Users an admin signs out every browser and
+session of a user with Sign out (also on a read-only config).
 An account that must replace its initial password (the default `admin` / `gammity`) sees a "Set a new password"
 page first; one that must set up two-factor authentication (`auth.require_2fa`) the setup page.
 

@@ -29,6 +29,13 @@
 //!   the next request after a reload; [`AuthState::prune`] also frees their memory. A session
 //!   also ends once its user's credentials changed since its login ([`credential_fingerprint`]),
 //!   except the session that changed them itself.
+//! - "Keep me signed in" ([`remember`]): a login with `remember` also gets a long-lived
+//!   `gammity_remember` cookie; the server keeps hashes of these tokens in
+//!   `<data_dir>/auth/remember.json`, so they survive a restart. A request without a valid
+//!   session but with such a cookie gets a fresh session from the guard
+//!   ([`AuthState::exchange_remember`]); the token is rotated on every exchange and a reused old
+//!   token revokes every remembered login of the user. The same credential fingerprint ends
+//!   remembered logins.
 //! - The default password is only accepted from local networks ([`is_local_network`]); wrong
 //!   second-factor codes are also limited per user ([`MAX_CODE_FAILURES`]).
 //! - There is no anonymous access. A config without users gets the default account
@@ -46,6 +53,7 @@ pub mod password;
 pub mod play_policy;
 pub mod rate_limit;
 pub mod refusal;
+pub mod remember;
 pub mod roles;
 pub mod session;
 pub mod totp;
@@ -181,13 +189,18 @@ pub fn pending_of(config: &Config, user: &User) -> Option<Pending> {
     }
 }
 
-/// The credential fingerprint of a user: SHA-256 over the password hash, the TOTP secret
-/// (or its absence) and `must_change_password`. A session keeps the fingerprint of its login;
-/// when any of these changes, by whoever, the session ends (see [`session`]). The recovery
-/// codes are not part of it, so using one does not end other sessions.
+/// The credential fingerprint of a user: SHA-256 over the name, the password hash, the TOTP
+/// secret (or its absence), `must_change_password`, the role, `enabled` and the `allow` list.
+/// A session and a remembered login keep the fingerprint of their login; when any of these
+/// changes, by whoever (the dashboard, the CLI, an edit of the file, a restore, the shared
+/// config of a cluster), the session ends and the remembered login is deleted (see [`session`]
+/// and [`remember`]); a removed user has no fingerprint at all. The recovery codes are not
+/// part of it, so using one does not end other sessions.
 #[must_use]
 pub fn credential_fingerprint(user: &User) -> [u8; 32] {
-    let mut data = Vec::with_capacity(160);
+    let mut data = Vec::with_capacity(256);
+    data.extend_from_slice(user.name.as_bytes());
+    data.push(0);
     data.extend_from_slice(user.password_hash.as_bytes());
     data.push(0);
     match &user.totp {
@@ -199,6 +212,14 @@ pub fn credential_fingerprint(user: &User) -> [u8; 32] {
     }
     data.push(0);
     data.push(u8::from(user.must_change_password));
+    data.push(0);
+    data.extend_from_slice(crate::audit::record::role_name(user.role).as_bytes());
+    data.push(0);
+    data.push(u8::from(user.enabled));
+    for rule in &user.allow {
+        data.push(0);
+        data.extend_from_slice(rule.to_string().as_bytes());
+    }
     crypto::sha256(&data)
 }
 
@@ -265,12 +286,18 @@ struct Inner {
     /// Password checks inside a session (own password change, turning 2FA off), per user
     /// and address bucket.
     password_limiter: rate_limit::LoginLimiter<(String, IpAddr)>,
+    /// Remembered logins ("Keep me signed in").
+    remember: remember::RememberStore,
+    /// Failed exchanges of remember cookies, per address bucket.
+    remember_limiter: rate_limit::LoginLimiter,
     two_factor: Mutex<TwoFactorState>,
     /// Whether a password hash is one of [`DEFAULT_PASSWORD`] (argon2 is slow, so every
     /// hash is checked once).
     default_hashes: Mutex<HashMap<String, bool>>,
     /// [`AuthState::note_forwarding`] warned already.
     forwarding_warned: AtomicBool,
+    /// [`AuthState::note_remember_cookie`] warned already.
+    remember_insecure_warned: AtomicBool,
 }
 
 /// Login sessions, the login rate limit and credential checks. Cheap to clone; clones share
@@ -288,15 +315,29 @@ impl AuthState {
     /// Authentication over the users and tokens of `config`.
     #[must_use]
     pub fn new(config: ConfigStore) -> Self {
+        let current = config.config();
+        let path = gammity_config::history::data_dir(&current, config.path())
+            .join("auth")
+            .join("remember.json");
+        let remember = remember::RememberStore::open(Some(path));
+        // Users removed while gammity was not running take their remembered logins with them.
+        let dropped = remember.drop_users(|name| current.users.iter().any(|u| u.name == name));
+        if dropped > 0 {
+            tracing::info!(count = dropped, "remembered logins of removed users ended");
+        }
+        drop(current);
         Self {
             inner: Arc::new(Inner {
                 config,
                 sessions: session::SessionStore::default(),
                 limiter: rate_limit::LoginLimiter::default(),
                 password_limiter: rate_limit::LoginLimiter::default(),
+                remember,
+                remember_limiter: rate_limit::LoginLimiter::default(),
                 two_factor: Mutex::new(TwoFactorState::default()),
                 default_hashes: Mutex::new(HashMap::new()),
                 forwarding_warned: AtomicBool::new(false),
+                remember_insecure_warned: AtomicBool::new(false),
             }),
         }
     }
@@ -321,6 +362,13 @@ impl AuthState {
     #[must_use]
     pub fn session_ttl(&self) -> Duration {
         Duration::from_secs(u64::from(self.inner.config.config().auth.session_ttl_s))
+    }
+
+    /// How long a remembered login lives after its last use (`auth.remember_days`, in
+    /// milliseconds); 0 when "Keep me signed in" is off.
+    #[must_use]
+    pub fn remember_lifetime_ms(&self) -> u64 {
+        u64::from(self.inner.config.config().auth.remember_days) * 86_400_000
     }
 
     /// Whether the config has users. Without users nobody can log in (API tokens still work)
@@ -461,6 +509,27 @@ impl AuthState {
                 active_user(&config, user)
                     .is_some_and(|u| credential_fingerprint(u) == *fingerprint)
             });
+        let removed = self.inner.remember.retain(
+            remember::now_ms(),
+            self.remember_lifetime_ms(),
+            |record, next| {
+                active_user(&config, &record.user).is_some_and(|u| {
+                    let fingerprint = credential_fingerprint(u);
+                    let matches = record.has_fingerprint(&fingerprint)
+                        || next.is_some_and(|n| n.fingerprint == fingerprint);
+                    matches && record.required_2fa == config.auth.require_2fa.applies_to(u.role)
+                })
+            },
+        );
+        for record in &removed {
+            self.inner.sessions.remove_linked(record.selector());
+        }
+        if !removed.is_empty() {
+            tracing::info!(
+                count = removed.len(),
+                "remembered logins ended (expired, or the user changed or is gone)"
+            );
+        }
         let mut state = lock(&self.inner.two_factor);
         state
             .enrolments
@@ -564,27 +633,344 @@ impl AuthState {
     /// `token`: the session accepts the fingerprint of the changed `user` too (call inside the
     /// mutation, with the user as the mutation leaves it).
     pub(crate) fn expect_own_change(&self, token: &str, user: &User) {
-        self.inner
-            .sessions
-            .set_next(token, credential_fingerprint(user));
+        let fingerprint = credential_fingerprint(user);
+        self.inner.sessions.set_next(token, fingerprint);
+        if let Some(selector) = self.inner.sessions.remember_of(token) {
+            self.inner.remember.set_next(
+                &selector,
+                remember::Next {
+                    fingerprint,
+                    two_factor: user.totp.is_some(),
+                },
+            );
+        }
     }
 
     /// Ends an own change: when it was `written` the session is replaced by a new one with the
-    /// expected fingerprint (the new cookie value and CSRF token are returned), otherwise the
-    /// expectation is dropped. Every other session of the user ends with the change.
-    pub(crate) fn finish_own_change(
-        &self,
-        token: &str,
-        written: bool,
-    ) -> Option<session::NewLogin> {
-        if written {
-            self.inner
-                .sessions
-                .rotate(token, self.session_ttl(), Instant::now())
-        } else {
+    /// expected fingerprint (the new cookie value and CSRF token are returned), and so is the
+    /// remembered login of the session (its new cookie value is returned too); otherwise the
+    /// expectations are dropped. Every other session and remembered login of the user ends with
+    /// the change.
+    pub(crate) fn finish_own_change(&self, token: &str, written: bool) -> Option<OwnRotation> {
+        let selector = self.inner.sessions.remember_of(token);
+        if !written {
             self.inner.sessions.clear_next(token);
-            None
+            if let Some(selector) = selector {
+                self.inner.remember.clear_next(&selector);
+            }
+            return None;
         }
+        let now = Instant::now();
+        let login = self.inner.sessions.rotate(token, self.session_ttl(), now);
+        let remember = selector.and_then(|selector| {
+            let config = self.inner.config.config();
+            let user = login
+                .as_ref()
+                .and_then(|l| self.inner.sessions.peek(&l.token, now))
+                .and_then(|s| active_user(&config, &s.user).cloned());
+            let Some(user) = user else {
+                // The session is gone, and so is its device.
+                self.inner.remember.clear_next(&selector);
+                return None;
+            };
+            let rotated = self.inner.remember.rotate_own(
+                &selector,
+                config.auth.require_2fa.applies_to(user.role),
+                self.remember_lifetime_ms(),
+                remember::now_ms(),
+            );
+            if rotated.is_none()
+                && let Some(l) = &login
+            {
+                self.inner.sessions.unlink(&l.token);
+            }
+            rotated.map(|r| r.token)
+        });
+        login.map(|login| OwnRotation { login, remember })
+    }
+
+    /// Issues a remembered login for `user`, who just logged in (with the second factor when
+    /// they have one) from a browser with `user_agent`. `None` when "Keep me signed in" is off
+    /// or no randomness is available.
+    pub(crate) fn remember_login(
+        &self,
+        user: &User,
+        user_agent: Option<&str>,
+    ) -> Option<remember::Issued> {
+        let lifetime = self.remember_lifetime_ms();
+        if lifetime == 0 {
+            return None;
+        }
+        let required_2fa = self
+            .inner
+            .config
+            .config()
+            .auth
+            .require_2fa
+            .applies_to(user.role);
+        self.inner.remember.issue(
+            &remember::Issue {
+                user: &user.name,
+                fingerprint: credential_fingerprint(user),
+                two_factor: user.totp.is_some(),
+                required_2fa,
+                label: remember::device_label(user_agent),
+            },
+            lifetime,
+            remember::now_ms(),
+        )
+    }
+
+    /// Creates a session for `user`, linked to the remembered login `remember` (its selector).
+    pub(crate) fn create_session(
+        &self,
+        user: &User,
+        remember: Option<String>,
+    ) -> Option<session::NewLogin> {
+        self.inner.sessions.create_linked(
+            &user.name,
+            credential_fingerprint(user),
+            self.session_ttl(),
+            Instant::now(),
+            remember,
+        )
+    }
+
+    /// Exchanges the remember cookie of a request without a valid session for a fresh session
+    /// (see [`remember`]). `None` when the request has no remember cookie or its address is
+    /// blocked after too many failed exchanges (then nothing changes).
+    pub fn exchange_remember(
+        &self,
+        headers: &HeaderMap,
+        ip: Option<IpAddr>,
+    ) -> Option<RememberOutcome> {
+        let token = remember_cookie(headers)?;
+        let key = rate_limit::bucket(ip.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)));
+        let now = Instant::now();
+        if self.inner.remember_limiter.check(&key, now).is_err() {
+            return None;
+        }
+        let config = self.inner.config.config();
+        let ttl = Duration::from_secs(u64::from(config.auth.session_ttl_s));
+        let client = client_of(key, headers);
+        let exchanged = self.inner.remember.exchange(
+            token,
+            &client,
+            remember::now_ms(),
+            self.remember_lifetime_ms(),
+            |record| {
+                let user = match self.check_remembered(&config, record, ip) {
+                    Ok(user) => user,
+                    Err(refusal) => return refusal,
+                };
+                match self.inner.sessions.create_linked(
+                    &user.name,
+                    credential_fingerprint(user),
+                    ttl,
+                    now,
+                    Some(record.selector().to_owned()),
+                ) {
+                    Some(login) => remember::Admit::Session(login),
+                    None => remember::Admit::Refused,
+                }
+            },
+        );
+        let limit = config.auth.login_rate_limit;
+        let principal_of = |user: &str, login: &session::NewLogin| {
+            active_user(&config, user).map(|u| Principal {
+                user: Some(u.name.clone()),
+                role: u.role,
+                via: Via::Session {
+                    token: login.token.clone(),
+                    csrf: login.csrf.clone(),
+                },
+                pending: pending_of(&config, u),
+            })
+        };
+        let outcome = match exchanged {
+            remember::Exchange::Unknown => {
+                self.inner.remember_limiter.failure(key, limit, now, now);
+                RememberOutcome {
+                    clear_remember: true,
+                    ..RememberOutcome::default()
+                }
+            }
+            remember::Exchange::Rotated {
+                record,
+                login,
+                token,
+            } => RememberOutcome {
+                principal: principal_of(&record.user, &login),
+                session: Some(login.token),
+                remember: Some(token),
+                clear_remember: false,
+                event: Some(RememberEvent::Used {
+                    user: record.user,
+                    id: record.id,
+                    label: record.label,
+                }),
+            },
+            remember::Exchange::Replay {
+                record,
+                login,
+                token,
+            } => {
+                // Only while the session of the first exchange still counts and the remembered
+                // login is still valid for the user as they are now.
+                let live = self.inner.sessions.peek(&login.token, now).is_some()
+                    && self.check_remembered(&config, &record, ip).is_ok();
+                let principal = if live {
+                    principal_of(&record.user, &login)
+                } else {
+                    None
+                };
+                RememberOutcome {
+                    principal,
+                    session: live.then_some(login.token),
+                    remember: live.then_some(token),
+                    ..RememberOutcome::default()
+                }
+            }
+            remember::Exchange::Stale | remember::Exchange::Refused => RememberOutcome::default(),
+            remember::Exchange::Invalid { record, reason } => {
+                self.inner.sessions.remove_linked(record.selector());
+                RememberOutcome {
+                    clear_remember: true,
+                    event: Some(RememberEvent::Revoked {
+                        user: record.user,
+                        id: record.id,
+                        label: record.label,
+                        reason,
+                    }),
+                    ..RememberOutcome::default()
+                }
+            }
+            remember::Exchange::Reuse { user, revoked } => {
+                self.inner.remember_limiter.failure(key, limit, now, now);
+                self.inner.sessions.remove_user(&user);
+                tracing::warn!(
+                    user = %user,
+                    client = ?ip,
+                    revoked = revoked.len(),
+                    "a remember token was used again after it had been replaced (a copied \
+                     cookie?): every remembered login and session of the user ended"
+                );
+                RememberOutcome {
+                    clear_remember: true,
+                    event: Some(RememberEvent::Reuse {
+                        user,
+                        count: revoked.len(),
+                    }),
+                    ..RememberOutcome::default()
+                }
+            }
+        };
+        Some(outcome)
+    }
+
+    /// The user a remembered login brings in, when it is still valid for them under `config`
+    /// and from `ip`; otherwise what to do with it.
+    fn check_remembered<'a>(
+        &self,
+        config: &'a Config,
+        record: &remember::Record,
+        ip: Option<IpAddr>,
+    ) -> Result<&'a User, remember::Admit> {
+        let Some(user) = active_user(config, &record.user) else {
+            return Err(remember::Admit::Invalid("user removed or disabled"));
+        };
+        if !record.has_fingerprint(&credential_fingerprint(user)) {
+            return Err(remember::Admit::Invalid("credentials changed"));
+        }
+        // The fingerprint covers the TOTP secret: a token stands for the second factor only
+        // while the user still has the one they had when it was issued.
+        if record.two_factor != user.totp.is_some() {
+            return Err(remember::Admit::Invalid("second factor changed"));
+        }
+        if record.required_2fa != config.auth.require_2fa.applies_to(user.role) {
+            return Err(remember::Admit::Invalid("auth.require_2fa changed"));
+        }
+        if !allowed_from(&user.allow, ip) {
+            return Err(remember::Admit::Refused);
+        }
+        // The default password only counts from local networks; neither does a remembered
+        // login of an account that still has it (none is issued, but be safe).
+        let default = lock(&self.inner.default_hashes)
+            .get(&user.password_hash)
+            .copied()
+            .unwrap_or(false);
+        if default && !ip.is_some_and(is_local_network) {
+            return Err(remember::Admit::Refused);
+        }
+        Ok(user)
+    }
+
+    /// Waits until every change of the remembered logins is in the file. Blocking; call at
+    /// shutdown (and in tests before reading the file).
+    pub fn flush_remembered(&self) {
+        self.inner.remember.flush();
+    }
+
+    /// Shortens the grace period of a replaced remember token (tests).
+    #[doc(hidden)]
+    pub fn set_remember_grace(&self, grace: Duration) {
+        self.inner.remember.set_grace(grace);
+    }
+
+    /// Warns once that a remember cookie went out without `Secure` (plain HTTP): on such a
+    /// connection it can be read on the way.
+    pub(crate) fn note_remember_cookie(&self, secure: bool) {
+        if !secure
+            && !self
+                .inner
+                .remember_insecure_warned
+                .swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(
+                "a \"Keep me signed in\" cookie was sent over plain HTTP (no Secure flag): anybody on \
+                 the way can copy it; serve the dashboard over HTTPS (a TLS listener, or a proxy \
+                 in http.trusted_proxies that sends X-Forwarded-Proto: https)"
+            );
+        }
+    }
+
+    /// The live remembered logins of `user`, most recently used first.
+    #[must_use]
+    pub fn devices(&self, user: &str) -> Vec<remember::Record> {
+        self.inner
+            .remember
+            .list(user, remember::now_ms(), self.remember_lifetime_ms())
+    }
+
+    /// The remembered login of the remember cookie of `headers`, when it is valid.
+    #[must_use]
+    pub fn device_of(&self, headers: &HeaderMap) -> Option<remember::Record> {
+        self.inner.remember.lookup(remember_cookie(headers)?)
+    }
+
+    /// Signs out the remembered login of the remember cookie of `headers` (logout, or a new
+    /// login in that browser) and the sessions that belong to it.
+    pub fn revoke_device_of(&self, headers: &HeaderMap) -> Option<remember::Record> {
+        let record = self
+            .inner
+            .remember
+            .revoke_token(remember_cookie(headers)?)?;
+        self.inner.sessions.remove_linked(record.selector());
+        Some(record)
+    }
+
+    /// Signs out the remembered login `id` of `user` and the sessions that belong to it.
+    pub fn revoke_device(&self, user: &str, id: &str) -> Option<remember::Record> {
+        let record = self.inner.remember.revoke_id(Some(user), id)?;
+        self.inner.sessions.remove_linked(record.selector());
+        Some(record)
+    }
+
+    /// Signs out `user` everywhere: every remembered login and every session.
+    pub fn revoke_all_devices(&self, user: &str) -> Vec<remember::Record> {
+        let revoked = self.inner.remember.revoke_user(user);
+        self.inner.sessions.remove_user(user);
+        revoked
     }
 
     /// Warns once when a request comes from a loopback peer that is not a trusted proxy but
@@ -742,6 +1128,90 @@ pub fn session_cookie(headers: &HeaderMap) -> Option<&str> {
         .find(|(name, _)| *name == SESSION_COOKIE)
         .map(|(_, value)| value.trim())
         .filter(|v| !v.is_empty())
+}
+
+/// The value of the remember cookie, if the request has one.
+#[must_use]
+pub fn remember_cookie(headers: &HeaderMap) -> Option<&str> {
+    let find = |wanted: &str| {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .find(|(name, _)| *name == wanted)
+            .map(|(_, value)| value.trim())
+            .filter(|v| !v.is_empty())
+    };
+    find(remember::REMEMBER_COOKIE_SECURE).or_else(|| find(remember::REMEMBER_COOKIE))
+}
+
+/// What identifies a client for the repeated answer of a rotation: its address bucket and its
+/// `User-Agent`, hashed.
+fn client_of(bucket: IpAddr, headers: &HeaderMap) -> [u8; 32] {
+    let mut data = bucket.to_string().into_bytes();
+    data.push(0);
+    if let Some(agent) = headers.get(header::USER_AGENT) {
+        data.extend_from_slice(agent.as_bytes());
+    }
+    crypto::sha256(&data)
+}
+
+/// The session (and remembered login) that replaced the caller's own after an own change.
+#[derive(Debug)]
+pub struct OwnRotation {
+    /// The new session.
+    pub login: session::NewLogin,
+    /// The new remember cookie value, when the session belonged to a remembered login.
+    pub remember: Option<String>,
+}
+
+/// What happened to a remembered login, for the audit log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RememberEvent {
+    /// Exchanged for a new session.
+    Used {
+        /// The user.
+        user: String,
+        /// Public id of the remembered login.
+        id: String,
+        /// Its label.
+        label: String,
+    },
+    /// Deleted because it is no longer valid.
+    Revoked {
+        /// The user.
+        user: String,
+        /// Public id of the remembered login.
+        id: String,
+        /// Its label.
+        label: String,
+        /// Why.
+        reason: &'static str,
+    },
+    /// A replaced token was presented again; every remembered login of the user was revoked.
+    Reuse {
+        /// The user.
+        user: String,
+        /// How many remembered logins were revoked.
+        count: usize,
+    },
+}
+
+/// What [`AuthState::exchange_remember`] did with a remember cookie.
+#[derive(Debug, Default)]
+pub struct RememberOutcome {
+    /// The caller of the request, logged in by the new session.
+    pub principal: Option<Principal>,
+    /// The new session cookie value.
+    pub session: Option<String>,
+    /// The new remember cookie value.
+    pub remember: Option<String>,
+    /// The remember cookie is not valid: the client should drop it.
+    pub clear_remember: bool,
+    /// What to record in the audit log.
+    pub event: Option<RememberEvent>,
 }
 
 /// A new random API token (shown once) and the SHA-256 hash to store in `api_tokens[]`.

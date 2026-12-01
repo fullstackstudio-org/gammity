@@ -34,12 +34,53 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
   only accepted from local networks (loopback, 10/8, 172.16/12, 192.168/16, link-local, IPv6 ULA `fc00::/7`); from
   any other address it is answered like a wrong password and logged as a warning. API tokens are never
   restricted.
-- Sessions end when the credentials of their user change: a session remembers a fingerprint of the password
-  hash, the TOTP secret and `must_change_password` from its login, and once any of them changed (the user, an
-  admin, `gammity user reset-password`/`reset-2fa`, an edit of the file, a restore) it answers 401. The session
-  that changed its own password or second factor stays logged in, with a new cookie value and CSRF token (read
-  the new token from `GET /auth/me`); every other session of the user ends. (So a second login with the default
-  password cannot wait until the owner set a new one.)
+- Sessions end when their user changes: a session remembers a fingerprint of the user from its login (name,
+  password hash, TOTP secret, `must_change_password`, role, `enabled` and `allow`), and once any of them changed or
+  the user is gone (the user, an admin, `gammity user reset-password`/`reset-2fa`, an edit of the file, a restore,
+  the shared config of a cluster) it answers 401. The session that changed its own password or second factor
+  stays logged in, with a new cookie value and CSRF token (read the new token from `GET /auth/me`); every other
+  session of the user ends. (So a second login with the default password cannot wait until the owner set a new
+  one.)
+- "Keep me signed in": a login with `"remember": true` also sets the `gammity_remember` cookie (`HttpOnly`,
+  `SameSite=Lax`, `Path=/`, `Max-Age` of `auth.remember_days`, default 30; `0` turns the option off, and
+  `GET /auth/options`, public, says which). When the session cookie is `Secure` it is `__Host-gammity_remember`
+  with `Secure` (the prefix keeps sibling hosts from planting or widening it); over plain HTTP gammity warns
+  once in the log. A login that must first change its password or set up the second factor, and a login with
+  the default password, get no remember cookie. The cookie holds a random split token
+  `<selector>.<verifier>` (16 and 32 bytes, hex). A `GET`/`HEAD` API request of the dashboard itself without a
+  valid session but with that cookie gets a fresh session (new `gammity_session` cookie and CSRF token, so the dashboard just loads
+  `GET /auth/me`) and a new verifier in the cookie: every exchange rotates the token. For 30 seconds the previous
+  verifier gets the answer of the first exchange again, but only from the same client (address, IPv6 per /64,
+  and `User-Agent`; others get no answer and nothing is revoked), for parallel requests of one browser, and only
+  while the login is still valid for the user; after that, presenting it, or any older verifier of that login,
+  counts as a copied cookie: every remembered login and every session of that user end, and the reuse is
+  recorded (`auth.remember_reuse`). Never exchanged: mutating requests, the WebSocket, requests with an API
+  token, requests from an origin of `http.cors_origins`, requests whose `Sec-Fetch-Site` is not `same-origin`
+  or `none` or whose `Origin` is another host (the remember cookie is `Lax`, so a browser sends it along on a
+  link from another site, and an exchange must not undo the `Strict` session cookie), top-level navigations
+  to anything but `GET /auth/me`, and the loopback-only mode without users. Failed exchanges count per client
+  address like failed logins (`auth.login_rate_limit`); while the file cannot be written nothing is exchanged
+  (a rotation that never reached the disk would make the browser's cookie a reuse after a restart). The token stands for the whole login, second factor
+  included, because the fingerprint (above) covers the TOTP secret; it ends when it was not used for
+  `auth.remember_days`, at logout (`POST /auth/logout` deletes it), with any change of the user's fingerprint,
+  when `auth.require_2fa` starts or stops to apply to the user, and when it is signed out. A user's own password
+  or second-factor change keeps only the device that made it (its token is rotated with the session); a new login
+  in a browser replaces that browser's remembered login. The user's own devices: `GET /auth/devices`
+  (`RememberedDevices`: `id`, `label` from the `User-Agent`, `created_ms`, `last_used_ms`, `expires_ms`,
+  `current`), `DELETE /auth/devices/{id}` signs one out (and its session), `DELETE /auth/devices` signs out
+  everywhere (every remembered login and every session, this one included). An admin signs out every device and
+  session of a user with `DELETE /users/{name}/devices`. These are sign-outs, not config writes (no revision).
+
+  Design: the remembered logins are kept on the server, in `<data_dir>/auth/remember.json` (mode 0600 in a 0700
+  directory, replaced atomically with a synced temporary file by a writer thread of its own, never on the
+  request path; gammity waits for it at shutdown), one entry per login with the selector, the
+  SHA-256 of the current (and previous) verifier, the user, created / last used / expiry times, the label, the
+  user's fingerprint and whether the login had the second factor. The verifier itself is never stored or logged,
+  so the file cannot be turned into a cookie, and lookups and hash comparisons are constant-time. A server-side
+  list was chosen over a stateless signed token (HMAC with a per-install key) because it can list the devices and
+  revoke one at once without a separate revocation list, rotation with reuse detection needs server state anyway,
+  and there is no signing key to protect or rotate; the cost is one small file write per exchange (once per
+  browser session).
 - Two-factor authentication (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, one step of clock drift either
   way), optional per user: `POST /auth/2fa/setup` (dashboard session) answers `TwoFactorSetupInfo` (`secret` in
   base32, `otpauth_uri`, `qr_svg`, the QR code rendered by the server as SVG); nothing is stored until
@@ -79,10 +120,10 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | Route | admin | operator | observer | stream |
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
-| `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable` (own account, dashboard sessions only) | yes | yes | yes | no |
+| `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable`, `GET /auth/devices`, `DELETE /auth/devices`, `DELETE /auth/devices/{id}` (own account, dashboard sessions only) | yes | yes | yes | no |
 | `GET /streams/{id}/capture`, `GET /system/interfaces` | yes | yes | no | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `DELETE /users/{name}/devices`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 `POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
 off and close sessions in bulk, everything else is an administrator's (see [Bulk actions](#bulk-actions)).

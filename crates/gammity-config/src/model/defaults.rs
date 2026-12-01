@@ -60,6 +60,7 @@ default_value!(listener_roles: Vec<ListenerRole> = vec![ListenerRole::Api, Liste
 // auth
 default_value!(session_ttl_s: u32 = 43_200);
 default_value!(login_rate_limit: u32 = 5);
+default_value!(remember_days: u32 = 30);
 default_value!(auth_timeout_ms: u32 = 2000);
 default_value!(auth_cache_s: u32 = 30);
 default_value!(auth_deny_cache_s: u32 = 5);

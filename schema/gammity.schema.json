@@ -629,6 +629,14 @@
           "default": {},
           "description": "Default access policy for senders that publish to SRT listener inputs; an input can\noverride it with its own `publish`. Only `allow` and `backend` apply."
         },
+        "remember_days": {
+          "default": 30,
+          "description": "How many days \"Keep me signed in\" keeps a dashboard login, counted from its last use:\na browser that comes back within that time gets a new session without the password\n(and without the second factor it gave at the login). `0` turns the option off and\nends every remembered login at its next use.",
+          "format": "uint32",
+          "maximum": 365,
+          "minimum": 0,
+          "type": "integer"
+        },
         "require_2fa": {
           "$ref": "#/$defs/Require2fa",
           "default": false,

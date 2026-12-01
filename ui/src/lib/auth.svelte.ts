@@ -56,9 +56,10 @@ class AuthState {
     return this.status;
   }
 
-  /** Logs in; throws an ApiFailure with a message for people on failure. */
-  async login(user: string, password: string): Promise<void> {
-    const me = await api.post<MeInfo>('/auth/login', { user, password });
+  /** Logs in; throws an ApiFailure with a message for people on failure. With `remember` the
+   * server also sets a long-lived cookie that brings this browser back in ("Keep me signed in"). */
+  async login(user: string, password: string, remember = false): Promise<void> {
+    const me = await api.post<MeInfo>('/auth/login', { user, password, remember });
     if (me.role === 'stream') {
       await api.post('/auth/logout').catch(() => undefined);
       throw new ApiFailure(403, {

@@ -386,10 +386,29 @@ pub(crate) async fn login(
         auth.code_passed(&user.name);
     }
     let ttl = auth.session_ttl();
-    let fingerprint = super::credential_fingerprint(&user);
-    let Some(login) = auth
-        .sessions()
-        .create(&user.name, fingerprint, ttl, Instant::now())
+    // A new login in this browser replaces the remembered login it had (of whichever user).
+    let replaced = auth.revoke_device_of(&headers);
+    if let Some(old) = &replaced {
+        api.audit().remember(
+            &crate::audit::Who::of(None, ip),
+            "auth.remember_revoked",
+            &old.user,
+            serde_json::json!({ "id": old.id, "label": old.label, "reason": "new login" }),
+        );
+    }
+    // No remembered login for a session that must first change its password or set up the
+    // second factor, nor for an account that signed in with the default password: it would
+    // outlive the step the session is waiting for.
+    let pending_now = pending_of(&auth.config().config(), &user).is_some();
+    let issued = if request.remember && !pending_now && !default_password {
+        let agent = headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok());
+        auth.remember_login(&user, agent)
+    } else {
+        None
+    };
+    let Some(login) = auth.create_session(&user, issued.as_ref().map(|i| i.selector.clone()))
     else {
         return fail(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -417,7 +436,78 @@ pub(crate) async fn login(
         &mut response,
         &session_cookie_value(&login.token, ttl, secure),
     );
+    if let Some(issued) = issued {
+        auth.note_remember_cookie(secure);
+        tracing::info!(user = %user.name, client = ?ip, "remembered login created");
+        api.audit().remember(
+            &crate::audit::Who::of(Some(&principal), ip),
+            "auth.remember_created",
+            &user.name,
+            remember_detail(&issued.id, auth.devices(&user.name).iter()),
+        );
+        set_cookie(
+            &mut response,
+            &remember_cookie_value(&issued.token, auth.remember_lifetime_ms(), secure),
+        );
+    } else if super::remember_cookie(&headers).is_some() {
+        clear_remember(&mut response);
+    }
     response
+}
+
+/// The audit detail of the remembered login `id`: its id and label.
+fn remember_detail<'a>(
+    id: &str,
+    mut records: impl Iterator<Item = &'a super::remember::Record>,
+) -> serde_json::Value {
+    let label = records
+        .find(|r| r.id == id)
+        .map(|r| r.label.clone())
+        .unwrap_or_default();
+    serde_json::json!({ "id": id, "label": label })
+}
+
+/// The `Set-Cookie` value of a remember cookie that lives `lifetime_ms`: `__Host-` prefixed
+/// when it is `Secure`.
+pub(crate) fn remember_cookie_value(token: &str, lifetime_ms: u64, secure: bool) -> String {
+    if secure {
+        format!(
+            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}; Secure",
+            super::remember::REMEMBER_COOKIE_SECURE,
+            lifetime_ms / 1000,
+        )
+    } else {
+        format!(
+            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+            super::remember::REMEMBER_COOKIE,
+            lifetime_ms / 1000,
+        )
+    }
+}
+
+/// The `Set-Cookie` values that remove the remember cookie, under both of its names.
+pub(crate) fn clear_remember_cookies() -> [String; 2] {
+    [
+        format!(
+            "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+            super::remember::REMEMBER_COOKIE
+        ),
+        format!(
+            "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+            super::remember::REMEMBER_COOKIE_SECURE
+        ),
+    ]
+}
+
+fn clear_remember(response: &mut Response) {
+    for cookie in clear_remember_cookies() {
+        set_cookie(response, &cookie);
+    }
+}
+
+/// The `Set-Cookie` value that removes the session cookie.
+pub(crate) fn clear_session_cookie() -> String {
+    format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
 /// Whether the session cookie gets `Secure`: the listener speaks TLS itself or a trusted proxy
@@ -431,7 +521,7 @@ pub(crate) fn cookie_secure(
     tls || api.auth().forwarded_https(peer, headers)
 }
 
-fn session_cookie_value(token: &str, ttl: std::time::Duration, secure: bool) -> String {
+pub(crate) fn session_cookie_value(token: &str, ttl: std::time::Duration, secure: bool) -> String {
     format!(
         "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
         ttl.as_secs(),
@@ -450,11 +540,18 @@ pub(crate) fn complete_own_change(
     mut response: Response,
 ) -> Response {
     let written = response.status().is_success();
-    if let Some(login) = api.auth().finish_own_change(token, written) {
+    if let Some(rotated) = api.auth().finish_own_change(token, written) {
         set_cookie(
             &mut response,
-            &session_cookie_value(&login.token, api.auth().session_ttl(), secure),
+            &session_cookie_value(&rotated.login.token, api.auth().session_ttl(), secure),
         );
+        if let Some(remember) = rotated.remember {
+            api.auth().note_remember_cookie(secure);
+            set_cookie(
+                &mut response,
+                &remember_cookie_value(&remember, api.auth().remember_lifetime_ms(), secure),
+            );
+        }
     }
     response
 }
@@ -491,22 +588,209 @@ impl OwnSession {
 pub(crate) async fn logout(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
 ) -> Response {
     // End the session named by the cookie even when it is no longer valid for this client.
     if let Some(token) = super::session_cookie(&headers) {
         api.auth().sessions().remove(token);
     }
-    if let Some(Extension(p)) = principal
+    let principal = principal.map(|Extension(p)| p);
+    if let Some(p) = &principal
         && let Some(user) = &p.user
         && matches!(p.via, Via::Session { .. })
     {
         tracing::info!(user = %user, "logout");
     }
+    // The remembered login of this browser ends too.
+    let ip = ip.and_then(|Extension(ClientIp(ip))| ip);
+    if let Some(record) = api.auth().revoke_device_of(&headers) {
+        api.audit().remember(
+            &crate::audit::Who::of(principal.as_ref(), ip),
+            "auth.remember_revoked",
+            &record.user,
+            serde_json::json!({ "id": record.id, "label": record.label, "reason": "logout" }),
+        );
+    }
     let mut response = ok(&api, &serde_json::json!({ "logged_out": true }));
-    set_cookie(
-        &mut response,
-        &format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
-    );
+    set_cookie(&mut response, &clear_session_cookie());
+    if super::remember_cookie(&headers).is_some() {
+        clear_remember(&mut response);
+    }
     response.into_response()
+}
+
+/// `GET /auth/options`: what the login page offers.
+pub(crate) async fn options(State(api): State<ApiState>) -> Response {
+    let remember_days = api.config().config().auth.remember_days;
+    ok(&api, &crate::dto::AuthOptions { remember_days })
+}
+
+/// The user of a dashboard session, or the ready refusal.
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is a ready HTTP response handed straight back to axum"
+)]
+fn device_owner(principal: Option<&Extension<Principal>>) -> Result<(String, Principal), Response> {
+    match principal {
+        Some(Extension(
+            p @ Principal {
+                user: Some(name),
+                via: Via::Session { .. },
+                ..
+            },
+        )) => Ok((name.clone(), p.clone())),
+        _ => Err(fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a user logged in to the dashboard has signed-in devices",
+            &[],
+        )),
+    }
+}
+
+/// Marks the audit context of the request as recorded (the handler wrote its own record).
+fn audit_handled() {
+    if let Some(request) = crate::audit::context::current() {
+        request.mark_handled();
+    }
+}
+
+/// `GET /auth/devices`: the remembered logins of the caller.
+pub(crate) async fn devices(
+    State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
+) -> Response {
+    let (user, _) = match device_owner(principal.as_ref()) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let current = api.auth().device_of(&headers).map(|r| r.id);
+    let devices = api
+        .auth()
+        .devices(&user)
+        .into_iter()
+        .map(|r| crate::dto::RememberedDevice {
+            current: current.as_deref() == Some(r.id.as_str()),
+            id: r.id,
+            label: r.label,
+            created_ms: r.created_ms,
+            last_used_ms: r.last_used_ms,
+            expires_ms: r.expires_ms,
+        })
+        .collect();
+    ok(
+        &api,
+        &crate::dto::RememberedDevices {
+            devices,
+            remember_days: api.config().config().auth.remember_days,
+        },
+    )
+}
+
+/// `DELETE /auth/devices/{id}`: the caller signs out one of their remembered logins (and the
+/// session it brought in).
+pub(crate) async fn revoke_device(
+    State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let (user, caller) = match device_owner(principal.as_ref()) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(record) = api.auth().revoke_device(&user, &id) else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "device_not_found",
+            "no such signed-in device",
+            &[],
+        );
+    };
+    tracing::info!(user = %user, "remembered login signed out");
+    api.audit().remember(
+        &crate::audit::Who::of(Some(&caller), ip),
+        "auth.remember_revoked",
+        &user,
+        serde_json::json!({ "id": record.id, "label": record.label, "reason": "signed out" }),
+    );
+    audit_handled();
+    ok(&api, &crate::dto::DevicesRevoked { user, revoked: 1 })
+}
+
+/// `DELETE /auth/devices`: the caller signs out everywhere: every remembered login and every
+/// session, this one included.
+pub(crate) async fn revoke_devices(
+    State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+) -> Response {
+    let (user, caller) = match device_owner(principal.as_ref()) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let revoked = api.auth().revoke_all_devices(&user);
+    tracing::info!(user = %user, devices = revoked.len(), "signed out everywhere");
+    api.audit().remember(
+        &crate::audit::Who::of(Some(&caller), ip),
+        "auth.remember_revoked",
+        &user,
+        serde_json::json!({ "count": revoked.len(), "reason": "signed out everywhere" }),
+    );
+    audit_handled();
+    let mut response = ok(
+        &api,
+        &crate::dto::DevicesRevoked {
+            user,
+            revoked: revoked.len(),
+        },
+    );
+    set_cookie(&mut response, &clear_session_cookie());
+    clear_remember(&mut response);
+    response
+}
+
+/// `DELETE /users/{name}/devices`: an admin signs out every remembered login and every session
+/// of a user.
+pub(crate) async fn revoke_user_devices(
+    State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let known = api.config().config().users.iter().any(|u| u.name == name);
+    if !known {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "user_not_found",
+            &format!("user '{name}' does not exist"),
+            &[],
+        );
+    }
+    let revoked = api.auth().revoke_all_devices(&name);
+    tracing::info!(user = %name, devices = revoked.len(), "all devices of the user signed out");
+    api.audit().remember(
+        &crate::audit::Who::of(principal.as_deref(), ip),
+        "auth.remember_revoked",
+        &name,
+        serde_json::json!({ "count": revoked.len(), "reason": "signed out by an admin" }),
+    );
+    audit_handled();
+    let mut response = ok(
+        &api,
+        &crate::dto::DevicesRevoked {
+            user: name.clone(),
+            revoked: revoked.len(),
+        },
+    );
+    // An admin who signs out themselves loses this session as well.
+    if principal.as_deref().is_some_and(|p| {
+        p.user.as_deref() == Some(name.as_str()) && matches!(p.via, Via::Session { .. })
+    }) {
+        set_cookie(&mut response, &clear_session_cookie());
+        clear_remember(&mut response);
+    }
+    response
 }

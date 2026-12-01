@@ -1461,7 +1461,7 @@
       "description": "One audit log entry.",
       "properties": {
         "action": {
-          "description": "What was done, dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`,\n`stream.rename`, `stream.enable`, `multiplex.update`, `adapter.restart`, `user.create`,\n`session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `config.reload`\n(an edit of the file), ...",
+          "description": "What was done, dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`,\n`stream.rename`, `stream.enable`, `multiplex.update`, `adapter.restart`, `user.create`,\n`session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `auth.remember_*`,\n`config.reload` (an edit of the file), ...",
           "type": "string"
         },
         "actor": {
@@ -1598,6 +1598,21 @@
         "writable",
         "written",
         "dropped"
+      ],
+      "type": "object"
+    },
+    "AuthOptions": {
+      "description": "`GET /auth/options`: what the login page offers (public).",
+      "properties": {
+        "remember_days": {
+          "description": "`auth.remember_days`: how long \"Keep me signed in\" keeps a login after its last use;\n0 when the option is off.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "remember_days"
       ],
       "type": "object"
     },
@@ -4432,6 +4447,26 @@
           "type": "string"
         }
       ]
+    },
+    "DevicesRevoked": {
+      "description": "`DELETE /auth/devices[/{id}]` and `DELETE /users/{name}/devices`: what was signed out.",
+      "properties": {
+        "revoked": {
+          "description": "How many remembered logins were signed out.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user": {
+          "description": "The user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user",
+        "revoked"
+      ],
+      "type": "object"
     },
     "DvrArchiveEntry": {
       "description": "One archive in `GET /dvr`.",
@@ -9284,6 +9319,10 @@
           "description": "Password.",
           "type": "string"
         },
+        "remember": {
+          "description": "\"Keep me signed in\": the login also gets a remember cookie that brings the browser back\nin without the password for `auth.remember_days` after its last use, also after a\nrestart. Ignored while `auth.remember_days` is 0.",
+          "type": "boolean"
+        },
         "user": {
           "description": "User name.",
           "type": "string"
@@ -12701,6 +12740,73 @@
           "type": "string"
         }
       ]
+    },
+    "RememberedDevice": {
+      "description": "One remembered login (\"Keep me signed in\") of the user, in `GET /auth/devices`.",
+      "properties": {
+        "created_ms": {
+          "description": "When the login was made (Unix milliseconds).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "current": {
+          "description": "It is the browser that asked.",
+          "type": "boolean"
+        },
+        "expires_ms": {
+          "description": "When it ends unless used before (Unix milliseconds).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Id, for `DELETE /auth/devices/{id}`.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Browser and system, from the `User-Agent` of the login (for example \"Firefox on Linux\").",
+          "type": "string"
+        },
+        "last_used_ms": {
+          "description": "When the browser last came back with it (Unix milliseconds).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "created_ms",
+        "last_used_ms",
+        "expires_ms",
+        "current"
+      ],
+      "type": "object"
+    },
+    "RememberedDevices": {
+      "description": "`GET /auth/devices`: the remembered logins of the user, most recently used first.",
+      "properties": {
+        "devices": {
+          "description": "The remembered logins.",
+          "items": {
+            "$ref": "#/$defs/RememberedDevice"
+          },
+          "type": "array"
+        },
+        "remember_days": {
+          "description": "`auth.remember_days` (0: \"Keep me signed in\" is off).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "devices",
+        "remember_days"
+      ],
+      "type": "object"
     },
     "ReportItem": {
       "description": "One finding of an import.",
@@ -18633,6 +18739,9 @@
     "audit_records": {
       "$ref": "#/$defs/AuditRecords"
     },
+    "auth_options": {
+      "$ref": "#/$defs/AuthOptions"
+    },
     "bulk_op": {
       "$ref": "#/$defs/BulkOp"
     },
@@ -18692,6 +18801,9 @@
     },
     "create_user": {
       "$ref": "#/$defs/CreateUserRequest"
+    },
+    "devices_revoked": {
+      "$ref": "#/$defs/DevicesRevoked"
     },
     "dvr_deleted": {
       "$ref": "#/$defs/DvrDeleted"
@@ -18791,6 +18903,9 @@
     },
     "reload": {
       "$ref": "#/$defs/ReloadResponse"
+    },
+    "remembered_devices": {
+      "$ref": "#/$defs/RememberedDevices"
     },
     "rtmp": {
       "$ref": "#/$defs/RtmpOverview"
@@ -18938,6 +19053,9 @@
     "epg_export",
     "select_input",
     "login_request",
+    "auth_options",
+    "remembered_devices",
+    "devices_revoked",
     "me",
     "user_info",
     "create_user",

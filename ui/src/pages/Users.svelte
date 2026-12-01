@@ -4,10 +4,11 @@
   // Add, edit, turn on or off and delete go through the review dialog (the diff of the user entry,
   // never the password) and send the revision the review was opened at; a conflict reloads the list
   // and asks for a new review instead of writing over the other change.
-  import type { CreateUserRequest, Role, UpdateUserRequest, UserInfo, UserWrite } from '../lib/api-types';
+  import type { CreateUserRequest, DevicesRevoked, Role, UpdateUserRequest, UserInfo, UserWrite } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { live } from '../lib/live.svelte';
+  import { target } from '../lib/target.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { Selection } from '../lib/selection.svelte';
   import '../lib/stack-table.css';
@@ -296,6 +297,25 @@
     }
   }
 
+  /** Ends every remembered browser and every session of a user. Not a config change: no review,
+   * and it works on a read-only config too. */
+  async function signOutDevices(u: UserInfo) {
+    busy = true;
+    try {
+      const reply = await api.delete<DevicesRevoked>(`/users/${encodeURIComponent(u.name)}/devices`);
+      if (u.name === auth.user && !target.remote) {
+        auth.sessionEnded();
+        return;
+      }
+      const n = reply.revoked;
+      toasts.show('ok', `${u.name} is signed out everywhere${n > 0 ? ` (${n} remembered ${n === 1 ? 'browser' : 'browsers'})` : ''}.`);
+    } catch (e) {
+      toasts.show('bad', explain(e), 8000);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function submitPassword() {
     if (!pwFor) return;
     if (pwValue === '') return void (pwError = 'Enter the new password.');
@@ -373,6 +393,14 @@
                   />
                 </td>
                 <td class="r acts">
+                  <ConfirmButton
+                    small
+                    label="Sign out"
+                    title="End every session and remembered browser of {u.name}"
+                    confirmText="Sign out {u.name} everywhere?"
+                    busy={busy}
+                    onconfirm={() => void signOutDevices(u)}
+                  />
                   {#if editable}
                     <button type="button" class="btn small" onclick={() => openEdit(u)}><Icon name="edit" size={14} /> Edit</button>
                     <button type="button" class="btn small" onclick={() => openPassword(u)}><Icon name="key" size={14} /> Password</button>
