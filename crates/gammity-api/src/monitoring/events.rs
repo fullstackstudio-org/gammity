@@ -287,6 +287,11 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::LinkPeerRefused => WebhookEvent::LinkPeerRefused,
             StreamEventKind::ClusterControllerChanged => WebhookEvent::ClusterControllerChanged,
             StreamEventKind::ClusterConfigOutOfSync => WebhookEvent::ClusterConfigOutOfSync,
+            StreamEventKind::InputStalled => WebhookEvent::InputStalled,
+            StreamEventKind::MirrorDown => WebhookEvent::MirrorDown,
+            StreamEventKind::BufferUnderrun => WebhookEvent::BufferUnderrun,
+            StreamEventKind::SoftcamFailover => WebhookEvent::SoftcamFailover,
+            StreamEventKind::SoftcamRecovered => WebhookEvent::SoftcamRecovered,
             StreamEventKind::DvrSyncLag => WebhookEvent::DvrSyncLag,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };

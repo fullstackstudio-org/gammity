@@ -227,6 +227,58 @@ pub fn dvr_fingerprint(dvr: &gammity_config::model::StreamDvr) -> u64 {
     h.finish()
 }
 
+/// Wraps the factory of an input with `stable` into a stable source: a delay buffer, merged
+/// with the factories of its `redundant` partners (built from their own config, also when
+/// they are disabled as inputs of their own).
+fn stable_factory(
+    stream: &Stream,
+    stable: &gammity_config::model::StableMode,
+    primary: Arc<dyn gammity_core::SourceFactory>,
+    ctx: WiringCtx<'_>,
+) -> Result<Arc<dyn gammity_core::SourceFactory>, String> {
+    let mut redundant = Vec::new();
+    for id in &stable.redundant {
+        let other = stream
+            .inputs
+            .iter()
+            .find(|i| i.id() == id)
+            .ok_or_else(|| format!("stable.redundant: no input {id:?} in this stream"))?;
+        let factory =
+            gammity_input::stable_member_factory(&stream.id, other, ctx.play.sessions().access())
+                .map_err(|e| format!("stable.redundant {id:?}: {e}"))?;
+        redundant.push(factory);
+    }
+    let settings = gammity_core::stable::StableSettings::new(
+        Duration::from_secs(u64::from(stable.delay_s)),
+        Duration::from_secs(u64::from(stable.max_delay_s())),
+        Duration::from_secs(u64::from(stable.hold_s)),
+        u64::from(stable.max_bitrate_mbps) * 1_000_000,
+    )
+    .with_refill(match stable.refill {
+        gammity_config::model::StableRefill::Half => gammity_core::stable::Refill::Half,
+        gammity_config::model::StableRefill::Full => gammity_core::stable::Refill::Full,
+    });
+    Ok(Arc::new(gammity_core::stable::StableFactory::new(
+        primary, redundant, settings,
+    )))
+}
+
+/// A stable input delivers nothing until its buffer holds the delay: its start grace grows by
+/// that much.
+fn stable_initial_delay(input: &Input, default: Duration) -> Duration {
+    input.stable().map_or(default, |s| {
+        default + Duration::from_secs(u64::from(s.delay_s))
+    })
+}
+
+/// A stable input holds (no output) for up to `hold_s` when its buffer runs dry before it
+/// counts as failed.
+fn stable_no_data_after(input: &Input, default: Duration) -> Duration {
+    input.stable().map_or(default, |s| {
+        default.max(Duration::from_secs(u64::from(s.hold_s)))
+    })
+}
+
 /// Builds the runtime description of one (enabled) stream.
 ///
 /// Every enabled input whose driver exists becomes an input slot of the stream task, with its
@@ -307,6 +359,10 @@ pub fn build_stream(
                 )
                 .map_err(|e| e.to_string()),
             };
+            let factory = factory.and_then(|f| match input.stable() {
+                Some(stable) => stable_factory(stream, stable, f, ctx),
+                None => Ok(f),
+            });
             match factory {
                 Ok(factory) => {
                     let key = factory.key();
@@ -414,12 +470,16 @@ pub fn build_stream(
                         },
                         pnr: input.pnr(),
                         priority,
-                        initial_delay: Duration::from_secs(u64::from(default_initial_delay_s(
-                            input.kind(),
-                        ))),
-                        no_data_after: Duration::from_millis(u64::from(default_no_data_after_ms(
-                            input.kind(),
-                        ))),
+                        initial_delay: stable_initial_delay(
+                            input,
+                            Duration::from_secs(u64::from(default_initial_delay_s(input.kind()))),
+                        ),
+                        no_data_after: stable_no_data_after(
+                            input,
+                            Duration::from_millis(u64::from(default_no_data_after_ms(
+                                input.kind(),
+                            ))),
+                        ),
                         analyzer,
                     });
                 }
@@ -1050,6 +1110,56 @@ mod tests {
         let built = build_stream(&none, ctx, &mut StreamAnalyzers::default());
         assert!(matches!(built.runtime.status, StreamStatus::Failed { .. }));
         assert!(built.spec.inputs.is_empty());
+    }
+
+    #[test]
+    fn a_stable_input_is_wrapped_with_its_redundant_partner() {
+        let (play, versions) = ctx_parts();
+        let failover = Failover::default();
+        let ctx = WiringCtx {
+            rtmp: None,
+            play: &play,
+            versions: &versions,
+            settings: StreamSettings::default(),
+            failover: &failover,
+            adapters: &[],
+            descramble: None,
+            softcams: &[],
+            dvb: None,
+            cam: None,
+            simulcrypt: None,
+            ffmpeg: None,
+            dvr: None,
+            transcode: None,
+            link: None,
+            link_upstreams: &[],
+        };
+        let s = stream(
+            r#"{ "id": "a",
+                 "inputs": [
+                   { "type": "hls", "id": "a", "url": "http://cdn-a.test/live.m3u8",
+                     "stable": { "delay_s": 20, "hold_s": 8, "redundant": ["b"] } },
+                   { "type": "hls", "id": "b", "url": "http://cdn-b.test/live.m3u8", "enabled": false },
+                   { "type": "hls", "id": "c", "url": "http://cdn-c.test/live.m3u8" }
+                 ] }"#,
+        );
+        let built = build_stream(&s, ctx, &mut StreamAnalyzers::default());
+        let ids: Vec<&str> = built.spec.inputs.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+        let stable = &built.spec.inputs[0];
+        let report = stable.source.stable_report().expect("a stable source");
+        assert_eq!(report.members.len(), 2);
+        assert_eq!(report.delay, Duration::from_secs(20));
+        assert!(stable.source.key().display().contains("cdn-b.test"));
+        assert!(stable.source.fetch_report().is_some());
+        // The buffer fills before anything comes out; the hold time widens no_data.
+        let plain = &built.spec.inputs[1];
+        assert_eq!(
+            stable.initial_delay,
+            plain.initial_delay + Duration::from_secs(20)
+        );
+        assert_eq!(stable.no_data_after, Duration::from_secs(8));
+        assert!(plain.source.stable_report().is_none());
     }
 
     #[test]

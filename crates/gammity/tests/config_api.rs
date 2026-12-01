@@ -2497,3 +2497,414 @@ async fn a_stream_write_can_add_the_epg_source_it_points_at_in_the_same_change()
         .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
 }
+
+// -- Bulk edit of streams (task 18.3) ---------------------------------------------------------
+
+/// A harness with two more streams, `c` and `d`, that each send UDP to their own port.
+async fn bulk_edit_harness(tag: &str) -> Harness {
+    let h = Harness::start(tag, false).await;
+    for (id, port) in [("c", 39301), ("d", 39302)] {
+        let r = h
+            .admin(Method::POST, "/api/v1/streams", Some(udp_stream(id, port)))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    h
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the call sites build the list in place"
+)]
+fn edit(ids: &[&str], operations: Value) -> Value {
+    json!({ "action": "edit", "ids": ids, "operations": operations })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_edit_changes_settings_and_outputs_of_many_streams_in_one_change() {
+    let h = bulk_edit_harness("bulk-edit").await;
+    let admin = h.tokens.admin.clone();
+    h.wait_for("c and d to run", || {
+        h.stats_of("c").is_some() && h.stats_of("d").is_some()
+    })
+    .await;
+    let a_before = h.stats_of("a").unwrap();
+    let body = edit(
+        &["c", "d"],
+        json!([
+            { "op": "set", "target": "outputs", "match": { "type": "udp" },
+              "path": "cbr_kbps", "value": 6000 },
+            { "op": "set", "path": "processing.psi.tdt", "value": "generate" },
+            { "op": "set", "path": "processing.psi.tot",
+              "value": { "country": "NLD", "timezone": "Europe/Amsterdam" } },
+            { "op": "set", "path": "description", "value": "{stream.id} number {n}" },
+        ]),
+    );
+
+    // The dry run answers with the plan and writes nothing.
+    let file_before = h.file();
+    let r = bulk(&h, &admin, "streams", true, body.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], true, "{}", r.body);
+    assert_ne!(r.body["data"]["severity"], "none", "{}", r.body);
+    let plan_items = r.body["data"]["items"].clone();
+    assert_eq!(h.file(), file_before);
+
+    // The write is one change; its plan is the plan of the dry run.
+    let r = bulk(&h, &admin, "streams", false, body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["count"], 2);
+    assert_eq!(r.body["plan"]["items"], plan_items, "plan == apply");
+    let file = h.file_json();
+    let streams = file["streams"].as_array().unwrap();
+    let find = |id: &str| streams.iter().find(|s| s["id"] == id).unwrap();
+    for (id, n) in [("c", 0), ("d", 1)] {
+        let s = find(id);
+        assert_eq!(s["outputs"][0]["cbr_kbps"], 6000, "{id}");
+        assert_eq!(s["processing"]["psi"]["tot"]["country"], "NLD", "{id}");
+        assert_eq!(s["description"], format!("{id} number {n}"));
+    }
+    // The streams the edit did not name are unchanged and kept running.
+    assert!(find("a").get("description").is_none());
+    assert_eq!(h.stats_of("a"), Some(a_before), "a was not touched");
+
+    // Unset puts a setting back to its default.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["c"],
+            json!([{ "op": "unset", "target": "outputs", "match": { "id": "u" },
+                     "path": "cbr_kbps" }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    let c = file["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "c")
+        .unwrap()
+        .clone();
+    assert!(c["outputs"][0].get("cbr_kbps").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_edit_adds_and_removes_outputs_with_a_placeholder_per_stream() {
+    let h = bulk_edit_harness("bulk-edit-add").await;
+    let admin = h.tokens.admin.clone();
+    let add = |port: Value| {
+        edit(
+            &["c", "d"],
+            json!([{ "op": "add", "target": "outputs",
+                     "value": { "type": "udp", "id": "mc", "address": "239.9.0.1", "port": port } }]),
+        )
+    };
+
+    // The same port on both streams is the same destination twice: refused, nothing written.
+    let file_before = h.file();
+    let r = bulk(&h, &admin, "streams", false, add(json!(5000))).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "output_clash");
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("239.9.0.1:5000"),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.file(), file_before);
+    let r = bulk(&h, &admin, "streams", true, add(json!(5000))).await;
+    assert_eq!(
+        r.status,
+        StatusCode::CONFLICT,
+        "the plan refuses it too: {}",
+        r.body
+    );
+
+    // With {n} each stream gets its own port.
+    let r = bulk(&h, &admin, "streams", false, add(json!("{5000+n}"))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    let ports: Vec<Value> = ["c", "d"]
+        .iter()
+        .map(|id| {
+            let s = file["streams"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == *id)
+                .unwrap();
+            s["outputs"][1]["port"].clone()
+        })
+        .collect();
+    assert_eq!(ports, [json!(5000), json!(5001)]);
+
+    // Adding it again is skipped (it exists), reported in the plan, not an error.
+    let r = bulk(&h, &admin, "streams", true, add(json!("{5000+n}"))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["severity"], "none", "{}", r.body);
+    assert_eq!(r.body["data"]["skipped"].as_array().unwrap().len(), 2);
+    assert_eq!(r.body["data"]["skipped"][0]["id"], "c");
+    assert_eq!(r.body["data"]["skipped"][0]["operation"], 0);
+
+    // Remove by match; a stream without a match is skipped, or refuses the change on request.
+    let remove = json!([{ "op": "remove", "target": "outputs", "match": { "type": "icecast" } }]);
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        true,
+        edit(&["c", "a"], remove.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["skipped"].as_array().unwrap().len(), 2);
+    let mut strict = edit(&["c"], remove);
+    strict["on_missing"] = json!("error");
+    let r = bulk(&h, &admin, "streams", false, strict).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "no_match");
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["c", "d"],
+            json!([{ "op": "remove", "target": "outputs", "match": { "id": "mc" } }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    for s in file["streams"].as_array().unwrap() {
+        if s["id"] == "c" || s["id"] == "d" {
+            assert_eq!(s["outputs"].as_array().unwrap().len(), 1);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bulk_edit_that_is_invalid_for_one_stream_changes_none_and_names_the_stream() {
+    let h = bulk_edit_harness("bulk-edit-invalid").await;
+    let admin = h.tokens.admin.clone();
+    let file_before = h.file();
+
+    // A value of the wrong type for every stream: refused, with the path of each stream.
+    let body = edit(
+        &["c", "d"],
+        json!([{ "op": "set", "target": "outputs", "match": { "type": "udp" },
+                 "path": "cbr_kbps", "value": "fast" }]),
+    );
+    let r = bulk(&h, &admin, "streams", false, body.clone()).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "config_invalid");
+    let details = r.body["error"]["details"].as_array().unwrap();
+    assert!(!details.is_empty(), "{}", r.body);
+    assert!(
+        details[0]["path"].as_str().unwrap().starts_with("streams["),
+        "{}",
+        r.body
+    );
+    assert!(
+        details[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("stream '"),
+        "the stream is named: {}",
+        r.body
+    );
+    assert_eq!(h.file(), file_before);
+
+    // The dry run shows the same problems in the plan.
+    let r = bulk(&h, &admin, "streams", true, body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], false);
+    assert_eq!(r.body["data"]["items"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_edit_checks_its_request_and_needs_an_administrator() {
+    let h = bulk_edit_harness("bulk-edit-request").await;
+    let admin = h.tokens.admin.clone();
+    let file_before = h.file();
+
+    // An unknown path is 400 and names the path.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["c"],
+            json!([{ "op": "set", "path": "processing.psi.nope", "value": 1 }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "unknown_path");
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("processing.psi.nope"),
+        "{}",
+        r.body
+    );
+    // A path that exists on some output types but not on the one matched.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["c"],
+            json!([{ "op": "set", "target": "outputs", "match": { "type": "hls" },
+                     "path": "cbr_kbps", "value": 1 }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.body["error"]["code"], "unknown_path", "{}", r.body);
+
+    for operations in [
+        json!([]),
+        json!([{ "op": "set", "path": "description" }]),
+        json!([{ "op": "set", "path": "id", "value": "x" }]),
+        json!([{ "op": "add", "path": "x", "value": 1 }]),
+        json!([{ "op": "remove", "target": "outputs" }]),
+        json!([{ "op": "remove", "target": "outputs", "match": {} }]),
+        json!([{ "op": "set", "match": { "type": "udp" }, "path": "description", "value": "x" }]),
+        json!([{ "op": "add", "target": "outputs", "value": { "type": "nope", "id": "x" } }]),
+        json!([{ "op": "set", "path": "description", "value": "x", "surprise": true }]),
+    ] {
+        let r = bulk(
+            &h,
+            &admin,
+            "streams",
+            false,
+            edit(&["c"], operations.clone()),
+        )
+        .await;
+        assert_eq!(
+            r.status,
+            StatusCode::BAD_REQUEST,
+            "{operations}: {}",
+            r.body
+        );
+    }
+    // Operations belong to `edit` only.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "disable", "ids": ["c"],
+                "operations": [{ "op": "set", "path": "description", "value": "x" }] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    // An unknown id refuses the change like every bulk action.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["c", "ghost"],
+            json!([{ "op": "set", "path": "description", "value": "x" }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(h.file(), file_before);
+
+    // An operator may turn streams on and off, but not edit them.
+    let operator = h.tokens.operator.clone();
+    for plan in [false, true] {
+        let r = bulk(
+            &h,
+            &operator,
+            "streams",
+            plan,
+            edit(
+                &["c"],
+                json!([{ "op": "set", "path": "description", "value": "x" }]),
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_edit_never_copies_secrets_between_streams() {
+    let h = bulk_edit_harness("bulk-edit-secrets").await;
+    let admin = h.tokens.admin.clone();
+
+    // The placeholder as a value is refused: it would have no stored counterpart to take.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["a", "c"],
+            json!([{ "op": "add", "target": "outputs",
+                     "value": { "type": "srt", "id": "s2", "mode": "listener",
+                                "port": "{39500+n}", "passphrase": "***" } }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // Edits around a secret leave it where it is: b keeps its passphrase while its other
+    // output is removed, and a new output on a and b gets no secret from anywhere.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["a", "b"],
+            json!([
+                { "op": "remove", "target": "outputs", "match": { "id": "http" } },
+                { "op": "add", "target": "outputs",
+                  "value": { "type": "srt", "id": "s2", "mode": "listener",
+                             "port": "{39500+n}", "passphrase": "fresh-secret-phrase" } },
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    let b = file["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "b")
+        .unwrap()
+        .clone();
+    let find = |id: &str| {
+        b["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(find("srt")["passphrase"], PASSPHRASE);
+    assert_eq!(find("s2")["passphrase"], "fresh-secret-phrase");
+    assert!(
+        !h.file().contains("***"),
+        "no placeholder is ever written to the file"
+    );
+    // Neither answer shows a secret.
+    assert!(!r.body.to_string().contains(PASSPHRASE));
+}

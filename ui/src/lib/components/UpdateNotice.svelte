@@ -171,7 +171,7 @@
           {/if}
           {#if error}<p class="err">{error}</p>{/if}
           {#if notice.url}<p class="muted"><a href={notice.url} target="_blank" rel="noopener noreferrer">Release notes</a></p>{/if}
-          <p class="muted">Turn this check off with <code>settings.update_check: false</code>.</p>
+          <p class="muted">Turn this check off in Settings, System, Updates.</p>
         {/if}
       </div>
     {/if}

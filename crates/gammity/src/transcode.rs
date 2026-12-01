@@ -57,6 +57,26 @@ impl EngineSources {
     }
 }
 
+impl EngineSources {
+    /// Whether stream `sid` is on its main input: the active input has the best priority of
+    /// the usable inputs (true when that cannot be told).
+    fn on_main(&self, sid: &StreamId) -> bool {
+        let Some(rt) = self.runtime.get(sid) else {
+            return true;
+        };
+        let best = rt
+            .inputs
+            .iter()
+            .filter(|i| i.enabled && i.error.is_none())
+            .map(|i| i.priority)
+            .min();
+        match (self.runtime.active_input(sid), best) {
+            (Some(active), Some(best)) => active.priority <= best,
+            _ => true,
+        }
+    }
+}
+
 impl SourceLookup for EngineSources {
     fn lookup(&self, id: &str) -> Option<SourceView> {
         let sid = StreamId::new(id);
@@ -77,6 +97,7 @@ impl SourceLookup for EngineSources {
             bus: info.bus.clone(),
             psi: info.psi.chunks(),
             facts,
+            primary: self.on_main(&sid),
         })
     }
 

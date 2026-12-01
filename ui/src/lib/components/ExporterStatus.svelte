@@ -1,22 +1,34 @@
 <script lang="ts">
   // The monitoring exporters as the server runs them: whether each one runs, what the alert
-  // exporters delivered, and a button that sends a clearly marked test message through one of
-  // them. Tests and counters follow the saved configuration, not the unsaved form above.
+  // exporters delivered, and a "Send test" per exporter. An alert exporter (webhook, Slack,
+  // Telegram, e-mail) sends one clearly marked message; a metrics exporter (InfluxDB, Zabbix) has
+  // no message, so its test connects to the address. Tests and counters follow the saved
+  // configuration, not the unsaved form above.
   import { onDestroy, onMount } from 'svelte';
   import type { ExporterStatus, ExporterTestResult, MonitoringStatus } from '../api-types';
-  import { api, errorText } from '../api';
+  import { ApiFailure, api, errorText } from '../api';
   import { live } from '../live.svelte';
   import { int } from '../format';
-  import { toasts } from '../toast.svelte';
+  import { outcomeOf, supports } from '../settingstest';
+  import StatusMark from './StatusMark.svelte';
+  import TestResult, { type TestOutcome } from './TestResult.svelte';
 
-  /** Exporter types that send events, and so can be tested. */
+  /** Exporter types that send events: the test sends a message. */
   const ALERT_TYPES = ['webhook', 'slack', 'telegram', 'email'];
 
+  type Obj = Record<string, unknown>;
+
   let exporters = $state.raw<ExporterStatus[]>([]);
+  let loaded = $state(false);
   let failure = $state<string | null>(null);
   let testing = $state<string | null>(null);
-  let results = $state<Record<string, ExporterTestResult>>({});
+  let results = $state<Record<string, TestOutcome>>({});
   let timer: ReturnType<typeof setInterval> | undefined;
+
+  const savedEntry = (id: string): Obj | undefined => {
+    const list = ((live.configRaw as Obj | null)?.monitoring as Obj | undefined)?.exporters;
+    return Array.isArray(list) ? (list as Obj[]).find((e) => e?.id === id) : undefined;
+  };
 
   async function load() {
     try {
@@ -24,18 +36,30 @@
       failure = null;
     } catch (e) {
       failure = errorText(e);
+    } finally {
+      loaded = true;
     }
   }
 
-  async function test(id: string) {
-    testing = id;
+  /** The test of the server that has `POST /monitoring/test`; an older server only knows the alert test. */
+  async function test(e: ExporterStatus) {
+    testing = e.id;
+    const name = `Exporter ${e.id}`;
     try {
-      const result = await api.post<ExporterTestResult>(`/monitoring/exporters/${encodeURIComponent(id)}/test`);
-      results = { ...results, [id]: result };
-      toasts.show(result.ok ? 'ok' : 'bad', result.ok ? `Test message sent through ${id}.` : `Test through ${id} failed: ${result.error ?? 'unknown error'}`);
+      const entry = savedEntry(e.id);
+      if (entry && (await supports('/monitoring/test'))) {
+        results = { ...results, [e.id]: outcomeOf(name, await api.post<unknown>('/monitoring/test', { id: e.id, exporter: entry })) };
+      } else {
+        const r = await api.post<ExporterTestResult>(`/monitoring/exporters/${encodeURIComponent(e.id)}/test`);
+        results = {
+          ...results,
+          [e.id]: { ok: r.ok, title: `${name}: ${r.ok ? 'test passed' : `test failed. ${r.error ?? 'No answer.'}`}`, numbers: [{ label: 'Latency', value: `${r.duration_ms} ms` }] },
+        };
+      }
       void load();
-    } catch (e) {
-      toasts.show('bad', errorText(e));
+    } catch (err) {
+      const text = err instanceof ApiFailure && err.code === 'not_testable' ? `${name} cannot be tested.` : errorText(err);
+      results = { ...results, [e.id]: { ok: false, title: `${name}: test failed. ${text}` } };
     } finally {
       testing = null;
     }
@@ -50,72 +74,87 @@
 
 {#if failure}
   <p class="t-small" role="alert">The exporter status could not be loaded: {failure}</p>
-{:else if exporters.length > 0}
-  <section class="panel" aria-label="Exporter status">
-    <header class="panel-head"><h2>Exporter status</h2></header>
-    <div class="body">
-      <table class="tbl">
-        <thead>
-          <tr>
-            <th>Exporter</th>
-            <th>State</th>
-            <th class="num">Sent</th>
-            <th class="num">Failed</th>
-            <th class="num">Dropped</th>
-            <th>Last problem</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each exporters as e (e.id)}
+{:else if loaded && exporters.length > 0}
+  <section class="status" aria-label="Exporter status">
+    <h3>Exporter status</h3>
+      <div class="scroll">
+        <table class="tbl">
+          <thead>
             <tr>
-              <td>{e.id} <span class="t-small">{e.type}</span></td>
-              <td>
-                {#if !e.enabled}Off{:else if e.running}<span class="up">Running</span>{:else}<span class="down">Not running</span>{/if}
-                {#if e.error}<span class="t-small down"> {e.error}</span>{/if}
-              </td>
-              <td class="num">{e.delivery ? int(e.delivery.sent) : ''}</td>
-              <td class="num">{e.delivery ? int(e.delivery.failed) : ''}</td>
-              <td class="num">{e.delivery ? int(e.delivery.dropped + e.delivery.suppressed) : ''}</td>
-              <td class="t-small">{e.delivery?.last_error?.message ?? ''}</td>
-              <td>
-                {#if ALERT_TYPES.includes(e.type) && live.canEditConfig}
-                  <button class="btn small" type="button" disabled={testing !== null} onclick={() => test(e.id)}>
-                    {testing === e.id ? 'Sending' : 'Send test'}
-                  </button>
-                  {#if results[e.id]}
-                    <span class="t-small" class:down={!results[e.id].ok}>{results[e.id].ok ? 'Delivered' : 'Failed'}</span>
-                  {/if}
-                {/if}
-              </td>
+              <th>Exporter</th>
+              <th>State</th>
+              <th class="r">Sent</th>
+              <th class="r">Failed</th>
+              <th class="r">Dropped</th>
+              <th>Last problem</th>
+              <th><span class="sr-only">Test</span></th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {#each exporters as e (e.id)}
+              <tr>
+                <td><strong>{e.id}</strong> <span class="t-small">{e.type}</span></td>
+                <td>
+                  {#if !e.enabled}<StatusMark status="off" label="Off" />
+                  {:else if e.running}<StatusMark status="onair" label="Running" />
+                  {:else}<StatusMark status="error" label="Not running" />{/if}
+                  {#if e.error}<div class="t-small down">{e.error}</div>{/if}
+                </td>
+                <td class="r num">{e.delivery ? int(e.delivery.sent) : ''}</td>
+                <td class="r num">{e.delivery ? int(e.delivery.failed) : ''}</td>
+                <td class="r num">{e.delivery ? int(e.delivery.dropped + e.delivery.suppressed) : ''}</td>
+                <td class="t-small">{e.delivery?.last_error?.message ?? ''}</td>
+                <td class="r">
+                  {#if live.canEditConfig && e.enabled}
+                    <button class="btn small" type="button" disabled={testing !== null} aria-label="Send test through {e.id}" onclick={() => test(e)}>
+                      {testing === e.id ? 'Testing' : ALERT_TYPES.includes(e.type) ? 'Send test' : 'Test connection'}
+                    </button>
+                  {/if}
+                </td>
+              </tr>
+              {#if testing === e.id}
+                <tr class="res"><td colspan="7"><TestResult running /></td></tr>
+              {:else if results[e.id]}
+                <tr class="res"><td colspan="7"><TestResult result={results[e.id]} /></td></tr>
+              {/if}
+            {/each}
+          </tbody>
+        </table>
+      </div>
       <p class="t-small">
-        Dropped counts events that did not fit the queue plus events left out by the cooldown. A test
-        sends one message in one attempt through the saved configuration.
+        Dropped counts events that did not fit the queue plus events left out by the cooldown. A test uses the saved
+        configuration: it sends one message in one attempt, or connects to the address.
       </p>
-    </div>
   </section>
 {/if}
 
 <style>
-  h2 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-  }
-  .body {
+  .status {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 16px 18px 18px;
+    gap: var(--s-3);
+    padding-top: var(--s-5);
+    border-top: 1px solid var(--line);
   }
-  .up {
-    color: var(--onair);
+  h3 {
+    margin: 0;
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
+  }
+  p {
+    margin: 0;
+  }
+  .scroll {
+    overflow-x: auto;
   }
   .down {
     color: var(--alarm);
+  }
+  .res td {
+    padding-top: 0;
+  }
+  .tbl tbody tr.res:hover td {
+    background: transparent;
   }
 </style>

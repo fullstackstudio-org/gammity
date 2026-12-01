@@ -12,6 +12,7 @@
   import { transcodeLive } from '../lib/transcode/live.svelte';
   import { consumersOf, fpsText, idleHint, pipelineText, speedText } from '../lib/transcode/types';
   import FormScope from '../lib/form/FormScope.svelte';
+  import AdvancedSection from '../lib/components/AdvancedSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -94,28 +95,28 @@
         </div>
       {:else}
         {@const t = status}
-        <div class="tiles">
-          <div class="tile">
-            <div class="t-label">Pipeline</div>
-            <div class="big mono">{pipelineText(t)}</div>
-            <div class="t-small">Decoder {t.decoder ?? '-'}</div>
+        <dl class="figs" aria-label="State of the transcoder">
+          <div>
+            <dt>Pipeline</dt>
+            <dd class="mono">{pipelineText(t)}</dd>
+            <dd class="t-small">Decoder {t.decoder ?? '-'}</dd>
           </div>
-          <div class="tile">
-            <div class="t-label">Speed</div>
-            <div class="big num" class:warn={t.state === 'running' && (t.progress?.speed ?? 1) < 0.97}>{speedText(t.progress?.speed)}</div>
-            <div class="t-small num">{fpsText(t.progress?.fps)} fps{t.progress?.bitrate_kbps != null ? `, ${Math.round(t.progress.bitrate_kbps)} kbit/s` : ''}</div>
+          <div>
+            <dt>Speed</dt>
+            <dd class="fig num" class:warn={t.state === 'running' && (t.progress?.speed ?? 1) < 0.97}>{speedText(t.progress?.speed)}</dd>
+            <dd class="t-small num">{fpsText(t.progress?.fps)} fps{t.progress?.bitrate_kbps != null ? `, ${Math.round(t.progress.bitrate_kbps)} kbit/s` : ''}</dd>
           </div>
-          <div class="tile">
-            <div class="t-label">Restarts</div>
-            <div class="big num" class:warn={t.restarts > 0}>{t.restarts}</div>
-            <div class="t-small">{t.started_ms ? `Up ${duration((Date.now() - t.started_ms) / 1000)}` : `Since ${age(t.since_ms)}`}</div>
+          <div>
+            <dt>Restarts</dt>
+            <dd class="fig num" class:warn={t.restarts > 0}>{t.restarts}</dd>
+            <dd class="t-small">{t.started_ms ? `Up ${duration((Date.now() - t.started_ms) / 1000)}` : `Since ${age(t.since_ms)}`}</dd>
           </div>
-          <div class="tile">
-            <div class="t-label">Frames</div>
-            <div class="big num">{t.progress?.frame != null ? int(t.progress.frame) : '-'}</div>
-            <div class="t-small num">{t.progress?.drop_frames ?? 0} dropped, {t.progress?.dup_frames ?? 0} duplicated</div>
+          <div>
+            <dt>Frames</dt>
+            <dd class="fig num">{t.progress?.frame != null ? int(t.progress.frame) : '-'}</dd>
+            <dd class="t-small num">{t.progress?.drop_frames ?? 0} dropped, {t.progress?.dup_frames ?? 0} duplicated</dd>
           </div>
-        </div>
+        </dl>
 
         {#if idleHint(t.state)}<div class="panel pad t-small">{idleHint(t.state)}</div>{/if}
         {#if t.retry_at_ms}<div class="panel pad t-small">Next start {clock(t.retry_at_ms)}.</div>{/if}
@@ -153,16 +154,16 @@
           </div>
         </section>
 
-        <details class="panel det">
-          <summary class="panel-head">Counters</summary>
-          <dl>
-            {#each Object.entries(t.stats) as [k, v] (k)}<dt>{k.replaceAll('_', ' ')}</dt><dd class="num">{int(v)}</dd>{/each}
-          </dl>
-        </details>
-        <details class="panel det">
-          <summary class="panel-head">ffmpeg command</summary>
-          <pre class="cmd mono">{t.command.length > 0 ? `ffmpeg ${t.command.join(' ')}` : 'No command yet.'}</pre>
-        </details>
+        <AdvancedSection title="Counters and command" storageKey="transcoder-overview">
+          {#snippet children()}
+            <h3>Counters</h3>
+            <dl class="counters">
+              {#each Object.entries(t.stats) as [k, v] (k)}<dt>{k.replaceAll('_', ' ')}</dt><dd class="num">{int(v)}</dd>{/each}
+            </dl>
+            <h3>ffmpeg command</h3>
+            <pre class="cmd mono">{t.command.length > 0 ? `ffmpeg ${t.command.join(' ')}` : 'No command yet.'}</pre>
+          {/snippet}
+        </AdvancedSection>
       {/if}
     {:else if tab === 'settings'}
       {#if entry && index >= 0}
@@ -220,25 +221,24 @@
   .warn {
     color: var(--caution);
   }
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
+  .figs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-4) var(--s-7);
+    margin: 0;
   }
-  .tile {
-    padding: 14px 18px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 8px;
+  .figs dt {
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--ink-2);
   }
-  .big {
-    font-size: 26px;
+  .figs dd {
+    margin: 0;
+  }
+  .fig {
+    font-size: var(--t-figure);
+    line-height: 24px;
     font-weight: 600;
-    line-height: 1.2;
-    overflow-wrap: anywhere;
-  }
-  .tile .big.mono {
-    font-size: 18px;
   }
   .scroll {
     overflow-x: auto;
@@ -252,38 +252,29 @@
     margin: 2px 0;
     font-size: 13.5px;
   }
-  .det > summary {
-    cursor: pointer;
-    list-style: none;
+  h3 {
+    margin: var(--s-2) 0 0;
+    font-size: var(--t-body);
+    font-weight: 600;
   }
-  .det > summary::before {
-    content: '▸';
-    margin-right: 6px;
-    color: var(--muted);
-  }
-  .det[open] > summary::before {
-    content: '▾';
-  }
-  dl {
+  .counters {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 6px 20px;
     margin: 0;
-    padding: 12px 16px;
-    font-size: 13.5px;
+    font-size: var(--t-body);
   }
-  dt {
-    color: var(--muted);
+  .counters dt {
+    color: var(--ink-2);
     text-transform: capitalize;
   }
-  dd {
+  .counters dd {
     margin: 0;
     text-align: right;
   }
   .cmd {
     margin: 0;
-    padding: 12px 16px;
-    font-size: 12px;
+    font-size: var(--t-meta);
     line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -311,10 +302,5 @@
   .foot {
     margin: 0;
     padding: 0 16px 12px;
-  }
-  @media (max-width: 900px) {
-    .tiles {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
   }
 </style>

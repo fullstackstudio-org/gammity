@@ -8,7 +8,10 @@
   import { auth } from '../lib/auth.svelte';
   import { dateTime, int } from '../lib/format';
   import { toasts } from '../lib/toast.svelte';
+  import EmptyState from '../lib/components/EmptyState.svelte';
+  import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import { settingsHref } from '../lib/router.svelte';
 
   const PAGE = 50;
   const ACTORS: { key: AuditActor; label: string }[] = [
@@ -155,7 +158,7 @@
   {#if !auth.canAdmin}
     <p class="note">The audit log is only shown to administrators.</p>
   {:else}
-    <form class="controls panel" onsubmit={(e) => e.preventDefault()}>
+    <form class="controls" onsubmit={(e) => e.preventDefault()}>
       <div class="row">
         <label class="pick">
           <span class="t-label">From</span>
@@ -193,7 +196,7 @@
       <p class="note bad" role="alert">Could not load the audit log. {failure}</p>
     {/if}
     {#if status && !status.enabled}
-      <p class="note" role="status">The audit log is switched off (settings.audit.enabled), so nothing new is recorded.</p>
+      <p class="note" role="status">The audit log is switched off, so nothing new is recorded. <a href={settingsHref('storage')}>Turn it on in Storage &amp; DVR</a>.</p>
     {:else if status && !status.writable}
       <p class="note bad" role="alert">
         The audit log cannot be written: changes are being made without a record. Check the permissions and the free space of the data directory.
@@ -202,7 +205,7 @@
       <p class="note bad" role="alert">{int(status.dropped)} audit records were lost since gammity started.</p>
     {/if}
 
-    <section class="panel scroll" aria-label="Audit records">
+    <section class="scroll" aria-label="Audit records">
       <table class="tbl">
         <thead>
           <tr>
@@ -227,7 +230,7 @@
                     aria-controls={`audit-detail-${i}`}
                     aria-label={`Details of ${r.action}`}
                     onclick={() => toggle(i)}
-                  >{open[i] ? '▾' : '▸'}</button>
+                  ><Icon name="chevron" size={14} /></button>
                 {/if}
               </td>
               <td class="num" title={r.time}>{dateTime(time(r))}</td>
@@ -295,7 +298,19 @@
               </tr>
             {/if}
           {:else}
-            <tr><td colspan="7" class="empty">{loading ? 'Loading…' : filtering ? 'Nothing matches these filters.' : 'Nothing has been recorded yet.'}</td></tr>
+            <tr>
+              <td colspan="7" class="empty">
+                {#if loading}
+                  <span class="muted">Loading…</span>
+                {:else if filtering}
+                  <EmptyState title="Nothing matches these filters." text="Widen the dates or clear a filter.">
+                    <button type="button" class="btn" onclick={clearFilters}>Clear filters</button>
+                  </EmptyState>
+                {:else}
+                  <EmptyState title="Nothing has been recorded yet." text="Every change to the config, every sign-in and every restore is listed here." />
+                {/if}
+              </td>
+            </tr>
           {/each}
         </tbody>
       </table>
@@ -313,9 +328,6 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
-  }
-  .controls {
-    padding: 12px 16px;
   }
   .row {
     display: flex;
@@ -353,8 +365,15 @@
     all: unset;
     cursor: pointer;
     width: 1.5rem;
-    text-align: center;
-    color: var(--muted);
+    display: grid;
+    place-items: center;
+    color: var(--ink-2);
+  }
+  .expand :global(svg) {
+    transition: transform 120ms ease;
+  }
+  .expand[aria-expanded='true'] :global(svg) {
+    transform: rotate(90deg);
   }
   .expand:focus-visible {
     outline: 2px solid var(--accent);
@@ -403,9 +422,12 @@
     color: var(--alarm);
   }
   .empty {
-    padding: 28px 16px !important;
+    padding: 0 !important;
     text-align: center;
-    color: var(--muted);
+    border-bottom: 0 !important;
+  }
+  .note a {
+    color: var(--navy);
   }
   .more {
     display: flex;

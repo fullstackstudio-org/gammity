@@ -6,13 +6,18 @@ import type { SchemaModel, Node } from '../schema';
 
 export const PRIMARY: Record<string, string[]> = {
   'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble', 't2mi'],
-  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble', 't2mi'],
-  'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
+  'Input:http': ['id', 'url', 'stable', 'priority', 'pnr', 'timeout_s', 'descramble', 't2mi'],
+  'Input:hls': ['id', 'url', 'variant', 'stable', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble', 't2mi'],
+  // Stable mode of a network input: the delay first; the limits and the redundant inputs under
+  // "More options" (the mirrors of an input are there too).
+  StableMode: ['delay_s'],
   'Input:rtsp': ['id', 'url', 'transport', 'tracks', 'username', 'password', 'priority', 'timeout_s', 'descramble'],
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
+  // A still picture as a slate, usually the fallback (the last input).
+  'Input:image': ['id', 'path', 'url', 'text', 'priority', 'audio', 'audio_codec'],
   // A rendition of a transcoder (docs/transcoding.md).
   'Input:transcode': ['id', 'transcoder', 'rendition', 'priority'],
   // A stream of another gammity over the link: the upstreams that provide it first.
@@ -44,7 +49,8 @@ export const PRIMARY: Record<string, string[]> = {
   // Descrambling of an input: the key or the softcams first; secrets are write-only fields.
   'Descramble:biss': ['key', 'checksum', 'on_missing_key'],
   'Descramble:biss_e': ['esw', 'id', 'on_missing_key'],
-  'Descramble:cam': ['cams', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
+  // The softcams (a primary and backups) and how they share the work first; the failover tunables, CAID and PID under "More options".
+  'Descramble:cam': ['cams', 'mode', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
   Processing: ['set_pnr', 'set_tsid', 'set_onid', 'service', 'pid_layout', 'pid_map', 'drop_pids', 'keep_pids', 'languages', 'psi'],
   StreamEpg: ['source', 'channel', 'xmltv_id'],
   PlayPolicy: ['require', 'allow', 'backend'],
@@ -94,6 +100,7 @@ export const TYPE_LABEL: Record<string, string> = {
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  image: 'Picture (slate)',
   dvb: 'DVB adapter',
   gammity: 'Another gammity (link)',
   transcode: 'Transcoder rendition',

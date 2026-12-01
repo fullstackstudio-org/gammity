@@ -37,6 +37,7 @@ mod routes;
 pub mod scte35;
 pub mod session_stats;
 pub mod snapshot;
+mod stable_events;
 pub mod stats_hub;
 mod sys;
 pub mod tls;
@@ -593,7 +594,7 @@ impl ApiState {
             adapters.spawn(self.inner.cancel.clone());
         }
         if let Some(cas) = &self.inner.cas {
-            cas.spawn(self.inner.cancel.clone());
+            cas.spawn(self.inner.runtime.events(), self.inner.cancel.clone());
         }
         self.inner.scte35.spawn(self.inner.cancel.clone());
         self.inner.link.spawn(self.inner.cancel.clone());

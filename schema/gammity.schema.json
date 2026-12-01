@@ -1277,6 +1277,21 @@
       "pattern": "^[0-9A-Fa-f]{4}$",
       "type": "string"
     },
+    "CamMode": {
+      "description": "How the softcams of a `cam` descrambling share the work.",
+      "oneOf": [
+        {
+          "const": "failover",
+          "description": "Ask the first connected softcam only; the next one takes over after `failover_after`\nfailures in a row or a lost connection, and an earlier one is used again once it has\nbeen healthy for `return_after_s`.",
+          "type": "string"
+        },
+        {
+          "const": "parallel",
+          "description": "Ask the first two connected softcams at once for every new ECM and use the first valid\ncontrol word: faster zaps, and a slow or silent server costs nothing. Both requests\ncount against the `max_ecm_per_s` cap of their connection. Failover rules still apply\nto the pair (a softcam that keeps failing drops out of it).",
+          "type": "string"
+        }
+      ]
+    },
     "Cas": {
       "additionalProperties": false,
       "description": "A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,\noptionally, its EMM generator.",
@@ -2177,7 +2192,7 @@
               "description": "Only use ECMs of this CAID. Default: the first CAID the softcams accept."
             },
             "cams": {
-              "description": "Ids of the softcams (`softcam[].id`) to ask, in order of preference.",
+              "description": "Ids of the softcams (`softcam[].id`) to ask, in order of preference: the first is the\nprimary softcam, the others are backups.",
               "items": {
                 "type": "string"
               },
@@ -2194,10 +2209,35 @@
                 "null"
               ]
             },
+            "failover_after": {
+              "description": "Failures in a row (time-outs or empty answers) after which the next softcam takes over.\nA lost connection switches at once. Default: 3.",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/CamMode",
+              "default": "failover",
+              "description": "`failover` (default): backups take over when the primary fails. `parallel`: the first\ntwo connected softcams are asked at once, the first valid control word wins."
+            },
             "on_missing_key": {
               "$ref": "#/$defs/OnMissingKey",
               "default": "drop",
               "description": "What to do with packets that cannot be descrambled. Default: `drop`."
+            },
+            "return_after_s": {
+              "description": "Seconds an earlier softcam must be connected and healthy before it takes over again\n(also how long a failing softcam is left out). Default: 30; at least 10, so a softcam\nthat keeps failing cannot flap the input back and forth.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 10,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "shift_ms": {
               "description": "Override the softcam's `shift_ms`.",
@@ -4463,6 +4503,17 @@
                 "null"
               ]
             },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
+            },
             "t2mi": {
               "anyOf": [
                 {
@@ -4537,6 +4588,13 @@
               "description": "Input id, unique within the stream.",
               "type": "string"
             },
+            "mirrors": {
+              "description": "Alternate URLs with the same content (other CDN edges or hosts). A failing request\nmoves to the next healthy one; the URLs are scored by their recent results.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "pnr": {
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
@@ -4562,6 +4620,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "t2mi": {
               "anyOf": [
@@ -4615,6 +4684,14 @@
           "additionalProperties": false,
           "description": "HLS playlist.",
           "properties": {
+            "abr": {
+              "description": "Adaptive variant choice: when segments download at less than 1.2 times real time for\nthree segments in a row, play the next lower variant of the master playlist; go back\nup after a healthy minute. Off by default (the configured `variant` is kept).",
+              "type": "boolean"
+            },
+            "cache_buster": {
+              "description": "When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get\npast a cache. Never done to a URL that has a query (it may be signed). Off by default.",
+              "type": "boolean"
+            },
             "descramble": {
               "anyOf": [
                 {
@@ -4649,6 +4726,13 @@
               "minimum": 1,
               "type": "integer"
             },
+            "mirrors": {
+              "description": "Alternate URLs with the same content (other CDN edges or hosts). A failing request\nmoves to the next healthy one; the URLs are scored by their recent results.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "pnr": {
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
@@ -4674,6 +4758,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4832,6 +4927,17 @@
                 }
               ],
               "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply."
+            },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "statsout_s": {
               "description": "Log the libsrt statistics of the connection every this many seconds as one JSON line\n(log target `gammity::srt::stats`).",
@@ -10067,6 +10173,74 @@
         }
       ]
     },
+    "StableMode": {
+      "additionalProperties": false,
+      "description": "Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,\npaced by the source's own PCR, so stalls, slow segments and short outages are absorbed.",
+      "properties": {
+        "delay_s": {
+          "default": 15,
+          "description": "How far (seconds) the output runs behind the source: the size of the buffer that\nabsorbs stalls.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "hold_s": {
+          "default": 5,
+          "description": "Seconds without output when the buffer runs dry, before the input counts as failed\nand the normal failover takes over.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_bitrate_mbps": {
+          "default": 20,
+          "description": "Bit-rate cap (Mbit/s) that bounds the memory of the buffer: it never holds more than\n`max_delay_s` times this rate; beyond it the oldest data is dropped at a keyframe.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_delay_s": {
+          "description": "When the buffer holds more than this (seconds), after an outage, it skips forward to\n`delay_s` at a keyframe. Default: twice `delay_s`.",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 11,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "redundant": {
+          "description": "Other inputs of this stream (ids) with the same programme, fetched at the same time\nand merged with this one per GOP: the first complete, error-free GOP wins, so a loss\non one source does not reach the output. Sources whose timestamps do not line up\n(different encoders) are used as a hot standby instead.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refill": {
+          "$ref": "#/$defs/StableRefill",
+          "default": "half",
+          "description": "How far the buffer refills after it ran dry before the output continues: `half` (half\nthe delay, a short pause) or `full` (the whole delay, full protection again)."
+        }
+      },
+      "type": "object"
+    },
+    "StableRefill": {
+      "description": "Refill level of a stable input after its buffer ran dry.",
+      "oneOf": [
+        {
+          "const": "half",
+          "description": "Half the delay.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "The whole delay.",
+          "type": "string"
+        }
+      ]
+    },
     "StaticToken": {
       "additionalProperties": false,
       "description": "A token of a static access backend.",
@@ -12586,6 +12760,31 @@
         {
           "const": "cluster_config_out_of_sync",
           "description": "This node refused the shared config of the cluster (it does not validate here) and\nkeeps running its last good config. The stream is empty, `input` names the shared\nrevision, `reason` why.",
+          "type": "string"
+        },
+        {
+          "const": "input_stalled",
+          "description": "A stable input delivered nothing for longer than its `hold_s`; the normal failover\ntakes over. `input` names the input.",
+          "type": "string"
+        },
+        {
+          "const": "mirror_down",
+          "description": "A mirror (or the main URL) of an HLS or HTTP input failed twice in a row and is\nskipped for a while. `input` names the input, `reason` the host.",
+          "type": "string"
+        },
+        {
+          "const": "buffer_underrun",
+          "description": "The delay buffer of a stable input ran dry; the output holds until it refills.\n`input` names the input.",
+          "type": "string"
+        },
+        {
+          "const": "softcam_failover",
+          "description": "A softcam input switched to a backup softcam because the softcam in charge failed\n(time-outs, empty answers or a lost connection). `input` names the stream's input,\n`from` the softcam that failed, `reason` the new softcam and why.",
+          "type": "string"
+        },
+        {
+          "const": "softcam_recovered",
+          "description": "A softcam input is served by an earlier (preferred) softcam again after the softcam in\ncharge had failed. `input` names the stream's input, `from` the softcam that was in\ncharge, `reason` the softcam that took over again.",
           "type": "string"
         },
         {

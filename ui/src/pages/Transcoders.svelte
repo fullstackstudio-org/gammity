@@ -12,6 +12,7 @@
   import { freeId } from '../lib/transcode/ladder';
   import { transcodeLive } from '../lib/transcode/live.svelte';
   import { summary } from '../lib/transcode/caps';
+  import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
@@ -100,8 +101,8 @@
         {/each}
       </div>
       {#if s.editable && auth.canAdmin}
-        <button type="button" class="btn primary" onclick={() => openLadder()}>Create ladder</button>
-        <button type="button" class="btn" onclick={addTranscoder}>New transcoder</button>
+        <button type="button" class="btn primary" onclick={addTranscoder}><Icon name="plus" size={15} /> New transcoder</button>
+        <button type="button" class="btn" onclick={() => openLadder()}>Create ladder</button>
       {:else if !live.canEditConfig && auth.canAdmin}
         <span class="t-small" role="note">The configuration is read-only on this server, so transcoders cannot be added or edited here.</span>
       {/if}

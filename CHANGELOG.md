@@ -9,6 +9,32 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Fallback picture and video through the transcoder (task 13.12). A slate (`image` input) or a looping `file` as the
+  last input of a transcoder's source stream now goes through the transcoder without changing the renditions: the
+  feeder maps whatever the source carries onto a fixed track layout (the main input's PAT/PMT) by role (video by
+  order, audio by language then order, subtitles, teletext, SCTE-35 and data by order), keeps the PIDs and
+  continuity counters ffmpeg sees, drops tracks the layout has no place for and generates silence for audio tracks
+  the fallback lacks (MP2 and AAC built in gammity, AC-3/E-AC-3 rendered once by ffmpeg). The worker is no longer
+  restarted on a failover inside the source (before: twice per failover, and the renditions lost tracks while on
+  the fallback); only a different video codec restarts it, with the same layout. The stream page has
+  "Fallback: None / Picture / Video" under the inputs, and the validation warns about a non-rendition backup input
+  on a rendition stream. `SourceView` has a new `primary` field.
+
+- Softcam failover made visible and easier (task 16.14). The descrambling editor shows a **Primary softcam** and
+  **Backup softcams** (searchable select, reorder by dragging or with the up and down buttons, the connection state
+  of each softcam); the global default in Settings, DVB & CAS is the same editor, so channels that follow it share
+  one primary and backups. The descrambling panel of an input says which softcam is in charge and, while a backup is,
+  "using backup oscam-b since 21:40, primary: no answer" (new `failover` and `parallel` in the status of the input).
+  New events `softcam_failover` and `softcam_recovered` in the stream's event log and as alert and webhook events;
+  the old `cam_switch` event is replaced by them. New optional keys of `descramble.type = "cam"`: `mode` (`failover`
+  or `parallel`: ask the first two connected softcams at once and use the first valid control word, within the
+  per-connection `max_ecm_per_s` cap of each), `failover_after` (failures before a backup takes over, default 3) and
+  `return_after_s` (seconds an earlier softcam must be healthy before it takes over again, default 30, at least 10).
+  In parallel mode a request without control words gets one verdict when both softcams are done (an empty answer
+  of either makes the channel wait, and a softcam is not asked again for an ECM it answered empty), a failing
+  partner drops out of the pair whichever softcam it is, its time-outs count as `leg_timeouts` (no `cw_timeout`
+  event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
+  listed in `GET /streams/{id}/ecm`.
 
 - DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
   crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
@@ -37,6 +63,37 @@ All notable changes to gammity are documented in this file. The format is based 
   upstreams count as recorded. A source now keeps the programmes that have already ended of the channels of streams
   with a DVR archive, for the retention of the archive (at most 14 days), across refreshes, so past programmes stay
   listed.
+
+- Stable mode for unstable internet and CDN sources (task 13.13). `stable` on an `hls`, `http`, `srt` or `udp`
+  input puts a delay buffer (`delay_s`, default 15 s) between the input and the stream: the output plays behind live
+  at the rate of the source's PCR, so stalls, slow segments and short outages are absorbed; when the buffer runs dry
+  it holds for up to `hold_s` before the normal failover takes over, and after an outage it skips forward at a
+  keyframe only past `max_delay_s` (no speed-up). Continuity counters and timestamps stay continuous across
+  reconnects, skips and discontinuities. Memory is bounded by `max_delay_s` times `max_bitrate_mbps`.
+  `stable.redundant` merges other inputs of the stream with the same programme GOP by GOP: the first complete,
+  clean GOP wins, so a loss on one source does not reach the output; sources with other timestamps serve as hot
+  standby. HLS and HTTP inputs got `mirrors` (per-segment switching with health scoring), segment retries within the
+  buffer budget, every A/AAAA address of a host, connection reuse, stuck playlist detection, a master playlist reload
+  on 401/403/410 and (HLS, `abr: true`) an adaptive variant choice; HTTP-TS reconnects within 100 ms in stable mode.
+  The stream page shows a status line per input, the API `inputs[].stable` and `inputs[].fetch`, Prometheus
+  `gammity_input_stable_*`, `gammity_input_fetch_*` and `gammity_input_mirror_*`, and the events `input_stalled`,
+  `mirror_down` and `buffer_underrun`. `stable.refill` (`half`/`full`) sets how far the buffer refills after
+  it ran dry; `cache_buster` (HLS, off by default) adds a query parameter to a stuck playlist URL without a query.
+  Sources without a usable PCR, with a misplaced PCR or with a changed PMT are handled within the memory bound.
+  See `docs/inputs.md`, "Unstable internet sources".
+
+- Bulk edit of streams (task 18.3). `POST /bulk/streams` (and `/plan`) takes the action `edit` with a list of
+  operations (`set` and `unset` of a schema-checked dotted path on the stream or on the inputs or outputs a `match`
+  selects, `add` of an output or input from a template, `remove`), with per-stream placeholders (`{stream.id}`,
+  `{stream.name}`, `{n}`, `{5000+n}`) so a bulk add of UDP outputs gives every stream its own port. It is one config
+  change with all-or-nothing validation (a value invalid for one stream refuses everything and names the stream),
+  clash detection (the same UDP destination, SRT port or URL path twice is 409 `output_clash`), operations that find
+  nothing reported as `skipped` in the plan (or refused with `on_missing: "error"`), and no copying of secrets. The
+  Streams page gets **Edit...** in the bulk bar: a bulk editor (Outputs, Inputs & CAS, Processing, EPG, Access, DVR,
+  Metadata) that shows the common value or "mixed" of every setting, changes only what you touch, can set
+  descrambling to "Follow global setting", and reviews one collapsed diff per stream with the server's plan.
+  See [docs/api.md](docs/api.md#bulk-actions) and [docs/dashboard.md](docs/dashboard.md).
+
 - Catch-up over the gammity link (task 15L.8). The publisher answers `GET /link/v1/streams/{id}/dvr/<file>` for
   every catch-up file (playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) to peers
   with the `dvr` share, through the normal archive code in a peer mode: no play policy, no viewer session, never

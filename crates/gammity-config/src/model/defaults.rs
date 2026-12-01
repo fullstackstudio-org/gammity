@@ -113,6 +113,9 @@ default_value!(hls_live_edge_segments: u32 = 3);
 default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
+default_value!(stable_delay_s: u32 = 15);
+default_value!(stable_hold_s: u32 = 5);
+default_value!(stable_max_bitrate_mbps: u32 = 20);
 
 // rtmp
 default_value!(rtmp_app: String = "live".to_owned());

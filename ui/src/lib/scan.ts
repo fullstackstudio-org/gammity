@@ -133,3 +133,11 @@ export function outputsSummary(s: PreviewStream): string[] {
     return t === '' ? o.type : `${o.type} ${t}`;
   });
 }
+
+/**
+ * The adapter (other than `self`) that is tuned to the transponder described by `summary`
+ * ("11778 V 27500", "474 MHz"), or null when no adapter is: the transponder is then free to tune.
+ */
+export function adapterAt(summary: string, adapters: { id: string; tune: string; enabled: boolean }[], self: string): string | null {
+  return adapters.find((a) => a.id !== self && a.enabled && a.tune === summary)?.id ?? null;
+}

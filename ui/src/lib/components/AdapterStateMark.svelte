@@ -1,6 +1,7 @@
 <script lang="ts">
   // State of a DVB adapter as shape plus word, never colour alone: filled circle = locked, ring =
-  // tuning, dashed ring = scanning, square = needs attention, dash = off.
+  // tuning, dashed ring = scanning, square = needs attention, dash = off. Same shapes and colours
+  // as the stream states (StatusMark).
   import type { AdapterRunState } from '../api-types';
   import { STATE_META } from '../adapters';
 
@@ -12,7 +13,7 @@
 <span
   class="inline-flex items-center gap-1.5 font-medium whitespace-nowrap"
   data-state={state}
-  style:color={state === 'disabled' ? 'var(--muted)' : m.color}
+  style:color={state === 'disabled' ? 'var(--ink-2)' : m.color}
 >
   <svg width={size} height={size} viewBox="0 0 10 10" aria-hidden="true" class="shrink-0">
     {#if m.shape === 'dot'}

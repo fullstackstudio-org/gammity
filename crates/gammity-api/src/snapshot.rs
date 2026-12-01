@@ -47,6 +47,10 @@ pub struct InputSample {
     pub errors: Option<Errors>,
     /// Health according to the failover controller.
     pub health: InputHealth,
+    /// Stable mode figures, for an input with `stable`.
+    pub stable: Option<crate::dto::StableInfo>,
+    /// Fetch figures of an HLS or HTTP input.
+    pub fetch: Option<crate::dto::FetchInfo>,
 }
 
 /// One output of a stream.
@@ -303,6 +307,14 @@ pub fn collect(api: &ApiState) -> Snapshot {
                         }),
                         health: state
                             .map_or(InputHealth::Stopped, |s| convert::input_health(s.health).0),
+                        stable: irt
+                            .and_then(|i| i.factory.as_ref())
+                            .and_then(|f| f.stable_report())
+                            .map(|r| convert::stable_info(&r)),
+                        fetch: irt
+                            .and_then(|i| i.factory.as_ref())
+                            .and_then(|f| f.fetch_report())
+                            .map(|r| convert::fetch_info(&r)),
                     }
                 })
                 .collect();

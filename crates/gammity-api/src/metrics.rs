@@ -1080,6 +1080,62 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         "gammity_input_health",
         "Health of the input as the failover controller sees it (one series per state).",
     );
+    let mut stable_buffer = gauge(
+        "gammity_input_stable_buffer_seconds",
+        "Media held by the delay buffer of a stable input (its current delay).",
+    );
+    let mut stable_target = gauge(
+        "gammity_input_stable_delay_seconds",
+        "Target delay of a stable input.",
+    );
+    let mut stable_bytes = gauge(
+        "gammity_input_stable_buffer_bytes",
+        "Bytes held by the delay buffer of a stable input.",
+    );
+    let mut stable_underruns = counter(
+        "gammity_input_stable_underruns_total",
+        "Times the delay buffer of a stable input ran dry.",
+    );
+    let mut stable_stall = counter(
+        "gammity_input_stable_stall_seconds_total",
+        "Seconds a stable input held its output after underruns.",
+    );
+    let mut stable_skips = counter(
+        "gammity_input_stable_skips_total",
+        "Times a stable input skipped forward to its delay after an outage.",
+    );
+    let mut stable_gaps = counter(
+        "gammity_input_stable_gaps_total",
+        "GOPs missing on every source of a stable input.",
+    );
+    let mut stable_won = counter(
+        "gammity_input_stable_source_units_total",
+        "GOPs of each source of a stable input that went to the output.",
+    );
+    let mut fetch_segments = counter(
+        "gammity_input_fetch_segments_total",
+        "Segments (HLS) or connections (HTTP) that delivered.",
+    );
+    let mut fetch_failures = counter(
+        "gammity_input_fetch_segment_failures_total",
+        "Segments given up after their retries.",
+    );
+    let mut fetch_retries = counter(
+        "gammity_input_fetch_retries_total",
+        "Requests repeated after a failure.",
+    );
+    let mut fetch_refetches = counter(
+        "gammity_input_fetch_refetches_total",
+        "Playlists fetched again out of turn (stuck playlist, expired token).",
+    );
+    let mut mirror_up = gauge(
+        "gammity_input_mirror_up",
+        "1 when a URL (the main URL or a mirror) of an input is usable.",
+    );
+    let mut mirror_score = gauge(
+        "gammity_input_mirror_score",
+        "Health score (0 to 100) of a URL of an input.",
+    );
     let mut output_status = gauge(
         "gammity_output_status",
         "State of the output (one series per state).",
@@ -1158,6 +1214,43 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
                     &[("stream", id), ("input", i.id.as_str()), ("state", name)],
                     flag(state == i.health),
                 );
+            }
+            if let Some(st) = &i.stable {
+                stable_buffer.add(&il, st.buffer_ms as f64 / 1000.0);
+                stable_target.add(&il, st.delay_ms as f64 / 1000.0);
+                stable_bytes.add(&il, st.buffer_bytes);
+                stable_underruns.add(&il, st.underruns);
+                stable_stall.add(&il, st.stall_s);
+                stable_skips.add(&il, st.skips);
+                stable_gaps.add(&il, st.gaps);
+                for (k, src) in st.sources.iter().enumerate() {
+                    let k = k.to_string();
+                    stable_won.add(
+                        &[
+                            ("stream", id),
+                            ("input", i.id.as_str()),
+                            ("source", k.as_str()),
+                        ],
+                        src.won,
+                    );
+                }
+            }
+            if let Some(f) = &i.fetch {
+                fetch_segments.add(&il, f.segments);
+                fetch_failures.add(&il, f.segment_failures);
+                fetch_retries.add(&il, f.retries);
+                fetch_refetches.add(&il, f.refetches);
+                if f.mirrors.len() > 1 {
+                    for m in &f.mirrors {
+                        let ml = [
+                            ("stream", id),
+                            ("input", i.id.as_str()),
+                            ("host", m.host.as_str()),
+                        ];
+                        mirror_up.add(&ml, flag(m.up));
+                        mirror_score.add(&ml, m.score);
+                    }
+                }
             }
         }
         for o in &s.outputs {
@@ -1268,6 +1361,20 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         &input_pes,
         &input_pcr,
         &input_health,
+        &stable_buffer,
+        &stable_target,
+        &stable_bytes,
+        &stable_underruns,
+        &stable_stall,
+        &stable_skips,
+        &stable_gaps,
+        &stable_won,
+        &fetch_segments,
+        &fetch_failures,
+        &fetch_retries,
+        &fetch_refetches,
+        &mirror_up,
+        &mirror_score,
         &output_status,
         &output_bytes,
         &output_drops,

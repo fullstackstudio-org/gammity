@@ -1709,12 +1709,98 @@
       ],
       "type": "object"
     },
+    "BulkMissing": {
+      "description": "What `edit` does for a stream where a targeted operation matches nothing.",
+      "oneOf": [
+        {
+          "const": "skip",
+          "description": "Leave that stream as it is for this operation and report it in the plan.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Refuse the whole change, naming the streams.",
+          "type": "string"
+        }
+      ]
+    },
+    "BulkOp": {
+      "additionalProperties": false,
+      "description": "One operation of the `edit` action of `POST /bulk/streams`.\n\nWithout `target` the operation works on the stream (`path` such as `processing.psi.tot`);\nwith `target` it works on every input or output that `match` selects (all of them without\n`match`), where `path` is relative to the item. String values may hold `{stream.id}`,\n`{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved\nper stream.",
+      "properties": {
+        "match": {
+          "additionalProperties": true,
+          "default": null,
+          "description": "Selects items of `target`: every key must equal the item's value (`{ \"type\": \"udp\" }`,\n`{ \"id\": \"mc\" }`, `{ \"type\": \"dvb\" }`).",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/BulkOpKind",
+          "description": "`set`, `unset`, `add` or `remove`."
+        },
+        "path": {
+          "default": null,
+          "description": "Dotted path of the setting (`set`, `unset`). Checked against the config schema.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BulkTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The list the operation works on; absent: the stream itself."
+        },
+        "value": {
+          "description": "The value (`set`) or the item (`add`, with `type` and `id`)."
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    "BulkOpKind": {
+      "description": "What an operation of `edit` does.",
+      "oneOf": [
+        {
+          "const": "set",
+          "description": "Sets `path` to `value`.",
+          "type": "string"
+        },
+        {
+          "const": "unset",
+          "description": "Removes the setting at `path` (back to its default).",
+          "type": "string"
+        },
+        {
+          "const": "add",
+          "description": "Appends the item `value` to `target` (needs `target`).",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "Removes the items of `target` that `match` selects (needs `target` and a `match`).",
+          "type": "string"
+        }
+      ]
+    },
     "BulkRequest": {
       "additionalProperties": false,
       "description": "Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.\n\nThe revision the change is based on goes in `If-Match` (or a `\"revision\"` field), as for\nevery config change; the actions on sessions need none.",
       "properties": {
         "action": {
-          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
+          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
           "type": "string"
         },
         "category": {
@@ -1729,6 +1815,19 @@
           "description": "The ids (user names for users; session ids may also be sent as numbers). Must not be\nempty; an id that does not exist refuses the whole change, except for sessions, where\nevery id gets its own result.",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "on_missing": {
+          "$ref": "#/$defs/BulkMissing",
+          "default": "skip",
+          "description": "With `edit`: what to do for a stream where a targeted operation finds no input or\noutput to change (`skip`, the default: reported in the plan; or `error`: refuse the\nwhole change)."
+        },
+        "operations": {
+          "default": [],
+          "description": "The operations of `edit` (streams), applied to every id in one config change.",
+          "items": {
+            "$ref": "#/$defs/BulkOp"
           },
           "type": "array"
         },
@@ -1782,6 +1881,46 @@
       ],
       "type": "object"
     },
+    "BulkSkip": {
+      "description": "An operation of a bulk `edit` that did nothing for one stream, with the reason.",
+      "properties": {
+        "id": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why nothing happened.",
+          "type": "string"
+        },
+        "operation": {
+          "description": "Index of the operation in `operations`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "operation",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BulkTarget": {
+      "description": "Which list of the stream a targeted operation works on.",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`streams[].inputs`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`streams[].outputs`.",
+          "type": "string"
+        }
+      ]
+    },
     "BulkWrite": {
       "description": "Data of a successful bulk change of the config (streams, multiplexes, adapters, users).",
       "properties": {
@@ -1805,6 +1944,13 @@
         "revision": {
           "description": "The new short revision.",
           "type": "string"
+        },
+        "skipped": {
+          "description": "With `edit`: operations that did nothing for a stream (nothing matched).",
+          "items": {
+            "$ref": "#/$defs/BulkSkip"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1874,6 +2020,31 @@
           "type": "string"
         }
       ]
+    },
+    "CamFailoverInfo": {
+      "description": "Since when and why an input is served by a backup softcam instead of its primary.",
+      "properties": {
+        "primary": {
+          "description": "The primary softcam (the first of `cams`).",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/EcmFailureInfo",
+          "description": "Why the primary is not in charge (the kind of answer it gave)."
+        },
+        "since_ms": {
+          "description": "When the input left its primary softcam, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "since_ms",
+        "primary",
+        "reason"
+      ],
+      "type": "object"
     },
     "CasSnapshot": {
       "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
@@ -2094,6 +2265,13 @@
         "severity": {
           "$ref": "#/$defs/PlanSeverity",
           "description": "The largest severity of the items (`none` without items)."
+        },
+        "skipped": {
+          "description": "Bulk `edit` only: operations that did nothing for a stream (nothing matched).",
+          "items": {
+            "$ref": "#/$defs/BulkSkip"
+          },
+          "type": "array"
         },
         "summary": {
           "description": "One plain English sentence for the confirm dialog.",
@@ -3240,6 +3418,13 @@
             "null"
           ]
         },
+        "leg_timeouts": {
+          "default": 0,
+          "description": "`parallel` mode: time-outs of one softcam of the pair while the other answered (they\ncount against that softcam, not as failed requests).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "no_cam": {
           "description": "ECMs without a connected softcam that fits.",
           "format": "uint64",
@@ -3271,7 +3456,7 @@
           "type": "integer"
         },
         "timeouts": {
-          "description": "Requests that timed out.",
+          "description": "Requests that timed out (in `parallel` mode: neither softcam answered).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3372,6 +3557,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CamFailoverInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while a backup softcam is in charge: since when, and why the primary is not."
+        },
         "hardware_verified": {
           "description": "Whether the mode was verified against real equipment (BISS mode E is not).",
           "type": "boolean"
@@ -3405,6 +3601,10 @@
         "mode": {
           "$ref": "#/$defs/DescrambleModeInfo",
           "description": "Mode."
+        },
+        "parallel": {
+          "description": "The input asks the first two connected softcams at once (`mode: parallel`).",
+          "type": "boolean"
         },
         "provisional_keys": {
           "description": "Key halves used provisionally (from the source of an already verified key).",
@@ -5818,6 +6018,71 @@
         }
       ]
     },
+    "FetchInfo": {
+      "description": "Fetch figures of an HLS or HTTP input.",
+      "properties": {
+        "mirrors": {
+          "description": "The URL and its mirrors, as scored.",
+          "items": {
+            "$ref": "#/$defs/MirrorInfo"
+          },
+          "type": "array"
+        },
+        "reconnects": {
+          "description": "Reconnects of the whole input.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refetches": {
+          "description": "Playlists fetched again out of turn (stuck playlist, expired token).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retries": {
+          "description": "Requests repeated after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segment_failures": {
+          "description": "Segments given up after their retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segments": {
+          "description": "Segments (HLS) or connections (HTTP) that delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stuck_playlists": {
+          "description": "Times the playlist did not advance in time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "variant_switches": {
+          "description": "Variant changes of the adaptive choice.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "segments",
+        "segment_failures",
+        "retries",
+        "refetches",
+        "stuck_playlists",
+        "reconnects",
+        "variant_switches",
+        "mirrors"
+      ],
+      "type": "object"
+    },
     "FfmpegInfo": {
       "description": "What was found about ffmpeg itself.",
       "properties": {
@@ -6515,6 +6780,17 @@
             "null"
           ]
         },
+        "fetch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fetch figures of an HLS or HTTP input (segments, retries, mirrors)."
+        },
         "health": {
           "$ref": "#/$defs/InputHealth",
           "description": "Health as the failover controller sees it."
@@ -6556,6 +6832,17 @@
         "signal": {
           "description": "Data arrives on this input.",
           "type": "boolean"
+        },
+        "stable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StableInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stable mode of this input (delay buffer, redundant sources), when it has `stable`."
         },
         "t2mi": {
           "anyOf": [
@@ -8216,6 +8503,50 @@
       "required": [
         "role",
         "auth_enabled"
+      ],
+      "type": "object"
+    },
+    "MirrorInfo": {
+      "description": "One URL (the main URL or a mirror) of an input.",
+      "properties": {
+        "active": {
+          "description": "The last request went here.",
+          "type": "boolean"
+        },
+        "failures": {
+          "description": "Requests that failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "description": "Host and port.",
+          "type": "string"
+        },
+        "score": {
+          "description": "Health score, 0 to 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "successes": {
+          "description": "Requests that succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "up": {
+          "description": "Usable (not in its penalty time).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "up",
+        "score",
+        "successes",
+        "failures",
+        "active"
       ],
       "type": "object"
     },
@@ -14158,6 +14489,191 @@
       ],
       "type": "object"
     },
+    "StableInfo": {
+      "description": "The stable mode of an input: its delay buffer and, with redundant sources, the merge.",
+      "properties": {
+        "buffer_bytes": {
+          "description": "Bytes held by the buffer.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "buffer_ms": {
+          "description": "Media held ahead of playout, in milliseconds (the current delay).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capped": {
+          "description": "The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay.",
+          "type": "boolean"
+        },
+        "chosen": {
+          "description": "Index into `sources` of the source of the GOP played last.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "damaged": {
+          "description": "Damaged GOPs played because no source had a clean one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "Target delay, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "description": "GOPs missing on every source.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "description": "The most the buffer may hold (`max_delay_s` times the bit-rate cap).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skips": {
+          "description": "Times the buffer skipped forward to the delay after an outage.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sources": {
+          "description": "The sources: the input itself first, then its redundant partners.",
+          "items": {
+            "$ref": "#/$defs/StableSourceInfo"
+          },
+          "type": "array"
+        },
+        "stall_s": {
+          "description": "Seconds spent holding after underruns.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "standby_switches": {
+          "description": "Hot-standby switches to a source whose timestamps do not line up.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/StableState",
+          "description": "Playout state."
+        },
+        "underruns": {
+          "description": "Times the buffer ran dry while playing.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "untimed_packets": {
+          "description": "Packets timed by the estimated bit rate because the source sent no usable PCR.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "delay_ms",
+        "buffer_ms",
+        "buffer_bytes",
+        "max_bytes",
+        "underruns",
+        "stall_s",
+        "skips",
+        "gaps",
+        "damaged",
+        "standby_switches",
+        "chosen",
+        "capped",
+        "untimed_packets",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "StableSourceInfo": {
+      "description": "One source of a stable input.",
+      "properties": {
+        "alignment": {
+          "description": "`aligned` (its GOPs line up with the others), `unaligned` (hot standby only) or\n`unknown`.",
+          "type": "string"
+        },
+        "cc_errors": {
+          "description": "Continuity errors on the way in.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fetch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fetch figures of this source (HLS or HTTP), including its mirrors."
+        },
+        "label": {
+          "description": "The source (URL without credentials).",
+          "type": "string"
+        },
+        "running": {
+          "description": "The source delivers.",
+          "type": "boolean"
+        },
+        "units": {
+          "description": "GOPs that arrived.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "won": {
+          "description": "GOPs that went to the output.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "label",
+        "running",
+        "alignment",
+        "units",
+        "won",
+        "cc_errors"
+      ],
+      "type": "object"
+    },
+    "StableState": {
+      "description": "Playout state of a stable input.",
+      "oneOf": [
+        {
+          "const": "filling",
+          "description": "Filling the buffer to the delay.",
+          "type": "string"
+        },
+        {
+          "const": "playing",
+          "description": "Playing behind live.",
+          "type": "string"
+        },
+        {
+          "const": "holding",
+          "description": "The buffer ran dry; holding until it holds half the delay again.",
+          "type": "string"
+        }
+      ]
+    },
     "StateCount": {
       "description": "How many nodes are in one state.",
       "properties": {
@@ -14395,7 +14911,7 @@
       "description": "Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and\nevents only; control words, ECM content and credentials never appear.",
       "properties": {
         "events": {
-          "description": "The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,\n`cam_down`, ...), oldest first, at most 50.",
+          "description": "The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at\nmost 50.",
           "items": {
             "$ref": "#/$defs/StreamEventInfo"
           },
@@ -14470,7 +14986,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
         "reason": {
@@ -16834,11 +17350,17 @@
     "audit_records": {
       "$ref": "#/$defs/AuditRecords"
     },
+    "bulk_op": {
+      "$ref": "#/$defs/BulkOp"
+    },
     "bulk_request": {
       "$ref": "#/$defs/BulkRequest"
     },
     "bulk_sessions": {
       "$ref": "#/$defs/BulkSessionsResult"
+    },
+    "bulk_skip": {
+      "$ref": "#/$defs/BulkSkip"
     },
     "bulk_write": {
       "$ref": "#/$defs/BulkWrite"
@@ -17135,6 +17657,8 @@
     "stream_write",
     "bulk_request",
     "bulk_write",
+    "bulk_op",
+    "bulk_skip",
     "bulk_sessions",
     "adapter_row",
     "adapter_detail",

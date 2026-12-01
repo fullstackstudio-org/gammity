@@ -837,6 +837,118 @@ pub struct InputInfo {
     /// T2-MI decapsulation of this input, when it has `t2mi`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub t2mi: Option<T2miInfo>,
+    /// Stable mode of this input (delay buffer, redundant sources), when it has `stable`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stable: Option<StableInfo>,
+    /// Fetch figures of an HLS or HTTP input (segments, retries, mirrors).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fetch: Option<FetchInfo>,
+}
+
+/// Playout state of a stable input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StableState {
+    /// Filling the buffer to the delay.
+    Filling,
+    /// Playing behind live.
+    Playing,
+    /// The buffer ran dry; holding until it holds half the delay again.
+    Holding,
+}
+
+/// The stable mode of an input: its delay buffer and, with redundant sources, the merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StableInfo {
+    /// Playout state.
+    pub state: StableState,
+    /// Target delay, in milliseconds.
+    pub delay_ms: u64,
+    /// Media held ahead of playout, in milliseconds (the current delay).
+    pub buffer_ms: u64,
+    /// Bytes held by the buffer.
+    pub buffer_bytes: u64,
+    /// The most the buffer may hold (`max_delay_s` times the bit-rate cap).
+    pub max_bytes: u64,
+    /// Times the buffer ran dry while playing.
+    pub underruns: u64,
+    /// Seconds spent holding after underruns.
+    pub stall_s: u64,
+    /// Times the buffer skipped forward to the delay after an outage.
+    pub skips: u64,
+    /// GOPs missing on every source.
+    pub gaps: u64,
+    /// Damaged GOPs played because no source had a clean one.
+    pub damaged: u64,
+    /// Hot-standby switches to a source whose timestamps do not line up.
+    pub standby_switches: u64,
+    /// Index into `sources` of the source of the GOP played last.
+    pub chosen: u32,
+    /// The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay.
+    pub capped: bool,
+    /// Packets timed by the estimated bit rate because the source sent no usable PCR.
+    pub untimed_packets: u64,
+    /// The sources: the input itself first, then its redundant partners.
+    pub sources: Vec<StableSourceInfo>,
+}
+
+/// One source of a stable input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StableSourceInfo {
+    /// The source (URL without credentials).
+    pub label: String,
+    /// The source delivers.
+    pub running: bool,
+    /// `aligned` (its GOPs line up with the others), `unaligned` (hot standby only) or
+    /// `unknown`.
+    pub alignment: String,
+    /// GOPs that arrived.
+    pub units: u64,
+    /// GOPs that went to the output.
+    pub won: u64,
+    /// Continuity errors on the way in.
+    pub cc_errors: u64,
+    /// Fetch figures of this source (HLS or HTTP), including its mirrors.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fetch: Option<FetchInfo>,
+}
+
+/// Fetch figures of an HLS or HTTP input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FetchInfo {
+    /// Segments (HLS) or connections (HTTP) that delivered.
+    pub segments: u64,
+    /// Segments given up after their retries.
+    pub segment_failures: u64,
+    /// Requests repeated after a failure.
+    pub retries: u64,
+    /// Playlists fetched again out of turn (stuck playlist, expired token).
+    pub refetches: u64,
+    /// Times the playlist did not advance in time.
+    pub stuck_playlists: u64,
+    /// Reconnects of the whole input.
+    pub reconnects: u64,
+    /// Variant changes of the adaptive choice.
+    pub variant_switches: u64,
+    /// The URL and its mirrors, as scored.
+    pub mirrors: Vec<MirrorInfo>,
+}
+
+/// One URL (the main URL or a mirror) of an input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MirrorInfo {
+    /// Host and port.
+    pub host: String,
+    /// Usable (not in its penalty time).
+    pub up: bool,
+    /// Health score, 0 to 100.
+    pub score: u32,
+    /// Requests that succeeded.
+    pub successes: u64,
+    /// Requests that failed.
+    pub failures: u64,
+    /// The last request went here.
+    pub active: bool,
 }
 
 /// The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
@@ -987,8 +1099,8 @@ pub struct StreamEventInfo {
     /// Stream id.
     pub stream: String,
     /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-    /// `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-    /// `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+    /// `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+    /// `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
     /// `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
     /// `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
     /// `rtmp_publish_end`.
@@ -2414,7 +2526,7 @@ pub struct StreamWrite {
 #[serde(deny_unknown_fields)]
 pub struct BulkRequest {
     /// What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-    /// `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+    /// `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
     /// Users: `enable`, `disable`, `delete`. Sessions: `disconnect`.
     pub action: String,
     /// The ids (user names for users; session ids may also be sent as numbers). Must not be
@@ -2428,6 +2540,86 @@ pub struct BulkRequest {
     /// The category of `set_category`; absent, `null` or empty clears it.
     #[serde(default)]
     pub category: Option<String>,
+    /// The operations of `edit` (streams), applied to every id in one config change.
+    #[serde(default)]
+    pub operations: Vec<BulkOp>,
+    /// With `edit`: what to do for a stream where a targeted operation finds no input or
+    /// output to change (`skip`, the default: reported in the plan; or `error`: refuse the
+    /// whole change).
+    #[serde(default)]
+    pub on_missing: BulkMissing,
+}
+
+/// What `edit` does for a stream where a targeted operation matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkMissing {
+    /// Leave that stream as it is for this operation and report it in the plan.
+    #[default]
+    Skip,
+    /// Refuse the whole change, naming the streams.
+    Error,
+}
+
+/// What an operation of `edit` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkOpKind {
+    /// Sets `path` to `value`.
+    Set,
+    /// Removes the setting at `path` (back to its default).
+    Unset,
+    /// Appends the item `value` to `target` (needs `target`).
+    Add,
+    /// Removes the items of `target` that `match` selects (needs `target` and a `match`).
+    Remove,
+}
+
+/// Which list of the stream a targeted operation works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkTarget {
+    /// `streams[].inputs`.
+    Inputs,
+    /// `streams[].outputs`.
+    Outputs,
+}
+
+/// One operation of the `edit` action of `POST /bulk/streams`.
+///
+/// Without `target` the operation works on the stream (`path` such as `processing.psi.tot`);
+/// with `target` it works on every input or output that `match` selects (all of them without
+/// `match`), where `path` is relative to the item. String values may hold `{stream.id}`,
+/// `{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved
+/// per stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkOp {
+    /// `set`, `unset`, `add` or `remove`.
+    pub op: BulkOpKind,
+    /// The list the operation works on; absent: the stream itself.
+    #[serde(default)]
+    pub target: Option<BulkTarget>,
+    /// Selects items of `target`: every key must equal the item's value (`{ "type": "udp" }`,
+    /// `{ "id": "mc" }`, `{ "type": "dvb" }`).
+    #[serde(default, rename = "match")]
+    pub matches: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Dotted path of the setting (`set`, `unset`). Checked against the config schema.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The value (`set`) or the item (`add`, with `type` and `id`).
+    pub value: Option<serde_json::Value>,
+}
+
+/// An operation of a bulk `edit` that did nothing for one stream, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BulkSkip {
+    /// The stream.
+    pub id: String,
+    /// Index of the operation in `operations`.
+    pub operation: usize,
+    /// Why nothing happened.
+    pub message: String,
 }
 
 fn ids_from_strings_or_numbers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -2458,6 +2650,9 @@ pub struct BulkWrite {
     pub count: usize,
     /// The new short revision.
     pub revision: String,
+    /// With `edit`: operations that did nothing for a stream (nothing matched).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<BulkSkip>,
 }
 
 /// The outcome for one entity of a bulk action that is not a config change.
@@ -2614,6 +2809,9 @@ pub struct ChangePlan {
     /// node that shares no config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<PlanCluster>,
+    /// Bulk `edit` only: operations that did nothing for a stream (nothing matched).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<BulkSkip>,
 }
 
 /// What a change means for the shared config of the cluster.
@@ -3291,6 +3489,8 @@ struct ApiTypes {
     stream_write: StreamWrite,
     bulk_request: BulkRequest,
     bulk_write: BulkWrite,
+    bulk_op: BulkOp,
+    bulk_skip: BulkSkip,
     bulk_sessions: BulkSessionsResult,
     adapter_row: AdapterRow,
     adapter_detail: AdapterDetail,

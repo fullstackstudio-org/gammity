@@ -5,7 +5,9 @@
   import type { AdapterScan, ScanServiceInfo } from '../../api-types';
   import { serviceTypeLabel, systemLabel } from '../../adapters';
   import { hex } from '../../format';
-  import { filterServices, kindOf, type ServiceFilter } from '../../scan';
+  import { live } from '../../live.svelte';
+  import { adapterHref, streamHref } from '../../router.svelte';
+  import { adapterAt, filterServices, kindOf, type ServiceFilter } from '../../scan';
   import Icon from '../Icon.svelte';
 
   let {
@@ -29,6 +31,11 @@
   let filter = $state<ServiceFilter>({ kind: 'all', access: 'all', query: '' });
 
   const withServices = $derived(scan.transponders.map((t, i) => ({ t, i })).filter((x) => x.t.services.length > 0));
+  /** Transponders of the network (NIT) where nothing was found: still worth knowing, and which adapter holds them. */
+  const empty = $derived(scan.transponders.filter((t) => t.services.length === 0));
+  /** The adapter that is tuned to a transponder, other than the one being scanned: "used by" or "free". */
+  const holder = (summary: string) => adapterAt(summary, live.adapters, scan.adapter);
+  const why = (t: AdapterScan['transponders'][number]) => t.error ?? (t.locked ? 'No services found' : 'No lock');
   const current = $derived(scan.transponders[transponder]);
   const all = $derived<ScanServiceInfo[]>(current?.services ?? []);
   const shown = $derived(filterServices(all, filter));
@@ -77,7 +84,12 @@
             <span>
               <strong class="num">{t.summary}</strong>
               <span class="t-small">
-                {systemLabel(t.tune.system)}, {t.services.length} {t.services.length === 1 ? 'service' : 'services'}{t.configured ? ', the adapter is tuned here' : ''}
+                {systemLabel(t.tune.system)}, {t.services.length} {t.services.length === 1 ? 'service' : 'services'}
+              </span>
+              <span class="t-small hold" class:own={t.configured}>
+                {#if t.configured}This adapter is tuned here
+                {:else if holder(t.summary)}Used by adapter {holder(t.summary)}
+                {:else}Free{/if}
               </span>
             </span>
           </label>
@@ -131,6 +143,7 @@
             <th>Provider</th>
             <th>Access</th>
             <th>Streams</th>
+            <th>Used by</th>
           </tr>
         </thead>
         <tbody>
@@ -141,7 +154,6 @@
               </td>
               <td class="svc-name">
                 {s.name ?? `Service ${s.pnr}`}
-                {#if taken.has(s.pnr)}<div class="t-small">Already read by stream {taken.get(s.pnr)}</div>{/if}
               </td>
               <td class="r num">{s.pnr}</td>
               <td class="r num">{s.lcn ?? '-'}</td>
@@ -156,13 +168,41 @@
                 {/if}
               </td>
               <td class="t-small num">{s.video} video, {s.audio} audio</td>
+              <td>
+                {#if taken.has(s.pnr)}
+                  <span class="t-small">Already read by stream <a href={streamHref(taken.get(s.pnr) ?? '')}>{taken.get(s.pnr)}</a></span>
+                {:else}
+                  <span class="t-small">Free</span>
+                {/if}
+              </td>
             </tr>
           {:else}
-            <tr><td colspan="8" class="empty">{all.length === 0 ? 'No services on this transponder.' : 'No services match this filter.'}</td></tr>
+            <tr><td colspan="9" class="empty">{all.length === 0 ? 'No services on this transponder.' : 'No services match this filter.'}</td></tr>
           {/each}
         </tbody>
       </table>
     </div>
+
+    {#if empty.length > 0}
+      <details class="nit">
+        <summary>{empty.length} {empty.length === 1 ? 'transponder' : 'transponders'} of the network without services</summary>
+        <table class="tbl" data-table="scan-empty">
+          <tbody>
+            {#each empty as t (t.summary)}
+              <tr>
+                <td class="num">{t.summary}</td>
+                <td class="t-small">{why(t)}</td>
+                <td class="t-small">
+                  {#if t.configured}This adapter is tuned here
+                  {:else if holder(t.summary)}Used by adapter <a href={adapterHref(holder(t.summary) ?? '')}>{holder(t.summary)}</a>
+                  {:else}Free{/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </details>
+    {/if}
 
     <div class="foot">
       <span class="t-small num" aria-live="polite">{selected.size} of {all.length} selected</span>
@@ -193,13 +233,27 @@
     align-items: flex-start;
     gap: 10px;
     padding: 9px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-control);
     cursor: pointer;
   }
   .tp.on {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    border-color: var(--navy);
+    background: var(--navy-tint);
+  }
+  .hold {
+    color: var(--ink-3);
+  }
+  .hold.own {
+    color: var(--onair);
+  }
+  .nit summary {
+    cursor: pointer;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+  }
+  .nit table {
+    margin-top: var(--s-2);
   }
   .tp span {
     display: flex;
@@ -210,10 +264,9 @@
     gap: 8px;
     align-items: flex-start;
     padding: 9px 12px;
-    border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line));
-    background: color-mix(in srgb, var(--caution) 10%, var(--surface));
-    border-radius: 8px;
-    font-size: 13.5px;
+    background: var(--warn-tint);
+    border-radius: var(--r-control);
+    font-size: var(--t-body);
   }
   .bar {
     display: flex;
@@ -240,24 +293,23 @@
     overflow-x: auto;
     max-height: 520px;
     overflow-y: auto;
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--r-control);
   }
   .chk {
     width: 36px;
     text-align: center;
   }
   .picked td {
-    background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+    background: var(--navy-tint);
   }
   .svc-name {
-    font-weight: 600;
+    font-weight: 500;
   }
   .scr {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    color: var(--caution);
+    color: var(--warn);
     font-weight: 500;
   }
   .empty {

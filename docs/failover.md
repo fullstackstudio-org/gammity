@@ -147,6 +147,19 @@ with a discontinuity flag, as it does for any source discontinuity.
 - **Prometheus**: `gammity_input_switches_total{stream,reason}` (reasons `failover`, `return`,
   `manual`, `recovered`) and the histogram `gammity_input_switch_gap_seconds{stream}`.
 
+## A fallback picture or video
+
+The last input of a stream can be a fallback that is always available: an `image` input (a "no signal" slate,
+see [operations.md](operations.md#no-signal-slate-the-image-input)) or a `file` input with `loop: true` (a VOD
+clip). By its position it has the lowest priority, so the stream goes to it only when every real input is down and
+returns to a real input once that has been healthy for `return_after_s`. The stream page sets it with "Fallback:
+None / Picture / Video" under the inputs.
+
+When the stream is the source of a transcoder, put the fallback here, on the source stream, not on the rendition
+streams: the fallback then goes through the transcoder and every rendition keeps its codec, picture size, PIDs and
+ABR ladder, with silence for audio tracks the fallback lacks ([transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder-task-1312)).
+A non-rendition backup on a rendition stream bypasses the transcoder; the validation warns about it.
+
 ## Settings
 
 All in `settings.failover`; `streams[].backup` overrides any of them per stream. Changes apply to

@@ -321,13 +321,7 @@ fn options() -> CamOptions {
 }
 
 fn spec(cams: &[&str], input: &str) -> CamInputSpec {
-    CamInputSpec {
-        stream: "s1".into(),
-        input: input.into(),
-        cams: cams.iter().map(|c| (*c).to_owned()).collect(),
-        skip_ecm: 0,
-        emm: false,
-    }
+    CamInputSpec::new("s1", input, cams.iter().map(|c| (*c).to_owned()).collect())
 }
 
 fn input(provider: Arc<CamProvider>, shift: Duration) -> InputDescramble {

@@ -40,6 +40,7 @@
     logout: 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9',
     info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.6v.2',
     play: 'M8 5l11 7-11 7z',
+    pause: 'M8 5v14M16 5v14',
     check: 'M5 12.5l4.5 4.5L19 7.5',
     external: 'M10 14l9-9M14 5h5v5M19 14v5H5V5h5',
     rows: 'M4 5h16M4 9.7h16M4 14.3h16M4 19h16',

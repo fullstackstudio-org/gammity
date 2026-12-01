@@ -237,8 +237,10 @@ encoder error before it delivered anything; tried again every 60 s, on a config 
 and DVB subtitles, data PIDs such as SCTE-35) and program number come from the PAT/PMT its output analyzer saw, the
 service name and provider from the stream's `processing.service` (else its `name`); the command builder uses them to
 select tracks and keep PIDs (see above). Picture size, frame rate and field order are not taken from the PSI: the
-command uses expressions ffmpeg evaluates at run time instead. When the tracks of the source change, the command is
-built again and the worker restarted.
+command uses expressions ffmpeg evaluates at run time instead. The tracks are those of the source's **main input**
+(the track layout, see [Fallback](#fallback-picture-and-video-through-the-transcoder-task-1312)): a failover inside
+the source stream does not rebuild the command; when the main input's own tracks change, the command is built
+again and the worker restarted.
 
 **Sockets.** gammity listens on one unix socket per rendition before it starts ffmpeg, which writes MPEG-TS to
 `unix:<path>`; each socket must be connected within 10 s. The sockets live in `<data_dir>/run/transcode/<run>/<n>.sock`
@@ -323,6 +325,78 @@ changed source tracks, a contained panic and 100 start/stop cycles without a lea
 `crates/gammity/tests/transcode_stream.rs` runs a real ffmpeg (skipped without one): the rendition reaches the
 analyzer without continuity errors and `kill -9` of ffmpeg fails the rendition stream over to its backup while a new
 worker starts.
+
+## Fallback picture and video through the transcoder (task 13.12)
+
+A channel's fallback (a "no signal" slate, an `image` input, or a looping `file` with a VOD clip) belongs on the
+**source stream** of the transcoder, as its last input. The transcoder reads the source stream, so while the stream
+is on the fallback ffmpeg transcodes the fallback, and every rendition keeps its codec, picture size, bitrate ladder,
+PIDs, PMT, keyframe grid and segment numbering. Players and ABR clients notice nothing but the picture.
+
+```json
+{ "id": "news", "backup": { "return_after_s": 10 },
+  "inputs": [
+    { "id": "main", "type": "udp", "address": "239.255.10.1", "port": 1234 },
+    { "id": "fallback", "type": "image", "path": "/var/lib/gammity/no-signal.png", "text": "No signal" } ] }
+```
+
+The stream page offers this as "Fallback: None / Picture / Video" under the inputs: it adds, changes or removes the
+last input of the list (an `image`, or a `file` with `loop: true`), with the path of the picture or the video on the
+server.
+
+**The track layout.** A fallback has other PIDs, another program number and other tracks than the main (a slate:
+H.264 and one silent MP2 track; a broadcast: H.264 1080i, three audio languages, teletext and DVB subtitles). ffmpeg
+opens one decoder per PID when it starts, and the command maps the source tracks by PID. So the transcoder keeps
+one fixed program in front of ffmpeg, the **layout**: the PAT and PMT of the source's main input (taken when the
+worker starts on the main; a worker that starts while the source is on a fallback takes the fallback's, and is
+rebuilt once for the main's tracks after the main has been on air for 3 s). The feeder (`gammity_transcode::normalize`,
+in front of the timeline rewriter) maps whatever the source currently carries onto the layout by **role**, never by
+PID:
+
+| Role | Mapped by | When the source lacks it |
+| --- | --- | --- |
+| Video | order | - |
+| Audio | language first, then order; only onto a track of the same codec | **silence** in the layout's codec |
+| DVB subtitles | language first, then order | stays in the PMT, carries nothing |
+| Teletext, SCTE-35, other data | order (data: same stream type) | stays in the PMT, carries nothing |
+
+- Mapped packets get the layout's PID and their own continuity counters, so a switch is no discontinuity for ffmpeg.
+  The source's own PAT and PMT are replaced by the layout's (written at the source's PAT rate). A track of the
+  fallback that has no place in the layout (an extra language) is dropped. Other SI (CAT, NIT, SDT, EIT) passes.
+- Silence follows the source's video clock (DTS, else PCR), so it lands on the same timeline the rewriter then folds.
+  MPEG-1/2 Layer II and AAC (ADTS) silent frames are built in gammity with the sample rate and channel count learned
+  from the track while the main had it (48 kHz stereo before that); AC-3 and E-AC-3 silent frames (stereo and 5.1)
+  are rendered once by ffmpeg (`anullsrc`) when the worker starts. Other audio codecs (LATM, DTS, Opus) get no
+  silence: such a track carries nothing while the source lacks it (logged once).
+- The decoder handles the rest: a new SPS (another picture size, 4:3 instead of 16:9) is decoded by the same
+  decoder, and the scaler of each rendition keeps its configured size. Set `fps` on the transcoder when a fallback
+  may have another frame rate than the main; otherwise the output follows the source's frame rate.
+- The timeline rewriter folds the timestamp jump of the switch for every track at once (see Continuous timeline),
+  so the PTS-derived segment numbers of the ladder (`SegmentSync`, task 13.9) keep counting and stay aligned.
+
+**When the worker does restart.** Only a change the decoder cannot follow: the fallback's video codec differs from
+the main's (MPEG-2 main, H.264 slate). The worker then restarts at once with the same layout (only the video stream
+type follows the source), so the renditions keep their PMT and PIDs; the restart is a new SegmentSync epoch (a
+discontinuity in the playlists), as any worker restart. Keep the slate in the main's codec (the `image` input always
+renders H.264) to avoid it.
+
+**Not on the rendition stream.** A backup input on a rendition stream (one with a `transcode` input) bypasses the
+transcoder: while it is on air, that stream carries the backup's own codec, PIDs and segments, and leaves the
+ladder. The validation warns about it (`streams[n].inputs[m]`: "put the fallback on the source stream ... instead").
+A second rendition as backup is fine.
+
+Tests: `crates/gammity-transcode/src/normalize.rs` (mapping by role, dropped extra tracks, silence on the clock,
+learned parameters, the restart for another video codec), `crates/gammity-transcode/tests/manager.rs` (a fallback
+with other tracks keeps the worker and its command; a run started on the fallback takes the main's layout once the
+main is back) and `crates/gammity/tests/fallback_e2e.rs` (real ffmpeg, slow set: a UDP main with three tracks and an
+`image` or a 4:3 `file` fallback; per phase and per segment `ffprobe` checks that the two renditions of an HLS ladder
+keep codecs, picture size and PIDs, that every audio track has packets, that the ladder stays aligned and that the
+worker never restarts; and that the stream returns to the main within `return_after_s`; the same fallbacks without
+transcoding play with audio and return in time).
+
+Measured before this task (same e2e): the worker restarted twice per failover (on the fallback and back), each
+rendition lost the main's second audio track while on the fallback (its PMT changed) and its HLS playlist answered
+"stream is starting" for a moment after the return.
 
 ## GPU manager (task 13.6)
 

@@ -1,7 +1,7 @@
 // DVB pages against a real `gammity run` with the fake DVB backend (`GAMMITY_DVB_BACKEND=fake:...`,
 // see e2e/serve.mjs and e2e/dvb/make-ts.mjs): adapter list and detail, the scan wizard and the
 // editors. No DVB card is needed. The tests run in file order and share one config file.
-import { pick } from './pick';
+import { ADAPTER_PLACEMENT } from '../src/lib/adapterplacement';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -20,7 +20,7 @@ interface Stream {
 interface Adapter {
   id: string;
   adapter?: number;
-  tune: { system: string; frequency_mhz: number };
+  tune: { system: string; frequency_mhz: number; symbol_rate?: number; modulation?: string };
 }
 
 const fileConfig = () => JSON.parse(readFileSync(CONFIG, 'utf8')) as { streams?: Stream[]; adapters?: Adapter[] };
@@ -60,24 +60,31 @@ test.beforeAll(async ({ playwright }) => {
   await api.dispose();
 });
 
-test('the adapter list shows lock and SNR, and a lost lock appears within seconds', async ({ page }) => {
+test('the adapter cards show lock, C/N and the tuning, and a lost lock appears within seconds', async ({ page }) => {
   await login(page, 'admin');
   await page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'DVB', exact: true }).click();
-  const t1 = page.locator('tr[data-adapter="t1"]');
+  const t1 = page.locator('[data-adapter="t1"]');
   await expect(t1).toBeVisible();
-  await expect(t1.getByText('Locked')).toBeVisible();
+  await expect(t1.getByText('Locked', { exact: true })).toBeVisible();
   await expect(t1.getByText('14.2 dB')).toBeVisible();
-  await expect(t1.getByText('DVB-T2')).toBeVisible();
-  // The satellite adapter locks, then the scenario loses lock for good after six seconds.
-  const s1 = page.locator('tr[data-adapter="s1"]');
-  await expect(s1.getByText('No lock')).toBeVisible({ timeout: 20_000 });
+  await expect(t1.getByText('DVB-T2', { exact: true })).toBeVisible();
+  await expect(t1.getByText('498 MHz')).toBeVisible();
+  // The satellite adapter locks, then the scenario loses lock for good after six seconds. It
+  // says so once, with the cause and what to do (no sentence repeated under every row).
+  const s1 = page.locator('[data-adapter="s1"]');
+  await expect(s1.getByText('No lock', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(s1.locator('.cause')).toHaveCount(1);
+  await expect(s1.locator('.cause')).toContainText('No lock since');
+  await expect(s1.getByText('11778 MHz V')).toBeVisible();
+  await expect(s1.getByText('27500 kS/s')).toBeVisible();
 });
 
 test('adapter detail: signal, services, events and the devices view', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/t1');
   await expect(page.getByRole('heading', { name: 'Terrestrial demo' })).toBeVisible();
-  await expect(page.getByRole('img', { name: 'SNR of the last five minutes' })).toBeVisible();
+  // The charts show once the card has had lock.
+  await expect(page.getByRole('img', { name: 'SNR of the last five minutes' })).toBeVisible({ timeout: 20_000 });
   const sections = page.getByRole('navigation', { name: 'Adapter sections' });
   await sections.getByRole('link', { name: /^Services/ }).click();
   const services = page.locator('table[data-table="services"]');
@@ -99,12 +106,16 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await page.goto('/#/adapters/+new');
   await page.getByLabel(/^ID/).fill('c1');
   await page.getByLabel('Name', { exact: true }).fill('Cable demo');
-  // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2.
+  // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2. The
+  // device numbers are under Advanced.
+  await page.getByRole('button', { name: 'Advanced' }).click();
   await page.getByLabel('Adapter', { exact: true }).fill('2');
   await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Tuning/ }).click();
-  await pick(page, page.getByLabel('Delivery system'), /DVB-C \(cable\)/);
+  // DVB-C is first-class next to satellite and terrestrial: frequency, symbol rate and QAM.
+  await page.getByRole('button', { name: 'DVB-C', exact: true }).click();
   await page.getByLabel('Frequency (MHz)').fill('346');
   await page.getByLabel('Symbol rate').fill('6875');
+  await page.getByLabel('Modulation').selectOption('qam64');
   await page.getByRole('button', { name: 'Create adapter' }).click();
   await expect(page.getByRole('heading', { name: 'Cable demo' })).toBeVisible();
   expect(fileConfig().adapters?.some((a) => a.id === 'c1' && a.tune.system === 'dvbc')).toBe(true);
@@ -138,10 +149,11 @@ test('edit an adapter in place: tuning next to the live signal, filters next to 
   await page.goto('/#/adapters/s1/tuning');
   // The signal of the tuner is on screen next to the tuning settings.
   const signal = page.getByRole('region', { name: 'Signal now' });
-  await expect(signal).toContainText('SNR');
+  await expect(signal).toContainText('C/N');
   await page.getByLabel('Symbol rate').fill('27501');
-  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Filters/ }).click();
-  await expect(page.getByRole('region', { name: 'Demux filters' })).toBeVisible();
+  // The reception settings and the demux filters are under Advanced on the same tab.
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  await expect(page.getByText('Demux filters now')).toBeVisible();
   await page.getByLabel(/^Lock timeout/).fill('45');
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('2 unsaved changes');
 
@@ -154,7 +166,74 @@ test('edit an adapter in place: tuning next to the live signal, filters next to 
   expect(s1.tune.symbol_rate).toBe(27501);
   expect(s1.lock_timeout_s).toBe(45);
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).not.toContainText('unsaved change');
-  await expect(page.getByRole('region', { name: 'Demux filters' })).toBeVisible();
+  await expect(page.getByText('Demux filters now')).toBeVisible();
+});
+
+test('inline tune on the card: frequency, symbol rate and modulation go through the review dialog', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/adapters');
+  const card = page.locator('[data-adapter="c1"]');
+  await expect(card.getByText('346 MHz')).toBeVisible();
+  await expect(card.getByText('6875 kS/s')).toBeVisible();
+  await expect(card.getByText('64-QAM')).toBeVisible();
+
+  await card.getByRole('button', { name: /^Edit tuning/ }).click();
+  await card.getByLabel('Frequency (MHz)').fill('354');
+  await card.getByLabel('Symbol rate (kS/s)').fill('6900');
+  await card.getByLabel('Modulation').selectOption('qam256');
+  // Nothing is written before the review dialog is confirmed.
+  expect(fileConfig().adapters?.find((a) => a.id === 'c1')?.tune.frequency_mhz).toBe(346);
+  await card.getByRole('button', { name: 'Save', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('354');
+  await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('qam256');
+  await dialog.getByRole('button', { name: /^Save/ }).click();
+  await expect(page.getByText('Adapter c1 saved.')).toBeVisible();
+  const saved = fileConfig().adapters?.find((a) => a.id === 'c1');
+  expect(saved?.tune).toMatchObject({ system: 'dvbc', frequency_mhz: 354, symbol_rate: 6900, modulation: 'qam256' });
+  await expect(card.getByText('354 MHz')).toBeVisible();
+  await expect(card.getByText('256-QAM')).toBeVisible();
+
+  // Save & scan stores the change and goes on to the scan wizard of the adapter.
+  await card.getByRole('button', { name: /^Edit tuning/ }).click();
+  await card.getByLabel('Frequency (MHz)').fill('362');
+  await card.getByRole('button', { name: 'Save & scan' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Save and scan/ }).click();
+  await expect(page).toHaveURL(/#\/adapters\/c1\/scan$/);
+  expect(fileConfig().adapters?.find((a) => a.id === 'c1')?.tune.frequency_mhz).toBe(362);
+});
+
+test('an adapter that never locked draws no empty charts', async ({ page }) => {
+  await login(page, 'admin');
+  // c1 has no usable device in the scenario (it cannot be opened), so it never locks.
+  await page.goto('/#/adapters/c1');
+  await expect(page.getByRole('heading', { name: 'Cable demo' })).toBeVisible();
+  await expect(page.getByText('No lock yet. Charts appear once the card locks.')).toBeVisible();
+  await expect(page.getByRole('img', { name: /last five minutes/ })).toHaveCount(0);
+});
+
+test('every setting of an adapter has a place on its page: a key setting or Advanced', async () => {
+  const schema = JSON.parse(readFileSync(join(here, '..', '..', 'schema', 'gammity.schema.json'), 'utf8')) as {
+    $defs: { Adapter: { properties: Record<string, unknown> } };
+  };
+  const inSchema = Object.keys(schema.$defs.Adapter.properties).sort();
+  const placed = Object.keys(ADAPTER_PLACEMENT).sort();
+  // A new schema field without a place on the page (or a place for a field that is gone) fails here.
+  expect(placed).toEqual(inSchema);
+  expect(ADAPTER_PLACEMENT.tune).toMatchObject({ tab: 'tuning', where: 'key' });
+});
+
+test('under Advanced the tuning tab reaches every other setting of tune, lnb and diseqc', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/adapters/s1/tuning');
+  await expect(page.getByLabel('Frequency (MHz)')).toBeVisible();
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  // DVB-S2 settings the key fields leave out, the LNB and the switches in full, reception, T2-MI.
+  for (const name of ['All tuning settings', 'LNB and DiSEqC in full', 'Reception', 'T2-MI', 'Demux filters now']) {
+    await expect(page.getByRole('heading', { name })).toBeVisible();
+  }
+  await expect(page.getByLabel(/^FEC/).first()).toBeVisible();
+  await expect(page.getByLabel(/^Lock timeout/)).toBeVisible();
 });
 
 test('the scan wizard creates two streams in one config change and reports a taken id first', async ({ page }) => {

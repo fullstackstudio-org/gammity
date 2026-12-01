@@ -64,24 +64,25 @@ test('the rail is as wide on every page', async ({ page }) => {
   }
 });
 
-test('the user menu holds the password, and Two-factor authentication only when the server reports it', async ({ page }) => {
+test('the user menu holds the password, Two-factor authentication and Sign out', async ({ page }) => {
   await login(page, 'admin');
-  const menu = page.locator('.userbox > button');
-  await menu.click();
+  await page.locator('.userbox > button').click();
   await expect(page.getByRole('menuitem', { name: 'Change password' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Sign out' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Two-factor authentication' })).toHaveCount(0);
+  // This server supports two-factor authentication: /auth/me reports it.
+  await expect(page.getByRole('menuitem', { name: 'Two-factor authentication' })).toBeVisible();
 
-  // A server whose /auth/me carries a two-factor field gets the entry.
+  // A server whose /auth/me has no two-factor field (an older gammity) shows no entry.
   await page.route('**/api/v1/auth/me', async (route) => {
     const response = await route.fetch();
     const json = await response.json();
-    json.data.totp_enabled = false;
+    for (const key of Object.keys(json.data)) if (/two_?factor|totp|mfa/i.test(key)) delete json.data[key];
     await route.fulfill({ response, json });
   });
   await page.reload();
   await page.locator('.userbox > button').click();
-  await expect(page.getByRole('menuitem', { name: 'Two-factor authentication' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Change password' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Two-factor authentication' })).toHaveCount(0);
 });
 
 test('old addresses redirect to where the page lives now', async () => {

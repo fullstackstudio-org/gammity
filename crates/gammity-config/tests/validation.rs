@@ -1975,3 +1975,53 @@ fn rtmp_play_names_are_unique_and_well_formed() {
         json!([{ "type": "rtmp", "id": "r", "mode": "listener", "key": "a-long-random-key-0123" }]);
     assert_valid(&c);
 }
+
+#[test]
+fn stable_mode_is_checked() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([
+        { "id": "a", "type": "hls", "url": "http://cdn-a.test/live.m3u8",
+          "mirrors": ["http://cdn-b.test/live.m3u8"],
+          "stable": { "delay_s": 20, "redundant": ["b"] } },
+        { "id": "b", "type": "hls", "url": "http://cdn-c.test/live.m3u8", "enabled": false },
+        { "id": "f", "type": "file", "path": "/x.ts" }
+    ]);
+    assert_valid(&c);
+
+    let mut bad = c.clone();
+    bad["streams"][0]["inputs"][0]["stable"]["delay_s"] = json!(5);
+    assert_error(&bad, "streams[0].inputs[0].stable.delay_s", "");
+    let mut bad = c.clone();
+    bad["streams"][0]["inputs"][0]["stable"]["max_delay_s"] = json!(20);
+    assert_error(
+        &bad,
+        "streams[0].inputs[0].stable.max_delay_s",
+        "larger than delay_s",
+    );
+    let mut bad = c.clone();
+    bad["streams"][0]["inputs"][0]["stable"]["redundant"] = json!(["a"]);
+    assert_error(&bad, "streams[0].inputs[0].stable.redundant[0]", "itself");
+    let mut bad = c.clone();
+    bad["streams"][0]["inputs"][0]["stable"]["redundant"] = json!(["nope"]);
+    assert_error(&bad, "streams[0].inputs[0].stable.redundant[0]", "no input");
+    let mut bad = c.clone();
+    bad["streams"][0]["inputs"][0]["stable"]["redundant"] = json!(["f"]);
+    assert_error(
+        &bad,
+        "streams[0].inputs[0].stable.redundant[0]",
+        "can be merged",
+    );
+    let mut bad = c.clone();
+    bad["streams"][0]["inputs"][0]["mirrors"] = json!(["ftp://x"]);
+    assert_error(&bad, "streams[0].inputs[0].mirrors[0]", "");
+    let mut udp = c.clone();
+    udp["streams"][0]["inputs"][1] =
+        json!({ "id": "b", "type": "udp", "address": "239.255.0.1", "port": 1234 });
+    assert_warning(
+        &udp,
+        "streams[0].inputs[0].stable.redundant[0]",
+        "bound twice",
+    );
+    udp["streams"][0]["inputs"][1]["enabled"] = json!(false);
+    assert!(warnings(&udp).is_empty());
+}

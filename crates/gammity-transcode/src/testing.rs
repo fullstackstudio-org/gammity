@@ -483,6 +483,8 @@ pub fn facts() -> SourceFacts {
 struct TestStream {
     bus: BusTx,
     facts: Option<SourceFacts>,
+    psi: Vec<TsChunk>,
+    primary: bool,
 }
 
 /// A [`SourceLookup`] with streams set up by hand.
@@ -507,6 +509,8 @@ impl TestSources {
             TestStream {
                 bus: bus.clone(),
                 facts,
+                psi: Vec::new(),
+                primary: true,
             },
         );
         bus
@@ -516,6 +520,14 @@ impl TestSources {
     pub fn set_facts(&self, id: &str, facts: Option<SourceFacts>) {
         if let Some(s) = lock(&self.streams).get_mut(id) {
             s.facts = facts;
+        }
+    }
+
+    /// Sets the PAT/PMT snapshot of stream `id` and whether it is on its main input.
+    pub fn set_psi(&self, id: &str, psi: Vec<TsChunk>, primary: bool) {
+        if let Some(s) = lock(&self.streams).get_mut(id) {
+            s.psi = psi;
+            s.primary = primary;
         }
     }
 
@@ -535,8 +547,9 @@ impl SourceLookup for TestSources {
     fn lookup(&self, id: &str) -> Option<SourceView> {
         lock(&self.streams).get(id).map(|s| SourceView {
             bus: s.bus.clone(),
-            psi: Vec::new(),
+            psi: s.psi.clone(),
             facts: s.facts.clone(),
+            primary: s.primary,
         })
     }
 

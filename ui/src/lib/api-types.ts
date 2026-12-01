@@ -534,13 +534,40 @@ export interface BulkItemResult {
   ok: boolean;
 }
 
+/** What `edit` does for a stream where a targeted operation matches nothing. */
+export type BulkMissing = "skip" | "error";
+
+/** One operation of the `edit` action of `POST /bulk/streams`.
+ * 
+ * Without `target` the operation works on the stream (`path` such as `processing.psi.tot`);
+ * with `target` it works on every input or output that `match` selects (all of them without
+ * `match`), where `path` is relative to the item. String values may hold `{stream.id}`,
+ * `{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved
+ * per stream. */
+export interface BulkOp {
+  /** Selects items of `target`: every key must equal the item's value (`{ "type": "udp" }`,
+   * `{ "id": "mc" }`, `{ "type": "dvb" }`). */
+  match?: Record<string, unknown> | null;
+  /** `set`, `unset`, `add` or `remove`. */
+  op: BulkOpKind;
+  /** Dotted path of the setting (`set`, `unset`). Checked against the config schema. */
+  path?: string | null;
+  /** The list the operation works on; absent: the stream itself. */
+  target?: BulkTarget | null;
+  /** The value (`set`) or the item (`add`, with `type` and `id`). */
+  value?: unknown;
+}
+
+/** What an operation of `edit` does. */
+export type BulkOpKind = "set" | "unset" | "add" | "remove";
+
 /** Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.
  * 
  * The revision the change is based on goes in `If-Match` (or a `"revision"` field), as for
  * every config change; the actions on sessions need none. */
 export interface BulkRequest {
   /** What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-   * `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+   * `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
    * Users: `enable`, `disable`, `delete`. Sessions: `disconnect`. */
   action: string;
   /** The category of `set_category`; absent, `null` or empty clears it. */
@@ -549,6 +576,12 @@ export interface BulkRequest {
    * empty; an id that does not exist refuses the whole change, except for sessions, where
    * every id gets its own result. */
   ids: string[];
+  /** With `edit`: what to do for a stream where a targeted operation finds no input or
+   * output to change (`skip`, the default: reported in the plan; or `error`: refuse the
+   * whole change). */
+  on_missing?: BulkMissing;
+  /** The operations of `edit` (streams), applied to every id in one config change. */
+  operations?: BulkOp[];
   /** The tags of `set_tags`, `add_tags` and `remove_tags`. */
   tags?: string[];
 }
@@ -566,6 +599,19 @@ export interface BulkSessionsResult {
   results: BulkItemResult[];
 }
 
+/** An operation of a bulk `edit` that did nothing for one stream, with the reason. */
+export interface BulkSkip {
+  /** The stream. */
+  id: string;
+  /** Why nothing happened. */
+  message: string;
+  /** Index of the operation in `operations`. */
+  operation: number;
+}
+
+/** Which list of the stream a targeted operation works on. */
+export type BulkTarget = "inputs" | "outputs";
+
 /** Data of a successful bulk change of the config (streams, multiplexes, adapters, users). */
 export interface BulkWrite {
   /** The action that was applied. */
@@ -576,6 +622,8 @@ export interface BulkWrite {
   ids: string[];
   /** The new short revision. */
   revision: string;
+  /** With `edit`: operations that did nothing for a stream (nothing matched). */
+  skipped?: BulkSkip[];
 }
 
 /** Conditional access of a stream at a glance (`ca` in the stream rows). */
@@ -583,6 +631,16 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
+
+/** Since when and why an input is served by a backup softcam instead of its primary. */
+export interface CamFailoverInfo {
+  /** The primary softcam (the first of `cams`). */
+  primary: string;
+  /** Why the primary is not in charge (the kind of answer it gave). */
+  reason: EcmFailureInfo;
+  /** When the input left its primary softcam, Unix milliseconds. */
+  since_ms: number;
+}
 
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
@@ -661,6 +719,8 @@ export interface ChangePlan {
   items: PlanItem[];
   /** The largest severity of the items (`none` without items). */
   severity: PlanSeverity;
+  /** Bulk `edit` only: operations that did nothing for a stream (nothing matched). */
+  skipped?: BulkSkip[];
   /** One plain English sentence for the confirm dialog. */
   summary: string;
   /** Validation of the changed config, like `POST /config/validate`. When it is not valid
@@ -1025,6 +1085,9 @@ export interface DescrambleEcmInfo {
   joined: number;
   /** Response time of the last answer, in ms. */
   last_ms?: number | null;
+  /** `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+   * count against that softcam, not as failed requests). */
+  leg_timeouts?: number;
   /** ECMs without a connected softcam that fits. */
   no_cam: number;
   /** Answers with control words (cache hits included). */
@@ -1036,7 +1099,7 @@ export interface DescrambleEcmInfo {
   /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
    * channel delivered. */
   suppressed: number;
-  /** Requests that timed out. */
+  /** Requests that timed out (in `parallel` mode: neither softcam answered). */
   timeouts: number;
 }
 
@@ -1062,6 +1125,8 @@ export interface DescrambleInfo {
   ecm_pid?: number | null;
   /** ECM sections with new content. */
   ecm_sections: number;
+  /** Set while a backup softcam is in charge: since when, and why the primary is not. */
+  failover?: CamFailoverInfo | null;
   /** Whether the mode was verified against real equipment (BISS mode E is not). */
   hardware_verified: boolean;
   /** The adapter whose default this input uses (`source` is `adapter`). */
@@ -1074,6 +1139,8 @@ export interface DescrambleInfo {
   missing_key_packets: number;
   /** Mode. */
   mode: DescrambleModeInfo;
+  /** The input asks the first two connected softcams at once (`mode: parallel`). */
+  parallel?: boolean;
   /** Key halves used provisionally (from the source of an already verified key). */
   provisional_keys: number;
   /** The outgoing stream still carries scrambled packets. */
@@ -1789,6 +1856,26 @@ export interface ExporterTestResult {
 /** Inner FEC / code rate. */
 export type Fec = "auto" | "none" | "1/2" | "1/3" | "1/4" | "2/3" | "2/5" | "3/4" | "3/5" | "4/5" | "5/6" | "7/8" | "8/9" | "9/10";
 
+/** Fetch figures of an HLS or HTTP input. */
+export interface FetchInfo {
+  /** The URL and its mirrors, as scored. */
+  mirrors: MirrorInfo[];
+  /** Reconnects of the whole input. */
+  reconnects: number;
+  /** Playlists fetched again out of turn (stuck playlist, expired token). */
+  refetches: number;
+  /** Requests repeated after a failure. */
+  retries: number;
+  /** Segments given up after their retries. */
+  segment_failures: number;
+  /** Segments (HLS) or connections (HTTP) that delivered. */
+  segments: number;
+  /** Times the playlist did not advance in time. */
+  stuck_playlists: number;
+  /** Variant changes of the adaptive choice. */
+  variant_switches: number;
+}
+
 /** What was found about ffmpeg itself. */
 export interface FfmpegInfo {
   /** Why ffmpeg could not be probed (not found, not running); everything below is then empty. */
@@ -1994,6 +2081,8 @@ export interface InputInfo {
   enabled: boolean;
   /** Why the input cannot be used. */
   error?: string | null;
+  /** Fetch figures of an HLS or HTTP input (segments, retries, mirrors). */
+  fetch?: FetchInfo | null;
   /** Health as the failover controller sees it. */
   health: InputHealth;
   /** Why the input is unhealthy (`no_data`, `no_psi`, `scrambled`, `cc_errors`). */
@@ -2011,6 +2100,8 @@ export interface InputInfo {
   running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
+  /** Stable mode of this input (delay buffer, redundant sources), when it has `stable`. */
+  stable?: StableInfo | null;
   /** T2-MI decapsulation of this input, when it has `t2mi`. */
   t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
@@ -2575,6 +2666,22 @@ export interface MeInfo {
   two_factor_setup_required?: boolean;
   /** User (or API token) name. */
   user?: string | null;
+}
+
+/** One URL (the main URL or a mirror) of an input. */
+export interface MirrorInfo {
+  /** The last request went here. */
+  active: boolean;
+  /** Requests that failed. */
+  failures: number;
+  /** Host and port. */
+  host: string;
+  /** Health score, 0 to 100. */
+  score: number;
+  /** Requests that succeeded. */
+  successes: number;
+  /** Usable (not in its penalty time). */
+  up: boolean;
 }
 
 /** Answer of `GET /monitoring`. */
@@ -4309,6 +4416,62 @@ export interface SoftcamUser {
   stream: string;
 }
 
+/** The stable mode of an input: its delay buffer and, with redundant sources, the merge. */
+export interface StableInfo {
+  /** Bytes held by the buffer. */
+  buffer_bytes: number;
+  /** Media held ahead of playout, in milliseconds (the current delay). */
+  buffer_ms: number;
+  /** The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay. */
+  capped: boolean;
+  /** Index into `sources` of the source of the GOP played last. */
+  chosen: number;
+  /** Damaged GOPs played because no source had a clean one. */
+  damaged: number;
+  /** Target delay, in milliseconds. */
+  delay_ms: number;
+  /** GOPs missing on every source. */
+  gaps: number;
+  /** The most the buffer may hold (`max_delay_s` times the bit-rate cap). */
+  max_bytes: number;
+  /** Times the buffer skipped forward to the delay after an outage. */
+  skips: number;
+  /** The sources: the input itself first, then its redundant partners. */
+  sources: StableSourceInfo[];
+  /** Seconds spent holding after underruns. */
+  stall_s: number;
+  /** Hot-standby switches to a source whose timestamps do not line up. */
+  standby_switches: number;
+  /** Playout state. */
+  state: StableState;
+  /** Times the buffer ran dry while playing. */
+  underruns: number;
+  /** Packets timed by the estimated bit rate because the source sent no usable PCR. */
+  untimed_packets: number;
+}
+
+/** One source of a stable input. */
+export interface StableSourceInfo {
+  /** `aligned` (its GOPs line up with the others), `unaligned` (hot standby only) or
+   * `unknown`. */
+  alignment: string;
+  /** Continuity errors on the way in. */
+  cc_errors: number;
+  /** Fetch figures of this source (HLS or HTTP), including its mirrors. */
+  fetch?: FetchInfo | null;
+  /** The source (URL without credentials). */
+  label: string;
+  /** The source delivers. */
+  running: boolean;
+  /** GOPs that arrived. */
+  units: number;
+  /** GOPs that went to the output. */
+  won: number;
+}
+
+/** Playout state of a stable input. */
+export type StableState = "filling" | "playing" | "holding";
+
 /** How many nodes are in one state. */
 export interface StateCount {
   /** Number of nodes. */
@@ -4388,8 +4551,9 @@ export interface StreamDvrInfo {
 /** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
  * events only; control words, ECM content and credentials never appear. */
 export interface StreamEcm {
-  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
-   * `cam_down`, ...), oldest first, at most 50. */
+  /** The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+   * most 50. */
   events: StreamEventInfo[];
   /** The inputs of the stream that descramble, in config order. */
   inputs: StreamEcmInput[];
@@ -4417,8 +4581,8 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-   * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-   * `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+   * `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
    * `rtmp_publish_end`. */
