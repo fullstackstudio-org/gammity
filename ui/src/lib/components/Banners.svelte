@@ -51,20 +51,20 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 10px;
-    padding: 9px 28px;
+    gap: var(--s-1) 10px;
+    padding: var(--s-2) var(--s-5);
     border-bottom: 1px solid;
-    font-size: 14px;
+    font-size: var(--t-body);
   }
   .banner.alarm {
     color: var(--alarm);
-    border-color: color-mix(in srgb, var(--alarm) 35%, var(--line));
-    background: color-mix(in srgb, var(--alarm) 9%, var(--surface));
+    border-color: var(--alarm-tint);
+    background: var(--alarm-tint);
   }
   .banner.caution {
-    color: var(--caution);
-    border-color: color-mix(in srgb, var(--caution) 35%, var(--line));
-    background: color-mix(in srgb, var(--caution) 9%, var(--surface));
+    color: var(--warn);
+    border-color: var(--warn-tint);
+    background: var(--warn-tint);
   }
   .banner span,
   .banner li {
@@ -77,7 +77,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 10px;
+    gap: var(--s-1) 10px;
   }
   ul {
     margin: 6px 0 0 20px;
@@ -88,6 +88,11 @@
     overflow-wrap: anywhere;
   }
   .where {
-    color: var(--muted);
+    color: var(--ink-2);
+  }
+  @media (max-width: 640px) {
+    .banner {
+      padding-inline: var(--s-4);
+    }
   }
 </style>

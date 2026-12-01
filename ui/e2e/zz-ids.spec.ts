@@ -82,9 +82,10 @@ test('renames: the entries whose id changed are found by identity', async () => 
 
 test('a new softcam starts on a valid type, gets a numbered id that follows its name, and a rename rewrites references', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/settings/cas');
-  await page.getByRole('button', { name: 'Add softcam' }).click();
-  const card = page.getByRole('region', { name: 'softcam 1' });
+  await page.goto('/#/settings/dvb');
+  await page.getByRole('region', { name: 'Softcams', exact: true }).getByRole('button', { name: 'Add softcam' }).click();
+  // The Astra import of an earlier spec left a softcam in the config: the new one is the last.
+  const card = page.getByRole('region', { name: /^softcam \d+$/ }).last();
 
   // The select shows "newcamd" and that is also the value: no "required" problem on it.
   await expect(card.getByLabel(/^Type/)).toContainText('newcamd');
@@ -101,14 +102,14 @@ test('a new softcam starts on a valid type, gets a numbered id that follows its 
   await expect(dialog.getByText(/This field is required/)).toHaveCount(0);
   await dialog.getByRole('button', { name: /^Save/ }).click();
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
-  await expect.poll(() => configInFile().softcam?.[0]?.id).toBe('home-oscam');
-  expect(configInFile().softcam[0].des_key).toBeUndefined();
+  await expect.poll(() => configInFile().softcam?.at(-1)?.id).toBe('home-oscam');
+  expect(configInFile().softcam.at(-1).des_key).toBeUndefined();
 });
 
 test('renaming a stored softcam keeps its secrets and is accepted in the review', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/settings/cas');
-  const card = page.getByRole('region', { name: 'softcam 1' });
+  await page.goto('/#/settings/dvb');
+  const card = page.getByRole('region', { name: /^softcam \d+$/ }).last();
   await expect(card.getByLabel(/^ID/)).toHaveValue('home-oscam');
   await card.getByLabel(/^ID/).fill('oscam-renamed');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -118,6 +119,6 @@ test('renaming a stored softcam keeps its secrets and is accepted in the review'
   await expect(dialog.getByText(/Renames softcam home-oscam to oscam-renamed/)).toBeVisible();
   await dialog.getByRole('button', { name: /^Save/ }).click();
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
-  await expect.poll(() => configInFile().softcam?.[0]?.id).toBe('oscam-renamed');
-  expect(configInFile().softcam[0].password).toBe('secret-pass');
+  await expect.poll(() => configInFile().softcam?.at(-1)?.id).toBe('oscam-renamed');
+  expect(configInFile().softcam.at(-1).password).toBe('secret-pass');
 });

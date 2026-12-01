@@ -1,0 +1,205 @@
+<script lang="ts">
+  // Settings: a vertical list of sections on the left, one view on the right (plan 3.3). A view
+  // is the form of its section (drawn from the config schema) with, above it, the live blocks
+  // that belong to the same subject: the users of Access, the softcam state of DVB & CAS, the
+  // host card of System. "Backup & history" holds pages of its own, one tab each.
+  import { auth } from '../lib/auth.svelte';
+  import { downloadJson } from '../lib/bulk.svelte';
+  import { live } from '../lib/live.svelte';
+  import { settingsLinks, subViews } from '../lib/nav';
+  import { router, settingsHref } from '../lib/router.svelte';
+  import { sectionOf } from '../lib/settings';
+  import { settingsGuard } from '../lib/settingsguard.svelte';
+  import { scrollfade } from '../lib/scrollfade';
+  import Embedded from '../lib/components/Embedded.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
+  import Tabs from '../lib/components/Tabs.svelte';
+  import CasSystems from './CasSystems.svelte';
+  import Softcams from './Softcams.svelte';
+  import System from './System.svelte';
+  import Config from './Config.svelte';
+
+  const section = $derived(sectionOf(router.settingsSection) ?? sectionOf('general')!);
+  const links = $derived(settingsLinks(section.key, auth.canAdmin));
+  const views = $derived(subViews(section, auth.canAdmin));
+  /**
+   * The sub-view on screen: the one in the address. An address that names none opens the first one
+   * this person may see; one that names a page they may not see still opens it (it says so itself).
+   */
+  const sub = $derived(router.settingsSub ?? views[0]?.key ?? null);
+
+  function leave(event: MouseEvent) {
+    if (!settingsGuard.leave()) event.preventDefault();
+  }
+
+  const lazy = {
+    form: () => import('./SettingsForm.svelte'),
+    users: () => import('./Users.svelte'),
+    versions: () => import('./ConfigHistory.svelte'),
+    audit: () => import('./AuditLog.svelte'),
+    import: () => import('./Import.svelte'),
+  };
+</script>
+
+<PageHeader title="Settings" />
+
+<div class="settings" class:stale={live.stale}>
+  <nav class="sub hscroll" aria-label="Settings sections" use:scrollfade>
+    {#each links as link (link.key)}
+      <a href={link.href} class:active={link.active} aria-current={link.active ? 'page' : undefined} onclick={leave}>{link.label}</a>
+    {/each}
+  </nav>
+
+  <div class="view">
+    <header class="vhead">
+      <div>
+        <h2>{section.title}</h2>
+        <p>{section.context}</p>
+      </div>
+      {#if section.kind === 'form'}
+        <button type="button" class="btn ghost small" title="The running config; secrets are hidden" onclick={() => downloadJson('gammity-config.json', live.configRaw)}>Download config</button>
+      {/if}
+    </header>
+
+    <Embedded>
+      {#key section.key}
+        {#each section.blocks ?? [] as block (block)}
+          {#if block === 'users'}
+            {#if auth.canAdmin}
+              {#await lazy.users() then page}
+                <page.default />
+              {/await}
+            {/if}
+          {:else if block === 'cas-live'}
+            <section class="block" aria-label="Live state of softcams and CA systems">
+              <Softcams />
+              <CasSystems />
+            </section>
+          {:else if block === 'host'}
+            <System />
+          {/if}
+        {/each}
+
+        {#if section.kind === 'form'}
+          {#await lazy.form()}
+            <div class="loading" aria-busy="true">Loading the settings.</div>
+          {:then form}
+            <form.default {section} />
+          {/await}
+        {:else}
+          <Tabs items={views} current={sub ?? ''} href={(key) => settingsHref(section.key, key)} label="Backup and history sections" />
+          {#key sub}
+            {#if sub === 'versions'}
+              {#await lazy.versions() then page}<page.default />{/await}
+            {:else if sub === 'audit'}
+              {#await lazy.audit() then page}<page.default />{/await}
+            {:else if sub === 'import'}
+              {#await lazy.import() then page}<page.default />{/await}
+            {:else}
+              <Config />
+            {/if}
+          {/key}
+        {/if}
+      {/key}
+    </Embedded>
+  </div>
+</div>
+
+<style>
+  .settings {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: var(--s-6);
+    align-items: start;
+    padding: var(--s-5) var(--s-5) 0;
+    flex: 1;
+  }
+  .settings.stale {
+    opacity: 0.85;
+  }
+  .sub {
+    position: sticky;
+    top: var(--s-5);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sub a {
+    display: block;
+    padding: 7px 10px;
+    border-radius: var(--r-control);
+    color: var(--ink-2);
+    font-size: var(--t-body);
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+  .sub a:hover {
+    background: var(--frame-bg);
+    color: var(--ink);
+  }
+  .sub a.active {
+    background: var(--navy-tint);
+    color: var(--navy);
+    font-weight: 600;
+  }
+  .view {
+    min-width: 0;
+    max-width: 1100px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+  }
+  .vhead {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--s-4);
+  }
+  .vhead h2 {
+    font-size: var(--t-figure);
+    line-height: 24px;
+    font-weight: 600;
+  }
+  .vhead p {
+    margin: 2px 0 0;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+  }
+  .block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+  }
+  .loading {
+    color: var(--ink-2);
+  }
+  /* Embedded pages bring their own page padding; inside a view the view has it already. */
+  .view :global(.pg) {
+    padding: 0;
+  }
+
+  @media (max-width: 900px) {
+    .settings {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--s-4);
+      padding: var(--s-4) var(--s-4) 0;
+    }
+    .sub {
+      position: static;
+      flex-direction: row;
+      gap: var(--s-1);
+      box-shadow: inset 0 -1px 0 var(--line);
+    }
+    .sub a {
+      border-radius: var(--r-control) var(--r-control) 0 0;
+    }
+    .sub a.active {
+      background: transparent;
+      box-shadow: inset 0 -2px 0 var(--navy);
+    }
+  }
+</style>

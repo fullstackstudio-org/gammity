@@ -26,21 +26,23 @@ The shared components are in `ui/src/lib/components` and `ui/src/lib/form`. A pa
 
 ## Navigation
 
-A narrow icon rail on the left holds the sections. The hamburger at its top expands it to show the labels; the choice
-is remembered in the browser. On a narrow screen the rail is a drawer that the hamburger of the page header opens.
-Help and the signed-in user (change password, sign out) are at the bottom of the rail.
+A narrow light icon rail on the left holds the sections; it is as wide on every page. The hamburger at its top expands
+it to show the labels; the choice is remembered in the browser. On a narrow screen the rail is a drawer that the
+hamburger of the page header opens. Settings, Help and the signed-in user (change password and, when the server
+supports it, two-factor authentication; sign out) are at the bottom of the rail.
 
 | Rail item | What it holds |
 | --- | --- |
-| Streams (start page) | Tabs: Streams, Multiplexes, DVB adapters. |
-| Statistics | Tabs: Overview, Live sessions, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
-| Config | Tabs: Settings, Auth, Events / webhooks, Integrations, Config editor, Import. |
-| DVB adapters | The adapters and the devices of this machine, see [dvb.md](dvb.md). |
+| Overview (start page) | What is off air or degraded now, fleet health over the last hour. |
+| Streams | Tabs: Streams, Multiplexes, Transcoders. |
+| DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). |
+| Sessions | Tabs: Live, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
+| EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
-| EPG | Sources, exports and what is on now, see [epg.md](epg.md). |
-| CAS | Live state of softcams and CA systems, see [cas.md](cas.md). |
 | Logs | The live server log. |
+| Cluster | Only when the config has a `cluster` or link peers. |
 | Servers | Only when `ui.servers` lists other servers; the server switcher is in the page header. |
+| Settings | Sections in a vertical list, see below. |
 
 Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Output`) and, at the right, the
 status pill: connection, version, streams online of the total, clients, inbound and outbound bit rate, uptime. Under the
@@ -86,12 +88,21 @@ The DVR tab shows the archive of the stream (state, how far it reaches, the reco
 segments, limits), the recording settings as a form (`dvr`) and, for administrators, **Delete before...**, which
 deletes the archive files that end before a chosen time. See [dvr.md](dvr.md).
 
-## Config
+## Settings
 
-Settings and the other tabs show the forms in two-column cards, one card per group of settings, with Save (review
-first), Revert and Download config (the running config, secrets hidden). Network settings carry a warning that a
-wrong change can cut you off. The Config editor edits the whole config as JSON; it can also download the text and
-load a file into the editor (nothing is saved until you press Save and confirm the review).
+Settings has a vertical list of sections and one view per section: General, Network, Stream defaults, DVB & CAS, EPG,
+Access, Link & cluster, Alerts, Storage & DVR, System and Backup & history. Every setting of the config is in exactly
+one of them. A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
+sits next to the setting it belongs to (the users in Access, the softcam state in DVB & CAS, the host in System). The
+save bar is a band at the bottom of the page with Revert and Save (review first); where the server can test what
+you saved (softcams, EPG sources, access backends, exporters, link peers) the primary button is **Save & test**, which
+saves through the review and then shows the test result under the form. Download config (the running config, secrets
+hidden) is at the top of the view. Network settings carry a warning that a wrong change can cut you off. Backup &
+history holds Versions, Audit log, Import and the raw config as JSON, which can also download the text and load a file
+(nothing is saved until you press Save and confirm the review).
+
+Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
+to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.
 
 ![The HTTP settings](images/dashboard/config-settings.png)
 

@@ -62,7 +62,7 @@ test.beforeAll(async ({ playwright }) => {
 
 test('the adapter list shows lock and SNR, and a lost lock appears within seconds', async ({ page }) => {
   await login(page, 'admin');
-  await page.getByRole('link', { name: 'DVB adapters', exact: true }).first().click();
+  await page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'DVB', exact: true }).click();
   const t1 = page.locator('tr[data-adapter="t1"]');
   await expect(t1).toBeVisible();
   await expect(t1.getByText('Locked')).toBeVisible();

@@ -217,7 +217,7 @@ test('Logs is in the rail and Config no longer lists it', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   await expect(header.getByRole('link', { name: 'Logs', exact: true })).toHaveAttribute('aria-current', 'page');
   await page.goto('/#/settings/system');
-  await expect(page.getByRole('navigation', { name: 'Settings categories' }).getByRole('link', { name: 'Logs' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Logs' })).toHaveCount(0);
   // The old addresses still lead there.
   await page.goto('/#/settings/logs');
   await expect(page).toHaveURL(/#\/logs$/);

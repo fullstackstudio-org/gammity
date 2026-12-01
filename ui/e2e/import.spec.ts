@@ -49,7 +49,7 @@ const ASTRA = JSON.stringify(
 
 test('import an Astra config: report, preview, add with rename, review and save', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/settings/import');
+  await page.goto('/#/settings/backup/import');
   await expect(page.getByRole('heading', { name: 'Import from Astra' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Import', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('note')).toContainText('sent only to this gammity server');

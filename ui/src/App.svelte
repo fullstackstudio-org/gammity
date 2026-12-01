@@ -7,9 +7,7 @@
   import Login from './pages/Login.svelte';
   import Banners from './lib/components/Banners.svelte';
   import Rail from './lib/components/Rail.svelte';
-  import { sectionOf } from './lib/settings';
   import Toasts from './lib/components/Toasts.svelte';
-  import Config from './pages/Config.svelte';
   import Epg from './pages/Epg.svelte';
   import Logs from './pages/Logs.svelte';
   import Mosaic from './pages/Mosaic.svelte';
@@ -17,9 +15,10 @@
   import Overview from './pages/Overview.svelte';
   import Sessions from './pages/Sessions.svelte';
   import StreamDetail from './pages/StreamDetail.svelte';
-  import Cas from './pages/Cas.svelte';
+  import Cluster from './pages/Cluster.svelte';
   import Streams from './pages/Streams.svelte';
-  import System from './pages/System.svelte';
+  import SettingsShell from './pages/SettingsShell.svelte';
+  import Transcoders from './pages/Transcoders.svelte';
 
   // The live socket runs only while someone is logged in.
   $effect(() => {
@@ -117,49 +116,12 @@
         <Epg />
       {:else if router.path === '/logs'}
         <Logs />
-      {:else if router.path === '/cas'}
-        <Cas />
+      {:else if router.path === '/transcoders'}
+        <Transcoders />
+      {:else if router.path === '/cluster'}
+        <Cluster />
       {:else if router.path === '/settings'}
-        {@const section = sectionOf(router.settingsSection)}
-        {#if section}
-          {#key section.key}
-            {#if section.kind === 'form'}
-              {#await import('./pages/SettingsForm.svelte')}
-                <div class="loading" aria-busy="true">Loading the settings.</div>
-              {:then form}
-                <form.default {section} />
-              {/await}
-            {:else if section.key === 'users'}
-              {#await import('./pages/Users.svelte')}
-                <div class="loading" aria-busy="true">Loading users.</div>
-              {:then users}
-                <users.default />
-              {/await}
-            {:else if section.key === 'system'}
-              <System />
-            {:else if section.key === 'import'}
-              {#await import('./pages/Import.svelte')}
-                <div class="loading" aria-busy="true">Loading the import.</div>
-              {:then page}
-                <page.default />
-              {/await}
-            {:else if section.key === 'versions'}
-              {#await import('./pages/ConfigHistory.svelte')}
-                <div class="loading" aria-busy="true">Loading the config versions.</div>
-              {:then page}
-                <page.default />
-              {/await}
-            {:else if section.key === 'audit'}
-              {#await import('./pages/AuditLog.svelte')}
-                <div class="loading" aria-busy="true">Loading the audit log.</div>
-              {:then page}
-                <page.default />
-              {/await}
-            {:else}
-              <Config />
-            {/if}
-          {/key}
-        {/if}
+        <SettingsShell />
       {/if}
   </main>
   </div>

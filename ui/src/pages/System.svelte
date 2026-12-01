@@ -44,7 +44,7 @@
   }
 </script>
 
-<PageHeader title="System" context="The host, the process and the listeners." />
+<PageHeader title="Host" context="The machine and the process gammity runs in, and the listeners." />
 
 <div class="pg" class:stale={live.stale}>
   {#if failure}

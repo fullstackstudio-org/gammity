@@ -9,25 +9,26 @@
   import { describePath } from '../lib/pathlabel';
   import type { ConfigView, WriteResult } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
-  import { downloadJson } from '../lib/bulk.svelte';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
-  import { casHref } from '../lib/router.svelte';
   import { shortRevision } from '../lib/format';
   import { emptySecretRows, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
   import { keysFor, managedKeys, type Group, type Section } from '../lib/settings';
   import { settingsGuard } from '../lib/settingsguard.svelte';
+  import { availableTests, runTests, type TestSpec } from '../lib/settingstest';
   import { clone, mergeDeep, stableJson } from '../lib/streamedit';
   import { FormContext } from '../lib/form/context.svelte';
   import FormScope from '../lib/form/FormScope.svelte';
   import { pendingRenames, rememberIds, type IdRename } from '../lib/form/renames';
   import Field from '../lib/form/Field.svelte';
+  import AdvancedSection from '../lib/components/AdvancedSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
   import Icon from '../lib/components/Icon.svelte';
-  import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+  import SaveButtons from '../lib/components/SaveButtons.svelte';
+  import TestResult, { type TestOutcome } from '../lib/components/TestResult.svelte';
 
   let { section }: { section: Section } = $props();
 
@@ -67,6 +68,13 @@
   let conflict = $state<{ revision: string | null } | null>(null);
 
   const editable = $derived(live.canEditConfig);
+
+  /** The test endpoints this server has for the entries of this section (none: plain Save). */
+  let tests = $state.raw<TestSpec[]>([]);
+  let testRequested = false;
+  let testing = $state(false);
+  let outcomes = $state.raw<TestOutcome[]>([]);
+  let advancedOpen = $state(false);
 
   function pruned(source: Obj): Obj {
     const out: Obj = {};
@@ -146,6 +154,7 @@
 
   onMount(() => {
     void load();
+    void availableTests(section.key).then((found) => (tests = found));
     document.documentElement.style.setProperty('--toast-bottom', '84px');
     const warn = (e: BeforeUnloadEvent) => {
       if (dirty) e.preventDefault();
@@ -282,6 +291,7 @@
       const note = reply.data.plan?.summary ?? reply.data.summary;
       toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
       await load();
+      if (testRequested) await testSaved();
     } catch (e) {
       reviewing = false;
       if (e instanceof ApiFailure) {
@@ -297,6 +307,26 @@
     } finally {
       saving = false;
     }
+  }
+
+  /** Tests the entries of the saved config (Save & test) and shows each answer under the form. */
+  async function testSaved() {
+    testRequested = false;
+    testing = true;
+    outcomes = [];
+    try {
+      outcomes = await runTests(tests, config);
+      if (outcomes.length === 0) toasts.show('info', 'Nothing to test: this section has no entries yet.');
+      else if (outcomes.every((o) => o.ok)) toasts.show('ok', `Test passed (${outcomes.length}).`);
+      else toasts.show('warn', 'Saved, but a test failed. See the results under the form.', 9000);
+    } finally {
+      testing = false;
+    }
+  }
+
+  function saveAndTest() {
+    testRequested = true;
+    void startReview();
   }
 
   /** Loads the latest config and puts the edits of this category on top of it. */
@@ -333,21 +363,10 @@
   }
 </script>
 
-<PageHeader title={section.title} context={section.context} />
-
-<div class="pg">
+<div class="form">
   <ReadOnlyNote />
 
-  {#if section.key === 'cas'}
-    <p class="t-small lead">
-      This page edits the configuration. The live state of softcams and CA systems is on the
-      <a href={casHref('softcams')}>status page</a>.
-    </p>
-  {:else if section.key === 'servers'}
-    <p class="t-small lead">The overview of these servers, with their stream counts, is on the <a href="#/servers">All servers</a> page.</p>
-  {/if}
-
-  {#if section.key === 'http' || section.key === 'rtmp'}
+  {#if section.key === 'network'}
     <div class="note" role="note">
       <Icon name="warn" size={16} />
       <span>Changing the network settings can cut you off: if you move or remove the listener this dashboard is served from, you lose access until the config file is fixed on the host.</span>
@@ -417,47 +436,78 @@
       novalidate
       onsubmit={(e) => {
         e.preventDefault();
-        startReview();
+        testRequested = false;
+        void startReview();
       }}
     >
+      {#snippet groupView(group: Group, gi: number)}
+        {@const ks = drawn(group)}
+        {#if ks.length > 0 && model}
+          {@const single = ks.length === 1}
+          {@const bare = single && model.shape(propsOf(group)[ks[0]]).kind === 'object'}
+          <section class="group" aria-label={group.title ?? section.title}>
+            {#if group.title && (!single || bare || group.intro)}
+              <h3>{group.title}</h3>
+            {/if}
+            {#if group.intro}<p class="intro">{group.intro}</p>{/if}
+            <div class={bare ? 'one' : 'fgrid'}>
+              {#each ks as key (key)}
+                {@const p = join(group, key)}
+                {@const kind = model.shape(propsOf(group)[key]).kind}
+                <Field
+                  node={propsOf(group)[key]}
+                  bind:value={() => getAt(p), (v) => setAt(p, v)}
+                  path={p}
+                  exclude={p === 'descramble' ? ['none'] : []}
+                  label={single && group.title && !group.intro && kind !== 'object' ? group.title : undefined}
+                  bare={single && kind === 'object'}
+                />
+              {/each}
+            </div>
+          </section>
+        {/if}
+      {/snippet}
+
       {#key ctx}
         <FormScope {ctx}>
           {#each section.groups ?? [] as group, gi (gi)}
-            {@const ks = drawn(group)}
-            {#if ks.length > 0}
-              {@const single = ks.length === 1}
-              <section class="panel group" aria-label={group.title ?? section.title}>
-                {#if group.title && (!single || model.shape(propsOf(group)[ks[0]]).kind === 'object')}
-                  <h2>{group.title}</h2>
-                {/if}
-                {#if group.intro}<p class="intro">{group.intro}</p>{/if}
-                <div class={single && model.shape(propsOf(group)[ks[0]]).kind === 'object' ? 'one' : 'fgrid'}>
-                  {#each ks as key (key)}
-                    {@const p = join(group, key)}
-                    {@const kind = model.shape(propsOf(group)[key]).kind}
-                    <Field
-                      node={propsOf(group)[key]}
-                      bind:value={() => getAt(p), (v) => setAt(p, v)}
-                      path={p}
-                      exclude={p === 'descramble' ? ['none'] : []}
-                      label={single && group.title && kind !== 'object' ? group.title : undefined}
-                      bare={single && kind === 'object'}
-                    />
-                  {/each}
-                </div>
-              </section>
-            {/if}
+            {#if !group.advanced}{@render groupView(group, gi)}{/if}
           {/each}
+          {#if (section.groups ?? []).some((g) => g.advanced && drawn(g).length > 0)}
+            <AdvancedSection storageKey={`settings:${section.key}`} bind:open={advancedOpen}>
+              {#each section.groups ?? [] as group, gi (gi)}
+                {#if group.advanced}{@render groupView(group, gi)}{/if}
+              {/each}
+            </AdvancedSection>
+          {/if}
         </FormScope>
       {/key}
 
+      {#if testing || outcomes.length > 0}
+        <section class="results" aria-label="Test results">
+          <h3>Test results</h3>
+          {#if testing}<TestResult running />{/if}
+          {#each outcomes as result, i (i)}
+            <TestResult {result} />
+          {/each}
+        </section>
+      {/if}
+
       {#if editable}
         <footer class="bar">
-          <span class="t-small">{#if saving}Saving.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
+          <span class="t-small">{#if saving}Saving.{:else if testing}Testing.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
           <span class="sp"></span>
-          <button type="button" class="btn" title="The running config; secrets are hidden" onclick={() => downloadJson('gammity-config.json', live.configRaw)}>Download config</button>
           <button type="button" class="btn" disabled={!dirty || saving} onclick={revert}>Revert</button>
-          <button type="submit" class="btn primary" disabled={!dirty || saving}>Save</button>
+          <SaveButtons
+            onsave={() => {
+              testRequested = false;
+              void startReview();
+            }}
+            ontest={tests.length > 0 ? saveAndTest : undefined}
+            busy={saving}
+            {testing}
+            disabled={!dirty}
+          />
         </footer>
       {/if}
     </form>
@@ -485,15 +535,12 @@
     />
   {/if}
 
-  {#if section.key === 'monitoring'}
+  {#if section.key === 'alerts'}
     <ExporterStatus />
   {/if}
 </div>
 
 <style>
-  .lead {
-    margin: 0;
-  }
   .rename-note {
     margin: 0 0 8px;
     font-size: 14px;
@@ -511,15 +558,14 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
-    padding: 9px 14px;
-    border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line));
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--caution) 10%, var(--surface));
-    font-size: 14px;
+    padding: var(--s-2) var(--s-3);
+    border-radius: var(--r-control);
+    background: var(--warn-tint);
+    font-size: var(--t-body);
   }
   .conflict {
     padding: 14px 18px;
-    border-color: color-mix(in srgb, var(--caution) 60%, var(--line));
+    border-color: var(--warn);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -539,63 +585,88 @@
   }
   .problems {
     padding: 12px 16px;
-    border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
+    border-color: var(--alarm);
   }
   .problems ul {
     margin: 6px 0 0;
     padding-left: 18px;
     font-size: 13.5px;
   }
-  .body {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    align-items: start;
-  }
-  @media (max-width: 1150px) {
-    .body {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  .group {
-    padding: 16px 20px 20px;
+  .form {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--s-4);
   }
-  .group h2 {
-    font-size: 16px;
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+  }
+  /* A group is a heading and space, with one hairline above it: no box. */
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    padding-top: var(--s-5);
+    border-top: 1px solid var(--line);
+  }
+  .body > .group:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .group h3 {
+    font-size: var(--t-section);
+    line-height: 22px;
     font-weight: 600;
   }
   .intro {
-    margin: -6px 0 0;
-    color: var(--muted);
-    font-size: 14px;
+    margin: calc(var(--s-1) * -1) 0 0;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+    max-width: 70ch;
   }
   .fgrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: 14px 18px;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: var(--s-4) var(--s-5);
     align-items: start;
   }
   .one {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--s-4);
   }
+  .results {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .results h3 {
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
+  }
+  /* The save bar belongs to the page: a band at the bottom with one hairline, never floating over fields. */
   .bar {
-    grid-column: 1 / -1;
     position: sticky;
     bottom: 0;
+    z-index: 5;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px 20px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
+    gap: var(--s-2);
+    margin: var(--s-2) calc(var(--s-5) * -1) 0;
+    padding: var(--s-3) var(--s-5);
+    border-top: 1px solid var(--line);
+    background: var(--paper);
   }
   .sp {
     flex: 1;
+  }
+  @media (max-width: 900px) {
+    .bar {
+      margin-inline: calc(var(--s-4) * -1);
+      padding-inline: var(--s-4);
+      flex-wrap: wrap;
+    }
   }
 </style>
