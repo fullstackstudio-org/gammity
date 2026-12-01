@@ -60,7 +60,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 |---|---|---|
 | `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
 | `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
-| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit`, `auth.require_2fa` | `live` | `meta` |
+| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit`, `auth.remember_days`, `auth.require_2fa` | `live` | `meta` |
 | `auth.play`, `auth.publish`, `auth.backends` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
@@ -209,6 +209,22 @@ still has its initial password. Anybody
 on that network who reaches the dashboard before you can use it too, so change it right after the first start.
 A password change ends every other session of the account.
 
+### Staying signed in
+
+Dashboard sessions live in memory: a restart of gammity signs everybody out, unless they ticked **Keep me signed
+in** at the login. Such a browser comes back without the password (and without the second factor it gave) for
+`auth.remember_days` (default 30) after its last visit, also after a restart; `0` turns the option off and ends
+every remembered login. The server keeps only hashes of these tokens, in `<data_dir>/auth/remember.json` (mode
+0600; deleting the file signs every remembered browser out). A remembered login ends at once when anything about
+its user changes (password, second factor, role, `enabled`, `allow`, `must_change_password`, or the user is
+removed), by the dashboard, the CLI, an edit of the file, a restore or the shared config of a cluster, and when
+`auth.require_2fa` starts or stops to apply to the user. A token that is used again after it was replaced (a
+copied cookie) signs that user out everywhere and is recorded in the audit log (`auth.remember_reuse`; also
+`auth.remember_created`, `auth.remember_used` and `auth.remember_revoked`). Users see and sign out their browsers
+under the user menu, Signed-in devices; an admin signs out every browser of a user from Settings, Access, Users.
+The file follows the data directory: a backup of `data/` keeps the remembered logins, a fresh data directory
+forgets them.
+
 A read-only config (`--read-only-config` or `settings.config_writable: false`) gets no default account: the new
 password could never be stored there. gammity logs a warning; add a user to the file yourself (`gammity
 hash-password` makes the hash). Until a user exists only API tokens work, and only from localhost.
@@ -221,7 +237,7 @@ sudo -u gammity gammity user reset-2fa admin -c /etc/gammity/gammity.json       
 ```
 
 Both edit the config file like the API does (validated, written atomically, a new config version); the running
-server reloads it and ends the sessions of that user. The temporary password must be changed at the next sign-in. With
+server reloads it and ends the sessions and the remembered logins ("Keep me signed in") of that user. The temporary password must be changed at the next sign-in. With
 `settings.config_writable: false` they refuse; edit the file by hand there.
 
 ## Updating
@@ -353,8 +369,9 @@ To take the possibility away again, set `settings.update.api: false` or run
   and the old certificate stays in use (one warning in the log); fixing the files makes the next check succeed.
 - Only HTTP/1.1 is offered (ALPN `http/1.1`). HTTP/2 is not offered on purpose: the dashboard's WebSocket and
   long-lived media responses rely on HTTP/1.1.
-- The session cookie of the dashboard gets the `Secure` flag on a TLS listener (behind a TLS-terminating proxy
-  the same happens when the proxy is in `http.trusted_proxies` and sends `X-Forwarded-Proto: https`).
+- The session cookie of the dashboard (and the "Keep me signed in" cookie) gets the `Secure` flag on a TLS
+  listener (behind a TLS-terminating proxy the same happens when the proxy is in `http.trusted_proxies` and sends
+  `X-Forwarded-Proto: https`).
 - Changing a listener's `tls` section rebinds that listener. Replacing the files does not need that.
 - HLS outputs with `encryption` hand out their AES-128 keys on the play listeners: give those listeners `tls`
   (see [hls.md](hls.md#aes-128-encryption)); the config validation warns otherwise.
@@ -799,7 +816,7 @@ failed logins. It answers "who disabled that stream last night".
   `revision_before` and `revision_after` (the config revision), `changes`, `detail` and `result`.
 - Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,
   `stream.enable`, `stream.disable`, `stream.restart`, `stream.input`, `multiplex.*`, `adapter.*`, `user.create`,
-  `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`,
+  `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `auth.remember_created`, `auth.remember_used`, `auth.remember_revoked` (with `detail.reason`), `auth.remember_reuse` (result `failed`),
   `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
   who asked for it, or `file`) and `config.restore` (an earlier [config version](#config-versions-and-rollback)
   was restored; `target` and `detail.source_revision` name it). A bulk action is one record that names every id (`detail.bulk`).

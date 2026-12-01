@@ -91,8 +91,8 @@ pub struct AuditRecord {
     pub ip: Option<String>,
     /// What was done, dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`,
     /// `stream.rename`, `stream.enable`, `multiplex.update`, `adapter.restart`, `user.create`,
-    /// `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `config.reload`
-    /// (an edit of the file), ...
+    /// `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `auth.remember_*`,
+    /// `config.reload` (an edit of the file), ...
     pub action: String,
     /// What it was done to (a stream id, a user name, ...).
     #[serde(skip_serializing_if = "Option::is_none", default)]

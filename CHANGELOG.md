@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
+  `auth.remember_days` (new, default 30, `0` turns it off; Settings, Access) after its last visit, also across a
+  restart of gammity. The server keeps only SHA-256 hashes of the random tokens in `<data_dir>/auth/remember.json`
+  (0600, atomic writes); every use rotates the token, and a reused old token signs the user out everywhere and is
+  audited (`auth.remember_created`, `_used`, `_revoked`, `_reuse`). A remembered login counts as a login with the
+  second factor it was made with, and ends with logout and with any change of the user. The user menu has
+  Signed-in devices (sign out one browser or everywhere: `GET`/`DELETE /api/v1/auth/devices`,
+  `DELETE /api/v1/auth/devices/{id}`); admins sign out every browser of a user from Users (`DELETE
+  /api/v1/users/{name}/devices`). `GET /api/v1/auth/options` tells the sign-in page whether the option is on.
+  Dashboard sessions now also end when the role, `enabled` or `allow` of their user changes, not only the
+  password, the second factor or `must_change_password`.
+
 - Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
   config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
   push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from

@@ -15,6 +15,11 @@
 //! CSRF token) with that fingerprint ([`SessionStore::rotate`]); a failed write drops the
 //! candidate again ([`SessionStore::clear_next`]). A fingerprint read after the write is never
 //! adopted, so a change somebody else made in between still ends the session.
+//!
+//! A session made by a login with "Keep me signed in", or by exchanging a remember cookie, is
+//! linked to that remembered login ([`LoginSession::remember`], its selector, see
+//! [`super::remember`]): signing out the device ends the session too, and an own change
+//! rotates the remembered login along with the session.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -37,6 +42,8 @@ pub struct LoginSession {
     /// The fingerprint an own change of the session's user is about to produce: accepted as
     /// well until the change is done.
     pub next_fingerprint: Option<[u8; 32]>,
+    /// The selector of the remembered login this session belongs to.
+    pub remember: Option<String>,
     expires: Instant,
     created: Instant,
 }
@@ -69,6 +76,19 @@ impl SessionStore {
         ttl: Duration,
         now: Instant,
     ) -> Option<NewLogin> {
+        self.create_linked(user, fingerprint, ttl, now, None)
+    }
+
+    /// Creates a session for `user` that belongs to the remembered login `remember` (its
+    /// selector). `None` when the OS has no randomness.
+    pub fn create_linked(
+        &self,
+        user: &str,
+        fingerprint: [u8; 32],
+        ttl: Duration,
+        now: Instant,
+        remember: Option<String>,
+    ) -> Option<NewLogin> {
         let token = random_hex(32)?;
         let csrf = random_hex(32)?;
         let mut map = self.lock();
@@ -87,6 +107,7 @@ impl SessionStore {
                 csrf: csrf.clone(),
                 fingerprint,
                 next_fingerprint: None,
+                remember,
                 expires: now + ttl,
                 created: now,
             },
@@ -150,12 +171,32 @@ impl SessionStore {
         if old.expires <= now {
             return None;
         }
-        self.create(&old.user, next, ttl, now)
+        self.create_linked(&old.user, next, ttl, now, old.remember)
     }
 
     /// Ends every session of `user`.
     pub fn remove_user(&self, user: &str) {
         self.lock().retain(|_, s| s.user != user);
+    }
+
+    /// The selector of the remembered login the session of `token` belongs to.
+    pub fn remember_of(&self, token: &str) -> Option<String> {
+        self.lock()
+            .get(&sha256(token.as_bytes()))
+            .and_then(|s| s.remember.clone())
+    }
+
+    /// The session of `token` no longer belongs to a remembered login.
+    pub fn unlink(&self, token: &str) {
+        if let Some(s) = self.lock().get_mut(&sha256(token.as_bytes())) {
+            s.remember = None;
+        }
+    }
+
+    /// Ends the sessions that belong to the remembered login `selector`.
+    pub fn remove_linked(&self, selector: &str) {
+        self.lock()
+            .retain(|_, s| s.remember.as_deref() != Some(selector));
     }
 
     /// Keeps only live sessions whose user and fingerprint pass `keep`.
@@ -232,6 +273,25 @@ mod tests {
         store.clear_next(&rotated.token);
         store.retain(now, |_, fp| *fp == [3; 32]);
         assert!(store.touch(&rotated.token, ttl, now).is_none());
+    }
+
+    #[test]
+    fn linked_sessions_keep_their_link_through_a_rotation_and_end_with_it() {
+        let store = SessionStore::default();
+        let ttl = Duration::from_secs(10);
+        let now = Instant::now();
+        let a = store
+            .create_linked("ann", [1; 32], ttl, now, Some("sel".to_owned()))
+            .unwrap();
+        let b = store.create("ann", [1; 32], ttl, now).unwrap();
+        assert_eq!(store.remember_of(&a.token).as_deref(), Some("sel"));
+        assert_eq!(store.remember_of(&b.token), None);
+        store.set_next(&a.token, [2; 32]);
+        let a = store.rotate(&a.token, ttl, now).unwrap();
+        assert_eq!(store.remember_of(&a.token).as_deref(), Some("sel"));
+        store.remove_linked("sel");
+        assert!(store.touch(&a.token, ttl, now).is_none());
+        assert!(store.touch(&b.token, ttl, now).is_some());
     }
 
     #[test]

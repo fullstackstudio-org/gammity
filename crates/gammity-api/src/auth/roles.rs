@@ -56,6 +56,13 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/auth/login", Level::Public),
     (On::Post, "/auth/logout", Level::Public),
     (On::Get, "/auth/me", Level::Public),
+    // What the login page offers ("Keep me signed in").
+    (On::Get, "/auth/options", Level::Public),
+    // The own signed-in devices (remembered logins): any dashboard user, sessions only
+    // (checked by the handlers). Signing out is no config write.
+    (On::Get, "/auth/devices", Level::Read),
+    (On::Delete, "/auth/devices", Level::Read),
+    (On::Delete, "/auth/devices/*", Level::Read),
     // Prometheus (served at the root, not under /api/v1): any dashboard role or API token.
     (On::Get, "/metrics", Level::Read),
     // Any logged-in dashboard user changes their own password (the handler refuses

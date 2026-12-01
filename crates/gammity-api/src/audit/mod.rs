@@ -357,6 +357,19 @@ impl AuditLog {
         self.record(&record);
     }
 
+    /// Records something that happened to remembered logins ("Keep me signed in") of the user
+    /// `target`: `auth.remember_created`, `auth.remember_used`, `auth.remember_revoked` or
+    /// `auth.remember_reuse`. The token itself is never recorded; `detail` names the device.
+    pub fn remember(&self, who: &Who, action: &str, target: &str, detail: serde_json::Value) {
+        let mut record = AuditRecord::new(who, action, unix_ms(SystemTime::now()));
+        record.target = Some(target.to_owned());
+        record.detail = Some(detail);
+        if action == "auth.remember_reuse" {
+            record.result = "failed".to_owned();
+        }
+        self.record(&record);
+    }
+
     /// Records that the second-factor codes of `user` are refused for a while after too many
     /// wrong ones (from any address; `ip` is the last one).
     pub fn two_factor_locked(&self, user: &str, ip: Option<IpAddr>) {

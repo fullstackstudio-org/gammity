@@ -69,6 +69,7 @@ test('the user menu holds the password, Two-factor authentication and Sign out',
   await page.locator('.userbox > button').click();
   await expect(page.getByRole('menuitem', { name: 'Change password' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Sign out' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Signed-in devices' })).toBeVisible();
   // This server supports two-factor authentication: /auth/me reports it.
   await expect(page.getByRole('menuitem', { name: 'Two-factor authentication' })).toBeVisible();
 

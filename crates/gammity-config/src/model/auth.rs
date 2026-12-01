@@ -25,6 +25,14 @@ pub struct Auth {
     #[schemars(transform = d::login_rate_limit::schema)]
     #[schemars(range(min = 1))]
     pub login_rate_limit: u32,
+    /// How many days "Keep me signed in" keeps a dashboard login, counted from its last use:
+    /// a browser that comes back within that time gets a new session without the password
+    /// (and without the second factor it gave at the login). `0` turns the option off and
+    /// ends every remembered login at its next use.
+    #[serde(skip_serializing_if = "d::remember_days::is")]
+    #[schemars(transform = d::remember_days::schema)]
+    #[schemars(range(max = 365))]
+    pub remember_days: u32,
     /// Default access policy for stream delivery; a stream can override it.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PlayPolicy>)]
@@ -50,6 +58,7 @@ impl Default for Auth {
         Self {
             session_ttl_s: d::session_ttl_s::get(),
             login_rate_limit: d::login_rate_limit::get(),
+            remember_days: d::remember_days::get(),
             play: PlayPolicy::default(),
             publish: PlayPolicy::default(),
             backends: Vec::new(),

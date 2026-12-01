@@ -4,11 +4,20 @@
   // app or a recovery code.
   import { auth } from '../lib/auth.svelte';
   import { api, ApiFailure, errorText } from '../lib/api';
-  import type { MeInfo } from '../lib/api-types';
+  import type { AuthOptions, MeInfo } from '../lib/api-types';
   import AuthFrame from '../lib/components/AuthFrame.svelte';
 
   let user = $state('');
   let password = $state('');
+  // "Keep me signed in": offered when the server has it on (`auth.remember_days` > 0).
+  let rememberDays = $state(0);
+  let remember = $state(false);
+  $effect(() => {
+    api
+      .get<AuthOptions>('/auth/options')
+      .then((o) => (rememberDays = o.remember_days ?? 0))
+      .catch(() => (rememberDays = 0));
+  });
   // Second step for accounts with two-factor authentication: the code of the app (or a
   // recovery code), sent together with the name and password again.
   let needCode = $state(false);
@@ -23,7 +32,12 @@
     error = null;
     try {
       if (needCode) {
-        await api.post<MeInfo>('/auth/login', { user: user.trim(), password, code: code.trim() });
+        await api.post<MeInfo>('/auth/login', {
+          user: user.trim(),
+          password,
+          code: code.trim(),
+          remember: remember && rememberDays > 0,
+        });
         await auth.check();
         if (auth.status !== 'ready') {
           await auth.logout();
@@ -31,7 +45,7 @@
           return;
         }
       } else {
-        await auth.login(user.trim(), password);
+        await auth.login(user.trim(), password, remember && rememberDays > 0);
       }
       password = '';
       code = '';
@@ -74,6 +88,15 @@
         <span>Password</span>
         <input class="field" type="password" name="password" autocomplete="current-password" required bind:value={password} />
       </label>
+      {#if rememberDays > 0}
+        <label class="check">
+          <input type="checkbox" name="remember" bind:checked={remember} />
+          <span>Keep me signed in</span>
+        </label>
+        {#if remember}
+          <span class="hint keep">For {rememberDays === 1 ? 'a day' : `${rememberDays} days`} after your last visit, also after a restart of the server. Not on a shared computer.</span>
+        {/if}
+      {/if}
     {:else}
       <label>
         <span>Code from the authenticator app</span>
@@ -123,6 +146,25 @@
     min-height: 36px;
     color: var(--ink);
     font-size: var(--t-body);
+  }
+  .check {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--s-2);
+    font-weight: 400;
+    color: var(--ink);
+    font-size: var(--t-body);
+    cursor: pointer;
+  }
+  .check input {
+    margin: 0;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
+  }
+  .keep {
+    margin-top: calc(-1 * var(--s-3));
+    font-size: var(--t-meta);
   }
   .code {
     letter-spacing: 0.2em;

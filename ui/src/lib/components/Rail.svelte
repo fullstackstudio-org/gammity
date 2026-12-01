@@ -11,12 +11,14 @@
   import { servers } from '../servers.svelte';
   import { shell } from '../shell.svelte';
   import Brand from './Brand.svelte';
+  import DevicesDialog from './DevicesDialog.svelte';
   import Icon from './Icon.svelte';
   import PasswordDialog from './PasswordDialog.svelte';
 
   const HELP = 'https://github.com/fullstackstudio-org/gammity/tree/main/docs';
 
   let passwordOpen = $state(false);
+  let devicesOpen = $state(false);
   let userOpen = $state(false);
   /** Whether the server reports two-factor support in `GET /auth/me`; null until asked. */
   let twoFactor = $state<boolean | null>(null);
@@ -120,6 +122,7 @@
             {#if twoFactor}
               <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Two-factor authentication</button>
             {/if}
+            <button type="button" role="menuitem" onclick={() => { userOpen = false; devicesOpen = true; }}>Signed-in devices</button>
             <button type="button" role="menuitem" onclick={() => { userOpen = false; void auth.logout(); }}>
               <Icon name="logout" size={16} /> Sign out
             </button>
@@ -132,6 +135,7 @@
 </aside>
 
 <PasswordDialog bind:open={passwordOpen} />
+<DevicesDialog bind:open={devicesOpen} />
 
 <style>
   .rail {
