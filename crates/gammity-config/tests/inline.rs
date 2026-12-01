@@ -1196,3 +1196,38 @@ fn separate_streams_is_off_by_default_and_on_for_existing_transcoders() {
     let on = parse(&on);
     assert!(on.settings.transcoding.separate_streams_in_use(&on));
 }
+
+#[test]
+fn an_eit_source_reads_the_inputs_of_a_transcoded_stream() {
+    let mut v = config(json!([
+        { "id": "npo1", "inputs": [udp(5000)],
+          "epg": { "source": "air", "channel": "npo1" },
+          "transcode": { "renditions": ladder() },
+          "outputs": [{ "type": "hls", "id": "hls" }] }
+    ]));
+    v["epg"] = json!({ "sources": [
+        { "id": "air", "type": "eit", "stream": "npo1", "input": "in" }
+    ] });
+    assert!(errors(&v).is_empty(), "{:#?}", errors(&v));
+    v["epg"]["sources"][0]["input"] = json!("nope");
+    assert_issue(&errors(&v), "epg.sources[0].input", "has no input \"nope\"");
+}
+
+#[test]
+fn every_rendition_carries_the_guide_of_the_stream() {
+    let v = config(json!([
+        { "id": "npo1", "inputs": [udp(5000)],
+          "epg": { "source": "x", "channel": "npo1" },
+          "transcode": { "renditions": ladder() },
+          "outputs": [{ "type": "hls", "id": "hls" }] }
+    ]));
+    let (c, _) = lowered(&v);
+    for id in ["npo1", "npo1~sd", "npo1~ld"] {
+        let epg = stream(&c, id)
+            .epg
+            .as_ref()
+            .unwrap_or_else(|| panic!("{id}"));
+        assert_eq!((epg.source.as_str(), epg.channel.as_str()), ("x", "npo1"));
+    }
+    assert!(stream(&c, "npo1~source").epg.is_none());
+}

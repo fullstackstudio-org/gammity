@@ -50,6 +50,24 @@ pub fn part_id(parent: &str, part: &str) -> String {
     format!("{parent}{SEPARATOR}{part}")
 }
 
+/// The parent stream and the part of internal id `id` (`"npo1~sd"` -> `("npo1", "sd")`);
+/// `None` for an id without the separator (a configured id, or the primary rendition).
+///
+/// Internal ids are built from validated ids and the fixed separator only, and a configured id
+/// can never contain the separator, so this is exact without the [`InlineMap`]. The runtime
+/// uses it where a part must act for its parent (the archive name, the owning stream of a
+/// transcoder) and no map is at hand.
+#[must_use]
+pub fn split_part(id: &str) -> Option<(&str, &str)> {
+    id.split_once(SEPARATOR)
+}
+
+/// The stream id `id` belongs to: the parent of an internal id, else `id` itself.
+#[must_use]
+pub fn owner_id(id: &str) -> &str {
+    split_part(id).map_or(id, |(parent, _)| parent)
+}
+
 /// One rendition of an inline stream and the lowered stream that carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineRendition {
@@ -592,6 +610,10 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
                 pid_map: p.pid_map.clone(),
                 ..Processing::default()
             };
+            // The EIT feed goes out on every rendition (EIT of the input does not survive
+            // ffmpeg): a ladder member, a TS output bound to a rendition and a multiplex
+            // service naming a rendition address carry the guide of the stream.
+            r.epg.clone_from(&s.epg);
             if k == 0 {
                 r.name.clone_from(&s.name);
                 r.description.clone_from(&s.description);
@@ -600,7 +622,6 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
                 r.logo.clone_from(&s.logo);
                 r.image.clone_from(&s.image);
                 r.tvg_id.clone_from(&s.tvg_id);
-                r.epg.clone_from(&s.epg);
                 r.quality = s.quality.clone();
                 r.scramble.clone_from(&s.scramble);
                 if t.record == TranscodeRecord::Output {

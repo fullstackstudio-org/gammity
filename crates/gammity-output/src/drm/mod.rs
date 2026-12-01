@@ -230,10 +230,15 @@ pub struct DrmRegistry {
 }
 
 /// The content id of `template` for an output.
+///
+/// `{stream}` of an output of a part of a stream transcoded inline (a ladder copy on
+/// `npo1~sd`, AD-75) is the stream itself (`npo1`): every rendition of the ladder asks the key
+/// provider for the content of the stream, as a hand-made ladder with one content id does, and
+/// no internal id reaches a key provider.
 #[must_use]
 pub fn content_id(template: &str, stream: &str, output: &str) -> String {
     template
-        .replace("{stream}", stream)
+        .replace("{stream}", gammity_config::inline::owner_id(stream))
         .replace("{output}", output)
 }
 
@@ -925,6 +930,32 @@ mod tests {
         0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd,
         0xef,
     ];
+
+    #[test]
+    fn every_rendition_of_an_inline_stream_has_the_content_of_the_stream() {
+        assert_eq!(content_id("{stream}", "npo1", "hls"), "npo1");
+        assert_eq!(content_id("{stream}", "npo1~sd", "hls"), "npo1");
+        assert_eq!(
+            content_id("{stream}/{output}", "npo1~ld", "dash"),
+            "npo1/dash"
+        );
+        assert_eq!(content_id("fixed", "npo1~ld", "dash"), "fixed");
+        // So the key ids of a ladder copy are those of the stream's output.
+        let kid = |stream: &str| {
+            source::derive_kid(
+                "p",
+                &content_id("{stream}", stream, "hls"),
+                Scheme::Cbcs,
+                0,
+                0,
+            )
+        };
+        assert_eq!(kid("npo1~sd"), kid("npo1"));
+        assert_eq!(
+            keyserver::fill("/keys/{stream}/{output}/{period}", "npo1~sd", "hls", 7),
+            "/keys/npo1/hls/7"
+        );
+    }
 
     #[test]
     fn the_licence_answers_known_keys_to_allowed_clients_only() {

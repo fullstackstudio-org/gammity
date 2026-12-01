@@ -938,8 +938,13 @@ impl Validator {
                             format!("stream {stream_id:?} is disabled; the source stays empty"),
                         );
                     }
+                    // The inputs of a stream transcoded inline are those of its source part
+                    // (AD-75), where the EIT is collected.
+                    let inputs = c
+                        .stream(&crate::inline::part_id(stream_id, crate::inline::SOURCE))
+                        .unwrap_or(stream);
                     if let Some(input) = &s.input
-                        && !stream.inputs.iter().any(|i| i.id() == input)
+                        && !inputs.inputs.iter().any(|i| i.id() == input)
                     {
                         self.error(
                             &format!("{base}.input"),

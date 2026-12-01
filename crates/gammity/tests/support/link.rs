@@ -213,6 +213,11 @@ impl LinkNode {
         panic!("node {} did not start:\n{}", self.name, self.log());
     }
 
+    /// The process id of the running process.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// The API address.
     pub fn api(&self) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], self.ports.api))

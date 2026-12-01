@@ -123,11 +123,7 @@ impl DashResource {
     /// media segment of a variant of a ladder).
     pub fn parse_variant(rest: &str) -> Option<Self> {
         let (stream, rest) = rest.split_once('/')?;
-        let valid = !stream.is_empty()
-            && stream.len() <= 64
-            && stream
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+        let valid = crate::variant_stream_ok(stream);
         if !valid || rest.matches('/').count() != 1 {
             return None;
         }

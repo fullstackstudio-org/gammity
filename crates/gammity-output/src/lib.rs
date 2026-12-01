@@ -167,6 +167,22 @@ pub fn ladder_transcoder(stream: &Stream) -> Option<&str> {
         })
 }
 
+/// Whether `stream` may name a variant of a ladder in a play path (`{base}/v/{stream}/...`): a
+/// stream id, or the rendition address of a stream transcoded inline (`npo1~sd`, AD-75: two
+/// ids joined by one `~`). Anything else is no variant path.
+pub(crate) fn variant_stream_ok(stream: &str) -> bool {
+    let id = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+    };
+    match stream.split_once(gammity_config::inline::SEPARATOR) {
+        Some((parent, part)) => id(parent) && id(part),
+        None => id(stream),
+    }
+}
+
 /// Builds the factory of one output of multiplex `mux_id` (display name `name`) that sends a
 /// CBR transport stream of `bitrate_bps`. Only `udp` (paced pre-shaped: no padding, no PCR
 /// restamping), `http_ts` and `srt` are possible; validation keeps the others out.

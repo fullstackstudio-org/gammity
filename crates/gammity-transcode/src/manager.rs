@@ -1138,6 +1138,14 @@ fn update_renditions(shared: &Shared, ids: &[String]) {
     shared.renditions.store(Arc::new(next));
 }
 
+/// The stream transcoder `id` belongs to when it is the transcoder of a stream transcoded
+/// inline (`<stream>~transcode`, AD-75).
+fn owning_stream(id: &str) -> Option<String> {
+    gammity_config::inline::split_part(id)
+        .filter(|(_, part)| *part == gammity_config::inline::TRANSCODE)
+        .map(|(stream, _)| stream.to_owned())
+}
+
 fn status_of(shared: &Shared) -> TranscoderStatus {
     let desired = shared.desired.load_full();
     let cell = shared.status.lock();
@@ -1163,6 +1171,7 @@ fn status_of(shared: &Shared) -> TranscoderStatus {
     TranscoderStatus {
         id: shared.id.clone(),
         source: desired.source.clone(),
+        stream: owning_stream(&shared.id),
         enabled: desired.enabled,
         state: cell.state,
         reason: cell.reason.clone(),
@@ -2881,6 +2890,13 @@ impl fmt::Display for TranscoderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inline_transcoder_names_its_stream() {
+        assert_eq!(owning_stream("npo1~transcode").as_deref(), Some("npo1"));
+        assert_eq!(owning_stream("ladder"), None);
+        assert_eq!(owning_stream("npo1~sd"), None);
+    }
 
     #[test]
     fn the_pacer_limits_starts_per_gpu_and_gives_them_back() {

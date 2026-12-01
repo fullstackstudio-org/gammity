@@ -288,6 +288,10 @@ pub struct TranscoderStatus {
     pub id: String,
     /// Id of the source stream.
     pub source: String,
+    /// The stream this transcoder belongs to when it is the transcoder of a stream transcoded
+    /// inline (AD-75, `<stream>~transcode`); absent for a transcoder of `transcoders[]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     /// Whether the transcoder is enabled.
     pub enabled: bool,
     /// Current state.

@@ -104,7 +104,40 @@ pub fn start_with_adapters(
 /// Brings the EPG sources in line with `config`. Call it inside the runtime, after every
 /// config change that reaches the engine.
 pub fn apply(epg: &EpgManager, config: &Config) {
-    epg.apply(config);
+    epg.apply(&inline_taps(config));
+}
+
+/// `config` with every `eit` source that reads a stream transcoded inline (AD-75) pointed at
+/// the stream's source part: the EIT of the input does not survive the transcoder, so it is
+/// collected in front of it (`npo1` -> `npo1~source`, with the same `input`). The config
+/// itself when no source reads such a stream.
+fn inline_taps(config: &Config) -> std::borrow::Cow<'_, Config> {
+    use gammity_config::inline::{SOURCE, part_id};
+    let source_of = |stream: &str| {
+        let id = part_id(stream, SOURCE);
+        config.stream(&id).is_some().then_some(id)
+    };
+    if !config
+        .epg
+        .sources
+        .iter()
+        .any(|s| s.stream.as_deref().and_then(source_of).is_some())
+    {
+        return std::borrow::Cow::Borrowed(config);
+    }
+    let mut config = config.clone();
+    let rewritten: Vec<Option<String>> = config
+        .epg
+        .sources
+        .iter()
+        .map(|s| s.stream.as_deref().and_then(source_of))
+        .collect();
+    for (source, part) in config.epg.sources.iter_mut().zip(rewritten) {
+        if let Some(part) = part {
+            source.stream = Some(part);
+        }
+    }
+    std::borrow::Cow::Owned(config)
 }
 
 /// Brings the EIT generators in line with `config`. Call it after the engine applied `config`
@@ -245,6 +278,80 @@ mod tests {
             "processing": { "psi": { "mode": "passthrough" } },
             "epg": { "source": "x", "channel": "two" } }
         ] }"#;
+
+    /// A stream transcoded inline (AD-75): its guide is collected from the input in front of
+    /// the transcoder and generated on every rendition.
+    const INLINE: &str = r#"{ "version": 1,
+        "epg": { "sources": [
+          { "id": "x", "path": "/nonexistent.xml" },
+          { "id": "air", "type": "eit", "stream": "tv", "input": "f" },
+          { "id": "plain", "type": "eit", "stream": "b" }
+        ] },
+        "streams": [
+          { "id": "tv", "inputs": [{ "type": "file", "id": "f", "path": "/a.ts" }],
+            "epg": { "source": "x", "channel": "one" },
+            "transcode": { "renditions": [
+              { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": 2000 } },
+              { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 600 } }
+            ] },
+            "outputs": [{ "type": "hls", "id": "hls" }] },
+          { "id": "b", "inputs": [{ "type": "file", "id": "f", "path": "/b.ts" }] }
+        ] }"#;
+
+    fn lowered(json: &str) -> Config {
+        let file = std::sync::Arc::new(config(json));
+        Config::clone(&gammity_config::Effective::of_file(file).config)
+    }
+
+    #[test]
+    fn eit_sources_of_an_inline_stream_tap_its_source_part() {
+        let c = lowered(INLINE);
+        let tapped = inline_taps(&c);
+        let stream_of = |id: &str| {
+            tapped
+                .epg
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.stream.clone())
+        };
+        assert_eq!(stream_of("air").as_deref(), Some("tv~source"));
+        assert_eq!(stream_of("plain").as_deref(), Some("b"));
+        assert_eq!(
+            tapped
+                .epg
+                .sources
+                .iter()
+                .find(|s| s.id == "air")
+                .unwrap()
+                .input
+                .as_deref(),
+            Some("f")
+        );
+        // Nothing to rewrite: the config itself.
+        let plain = config(BASE);
+        assert!(matches!(inline_taps(&plain), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[tokio::test]
+    async fn every_rendition_of_an_inline_stream_generates_eit() {
+        let c = lowered(INLINE);
+        let tracker = TaskTracker::new();
+        let cancel = CancellationToken::new();
+        let mut g = EitGenerators::new(EpgStore::new(), &tracker, &cancel);
+        let handles: HashMap<StreamId, LiveEit> = ["tv", "tv~sd", "tv~source", "b"]
+            .iter()
+            .map(|id| (StreamId::new(id), LiveEit::new()))
+            .collect();
+        g.apply(&c, |id| handles.get(id).cloned());
+        assert_eq!(g.len(), 2, "the primary and the sd rendition");
+        assert!(handles[&StreamId::new("tv")].get().present_following);
+        assert!(handles[&StreamId::new("tv~sd")].get().present_following);
+        assert!(!handles[&StreamId::new("tv~source")].get().present_following);
+        g.shutdown();
+        tracker.close();
+        tracker.wait().await;
+    }
 
     #[tokio::test]
     async fn one_generator_per_generating_stream_and_handle() {

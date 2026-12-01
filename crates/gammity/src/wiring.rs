@@ -815,6 +815,24 @@ pub fn backup_policy(
     }
 }
 
+/// The display name of a hidden part of a stream transcoded inline (AD-75): its parent's
+/// (`name`, else the parent id), so the SDT of a rendition (and the service name the
+/// transcoder carries over from the source part) never shows an internal id. `None` for a
+/// stream that is no such part or has a name of its own.
+#[must_use]
+pub fn inline_part_name(config: &gammity_config::Config, stream: &Stream) -> Option<String> {
+    if stream.name.is_some() {
+        return None;
+    }
+    let (parent, _) = gammity_config::inline::split_part(&stream.id)?;
+    Some(
+        config
+            .stream(parent)
+            .and_then(|p| p.name.clone())
+            .unwrap_or_else(|| parent.to_owned()),
+    )
+}
+
 /// The SDT service settings of a stream: `processing.service`, with the stream's display name
 /// as the fallback name.
 #[must_use]

@@ -1013,16 +1013,14 @@ pub(super) async fn serve(
 ) -> Option<Response> {
     let dvr = state.dvr.as_ref()?;
     let path = uri.path();
-    let config = dvr.config.effective();
+    let effective = dvr.config.effective_state();
+    let config = &effective.config;
     let Some(target) = parse_path(path, config.settings.dvr.flussonic_urls) else {
         return path
             .starts_with(DVR_PREFIX)
             .then(|| with_cors(state, plain(StatusCode::NOT_FOUND, "no such file\n")));
     };
-    let Some((stream, stream_dvr)) = config
-        .stream(target.stream)
-        .and_then(|s| s.dvr.as_ref().map(|d| (s, d)))
-    else {
+    let Some((stream, stream_dvr)) = archive_stream(&effective, target.stream) else {
         return target
             .canonical
             .then(|| with_cors(state, plain(StatusCode::NOT_FOUND, "no such stream\n")));
@@ -1032,7 +1030,7 @@ pub(super) async fn serve(
         serve_file(
             state,
             dvr,
-            stream,
+            &stream,
             stream_dvr,
             target.file.with_query(uri.query()),
             method,
@@ -1043,6 +1041,37 @@ pub(super) async fn serve(
         )
         .await,
     ))
+}
+
+/// The stream archive path `id` names and the `dvr` its archive is recorded with.
+///
+/// A stream transcoded inline (AD-75) is served as one stream whatever part records: with
+/// `transcode.record: "source"` the `dvr` is that of its source part. The stream it is served
+/// as then carries the outputs of every part, so a DRM output on any rendition (or on the
+/// source) protects the archive (`drm_protected`), as it does for a stream of its own.
+fn archive_stream<'c>(
+    effective: &'c gammity_config::Effective,
+    id: &str,
+) -> Option<(std::borrow::Cow<'c, Stream>, &'c StreamDvr)> {
+    let config = &effective.config;
+    let stream = config.stream(id)?;
+    let Some(parts) = effective.inline.stream(id) else {
+        return stream
+            .dvr
+            .as_ref()
+            .map(|d| (std::borrow::Cow::Borrowed(stream), d));
+    };
+    let dvr = stream
+        .dvr
+        .as_ref()
+        .or_else(|| config.stream(&parts.source).and_then(|s| s.dvr.as_ref()))?;
+    let mut whole = stream.clone();
+    for part in parts.parts().into_iter().skip(1) {
+        if let Some(p) = config.stream(part) {
+            whole.outputs.extend(p.outputs.iter().cloned());
+        }
+    }
+    Some((std::borrow::Cow::Owned(whole), dvr))
 }
 
 /// A client without anything of a viewer: what peer mode runs with.
@@ -1078,10 +1107,8 @@ impl PlayState {
         let Some(dvr) = self.dvr.as_ref() else {
             return plain(StatusCode::NOT_FOUND, "no such file\n");
         };
-        let config = dvr.config.effective();
-        let Some((s, stream_dvr)) = config
-            .stream(stream)
-            .and_then(|s| s.dvr.as_ref().filter(|d| d.serves()).map(|d| (s, d)))
+        let effective = dvr.config.effective_state();
+        let Some((s, stream_dvr)) = archive_stream(&effective, stream).filter(|(_, d)| d.serves())
         else {
             return plain(StatusCode::NOT_FOUND, "no such stream\n");
         };
@@ -1092,7 +1119,7 @@ impl PlayState {
         serve_file(
             self,
             dvr,
-            s,
+            &s,
             stream_dvr,
             file,
             method,
@@ -1795,6 +1822,53 @@ impl futures_core::Stream for Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn effective(json: &str) -> gammity_config::Effective {
+        let file = gammity_config::load_str(json).expect("valid").config;
+        gammity_config::Effective::of_file(Arc::new(file))
+    }
+
+    /// A stream transcoded inline (AD-75) with a DRM output on one rendition only.
+    fn inline(record: &str) -> String {
+        format!(
+            r#"{{ "version": 1,
+              "drm": {{ "providers": [{{ "id": "p", "type": "static",
+                  "keys": [{{ "key_id": "0123456789abcdef0123456789abcdef",
+                              "key": "00112233445566778899aabbccddeeff" }}] }}] }},
+              "streams": [{{ "id": "tv",
+                "inputs": [{{ "type": "file", "id": "f", "path": "/a.ts" }}],
+                "dvr": {{ "retention_h": 1 }},
+                "transcode": {{ "record": "{record}", "renditions": [
+                  {{ "id": "hd", "video": {{ "codec": "h264", "height": 720, "bitrate_kbps": 2000 }} }},
+                  {{ "id": "sd", "video": {{ "codec": "h264", "height": 360, "bitrate_kbps": 800 }} }}
+                ] }},
+                "outputs": [
+                  {{ "type": "http_ts", "id": "ts" }},
+                  {{ "type": "dash", "id": "dash", "rendition": "sd", "drm": {{ "provider": "p" }} }}
+                ] }}] }}"#
+        )
+    }
+
+    #[test]
+    fn the_archive_of_an_inline_stream_is_served_for_the_stream_whatever_part_records() {
+        for record in ["output", "source"] {
+            let e = effective(&inline(record));
+            let (stream, dvr) = archive_stream(&e, "tv").expect(record);
+            assert_eq!(stream.id, "tv");
+            assert_eq!(dvr.retention_h, Some(1));
+            // The DRM output of the sd rendition protects the archive of the whole stream.
+            assert!(fmp4::has_drm_output(&stream), "record {record}");
+            assert!(fmp4::protected(&stream, dvr));
+        }
+        // A plain stream is served as it is.
+        let e = effective(
+            r#"{ "version": 1, "streams": [{ "id": "a", "dvr": { "retention_h": 1 },
+                "inputs": [{ "type": "file", "id": "f", "path": "/a.ts" }] }] }"#,
+        );
+        let (stream, _) = archive_stream(&e, "a").unwrap();
+        assert!(matches!(stream, std::borrow::Cow::Borrowed(_)));
+        assert!(archive_stream(&e, "b").is_none());
+    }
 
     #[test]
     fn every_file_form_parses() {

@@ -686,6 +686,21 @@ fn variant_resources_parse() {
             Box::new(HlsResource::Key(7))
         ))
     );
+    // A rendition address of a stream transcoded inline (AD-75).
+    assert_eq!(
+        HlsResource::parse_variant("npo1~sd/media.m3u8"),
+        Some(HlsResource::Variant(
+            "npo1~sd".into(),
+            Box::new(HlsResource::TsMedia)
+        ))
+    );
+    assert_eq!(
+        DashResource::parse_variant("npo1~sd/video_1/init.mp4"),
+        Some(DashResource::Variant(
+            "npo1~sd".into(),
+            Box::new(DashResource::Init("video_1".into()))
+        ))
+    );
     for bad in [
         "",
         "sd",
@@ -693,6 +708,9 @@ fn variant_resources_parse() {
         "s d/media.m3u8",
         "sd/a/b/c.m4s",
         "sd/x.m3u8",
+        "~sd/media.m3u8",
+        "npo1~/media.m3u8",
+        "a~b~c/media.m3u8",
     ] {
         assert_eq!(HlsResource::parse_variant(bad), None, "{bad}");
     }
