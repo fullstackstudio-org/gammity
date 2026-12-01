@@ -3325,6 +3325,9 @@ export interface NodeStatus {
   draining?: boolean;
   /** Generation of the DVR range table. */
   dvr_gen?: number;
+  /** The largest replication lag of this node's archive copies (`dvr.sync` mirrors), in
+   * milliseconds; absent while the node copies nothing (the topology view shows it). */
+  dvr_lag_ms?: number | null;
   /** Groups the node is a member of. */
   groups?: string[];
   /** The jobs the node runs, with their generation. */

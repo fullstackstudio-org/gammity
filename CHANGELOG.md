@@ -29,6 +29,15 @@ All notable changes to gammity are documented in this file. The format is based 
   (validation). `GET /api/v1/link` shows per hop the transport, what decided it (`transport_rule`) and the
   round-trip time, loss and retransmissions. The SRT security properties of the link are unchanged (signed stream id,
   per-peer AES-256 passphrase from the cluster secret). See "Transport per hop" in docs/cluster.md.
+
+- DVR replication between cluster nodes (task 15.10). `streams[].dvr.sync.from` also names the nodes and groups of the
+  cluster (a group stands for its other members); the mirror and repair workers of the link copy from the node whose
+  archive holds the most of the retention window, skip nodes that do not answer, and fall back to the next. Every node
+  publishes a DVR range table (per stream the recorded ranges and how the node keeps them, generation-gated and
+  bounded like a link descriptor) that the others fetch from `GET /cluster/v1/dvr/ranges`; the new
+  `GET /api/v1/cluster/dvr` shows per stream and node the mode, provider, lag, holes and bytes behind, and the node
+  status carries `dvr_lag_ms` for the topology view. The catalogue entry now says `has_dvr` for streams a node
+  records. See "DVR replication between nodes" in docs/cluster.md.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups

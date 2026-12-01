@@ -760,6 +760,47 @@ case is the plain origin/edge install without groups or a scheduler:
   copied except for the streams that are derived.
 
 
+### DVR replication between nodes
+
+The archive of a stream can be kept on several nodes with the two replication modes of the link
+(`streams[].dvr.sync`, [dvr.md](dvr.md#catch-up-from-another-gammity), [link.md](link.md)); the cluster adds the
+providers, the range tables and the view:
+
+```json
+"streams": [{ "id": "cam", "inputs": [ ... ],
+  "dvr": { "retention_h": 168, "sync": { "from": ["dvr"], "mode": "repair" } } }]
+```
+
+- **`sync.from` names nodes and groups** next to the ids of `link.upstreams`: a group stands for its members (without
+  this node). A node holds the stream under the stream's own id, and the nodes of a cluster share every raw archive
+  with each other (the share `dvr_mirror` needs no configuration between nodes). `mode: "mirror"` keeps a
+  byte-identical copy of one node's archive on this node (which records nothing itself); `mode: "repair"` is for
+  nodes that record the same stream (the DVR replicas of placement, both nodes of a standby pair): each fills its
+  holes from the others. The replicas of a placed stream use `repair` with `from` set to the DVR group; the
+  scheduler of the next stage wires that up for them.
+- **The provider is the node with the most complete range.** Every node publishes a DVR range table: per stream
+  its archive's recorded ranges (the ones its link descriptor carries, at most 256 per stream, merged across the
+  smallest gaps) and how it keeps them. The replication of a node orders the nodes of `from` that answer by how much of
+  its retention window their archive holds (differences below one minute are equal, then the less loaded node, then
+  the order of `from`), asks the first one and goes to the next when it cannot help. Nodes that are `down`,
+  `unauthorized` or `incompatible` are not asked; a node whose table has not been read yet is still a candidate.
+- **The tables are generation-gated.** The status document carries `dvr_gen`; a node fetches
+  `GET /cluster/v1/dvr/ranges` of a peer only when it moved, at most four fetches per round (every 500 ms), never
+  on a request path. The generation moves when a range starts or ends differently or the open end of the newest range
+  grew by 30 s or more (so the published end can lag the truth by about 40 s, which only under-claims), or when
+  the mode, the state, the provider, the holes, the lag (rounded: live under 5 s, then 5 s steps up to a minute and
+  30 s steps after) or the bytes behind (rounded up to a power of two) changed. A stream that only relays catch-up
+  (`mode: "proxy"`) is not in the table, and the table is empty (generation 0) on a node without an archive.
+- **`GET /api/v1/cluster/dvr`** lists every stream with an archive on any node and, per node (this one first), its
+  `mode` (`record`, `mirror`, `repair`), `sync_state`, `provider`, `lag_s` (mirror), `holes` (repair), `bytes_behind`
+  (mirror), `seconds` and `ranges`, with the node's `state`: a node that is not `up` shows the last table it
+  published. It is answered from the tables this node already holds; the node status of each node carries
+  `dvr_lag_ms`, its largest mirror lag, for the topology view. The catalogue entry of a node says `has_dvr` for the
+  streams it records.
+- **Failure behaviour.** With the node that records gone, a mirror or repair node serves catch-up from its own
+  archive; a restarted recorder fills its outage from the others within a few passes (the first pass runs five
+  seconds after the start, then every minute). Retention is local on every node.
+
 ## API, metrics and the command line
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the
@@ -792,6 +833,9 @@ case is the plain origin/edge install without groups or a scheduler:
   `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
   `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
   `stopping`, `fencing`) and `gammity_cluster_job_moves_total` (moves this node decided as controller); the alert events `cluster_job_unplaced`, `cluster_job_moved` and `cluster_node_down`.
+- DVR replication (see [DVR replication between nodes](#dvr-replication-between-nodes)): `GET /api/v1/cluster/dvr`
+  (per stream and node: `mode`, `sync_state`, `provider`, `lag_s`, `holes`, `bytes_behind`, `seconds`, `ranges`);
+  `dvr_gen` and `dvr_lag_ms` in every status document.
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
@@ -823,3 +867,10 @@ that every job runs again after the network heals. `crates/gammity/tests/cluster
 processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.
+
+`crates/gammity/tests/cluster_dvr.rs` covers DVR replication with three processes (slow set): a mirror node keeps
+byte-identical sealed extents of the recording node's archive, a third node shows both archives with the mirror's
+provider and lag, and with the recording node killed the mirror serves catch-up alone; two recorders that name the
+DVR group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after
+the restart (`GAMMITY_TEST_REPAIR_DOWN_S` shortens the two-minute outage for a quick run). The provider choice is
+tested as a pure function (`cluster/dvr_ranges.rs`).

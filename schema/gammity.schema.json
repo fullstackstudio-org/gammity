@@ -2525,7 +2525,7 @@
         "from": {
           "$ref": "#/$defs/DvrSyncFrom",
           "default": "input",
-          "description": "`\"input\"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids\n(`link.upstreams[]`), best first. Default: `\"input\"`."
+          "description": "`\"input\"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids\n(`link.upstreams[]`), best first. In a cluster the list may also name nodes and groups\n(a group stands for its other members; the node whose archive holds the most of the\nretention window is copied from first). Default: `\"input\"`."
         },
         "mode": {
           "$ref": "#/$defs/DvrSyncMode",
@@ -2544,7 +2544,7 @@
           "description": "`\"input\"`."
         },
         {
-          "description": "Upstream ids of `link.upstreams`, best first.",
+          "description": "Upstream ids of `link.upstreams`, cluster node ids and cluster group ids, best first.",
           "items": {
             "type": "string"
           },
