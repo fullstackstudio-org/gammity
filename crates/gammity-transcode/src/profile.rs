@@ -111,6 +111,12 @@ pub enum ResolveError {
     },
 }
 
+/// Whether `over` sets a codec other than the one `base` encodes with (AAC when unset).
+fn codec_changes(base: &AudioProfile, over: &AudioProfile) -> bool {
+    over.codec
+        .is_some_and(|c| c != base.codec.unwrap_or(gammity_config::model::AudioCodec::Aac))
+}
+
 /// Field-wise overlay: every field `over` sets wins over `base`.
 pub(crate) fn merge_audio(
     base: Option<&AudioProfile>,
@@ -174,11 +180,12 @@ pub(crate) fn merge_audio(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         // A list cannot merge item by item (an option and its value belong together): the
-        // overlay's list replaces the base's when it has one.
-        extra_args: if over.extra_args.is_empty() {
-            base.extra_args.clone()
-        } else {
+        // overlay's list replaces the base's when it has one. An overlay that changes the codec
+        // drops the inherited list: its options belong to the other encoder.
+        extra_args: if !over.extra_args.is_empty() || codec_changes(base, over) {
             over.extra_args.clone()
+        } else {
+            base.extra_args.clone()
         },
     }
 }

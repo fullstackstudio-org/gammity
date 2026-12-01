@@ -1115,186 +1115,345 @@ fn args(list: &[&str]) -> Value {
     json!(list)
 }
 
-#[test]
-fn extra_args_accept_encoder_overrides() {
-    let at = format!("{HD}.extra_args");
-    assert_valid(&with(&at, args(&["-bf", "0"])));
-    assert_valid(&with(&at, args(&["-tune", "zerolatency"])));
-    assert_valid(&with(
-        &at,
-        args(&["-x264-params", "keyint=50:bframes=0:scenecut=0"]),
-    ));
-    // A negative number is a value, not an option; an option may stand without a value.
-    assert_valid(&with(
-        &at,
-        args(&["-qmin", "-1", "-strict", "experimental"]),
-    ));
-    assert_valid(&with(&at, args(&["-bf", "0", "-flags", "+cgop"])));
-    assert_valid(&with(&at, args(&[])));
+/// The errors of the video `extra_args` of the first rendition (libx264 on the CPU, or a GPU).
+fn video_errors(list: &[&str]) -> Vec<gammity_config::Issue> {
+    errors(&with(&format!("{HD}.extra_args"), args(list)))
+}
+
+/// Asserts the list is refused with a message containing `needle` at item `index`.
+fn refused(list: &[&str], index: usize, needle: &str) {
+    let at = format!("{HD}.extra_args[{index}]");
+    let found = video_errors(list);
+    assert!(
+        found
+            .iter()
+            .any(|i| i.path == at && i.message.contains(needle)),
+        "{list:?} must be refused at {at} with {needle:?}: {found:?}"
+    );
 }
 
 #[test]
-fn extra_args_refuse_every_denied_class() {
+fn extra_args_accept_typical_tuning() {
     let at = format!("{HD}.extra_args");
-    for denied in [
-        "-i",
-        "-f",
-        "-y",
-        "-n",
-        "-map",
-        "-filter_complex",
-        "-lavfi",
-        "-filter_script",
-        "-vf",
-        "-af",
-        "-filter",
-        "-reinit_filter",
-        "-progress",
-        "-report",
-        "-stats",
-        "-stats_period",
-        "-stats_enc_pre",
-        "-dump",
-        "-dump_attachment",
-        "-attach",
-        "-copyts",
-        "-start_at_zero",
-        "-protocol_whitelist",
-        "-vsync",
-        "-fps_mode",
-        "-c",
-        "-codec",
-        "-metadata",
-        "-shortest",
-        "-t",
-        "-ss",
-        "-an",
-        "-hwaccel",
-        "-mpegts_flags",
+    for list in [
+        &["-bf", "0"][..],
+        &["-tune", "zerolatency"],
+        &["-preset", "p4", "-rc", "vbr"],
+        &["-x264-params", "ref=3:me=umh"],
+        &["-x264-params", "psy-rd=1.0,0.15:deblock=-1,-1"],
+        &["-deblock", "-1:-1", "-psy-rd", "1.0:0.15"],
+        &["-maxrate", "4000k", "-bufsize", "8M", "-refs", "3"],
+        &["-flags", "+low_delay-loop", "-threads", "4"],
+        &[
+            "-spatial-aq",
+            "1",
+            "-temporal-aq",
+            "1",
+            "-multipass",
+            "qres",
+        ],
+        &[],
     ] {
-        let found = errors(&with(&at, args(&[denied, "1"])));
+        assert_valid(&with(&at, args(list)));
+    }
+    // HEVC and AV1 have their own lists.
+    let hevc = |list: &[&str]| {
+        with(
+            HD,
+            json!({ "codec": "hevc", "bitrate_kbps": 3000, "extra_args": list }),
+        )
+    };
+    assert_valid(&hevc(&["-x265-params", "ref=4:sao=0:aq-mode=3"]));
+    let av1 = |list: &[&str]| with(HD, json!({ "codec": "av1", "crf": 30, "extra_args": list }));
+    assert_valid(&av1(&[
+        "-svtav1-params",
+        "film-grain=8:tune=0",
+        "-preset",
+        "8",
+    ]));
+}
+
+#[test]
+fn extra_args_refuse_the_verified_bypasses() {
+    // A boolean ffmpeg option followed by an item would make that item an output file.
+    refused(&["-vstats", "no-signal.png"], 0, "writes a statistics file");
+    refused(&["-ignore_unknown", "x.ts"], 0, "not in the allowed set");
+    refused(&["-copy_unknown", "x.ts"], 0, "not in the allowed set");
+    refused(&["-benchmark_all", "x.ts"], 0, "not in the allowed set");
+    // An option that needs a value as the last item would swallow gammity's next argument.
+    refused(&["-bf"], 0, "needs a value");
+    refused(&["-tune", "zerolatency", "-preset"], 2, "needs a value");
+    refused(&["-tag"], 0, "not in the allowed set");
+    // An option as the value of another: never taken as a value.
+    refused(
+        &["-tune", "-bf", "0"],
+        0,
+        "needs a value after it, not the option",
+    );
+    // Negation of a boolean.
+    refused(&["-nocopyts"], 0, "AD-36");
+    refused(&["-noaccurate_seek"], 0, "not in the allowed set");
+    // File writers and readers.
+    for (list, needle) in [
+        (&["-vstats_file", "x"][..], "statistics"),
+        (&["-print_graphs_file", "x"], "not in the allowed set"),
+        (&["-target", "pal-dvd"], "container"),
+        (&["-fpre", "x"], "preset file"),
+        (&["-vpre", "x"], "preset file"),
+        (&["-apre", "x"], "preset file"),
+        (&["-spre", "x"], "preset file"),
+        (&["-pre", "x"], "preset file"),
+        (&["-vaapi_device", "x"], "device"),
+        (&["-qsv_device", "x"], "device"),
+        (&["-init_hw_device", "x"], "device"),
+        (&["-sources", "x"], "not in the allowed set"),
+        (&["-sinks", "x"], "not in the allowed set"),
+        (&["-h", "full"], "not in the allowed set"),
+        (&["-version"], "not in the allowed set"),
+        (&["-pass", "1"], "statistics"),
+        (&["-passlogfile", "x"], "statistics"),
+        (&["-stats"], "statistics"),
+    ] {
+        refused(list, 0, needle);
+    }
+    // Two-pass flags write x264 logs.
+    refused(&["-flags", "+pass1"], 1, "statistics");
+    refused(&["-flags", "+pass2"], 1, "statistics");
+    // Flags without a sign would replace gammity's, `-cgop` opens the GOP.
+    refused(&["-flags", "low_delay"], 1, "with a sign");
+    refused(&["-flags", "-cgop"], 1, "open_gop");
+    // Bitstream filters can rewrite timestamps after the encoder.
+    for bsf in ["-bsf", "-absf", "-vbsf"] {
+        refused(&[bsf, "setts=ts=0"], 0, "AD-36");
+    }
+    // Keyframe placement belongs to gammity (AD-36).
+    for (list, needle) in [
+        (&["-g", "50"][..], "gop_s"),
+        (&["-keyint_min", "50"], "gop_s"),
+        (&["-force_key_frames", "expr:gte(t,n_forced*2)"], "gop_s"),
+        (&["-forced-idr", "0"], "gop_s"),
+        (&["-sc_threshold", "40"], "gop_s"),
+        (&["-strict_gop", "1"], "gop_s"),
+        (&["-no-scenecut", "1"], "gop_s"),
+        (&["-intra-refresh", "1"], "gop_s"),
+    ] {
+        refused(list, 0, needle);
+    }
+    // gammity's own parameter-list keys, and every key outside the allow-list (files included).
+    for (list, needle) in [
+        ("keyint=50", "gop_s"),
+        ("min-keyint=25", "gop_s"),
+        ("scenecut=40", "gop_s"),
+        ("open-gop=1", "gop_s"),
+        ("nal-hrd=none", "rate control"),
+        ("interlaced=1", "interlace"),
+        ("tff=1", "interlace"),
+        ("bff=1", "interlace"),
+        ("stats=run.log", "not in the allowed set"),
+        ("qpfile=x", "not in the allowed set"),
+        ("pass=2", "not in the allowed set"),
+        ("ref=3:dump-yuv=x", "not in the allowed set"),
+        ("ref=3:ref=4", "twice"),
+        ("ref=99", "from 1 to 16"),
+        ("me=umh:x", "without `=`"),
+    ] {
+        refused(&["-x264-params", list], 1, needle);
+    }
+    let hevc = |list: &[&str]| {
+        errors(&with(
+            HD,
+            json!({ "codec": "hevc", "bitrate_kbps": 3000, "extra_args": list }),
+        ))
+    };
+    for key in [
+        "dolby-vision-rpu=x",
+        "dhdr10-info=x",
+        "scaling-list=x",
+        "analysis-save=x",
+        "csv=x",
+    ] {
+        let found = hevc(&["-x265-params", key]);
         assert!(
             found
                 .iter()
-                .any(|i| i.path == format!("{at}[0]") && i.message.contains("not allowed")),
-            "{denied} must be refused: {found:?}"
+                .any(|i| i.message.contains("not in the allowed set")),
+            "{key}: {found:?}"
         );
     }
-    assert_error(
-        &with(&at, args(&["-i", "x"])),
-        &format!("{at}[0]"),
-        "\"-i\" is not allowed",
+    for key in [
+        "keyint=50",
+        "scenecut=0",
+        "open-gop=0",
+        "field=1",
+        "level-idc=41",
+    ] {
+        let found = hevc(&["-x265-params", key]);
+        assert!(
+            found.iter().any(|i| i.message.contains("must not set")),
+            "{key}: {found:?}"
+        );
+    }
+    let av1 = |list: &[&str]| {
+        errors(&with(
+            HD,
+            json!({ "codec": "av1", "crf": 30, "extra_args": list }),
+        ))
+    };
+    for key in [
+        "fgs-table=x",
+        "irefresh-type=1",
+        "keyint=10",
+        "scd=1",
+        "pred-struct=1",
+    ] {
+        let found = av1(&["-svtav1-params", key]);
+        assert!(!found.is_empty(), "{key} must be refused");
+    }
+    // `-aom-params film-grain-table`: libaom is not an encoder gammity uses, the option is not listed.
+    refused(
+        &["-aom-params", "film-grain-table=x"],
+        0,
+        "not in the allowed set",
     );
-    assert_error(
-        &with(&at, args(&["-bf", "0", "-vf", "scale=1:1"])),
-        &format!("{at}[2]"),
-        "filters are typed",
-    );
-    assert_error(&with(&at, args(&["-copyts"])), &format!("{at}[0]"), "AD-36");
+    // Protocol detection: values are words and numbers only.
+    refused(&["-tune", "subfile,,start,0,end,0,,:x"], 1, "protocol");
+    for value in [
+        "gopher:x",
+        "ipfs:x",
+        "file:x",
+        "/etc/passwd",
+        "a\\b",
+        ".x",
+        "@x",
+    ] {
+        refused(&["-tune", value], 1, "must not name files");
+    }
+    // A stream specifier is gammity's to add.
+    refused(&["-bf:v", "0"], 0, "stream specifier");
 }
 
 #[test]
-fn extra_args_refuse_urls_paths_and_files() {
+fn extra_args_messages_match_the_dashboard() {
+    // The same strings are expected in ui/test/transcode-args.test.ts: the dashboard drops a
+    // server message it already shows, so they must be identical.
     let at = format!("{HD}.extra_args");
-    for bad in [
-        "http://example.invalid/x",
-        "rtmp://example.invalid/live",
-        "/etc/passwd",
-        "dir/file",
-        "../x",
-        ".hidden",
-        "@list",
-        "file:out.txt",
-        "pipe:1",
-        "unix:sock",
+    for (list, index, message) in [
+        (
+            &["-vstats", "x"][..],
+            0,
+            "\"-vstats\" is not allowed: writes a statistics file",
+        ),
+        (&["-bf"], 0, "\"-bf\" needs a value after it"),
+        (
+            &["-bf", "17"],
+            1,
+            "the value of -bf must be a whole number from 0 to 16",
+        ),
+        (
+            &["-svtav1-params", "tune=0"],
+            0,
+            "\"-svtav1-params\" applies to libsvtav1 only; this stream encodes with libx264 or NVENC or QSV or VAAPI or AMF",
+        ),
     ] {
-        let found = errors(&with(&at, args(&["-tune", bad])));
+        let found = errors(&with(&at, args(list)));
         assert!(
-            found.iter().any(|i| i.path == format!("{at}[1]")),
-            "value {bad:?} must be refused: {found:?}"
+            found
+                .iter()
+                .any(|i| i.path == format!("{at}[{index}]") && i.message == message),
+            "{list:?}: {found:?}"
         );
     }
-    // A file named inside a parameter list.
+    let aud = "transcoders[0].audio";
+    let found = errors(&with(
+        aud,
+        json!({ "codec": "aac", "extra_args": ["-bf", "0"] }),
+    ));
+    assert_eq!(
+        found[0].message,
+        "\"-bf\" is a video option, not an audio option"
+    );
+}
+
+#[test]
+fn extra_args_check_values_and_families() {
+    refused(&["-bf", "x"], 1, "whole number from 0 to 16");
+    refused(&["-bf", "17"], 1, "whole number from 0 to 16");
+    refused(&["-tune", "fast"], 1, "one of");
+    refused(&["-maxrate", "lots"], 1, "bitrate");
+    refused(&["-spatial-aq", "yes"], 1, "0, 1, true or false");
+    // An AV1-only option on an H.264 stream.
+    refused(
+        &["-svtav1-params", "tune=0"],
+        0,
+        "applies to libsvtav1 only",
+    );
+    // A GPU option on MPEG-2, which only the CPU encodes.
+    let found = errors(&with(
+        HD,
+        json!({ "codec": "mpeg2", "bitrate_kbps": 3000, "extra_args": ["-rc", "vbr"] }),
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|i| i.message.contains("applies to NVENC only")),
+        "{found:?}"
+    );
+    // An audio option on video and the reverse.
+    refused(&["-aac_coder", "fast"], 0, "is an audio option");
+    let aud = "transcoders[0].audio";
     assert_error(
-        &with(&at, args(&["-x264-params", "stats=run.log:bframes=0"])),
-        &format!("{at}[1]"),
-        "inside the parameter list",
+        &with(aud, json!({ "codec": "aac", "extra_args": ["-bf", "0"] })),
+        &format!("{aud}.extra_args[0]"),
+        "is a video option",
     );
     assert_error(
-        &with(&at, args(&["-x265-params", "pass=2"])),
-        &format!("{at}[1]"),
-        "inside the parameter list",
+        &with(
+            aud,
+            json!({ "codec": "opus", "extra_args": ["-aac_coder", "fast"] }),
+        ),
+        &format!("{aud}.extra_args[0]"),
+        "applies to aac only",
     );
 }
 
 #[test]
 fn extra_args_have_shape_and_limits() {
     let at = format!("{HD}.extra_args");
-    // A value without an option, and two values in a row.
-    assert_error(
-        &with(&at, args(&["0"])),
-        &format!("{at}[0]"),
-        "value without an option",
-    );
-    assert_error(
-        &with(&at, args(&["-bf", "0", "1"])),
-        &format!("{at}[2]"),
-        "at most one value",
-    );
-    // The stream specifier is gammity's.
-    assert_error(
-        &with(&at, args(&["-bf:v", "0"])),
-        &format!("{at}[0]"),
-        "plain option name",
-    );
-    assert_error(
-        &with(&at, args(&["--bf", "0"])),
-        &format!("{at}[0]"),
-        "plain option name",
-    );
-    // Printable ASCII, 1 to 256 bytes, at most 32 items.
-    assert_error(
-        &with(&at, args(&["-tune", "caf\u{e9}"])),
-        &format!("{at}[1]"),
-        "printable ASCII",
-    );
-    assert_error(
-        &with(&at, args(&["-tune", "a\nb"])),
-        &format!("{at}[1]"),
-        "printable ASCII",
-    );
-    assert_error(
-        &with(&at, args(&["-tune", ""])),
-        &format!("{at}[1]"),
-        "1 to 256 bytes",
-    );
-    let long = "a".repeat(257);
-    assert_error(
-        &with(&at, args(&["-tune", &long])),
-        &format!("{at}[1]"),
-        "1 to 256 bytes",
-    );
-    assert_valid(&with(&at, args(&["-tune", &"a".repeat(256)])));
-    let many: Vec<String> = (0..33).map(|n| format!("-o{n}")).collect();
+    refused(&["0"], 0, "value without an option");
+    refused(&["-bf", "0", "1"], 2, "value without an option");
+    refused(&["-bf", "0", "-bf", "1"], 2, "given twice");
+    refused(&["-tune", "caf\u{e9}"], 1, "printable ASCII");
+    refused(&["-tune", "a\nb"], 1, "printable ASCII");
+    refused(&["-tune", ""], 1, "1 to 256 bytes");
+    refused(&["-tune", &"a".repeat(257)], 1, "1 to 256 bytes");
+    let many: Vec<String> = (0..17)
+        .flat_map(|_| ["-bf".to_owned(), "0".to_owned()])
+        .collect();
     assert_error(&with(&at, json!(many)), &at, "at most 32 arguments");
-    let ok: Vec<String> = (0..32).map(|n| format!("-o{n}")).collect();
-    assert_valid(&with(&at, json!(ok)));
 }
 
 #[test]
 fn audio_extra_args_follow_the_same_rules() {
     let aud = "transcoders[0].audio";
     let extra = |list: Value| with(aud, json!({ "codec": "aac", "extra_args": list }));
-    assert_valid(&extra(json!(["-aac_coder", "twoloop"])));
+    assert_valid(&extra(json!(["-aac_coder", "twoloop", "-cutoff", "18000"])));
+    assert_valid(&with(
+        aud,
+        json!({ "codec": "ac3", "extra_args": ["-dialnorm", "-24"] }),
+    ));
+    assert_valid(&with(
+        aud,
+        json!({ "codec": "opus", "extra_args": ["-application", "lowdelay", "-vbr", "constrained"] }),
+    ));
     assert_error(
         &extra(json!(["-af", "volume=2"])),
         &format!("{aud}.extra_args[0]"),
-        "not allowed",
+        "filters are typed",
     );
     assert_error(
-        &extra(json!(["-q", "/x"])),
-        &format!("{aud}.extra_args[1]"),
-        "path or a URL",
+        &extra(json!(["-aac_coder"])),
+        &format!("{aud}.extra_args[0]"),
+        "needs a value",
     );
     // A copy has no encoder.
     assert_error(
@@ -1343,6 +1502,27 @@ fn a_ladder_that_copies_everything_is_warned_about() {
     c["transcoders"][0]["renditions"] =
         json!([{ "id": "a", "video": "copy", "audio": { "codec": "aac", "bitrate_kbps": 96 } }]);
     assert_valid(&c);
+    assert!(
+        support::warnings(&c)
+            .iter()
+            .all(|w| !w.message.contains("nothing is transcoded"))
+    );
+}
+
+#[test]
+fn the_copy_check_follows_the_builders_override_order() {
+    // The builder lets a rendition's audio override a track's audio, which overrides the
+    // default: a rendition that copies copies every track, whatever the track says.
+    let mut c = config();
+    c["transcoders"][0]["audio_tracks"] =
+        json!([{ "index": 0, "audio": { "codec": "aac", "bitrate_kbps": 96 } }]);
+    c["transcoders"][0]["renditions"] =
+        json!([{ "id": "a", "video": "copy", "audio": { "codec": "copy" } }]);
+    assert_warning(&c, "transcoders[0].renditions", "nothing is transcoded");
+    // A track that copies under a rendition that encodes: the rendition wins, it encodes.
+    c["transcoders"][0]["audio_tracks"] = json!([{ "index": 0, "audio": { "codec": "copy" } }]);
+    c["transcoders"][0]["renditions"] =
+        json!([{ "id": "a", "video": "copy", "audio": { "codec": "aac", "bitrate_kbps": 96 } }]);
     assert!(
         support::warnings(&c)
             .iter()

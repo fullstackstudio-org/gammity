@@ -461,7 +461,7 @@
           "type": "object"
         },
         "extra_args": {
-          "description": "Extra ffmpeg arguments for this output stream, one list item per argument: see the\nvideo `extra_args` (same rules). gammity adds the stream specifier (`-q:a` for `-q`)\nand places them after its own options. Not with `codec: \"copy\"`. A transcoder that\nsets them in a rendition's audio replaces the list of the transcoder's default audio.",
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument: the audio\noptions of the allow-list (see the video `extra_args`). gammity adds the stream specifier\n(`-cutoff:a` for `-cutoff`) and places them after its own options. Not with\n`codec: \"copy\"`. A rendition's audio that sets them replaces the list of the default\naudio; one that changes the codec drops the inherited list.",
           "items": {
             "type": "string"
           },
@@ -13648,7 +13648,7 @@
           "type": "object"
         },
         "extra_args": {
-          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. gammity adds the stream specifier\n(`-bf:v`) and places them after its own options, so they can override encoder settings\n(`-x264-params`, `-tune`, `-bf`). Options that add inputs, outputs, files, filters or\nchange the timestamps or the container are refused; at most 32 arguments of at most 256\nprintable ASCII characters, no paths and no URLs. A wrong argument can stop the\ntranscoder.",
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. Only the tuning options of the\nallow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.\ngammity adds the stream specifier (`-bf:v`) and places them after its own options;\n`-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's\nown. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most\n32 items of at most 256 printable ASCII characters.",
           "items": {
             "type": "string"
           },

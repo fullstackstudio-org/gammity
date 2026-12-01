@@ -11,7 +11,9 @@ mod matrix;
 
 use std::fs;
 
-use gammity_transcode::{BuildError, BuildRequest, FieldOrder, Pipeline, SourceFacts, build};
+use gammity_transcode::{
+    BuildError, BuildNote, BuildRequest, FieldOrder, Pipeline, SourceFacts, build,
+};
 use serde_json::json;
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens/command.golden");
@@ -945,7 +947,7 @@ fn video_extra_args_follow_gammitys_own_options_in_the_video_stream_position() {
         json!({ "renditions": [
             { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
                 "encoder_options": { "tune": "zerolatency" },
-                "extra_args": ["-bf", "0", "-x264-params", "keyint=50:scenecut=0"] } }
+                "extra_args": ["-bf", "0", "-x264-params", "ref=3:me=umh"] } }
         ]}),
         &progressive(),
     );
@@ -956,19 +958,101 @@ fn video_extra_args_follow_gammitys_own_options_in_the_video_stream_position() {
     assert!(bf > position(&args, "-tune:v"));
     assert!(bf > position(&args, "-b:v"));
     assert!(bf > position(&args, "-g:v"));
-    // The last `-x264-params:v` is the operator's: ffmpeg lets the last occurrence win.
-    let params: Vec<usize> = args
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| *a == "-x264-params:v")
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(params.len(), 2, "{args:?}");
-    assert_eq!(args[params[1] + 1], "keyint=50:scenecut=0");
     // Before the audio options and the output URL.
-    assert!(params[1] < position(&args, "-c:a"));
+    assert!(bf < position(&args, "-c:a"));
     assert!(args.last().unwrap().starts_with("unix:"));
     assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1);
+}
+
+#[test]
+fn a_parameter_list_is_merged_into_gammitys_own() {
+    // Golden: one `-x264-params:v`, gammity's keys first and kept, the operator's appended.
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "rc": "cbr", "bitrate_kbps": 1000,
+                "interlace": "tff", "extra_args": ["-x264-params", "ref=3:me=umh"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(
+        values(&args, "-x264-params:v"),
+        ["open-gop=0:nal-hrd=cbr:tff=1:pic-struct=1:ref=3:me=umh"]
+    );
+    // The keyframe options gammity owns stay as gammity set them.
+    assert_eq!(values(&args, "-sc_threshold:v"), ["0"]);
+    assert_eq!(values(&args, "-forced-idr:v"), ["1"]);
+
+    // libx265: an operator key gammity also sets (from `refs`) replaces gammity's value.
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "hevc", "bitrate_kbps": 1000, "refs": 2,
+                "extra_args": ["-x265-params", "ref=4:sao=0"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(
+        values(&args, "-x265-params:v"),
+        ["open-gop=0:scenecut=0:ref=4:sao=0"]
+    );
+
+    // MPEG-2 flags are merged too: ffmpeg would keep only the last `-flags`.
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "mpeg2", "bitrate_kbps": 4000,
+                "extra_args": ["-flags", "+low_delay"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(values(&args, "-flags:v"), ["+cgop+low_delay"]);
+}
+
+#[test]
+fn an_option_the_encoder_lacks_is_left_out_with_a_note() {
+    // `-rc vbr` is an NVENC option; on the CPU encoder it is dropped and the status says so.
+    let built = build_with(
+        &json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
+                "extra_args": ["-preset", "p4", "-rc", "vbr", "-bf", "0"] } }
+        ]}),
+        &progressive(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(!built.args.iter().any(|a| a == "-rc:v"));
+    assert_eq!(values(&built.args, "-bf:v"), ["0"]);
+    // gammity's own preset stays: `p4` is not a libx264 preset.
+    assert_eq!(values(&built.args, "-preset:v"), ["veryfast"]);
+    let notes = &built.renditions[0].notes;
+    for option in ["-preset", "-rc"] {
+        assert!(
+            notes.contains(&BuildNote::ExtraArgSkipped {
+                option: option.to_owned(),
+                encoder: "libx264",
+            }),
+            "{option}: {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unvalidated_list_never_reaches_ffmpeg() {
+    // The builder reads the list with the allow-list again (the validator refuses it first).
+    for list in [
+        json!(["-vstats", "no-signal.png"]),
+        json!(["-bf"]),
+        json!(["-nocopyts"]),
+        json!(["-x264-params", "keyint=50"]),
+    ] {
+        let err = build_with(
+            &json!({ "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000, "extra_args": list } }
+            ]}),
+            &progressive(),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, BuildError::ExtraArgs { .. }), "{err:?}");
+    }
 }
 
 #[test]
@@ -998,6 +1082,41 @@ fn audio_extra_args_are_scoped_to_their_output_stream() {
         &progressive(),
     );
     assert_eq!(values(&args, "-aac_coder:a"), ["fast"]);
+    // Golden: the whole audio part of the wildcard map.
+    let at = position(&args, "0:a?");
+    let end = position(&args, "-aac_coder:a") + 2;
+    assert_eq!(
+        args[at..end],
+        [
+            "0:a?",
+            "-c:a",
+            "aac",
+            "-ar:a",
+            "48000",
+            "-aac_coder:a",
+            "fast"
+        ]
+    );
+}
+
+#[test]
+fn a_rendition_that_changes_the_audio_codec_drops_the_inherited_extra_args() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "extra_args": ["-aac_coder", "fast"] },
+            "audio_tracks": [{ "index": 1 }],
+            "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000 },
+                  "audio": { "codec": "opus" } }
+            ]
+        }),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-c:a:0"), ["libopus"]);
+    assert!(
+        !args.iter().any(|a| a.starts_with("-aac_coder")),
+        "{args:?}"
+    );
 }
 
 #[test]

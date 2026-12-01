@@ -151,12 +151,19 @@ test('encoder options and custom arguments sit under Advanced with their message
   await card.getByLabel('Value', { exact: true }).blur();
   await expect(card.getByLabel('Option', { exact: true })).toHaveValue('-vf');
   await expect(card.getByText('"-vf" is not allowed')).toBeVisible();
+  // Only the allow-list passes: a file key and a key gammity owns are refused with the reason.
   await card.getByLabel('Option', { exact: true }).fill('-x264-params');
   await card.getByLabel('Value', { exact: true }).fill('stats=run.log');
-  await expect(card.getByText('inside the parameter list')).toBeVisible();
-  await card.getByLabel('Value', { exact: true }).fill('keyint=50:bframes=0');
+  await expect(card.getByText('not in the allowed set of x264-params keys')).toBeVisible();
+  await card.getByLabel('Value', { exact: true }).fill('keyint=50');
+  await expect(card.getByText('must not set `keyint`')).toBeVisible();
+  await card.getByLabel('Value', { exact: true }).fill('ref=3:bframes=0');
   await expect(card.getByText('is not allowed')).toHaveCount(0);
-  await expect(card.getByText('inside the parameter list')).toHaveCount(0);
+  await expect(card.getByText('not in the allowed set')).toHaveCount(0);
+  await expect(card.getByText('must not set')).toHaveCount(0);
+  // The allowed options are listed.
+  await card.getByText('Allowed options').click();
+  await expect(card.locator('.allowed').first()).toContainText('-x264-params');
 
   // The change reaches the review as separate list items and a map.
   await page.getByRole('button', { name: 'Review and save' }).click();
@@ -164,7 +171,7 @@ test('encoder options and custom arguments sit under Advanced with their message
   await expect(diff).toContainText('"tune": "zerolatency"');
   await expect(diff).toContainText('"extra_args"');
   await expect(diff).toContainText('"-x264-params"');
-  await expect(diff).toContainText('"keyint=50:bframes=0"');
+  await expect(diff).toContainText('"ref=3:bframes=0"');
   await page.getByRole('dialog').getByRole('button', { name: 'Back to editing' }).click();
 
   // The command of the running transcoder, with the arguments scoped, is in the overview.

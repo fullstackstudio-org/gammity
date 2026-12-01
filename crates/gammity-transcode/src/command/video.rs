@@ -3,8 +3,9 @@
 //! Every video option is scoped with `:v` so it can never reach an audio encoder. Settings the
 //! encoder takes through a parameter string (`-x264-params`, `-x265-params`,
 //! `-svtav1-params`) are collected into one string of `key=value` pairs built from numbers and
-//! enums only. The user's `encoder_options` and then `extra_args` come last, as separate `-key:v value`
-//! arguments.
+//! enums only. The user's `encoder_options` and then `extra_args` come last, as separate
+//! `-key:v value` arguments; the parameter-list items of `extra_args` are merged into gammity's
+//! string by key (the keys gammity owns never pass the allow-list).
 
 use gammity_config::model::{Interlace, PixFmt, RateControl, Resize, VideoCodec, VideoEncode};
 
@@ -325,6 +326,13 @@ pub(super) fn plan(
     })?;
 
     let key = keyframes(t.gop, known_fps);
+    let extra = super::resolve_extra(
+        id,
+        gammity_config::extra_args::Track::Video,
+        gammity_config::extra_args::Family::software_video(v.codec),
+        &v.extra_args,
+        ":v",
+    )?;
     let mut args = Vec::new();
     args.push("-c:v".to_owned());
     args.push(encoder.to_owned());
@@ -464,6 +472,7 @@ pub(super) fn plan(
             opt(&mut args, "forced-idr", 1);
         }
     }
+    let params = gammity_config::extra_args::merge_params(&params, &extra.params);
     if !params.is_empty() {
         let name = match v.codec {
             VideoCodec::H264 => Some("x264-params"),
@@ -480,12 +489,12 @@ pub(super) fn plan(
         opt(&mut args, key, value);
     }
     // Free arguments come after everything gammity set, so they can override it.
-    args.extend(super::scope_extra(&v.extra_args, ":v"));
+    extra.apply(&mut args, ":v");
     Ok(EncodePlan {
         ordinal,
         encoder,
         chain,
         args,
-        notes: Vec::new(),
+        notes: extra.notes,
     })
 }

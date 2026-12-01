@@ -531,12 +531,12 @@ pub struct VideoEncode {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
     /// Extra ffmpeg arguments for this output stream, one list item per argument (never a shell
-    /// string): an option such as `-bf`, then its value `0`. gammity adds the stream specifier
-    /// (`-bf:v`) and places them after its own options, so they can override encoder settings
-    /// (`-x264-params`, `-tune`, `-bf`). Options that add inputs, outputs, files, filters or
-    /// change the timestamps or the container are refused; at most 32 arguments of at most 256
-    /// printable ASCII characters, no paths and no URLs. A wrong argument can stop the
-    /// transcoder.
+    /// string): an option such as `-bf`, then its value `0`. Only the tuning options of the
+    /// allow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.
+    /// gammity adds the stream specifier (`-bf:v`) and places them after its own options;
+    /// `-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's
+    /// own. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most
+    /// 32 items of at most 256 printable ASCII characters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
 }
@@ -700,23 +700,13 @@ pub struct AudioProfile {
     /// filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
-    /// Extra ffmpeg arguments for this output stream, one list item per argument: see the
-    /// video `extra_args` (same rules). gammity adds the stream specifier (`-q:a` for `-q`)
-    /// and places them after its own options. Not with `codec: "copy"`. A transcoder that
-    /// sets them in a rendition's audio replaces the list of the transcoder's default audio.
+    /// Extra ffmpeg arguments for this output stream, one list item per argument: the audio
+    /// options of the allow-list (see the video `extra_args`). gammity adds the stream specifier
+    /// (`-cutoff:a` for `-cutoff`) and places them after its own options. Not with
+    /// `codec: "copy"`. A rendition's audio that sets them replaces the list of the default
+    /// audio; one that changes the codec drops the inherited list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
-}
-
-/// Whether an `extra_args` item is an option name (`-bf`) and not a value (`0`, `-1`, `-0.5`):
-/// it starts with `-` and the next character is not a digit or `.`.
-#[must_use]
-pub fn extra_arg_is_option(arg: &str) -> bool {
-    let mut chars = arg.chars();
-    chars.next() == Some('-')
-        && chars
-            .next()
-            .is_some_and(|c| !c.is_ascii_digit() && c != '.')
 }
 
 /// One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.

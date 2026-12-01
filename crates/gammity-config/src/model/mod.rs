@@ -125,7 +125,6 @@ pub use transcode::{
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
     Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition, Resize,
     TranscodeProfile, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
-    extra_arg_is_option,
 };
 pub use ui::{UiConfig, UiServer};
 

@@ -1,6 +1,7 @@
 // The editors' checks of encoder options and custom ffmpeg arguments, and the copy rules of a
-// ladder. They mirror crates/gammity-config/src/validate/transcode.rs; the first test keeps the
-// deny list in step with the Rust source. Run with `npm run test:unit`.
+// ladder. The custom arguments are read with extra-args.json, the allow-list the server exports
+// (crates/gammity-config/tests/extra_args_table.rs keeps it byte-identical to the Rust table);
+// these tests repeat the server's cases. Run with `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,86 +9,136 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   ENCODER_OPTION_DENY,
-  EXTRA_ARG_DENY,
+  OPTIONS,
+  allowedNames,
+  arity,
+  audioFamilies,
   encoderOptionProblems,
   extraArgProblems,
   fromRows,
-  isOption,
   rowProblems,
   toRows,
+  videoFamilies,
 } from '../src/lib/transcode/args.ts';
 import { audioMode, copiesEverything, copyHint } from '../src/lib/transcode/copy.ts';
 
-const rust = readFileSync(join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', 'crates/gammity-config/src/validate/transcode.rs'), 'utf8');
+const root = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
+const rust = readFileSync(join(root, 'crates/gammity-config/src/validate/transcode.rs'), 'utf8');
+const rustTable = readFileSync(join(root, 'crates/gammity-config/src/extra_args.rs'), 'utf8');
 
-/** The body of a `const NAME: ...` table of the Rust source, comments dropped. */
-function rustBody(name: string): string {
-  const start = rust.indexOf(`const ${name}:`);
+/** The items of a list of one `"name",` per line in a `const NAME: ...` table. */
+function rustList(source: string, name: string): string[] {
+  const start = source.indexOf(`const ${name}:`);
   assert.ok(start >= 0, `${name} not found in the Rust source`);
-  const end = rust.indexOf('\n];', start);
-  return rust
-    .slice(start, end)
-    .split('\n')
-    .filter((l) => !l.trim().startsWith('//'))
-    .join('\n');
+  const body = source.slice(start, source.indexOf('\n];', start));
+  return [...body.matchAll(/^\s*"([^"]+)",\s*$/gm)].map((m) => m[1]);
 }
 
-/** The first column of a table of `("name", "why")` pairs, as rustfmt may wrap them. */
-const rustPairs = (name: string) => [...rustBody(name).matchAll(/\(\s*"([^"]+)",\s*"/g)].map((m) => m[1]);
-/** The items of a list of one `"name",` per line. */
-const rustList = (name: string) => [...rustBody(name).matchAll(/^\s*"([^"]+)",\s*$/gm)].map((m) => m[1]);
+const H264 = videoFamilies('h264');
+const problems = (args: string[]) => extraArgProblems(args, 'video', H264);
+const first = (args: string[]) => problems(args)[0] ?? { index: NaN, message: '' };
 
-test('the deny lists are the ones of the server', () => {
-  assert.deepEqual(new Set(rustPairs('EXTRA_ARG_DENY')), new Set(Object.keys(EXTRA_ARG_DENY)));
-  assert.deepEqual(new Set(rustList('ENCODER_OPTION_DENY')), ENCODER_OPTION_DENY);
+test('the tables are the ones of the server', () => {
+  assert.deepEqual(new Set(rustList(rust, 'ENCODER_OPTION_DENY')), ENCODER_OPTION_DENY);
+  // Every option of the JSON is in the Rust table source (the JSON itself is checked by Rust).
+  for (const o of OPTIONS) assert.ok(rustTable.includes(`"${o.name}"`), o.name);
 });
 
-test('an option is a dash and a letter; a negative number is a value', () => {
-  assert.equal(isOption('-bf'), true);
-  assert.equal(isOption('-x264-params'), true);
-  assert.equal(isOption('-1'), false);
-  assert.equal(isOption('-0.5'), false);
-  assert.equal(isOption('-.5'), false);
-  assert.equal(isOption('-'), false);
-  assert.equal(isOption('0'), false);
-});
-
-test('encoder overrides are accepted', () => {
-  for (const args of [['-bf', '0'], ['-tune', 'zerolatency'], ['-x264-params', 'keyint=50:bframes=0'], ['-qmin', '-1', '-strict', 'experimental'], ['-flags', '+cgop'], []]) {
-    assert.deepEqual(extraArgProblems(args), [], args.join(' '));
+test('typical tuning is accepted', () => {
+  for (const args of [
+    ['-bf', '0'],
+    ['-tune', 'zerolatency'],
+    ['-preset', 'p4', '-rc', 'vbr'],
+    ['-x264-params', 'ref=3:me=umh'],
+    ['-x264-params', 'psy-rd=1.0,0.15:deblock=-1,-1'],
+    ['-deblock', '-1:-1', '-psy-rd', '1.0:0.15'],
+    ['-maxrate', '4000k', '-bufsize', '8M', '-refs', '3'],
+    ['-flags', '+low_delay-loop', '-threads', '4'],
+    [],
+  ]) {
+    assert.deepEqual(problems(args), [], args.join(' '));
   }
+  assert.deepEqual(extraArgProblems(['-dialnorm', '-24'], 'audio', audioFamilies('ac3')), []);
+  assert.deepEqual(extraArgProblems(['-x265-params', 'ref=4:sao=0'], 'video', videoFamilies('hevc')), []);
 });
 
-test('every denied class is refused and names the argument', () => {
-  for (const name of ['i', 'f', 'y', 'n', 'map', 'filter_complex', 'lavfi', 'filter_script', 'vf', 'af', 'filter', 'reinit_filter', 'progress', 'report', 'stats', 'stats_period', 'dump', 'dump_attachment', 'attach', 'copyts', 'start_at_zero', 'protocol_whitelist', 'c', 'metadata', 'shortest', 'ss', 'an', 'hwaccel', 'mpegts_flags']) {
-    const found = extraArgProblems([`-${name}`, '1']);
-    assert.ok(found.some((p) => p.index === 0 && p.message.includes('not allowed')), name);
+test('the verified bypasses are refused', () => {
+  const cases: [string[], number, RegExp][] = [
+    [['-vstats', 'no-signal.png'], 0, /writes a statistics file/],
+    [['-ignore_unknown', 'x.ts'], 0, /not in the allowed set/],
+    [['-copy_unknown', 'x.ts'], 0, /not in the allowed set/],
+    [['-benchmark_all', 'x.ts'], 0, /not in the allowed set/],
+    [['-bf'], 0, /needs a value/],
+    [['-tag'], 0, /not in the allowed set/],
+    [['-tune', '-bf', '0'], 0, /not the option/],
+    [['-nocopyts'], 0, /AD-36/],
+    [['-vstats_file', 'x'], 0, /statistics/],
+    [['-print_graphs_file', 'x'], 0, /not in the allowed set/],
+    [['-target', 'pal-dvd'], 0, /container/],
+    [['-fpre', 'x'], 0, /preset file/],
+    [['-vpre', 'x'], 0, /preset file/],
+    [['-pre', 'x'], 0, /preset file/],
+    [['-vaapi_device', 'x'], 0, /device/],
+    [['-qsv_device', 'x'], 0, /device/],
+    [['-sources', 'x'], 0, /not in the allowed set/],
+    [['-version'], 0, /not in the allowed set/],
+    [['-flags', '+pass1'], 1, /statistics/],
+    [['-flags', '-cgop'], 1, /open_gop/],
+    [['-bsf', 'setts=ts=0'], 0, /AD-36/],
+    [['-vbsf', 'setts=ts=0'], 0, /AD-36/],
+    [['-g', '50'], 0, /gop_s/],
+    [['-force_key_frames', 'expr:1'], 0, /gop_s/],
+    [['-forced-idr', '0'], 0, /gop_s/],
+    [['-sc_threshold', '40'], 0, /gop_s/],
+    [['-x264-params', 'keyint=50'], 1, /must not set `keyint`/],
+    [['-x264-params', 'nal-hrd=none'], 1, /rate control/],
+    [['-x264-params', 'stats=run.log'], 1, /not in the allowed set/],
+    [['-tune', 'subfile,,start,0,end,0,,:x'], 1, /protocol/],
+    [['-tune', 'gopher:x'], 1, /protocol/],
+    [['-tune', '/etc/passwd'], 1, /must not name files/],
+    [['-bf:v', '0'], 0, /stream specifier/],
+  ];
+  for (const [args, index, re] of cases) {
+    const p = first(args);
+    assert.equal(p.index, index, `${args.join(' ')}: ${p.message}`);
+    assert.match(p.message, re, args.join(' '));
   }
-  const found = extraArgProblems(['-bf', '0', '-vf', 'scale=1:1']);
-  assert.equal(found[0].index, 2);
-  assert.match(found[0].message, /"-vf" is not allowed/);
+  const hevc = extraArgProblems(['-x265-params', 'dolby-vision-rpu=x'], 'video', videoFamilies('hevc'));
+  assert.match(hevc[0].message, /not in the allowed set of x265-params keys/);
+  const av1 = extraArgProblems(['-svtav1-params', 'fgs-table=x'], 'video', videoFamilies('av1'));
+  assert.match(av1[0].message, /not in the allowed set of svtav1-params keys/);
 });
 
-test('paths, URLs and files are refused', () => {
-  for (const bad of ['http://example.invalid/x', '/etc/passwd', 'dir/file', '../x', '.hidden', '@list', 'file:out.txt', 'pipe:1', 'unix:sock']) {
-    assert.ok(extraArgProblems(['-tune', bad]).some((p) => p.index === 1), bad);
-  }
-  assert.match(extraArgProblems(['-x264-params', 'stats=run.log:bframes=0'])[0].message, /inside the parameter list/);
-  assert.match(extraArgProblems(['-x265-params', 'pass=2'])[0].message, /inside the parameter list/);
+test('messages are the server messages', () => {
+  // Copied from the Rust validator; the dashboard drops a server message it already shows.
+  assert.equal(first(['-vstats', 'x']).message, '"-vstats" is not allowed: writes a statistics file');
+  assert.equal(first(['-bf']).message, '"-bf" needs a value after it');
+  assert.equal(first(['-bf', '17']).message, 'the value of -bf must be a whole number from 0 to 16');
+  assert.equal(first(['-svtav1-params', 'tune=0']).message, '"-svtav1-params" applies to libsvtav1 only; this stream encodes with libx264 or NVENC or QSV or VAAPI or AMF');
+  assert.equal(
+    extraArgProblems(['-bf', '0'], 'audio', audioFamilies('aac'))[0].message,
+    '"-bf" is a video option, not an audio option',
+  );
+});
+
+test('families: an option none of the stream encoders has is refused', () => {
+  assert.match(extraArgProblems(['-rc', 'vbr'], 'video', videoFamilies('mpeg2'))[0].message, /applies to NVENC only/);
+  assert.match(extraArgProblems(['-aac_coder', 'fast'], 'audio', audioFamilies('opus'))[0].message, /applies to aac only/);
+  // An inherited audio codec can be any encoder.
+  assert.deepEqual(extraArgProblems(['-aac_coder', 'fast'], 'audio', audioFamilies(undefined)), []);
+  assert.ok(allowedNames('video', videoFamilies('av1')).includes('-svtav1-params'));
+  assert.ok(!allowedNames('video', videoFamilies('av1')).includes('-x264-params'));
 });
 
 test('shape and limits', () => {
-  assert.match(extraArgProblems(['0'])[0].message, /value without an option/);
-  assert.match(extraArgProblems(['-bf', '0', '1'])[0].message, /at most one value/);
-  assert.match(extraArgProblems(['-bf:v', '0'])[0].message, /plain option name/);
-  assert.match(extraArgProblems(['--bf', '0'])[0].message, /plain option name/);
-  assert.match(extraArgProblems(['-tune', 'café'])[0].message, /printable ASCII/);
-  assert.match(extraArgProblems(['-tune', ''])[0].message, /1 to 256 bytes/);
-  assert.match(extraArgProblems(['-tune', 'a'.repeat(257)])[0].message, /1 to 256 bytes/);
-  assert.deepEqual(extraArgProblems(['-tune', 'a'.repeat(256)]), []);
-  const many = Array.from({ length: 33 }, (_, n) => `-o${n}`);
-  assert.equal(extraArgProblems(many)[0].index, -1);
-  assert.deepEqual(extraArgProblems(many.slice(0, 32)), []);
+  assert.match(first(['0']).message, /value without an option/);
+  assert.equal(first(['-bf', '0', '1']).index, 2);
+  assert.match(first(['-bf', '0', '-bf', '1']).message, /given twice/);
+  assert.match(first(['-tune', 'café']).message, /printable ASCII/);
+  assert.match(first(['-tune', '']).message, /1 to 256 bytes/);
+  assert.match(first(['-tune', 'a'.repeat(257)]).message, /1 to 256 bytes/);
+  const many = Array.from({ length: 17 }, () => ['-bf', '0']).flat();
+  assert.equal(first(many).index, -1);
 });
 
 test('encoder options follow the key and value patterns', () => {
@@ -99,20 +150,28 @@ test('encoder options follow the key and value patterns', () => {
   assert.match(encoderOptionProblems('tune', '')[0], /Values are/);
 });
 
-test('the editor rows round trip and put problems at their cell', () => {
-  const args = ['-bf', '0', '-flags', '+cgop', '-strict'];
+test('the editor rows follow the arity of the allow-list', () => {
+  assert.equal(arity('video', '-bf'), 1);
+  assert.equal(arity('video', '-nothing'), null);
+  const args = ['-bf', '0', '-flags', '-loop', '-deblock', '-1:-1'];
   const rows = toRows(args);
+  // A value that starts with `-` stays the value of its option.
   assert.deepEqual(rows, [
     { name: '-bf', value: '0' },
-    { name: '-flags', value: '+cgop' },
-    { name: '-strict', value: '' },
+    { name: '-flags', value: '-loop' },
+    { name: '-deblock', value: '-1:-1' },
   ]);
   assert.deepEqual(fromRows(rows), args);
-  const bad = toRows(['-bf', '0', '-vf', 'scale=1:1']);
-  const problems = rowProblems(bad);
-  assert.equal(problems.length, 1);
-  assert.deepEqual([problems[0].row, problems[0].field], [1, 'name']);
-  // A value typed without an option, and a value that is a path.
+  assert.deepEqual(toRows(['-dialnorm', '-24'], 'audio'), [{ name: '-dialnorm', value: '-24' }]);
+  // An unknown option takes the next item unless it looks like an option.
+  assert.deepEqual(toRows(['-zz', 'x', '-yy', '-bf', '0']), [
+    { name: '-zz', value: 'x' },
+    { name: '-yy', value: '' },
+    { name: '-bf', value: '0' },
+  ]);
+  const problemsAt = rowProblems(toRows(['-bf', '0', '-vf', 'scale=1:1']), 'video', H264);
+  assert.equal(problemsAt.length, 1);
+  assert.deepEqual([problemsAt[0].row, problemsAt[0].field], [1, 'name']);
   assert.deepEqual(
     rowProblems([{ name: '', value: 'x' }]).map((p) => [p.row, p.field]),
     [[0, 'value']],
@@ -133,6 +192,9 @@ test('a ladder that copies everything is flagged, an audio-only or video-only tr
   assert.equal(copiesEverything({ audio: { codec: 'copy' }, renditions: [{ id: 'a', video: { codec: 'h264' } }] }), false);
   // A track that is transcoded counts.
   assert.equal(copiesEverything({ audio: { codec: 'copy' }, audio_tracks: [{ index: 0, audio: { codec: 'aac' } }], renditions: [{ id: 'a', video: 'copy' }] }), false);
+  // The builder's order: a rendition's audio overrides a track's.
+  assert.equal(copiesEverything({ audio_tracks: [{ index: 0, audio: { codec: 'aac' } }], renditions: [{ id: 'a', video: 'copy', audio: { codec: 'copy' } }] }), true);
+  assert.equal(copiesEverything({ audio_tracks: [{ index: 0, audio: { codec: 'copy' } }], renditions: [{ id: 'a', video: 'copy', audio: { codec: 'aac' } }] }), false);
   // The profile supplies renditions and default audio.
   assert.equal(copiesEverything({ profile: 'p' }, { renditions: [{ id: 'a', video: 'copy' }], audio: { codec: 'copy' } }), true);
   assert.equal(copiesEverything({}), false);

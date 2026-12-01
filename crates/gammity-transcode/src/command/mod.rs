@@ -30,6 +30,7 @@ mod output;
 mod overlay;
 mod video;
 
+use gammity_config::extra_args::{self, Family, Track};
 use gammity_config::model::{AudioCodec, Fps, RateControl, Video, VideoCodec};
 
 pub use hw::{
@@ -271,6 +272,13 @@ pub enum BuildNote {
         /// Why.
         reason: &'static str,
     },
+    /// An `extra_args` option the encoder does not have is not passed on.
+    ExtraArgSkipped {
+        /// The option, for example `-rc`.
+        option: String,
+        /// The encoder that encodes the stream.
+        encoder: &'static str,
+    },
     /// The rendition is encoded on the CPU although the transcoder runs on a GPU.
     OnCpu {
         /// Why.
@@ -323,6 +331,14 @@ pub enum BuildError {
     FilterUnavailable {
         /// The filter name.
         filter: &'static str,
+    },
+    /// An `extra_args` list does not pass the allow-list (the validator refuses it first).
+    #[error("rendition {rendition:?}: extra_args: {message}")]
+    ExtraArgs {
+        /// The rendition.
+        rendition: String,
+        /// The first problem.
+        message: String,
     },
     /// Open GOPs and a ladder cannot be combined: renditions would not cut at the same points.
     #[error("open_gop cannot be used with more than one encoded rendition")]
@@ -447,20 +463,80 @@ pub enum BuildError {
     OverlayGraph(&'static str),
 }
 
-/// The `extra_args` of a stream (a validated list: an option, then at most one value, in turn)
-/// with the stream specifier `scope` (`:v`, `:a:0`) added to every option name, so each applies
-/// to its own output stream only: `["-bf", "0"]` becomes `["-bf:v", "0"]`. Values are passed
-/// as they are; no shell reads them.
-pub(crate) fn scope_extra(args: &[String], scope: &str) -> Vec<String> {
-    args.iter()
-        .map(|a| {
-            if gammity_config::model::extra_arg_is_option(a) {
-                format!("{a}{scope}")
-            } else {
-                a.clone()
+/// The operator's `extra_args` of one output stream, resolved for the encoder that encodes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Extra {
+    /// Options written as they are, with the stream specifier: `["-bf:v", "0"]`.
+    pub args: Vec<String>,
+    /// Items of the encoder's parameter list, merged into gammity's own by key.
+    pub params: Vec<(String, String)>,
+    /// A `-flags` value, merged into gammity's own `-flags`.
+    pub flags: Option<String>,
+    /// Options left out because the encoder does not have them.
+    pub notes: Vec<BuildNote>,
+}
+
+impl Extra {
+    /// Adds the arguments after gammity's own `args` of the stream: `-flags` joins gammity's
+    /// `-flags<scope>` value (ffmpeg keeps only the last occurrence of an option), everything
+    /// else follows, so it can override what gammity set.
+    pub(crate) fn apply(&self, args: &mut Vec<String>, scope: &str) {
+        if let Some(flags) = &self.flags {
+            let name = format!("-flags{scope}");
+            match args.iter().position(|a| *a == name) {
+                Some(at) if at + 1 < args.len() => args[at + 1].push_str(flags),
+                _ => {
+                    args.push(name);
+                    args.push(flags.clone());
+                }
             }
-        })
-        .collect()
+        }
+        args.extend(self.args.iter().cloned());
+    }
+}
+
+/// Resolves the `extra_args` of a stream (`track`) for the encoder `family`, with the stream
+/// specifier `scope` (`:v`, `:a:0`). The list is read with the arity of the allow-list again,
+/// so nothing that did not pass it reaches ffmpeg; options the encoder does not have are left
+/// out with a note (a GPU transcoder can fall back to the CPU encoder).
+pub(crate) fn resolve_extra(
+    rendition: &str,
+    track: Track,
+    family: Family,
+    list: &[String],
+    scope: &str,
+) -> Result<Extra, BuildError> {
+    let mut extra = Extra::default();
+    if list.is_empty() {
+        return Ok(extra);
+    }
+    let parsed = extra_args::parse(track, list).map_err(|problems| BuildError::ExtraArgs {
+        rendition: rendition.to_owned(),
+        message: problems
+            .first()
+            .map_or_else(String::new, |p| p.message.clone()),
+    })?;
+    for a in parsed {
+        if !a.applies(family) {
+            extra.notes.push(BuildNote::ExtraArgSkipped {
+                option: format!("-{}", a.name),
+                encoder: family.label(),
+            });
+            continue;
+        }
+        if a.param_list().is_some() {
+            extra.params = a.params;
+            continue;
+        }
+        match (a.name, a.value) {
+            ("flags", Some(value)) => extra.flags = Some(value),
+            (name, value) => {
+                extra.args.push(format!("-{name}{scope}"));
+                extra.args.extend(value);
+            }
+        }
+    }
+    Ok(extra)
 }
 
 /// Builds the argument vector.

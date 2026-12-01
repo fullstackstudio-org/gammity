@@ -107,7 +107,7 @@
         <FpsInput id="{uid}-fps" label="Frame rate" bind:value={value.video.fps} {disabled} error={ctx.at(`${path}.video.fps`).join(' ') || undefined} />
       </div>
       <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={['codec', 'fps', 'encoder_options', 'extra_args']} bare />
-      <AdvancedEncoder target={value.video} path="{path}.video" {disabled} />
+      <AdvancedEncoder target={value.video} path="{path}.video" track="video" {disabled} />
     {/if}
 
     <AudioEditor bind:value={value.audio} path="{path}.audio" label="Audio" inheritable {caps} {disabled} />

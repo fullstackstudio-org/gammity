@@ -16,10 +16,16 @@ All notable changes to gammity are documented in this file. The format is based 
   existing `encoder_options`, checked while typing with the allowed pattern in the help text) and the new
   "Custom ffmpeg arguments". New `extra_args` on `video` and `audio`: separate ffmpeg arguments (never a shell
   string) placed after gammity's own options in the stream's position, so they can override encoder settings
-  (`-bf 0`, `-x264-params ...`, `-tune`). Options that add inputs, outputs or files, filters, or change the
-  mapping, container or timestamps (AD-36) are refused, as are URLs, paths and file names; at most 32 arguments of
-  256 printable ASCII bytes. The effective command shows under "Counters and command" and in the transcoder
-  status. See docs/transcoding.md, "Copy one track type, custom options".
+  (`-bf 0`, `-tune zerolatency`, `-preset p4 -rc vbr` on NVENC). Only the tuning options of an allow-list are
+  accepted, each with a fixed arity and a value rule per track type and encoder family, so no item can become an
+  extra output or swallow gammity's next argument; the dashboard checks with the same table
+  (`gammity schema --extra-args`) and lists the options that apply. `-x264-params`, `-x265-params`,
+  `-svtav1-params` and `-flags` are merged key by key into gammity's own, so CBR signalling, interlacing and the
+  closed GOP stay. Keyframe and timestamp options (`-g`, `-force_key_frames`, `-sc_threshold`, `-copyts`, bitstream
+  filters, AD-36) are refused with a pointer to `gop_s`, as are file writers, preset files, devices, URLs and paths;
+  at most 32 arguments of 256 printable ASCII bytes. An option the encoder lacks (an NVENC option when `hw: "auto"`
+  falls back to the CPU) is left out with a note in the status. The effective command shows under "Counters and
+  command" and in the transcoder status. See docs/transcoding.md, "Copy one track type, custom options".
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
   `auth.remember_days` (new, default 30, `0` turns it off; Settings, Access) after its last visit, also across a
   restart of gammity. The server keeps only SHA-256 hashes of the random tokens in `<data_dir>/auth/remember.json`

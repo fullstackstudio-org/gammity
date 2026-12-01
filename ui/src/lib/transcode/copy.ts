@@ -31,9 +31,10 @@ export function copiesEverything(entry: Obj, profile?: Obj): boolean {
   if (renditions.length === 0) return false;
   const defaultCodec: string = entry.audio?.codec ?? profile?.audio?.codec ?? DEFAULT_AUDIO;
   const tracks: Obj[] = (entry.audio_tracks?.length ? entry.audio_tracks : profile?.audio_tracks) ?? [];
+  // The builder's order: the rendition's audio over the track's over the default.
   return renditions.every((r) => {
-    const codec: string = r.audio?.codec ?? defaultCodec;
-    return videoCopied(r) && codec === 'copy' && tracks.every((t) => (t.audio?.codec ?? codec) === 'copy');
+    const copied = (trackCodec?: string) => (r.audio?.codec ?? trackCodec ?? defaultCodec) === 'copy';
+    return videoCopied(r) && (tracks.length === 0 ? copied() : tracks.every((t) => copied(t.audio?.codec)));
   });
 }
 

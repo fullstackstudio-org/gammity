@@ -83,7 +83,7 @@
       <FlagSelect id="{uid}-codec" label="Audio codec" bind:value={value.codec} options={codecs} unset="Default (AAC)" {disabled} />
     </div>
     <Field node={audioNode} bind:value {path} skip={['codec', 'encoder_options', 'extra_args']} bare />
-    <AdvancedEncoder target={value} {path} {disabled} />
+    <AdvancedEncoder target={value} {path} track="audio" {disabled} />
   {/if}
 </div>
 

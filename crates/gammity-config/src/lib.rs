@@ -10,6 +10,7 @@ pub mod alert_template;
 pub mod base32;
 pub mod diff;
 pub mod effective;
+pub mod extra_args;
 pub mod history;
 pub mod load;
 pub mod model;
