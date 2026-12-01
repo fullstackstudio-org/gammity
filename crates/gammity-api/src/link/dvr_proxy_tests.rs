@@ -957,12 +957,29 @@ fn fmp4_manifests_and_playlists_get_the_query_and_nothing_else() {
     );
     assert!(text.contains("media=\"audio0/1796040000000.m4s?token=t1&amp;x=2\""));
     assert!(text.contains("<S t=\"1\" d=\"90000\"/>"));
+    // What a gammity manifest holds passes, in any case of the names.
+    let mut ok = Rewriter::new(TextKind::Mpd, String::new());
+    ok.feed(
+        b"<UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:direct:2014\" value=\"2026-11-30T12:00:00.000Z\"/>\n\
+          <Representation id=\"video\" codecs=\"avc1.42c00b\" bandwidth=\"6\" sar=\"1:1\">\n\
+          <Label>nld</Label>\n<segmenturl MEDIA=\"video/1796040000000.m4s\"/>\n</Representation>\n",
+    )
+    .unwrap();
     for line in [
         "<BaseURL>https://elsewhere.example/</BaseURL>",
         "<SegmentURL media=\"https://elsewhere.example/a.m4s\"/>",
         "<SegmentURL media=\"../x/1796040000000.m4s\"/>",
         "<Location>x</Location>",
         "<dashif:laurl>x</dashif:laurl>",
+        "<dashif:Laurl>https://lic.example/</dashif:Laurl>",
+        "<UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:http-xsdate:2014\" value=\"//evil.example/time\"/>",
+        "<UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:http-xsdate:2014\" value=\"HTTPS:evil.example\"/>",
+        "<SEGMENTURL MEDIA=\"//evil.example/1796040000000.m4s\"/>",
+        "<SegmentURL media=\"video/1796040000000.m4s\" foo=\"bar\"/>",
+        "<Representation id=\"video\" codecs=\"javascript:x\">",
+        "<MPD xmlns=\"http://evil.example/\">",
+        "<Label>//evil.example</Label>",
+        "<ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\"/>",
         "plain text",
     ] {
         let mut r = Rewriter::new(TextKind::Mpd, String::new());
@@ -976,14 +993,14 @@ fn fmp4_manifests_and_playlists_get_the_query_and_nothing_else() {
     let mut pl = Rewriter::new(TextKind::Playlist, "?token=t1".to_owned());
     let text = pl
         .feed(
-            b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"a\",URI=\"audio0/index-1796040000-60.fmp4.m3u8\"\n\
-              video/index-1796040000-60.fmp4.m3u8\n#EXT-X-MAP:URI=\"init-1796040000000.mp4\"\n\
+            b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"a\",URI=\"audio0.hls/index-1796040000-60.fmp4.m3u8\"\n\
+              video.hls/index-1796040000-60.fmp4.m3u8\n#EXT-X-MAP:URI=\"init-1796040000000.mp4\"\n\
               1796040000000.m4s\n",
         )
         .unwrap();
     let text = String::from_utf8_lossy(&text);
-    assert!(text.contains("URI=\"audio0/index-1796040000-60.fmp4.m3u8?token=t1\"\n"));
-    assert!(text.contains("\nvideo/index-1796040000-60.fmp4.m3u8?token=t1\n"));
+    assert!(text.contains("URI=\"audio0.hls/index-1796040000-60.fmp4.m3u8?token=t1\"\n"));
+    assert!(text.contains("\nvideo.hls/index-1796040000-60.fmp4.m3u8?token=t1\n"));
     assert!(text.contains("#EXT-X-MAP:URI=\"init-1796040000000.mp4?token=t1\"\n"));
     assert!(text.contains("\n1796040000000.m4s?token=t1\n"));
     for line in [
@@ -1042,7 +1059,7 @@ async fn the_fmp4_forms_are_relayed_under_their_canonical_names() {
             status: 200,
             headers: Vec::new(),
             chunks: vec![Bytes::from_static(
-                b"#EXTM3U\nvideo/index-1796000000-60.fmp4.m3u8\n",
+                b"#EXTM3U\nvideo.hls/index-1796000000-60.fmp4.m3u8\n",
             )],
             endless: None,
         },

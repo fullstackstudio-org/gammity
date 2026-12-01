@@ -6,9 +6,9 @@
 //! | `index-{from}-now.mpd`, `timeshift_abs-{from}.mpd` | dynamic MPD from `from` to the live edge |
 //! | `timeshift_rel-{seconds}.mpd` | dynamic MPD of a window of 5 segments ending `seconds` before now |
 //! | the HLS names with `.fmp4.m3u8` (or `.m3u8?container=fmp4`) | HLS-fMP4 multivariant playlist |
-//! | `{track}/{name}.fmp4.m3u8` | HLS-fMP4 media playlist of a track (`video`, `audio0`, ...) |
-//! | `{track}/init-{from_ms}.mp4` | init segment of a track, as the segment starting at `from_ms` describes it |
-//! | `{track}/{start_ms}.m4s` | one archived segment of a track as an fMP4 fragment |
+//! | `{track}.hls/{name}.fmp4.m3u8` | HLS-fMP4 media playlist of a track (`video`, `audio0`, ...) |
+//! | `{track}/init-{from_ms}.mp4`, `{track}.hls/init-{from_ms}.mp4` | init segment of a track (DASH, HLS-fMP4), as the segment starting at `from_ms` describes it |
+//! | `{track}/{start_ms}.m4s`, `{track}.hls/{start_ms}.m4s` | one archived segment of a track as an fMP4 fragment (DASH, HLS-fMP4) |
 //!
 //! Manifests are made from the index (no remux) plus the decoder configuration probed from
 //! the first bytes of each segment (cached) and one remux per period (its first segment: track
@@ -18,17 +18,23 @@
 //! same bytes on every node). The growing manifests list a segment once the next one is
 //! recorded (or once it is older than the hold-back), so a listed fragment never changes.
 //!
-//! **Access.** Manifests are admitted with protocol `dash`, playlists with `hls`; init
-//! segments and fragments, shared by both, with `dash`. A track file counts into the viewer's
-//! HLS session when it has one, else into its DASH session.
+//! **Access.** The DASH forms (the manifest, `{track}/...`) are admitted with protocol `dash`
+//! and count into a DASH session; the HLS-fMP4 forms (the playlists, `{track}.hls/...`) with
+//! `hls` into an HLS session. The two forms have track directories of their own because their
+//! fragments can differ (another DRM scheme).
 //!
-//! **Protection.** When an `hls` (fMP4) or `dash` output of the stream has `drm`, the fMP4
-//! forms are encrypted with the same `drm` block (provider, scheme, systems, rotation; key
-//! periods from the segment's wall-clock start for key providers, from the archive timeline
-//! for static keys) and an encryptor of their own with a derived constant IV, so every node
-//! makes the same bytes. Without such an output but with `streams[].dvr.encryption` (AES-128
-//! for the TS forms) the fMP4 forms are refused: what is protected as TS is never served
-//! clear as fMP4. In peer mode nothing is encrypted (the peer protects or refuses itself).
+//! **Protection.** The DASH forms are encrypted with the `drm` of the stream's `dash` output,
+//! the HLS-fMP4 forms with that of its `hls` output with `container: "fmp4"` (provider,
+//! scheme, systems, rotation; key periods from the segment's wall-clock start for key
+//! providers, from the archive timeline for static keys), each with an encryptor of its own:
+//! a constant IV derived from the stream and the output (`cbcs`), 16-byte IVs derived from the
+//! salt of the stream and output and every sample's content (`cenc`), exact keys of past key
+//! periods from a source of its own (pending: 503 with `Retry-After`; refused: the key period
+//! is left out, never served with another key). A form without a matching DRM output of a
+//! stream that has one is refused (403 `drm_protected`) unless `dvr.allow_clear`; with only
+//! `streams[].dvr.encryption` (AES-128 for the TS forms) the fMP4 forms are refused: what is
+//! protected as TS is never served clear as fMP4. In peer mode nothing is encrypted (the peer
+//! protects or refuses itself).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -41,16 +47,16 @@ use axum::response::Response;
 use gammity_config::model::{HlsContainer, Output, OutputDrm, Stream, StreamDvr};
 use gammity_core::SessionProtocol;
 use gammity_dvr::{ArchiveReader, RemuxFailure, SegmentMeta, plan_periods};
-use gammity_output::{KnownClient, SegmentClient};
+use gammity_output::SegmentClient;
 use gammity_segment::archive_playlist::{
-    ArchivePlaylistKind, Fmp4Manifest, Fmp4Period, Fmp4Segment, render_fmp4_master,
+    ArchivePlaylistKind, Fmp4Manifest, Fmp4Period, Fmp4PeriodInfo, Fmp4Segment, render_fmp4_master,
     render_fmp4_media,
 };
+use gammity_segment::cmaf::TrackKind;
 use gammity_segment::cmaf::archive::{
-    Protection, RemuxError, key_period, segment_time, track_name,
+    Protection, RemuxError, iv_salt, key_period, segment_time, track_name,
 };
 use gammity_segment::cmaf::encrypt::Encryptor;
-use gammity_segment::cmaf::{CmafSegment, TrackKind};
 
 use super::{
     DvrFile, DvrPlay, PlayState, SEGMENT_CACHE, SLIDING_WINDOW, Window, lock, now_ms, plain,
@@ -58,6 +64,9 @@ use super::{
 
 /// Tries at the start of a period to find a segment that remuxes (the others are left out).
 const ANCHOR_TRIES: usize = 3;
+/// Most periods in one manifest: a closed range with more is refused (413), a growing one
+/// keeps the newest.
+pub(super) const MAX_PERIODS: usize = 64;
 
 /// `Content-Type` of a DASH manifest.
 const MPD_TYPE: &str = "application/dash+xml";
@@ -78,16 +87,34 @@ enum Form {
     Media(u8),
 }
 
-/// The `hls` (fMP4) or `dash` output of `stream` whose `drm` the fMP4 forms of its archive
-/// use: the first one in the config.
-fn drm_output(stream: &Stream) -> Option<(&str, &OutputDrm)> {
+/// The output of `stream` whose `drm` the fMP4 forms of its archive use: the first `dash`
+/// output with `drm` for the DASH forms (`hls` false), the first `hls` output with
+/// `container: "fmp4"` and `drm` for the HLS-fMP4 forms.
+fn drm_output(stream: &Stream, hls: bool) -> Option<(&str, &OutputDrm)> {
     stream.outputs.iter().find_map(|o| match o {
-        Output::Dash(d) => d.drm.as_ref().map(|drm| (d.id.as_str(), drm)),
-        Output::Hls(h) if h.container == HlsContainer::Fmp4 => {
+        Output::Dash(d) if !hls => d.drm.as_ref().map(|drm| (d.id.as_str(), drm)),
+        Output::Hls(h) if hls && h.container == HlsContainer::Fmp4 => {
             h.drm.as_ref().map(|drm| (h.id.as_str(), drm))
         }
         _ => None,
     })
+}
+
+/// Whether an output of `stream` encrypts with `drm` (AD-67).
+pub(super) fn has_drm_output(stream: &Stream) -> bool {
+    stream.outputs.iter().any(|o| match o {
+        Output::Dash(d) => d.drm.is_some(),
+        Output::Hls(h) => h.drm.is_some(),
+        _ => false,
+    })
+}
+
+/// The answer for a clear form of the archive of a stream with a DRM output.
+pub(super) fn drm_protected() -> Response {
+    plain(
+        StatusCode::FORBIDDEN,
+        "drm_protected: an output of this stream is encrypted with DRM, so its archive is not served in the clear (see streams[].dvr.allow_clear)\n",
+    )
 }
 
 impl DvrPlay {
@@ -97,22 +124,24 @@ impl DvrPlay {
         &self,
         state: &PlayState,
         stream: &str,
+        hls: bool,
         output: &str,
         cfg: &OutputDrm,
     ) -> Result<Arc<Encryptor>, String> {
+        let slot = format!("{stream}|{}", if hls { "hls" } else { "dash" });
         let registry = state.registry.drm();
         let mut h = DefaultHasher::new();
         output.hash(&mut h);
         format!("{cfg:?}").hash(&mut h);
         registry.generation(&cfg.provider).hash(&mut h);
         let fingerprint = h.finish();
-        if let Some((f, enc)) = lock(&self.drm).get(stream)
+        if let Some((f, enc)) = lock(&self.drm).get(&slot)
             && *f == fingerprint
         {
             return Ok(Arc::clone(enc));
         }
         let enc = registry.archive_encryptor(cfg, stream, output)?;
-        lock(&self.drm).insert(stream.to_owned(), (fingerprint, Arc::clone(&enc)));
+        lock(&self.drm).insert(slot, (fingerprint, Arc::clone(&enc)));
         Ok(enc)
     }
 }
@@ -120,7 +149,14 @@ impl DvrPlay {
 /// Whether the local config makes the fMP4 forms of `stream` encrypted or refused: a relayed
 /// (clear) answer must never stand in for them.
 pub(super) fn protected(stream: &Stream, stream_dvr: &StreamDvr) -> bool {
-    drm_output(stream).is_some() || stream_dvr.encryption.is_some()
+    has_drm_output(stream) || stream_dvr.encryption.is_some()
+}
+
+/// The encryption of the fMP4 forms of one kind.
+#[derive(Clone)]
+struct Drm {
+    encryptor: Arc<Encryptor>,
+    salt: [u8; 32],
 }
 
 /// One admitted request for an fMP4 form.
@@ -138,7 +174,7 @@ pub(super) struct Fmp4Request<'a> {
 
 /// A period being put together.
 struct Built {
-    first: Arc<CmafSegment>,
+    first: Arc<Fmp4PeriodInfo>,
     segments: Vec<Fmp4Segment>,
     /// Wall-clock start of the segment `first` was made from, Unix ms.
     anchor_ms: i64,
@@ -150,19 +186,36 @@ fn failure(e: &RemuxFailure) -> Response {
             plain(StatusCode::NOT_FOUND, "no such segment\n")
         }
         RemuxFailure::Remux(RemuxError::Unsupported(reason)) => unsupported(reason),
-        RemuxFailure::Remux(RemuxError::KeyUnavailable(_)) => {
-            let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "DRM keys unavailable\n");
-            r.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-            r
-        }
+        RemuxFailure::Remux(RemuxError::KeyUnavailable(k)) => key_missing(k),
         RemuxFailure::Io(_) => plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n"),
+    }
+}
+
+/// A missing DRM key: pending (503, retry) or refused by the provider (404: never another key).
+fn key_missing(k: &gammity_segment::cmaf::encrypt::KeyMissing) -> Response {
+    if k.pending {
+        let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "DRM keys unavailable\n");
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+        r
+    } else {
+        plain(
+            StatusCode::NOT_FOUND,
+            "the DRM key of this period is not available\n",
+        )
     }
 }
 
 impl Fmp4Request<'_> {
     pub(super) async fn serve(self, file: DvrFile) -> io::Result<Response> {
-        let drm = match self.drm() {
+        let hls = matches!(
+            file,
+            DvrFile::Fmp4Master(_)
+                | DvrFile::Fmp4Media { .. }
+                | DvrFile::Init { hls: true, .. }
+                | DvrFile::Fragment { hls: true, .. }
+        );
+        let drm = match self.drm(hls) {
             Ok(d) => d,
             Err(r) => return Ok(*r),
         };
@@ -172,25 +225,36 @@ impl Fmp4Request<'_> {
             DvrFile::Fmp4Media { track, window } => {
                 self.manifest(window, Form::Media(track), drm).await
             }
-            DvrFile::Init { track, from_ms } => self.track_file(track, from_ms, true, drm).await,
-            DvrFile::Fragment { track, start_ms } => {
-                self.track_file(track, start_ms, false, drm).await
-            }
+            DvrFile::Init {
+                track,
+                hls,
+                from_ms,
+            } => self.track_file(track, hls, from_ms, true, drm).await,
+            DvrFile::Fragment {
+                track,
+                hls,
+                start_ms,
+            } => self.track_file(track, hls, start_ms, false, drm).await,
             _ => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
         }
     }
 
-    /// The protection of the fMP4 forms (see the module documentation); `Err` is the answer
-    /// for a request that may not be served.
-    fn drm(&self) -> Result<Option<Arc<Encryptor>>, Box<Response>> {
+    /// The protection of the DASH (`hls` false) or HLS-fMP4 forms (see the module
+    /// documentation); `Err` is the answer for a request that may not be served.
+    fn drm(&self, hls: bool) -> Result<Option<Drm>, Box<Response>> {
         if self.peer {
             return Ok(None);
         }
-        match drm_output(self.stream) {
+        match drm_output(self.stream, hls) {
             Some((output, cfg)) => self
                 .dvr
-                .fmp4_encryptor(self.state, &self.stream.id, output, cfg)
-                .map(Some)
+                .fmp4_encryptor(self.state, &self.stream.id, hls, output, cfg)
+                .map(|encryptor| {
+                    Some(Drm {
+                        encryptor,
+                        salt: iv_salt(&self.stream.id, output),
+                    })
+                })
                 .map_err(|e| {
                     tracing::warn!(stream = %self.stream.id, error = %e, "the DRM of the fMP4 catch-up is unavailable");
                     let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "DRM keys unavailable\n");
@@ -198,6 +262,9 @@ impl Fmp4Request<'_> {
                         .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
                     Box::new(r)
                 }),
+            None if has_drm_output(self.stream) && !self.stream_dvr.allow_clear => {
+                Err(Box::new(drm_protected()))
+            }
             None if self.stream_dvr.encryption.is_some() => Err(Box::new(plain(
                 StatusCode::FORBIDDEN,
                 "the archive is encrypted with AES-128: its DASH and HLS-fMP4 forms need drm on a dash or hls (fmp4) output of the stream\n",
@@ -206,10 +273,11 @@ impl Fmp4Request<'_> {
         }
     }
 
-    fn protection(drm: Option<&Arc<Encryptor>>, meta: &SegmentMeta) -> Option<Protection> {
-        drm.map(|enc| Protection {
-            encryptor: Arc::clone(enc),
-            period: key_period(enc, meta.start_pts, meta.start_ms),
+    fn protection(drm: Option<&Drm>, meta: &SegmentMeta) -> Option<Protection> {
+        drm.map(|d| Protection {
+            encryptor: Arc::clone(&d.encryptor),
+            period: key_period(&d.encryptor, meta.start_pts, meta.start_ms),
+            salt: d.salt,
         })
     }
 
@@ -291,21 +359,30 @@ impl Fmp4Request<'_> {
         Ok(Ok((kind, metas, delay_s)))
     }
 
-    async fn manifest(
-        &self,
-        window: Window,
-        form: Form,
-        drm: Option<Arc<Encryptor>>,
-    ) -> io::Result<Response> {
-        let (kind, metas, delay_s) = match self.segments(window).await? {
+    async fn manifest(&self, window: Window, form: Form, drm: Option<Drm>) -> io::Result<Response> {
+        let (kind, mut metas, delay_s) = match self.segments(window).await? {
             Ok(v) => v,
             Err(r) => return Ok(r),
         };
         let remuxer = &self.dvr.remuxer;
-        let probes = remuxer.probes(self.reader, &metas).await?;
+        let mut probes = remuxer.probes(self.reader, &metas).await?;
+        let mut ranges = plan_periods(&metas, &probes);
+        if ranges.len() > MAX_PERIODS {
+            if kind == ArchivePlaylistKind::Vod {
+                return Ok(plain(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "the range has more than 64 periods (breaks in the recording); ask for shorter ranges\n",
+                ));
+            }
+            // A growing manifest keeps the newest periods.
+            let cut = ranges[ranges.len() - MAX_PERIODS].start;
+            metas.drain(..cut);
+            probes.drain(..cut);
+            ranges = plan_periods(&metas, &probes);
+        }
         let mut unsupported_reason: Option<String> = None;
         let mut built: Vec<Built> = Vec::new();
-        for (n, range) in plan_periods(&metas, &probes).into_iter().enumerate() {
+        for (n, range) in ranges.into_iter().enumerate() {
             if let Some(reason) = &probes[range.start].unsupported {
                 unsupported_reason = Some(reason.clone());
                 continue;
@@ -329,7 +406,7 @@ impl Fmp4Request<'_> {
             let mut first = None;
             for _ in 0..ANCHOR_TRIES {
                 let prot = Self::protection(drm.as_ref(), &anchor);
-                match remuxer.segment(self.reader, anchor, prot).await {
+                match remuxer.period_info(self.reader, anchor, prot).await {
                     Ok(s) => {
                         first = Some(s);
                         break;
@@ -346,30 +423,44 @@ impl Fmp4Request<'_> {
                         unsupported_reason = Some(reason);
                         break;
                     }
-                    Err(e @ RemuxFailure::Remux(RemuxError::KeyUnavailable(_))) => {
-                        return Ok(failure(&e));
+                    Err(RemuxFailure::Remux(RemuxError::KeyUnavailable(k))) => {
+                        if k.pending {
+                            return Ok(key_missing(&k));
+                        }
+                        // The provider has no key for this period's start: left out.
+                        break;
                     }
                     Err(RemuxFailure::Io(e)) => return Err(io::Error::other(e)),
                 }
             }
             let Some(first) = first else { continue };
-            let segments: Vec<Fmp4Segment> = segs
+            let mut segments: Vec<Fmp4Segment> = segs
                 .iter()
                 .map(|m| Fmp4Segment {
                     start_ms: m.start_ms,
                     time_90k: segment_time(m.start_pts, m.start_ms),
                     duration_90k: m.duration_90k,
-                    drm_period: drm.as_ref().map(|e| key_period(e, m.start_pts, m.start_ms)),
+                    drm_period: drm
+                        .as_ref()
+                        .map(|d| key_period(&d.encryptor, m.start_pts, m.start_ms)),
                 })
                 .collect();
-            if let Some(enc) = &drm {
-                // The keys of every listed key period (with a key provider: pinned now).
+            if let Some(d) = &drm {
+                // The keys of every listed key period (with a key provider: fetched now). A
+                // period the provider has no key for is left out, never served with another.
                 let mut periods: Vec<u64> = segments.iter().filter_map(|s| s.drm_period).collect();
                 periods.dedup();
+                let mut refused = Vec::new();
                 for p in periods {
-                    if let Err(e) = enc.prepare(p) {
-                        return Ok(failure(&RemuxFailure::Remux(RemuxError::KeyUnavailable(e))));
+                    match d.encryptor.prepare(p) {
+                        Ok(()) => {}
+                        Err(k) if k.pending => return Ok(key_missing(&k)),
+                        Err(_) => refused.push(p),
                     }
+                }
+                segments.retain(|s| s.drm_period.is_none_or(|p| !refused.contains(&p)));
+                if segments.is_empty() {
+                    continue;
                 }
             }
             built.push(Built {
@@ -486,9 +577,10 @@ impl Fmp4Request<'_> {
     async fn track_file(
         &self,
         track: u8,
+        hls: bool,
         start_ms: i64,
         init: bool,
-        drm: Option<Arc<Encryptor>>,
+        drm: Option<Drm>,
     ) -> io::Result<Response> {
         let Some(meta) = self.reader.segment_at_async(start_ms).await? else {
             return Ok(plain(StatusCode::NOT_FOUND, "no such segment\n"));
@@ -517,33 +609,21 @@ impl Fmp4Request<'_> {
             }
         };
         if !self.peer {
-            // The viewer's HLS session when it plays HLS-fMP4, else its DASH session.
-            let hls = self.dvr.sessions_of(
+            // The session of the form: HLS for the `.hls` directories, else DASH.
+            let sessions = self.dvr.sessions_for(
                 self.state.registry.sessions(),
                 &self.stream.id,
                 self.stream_dvr,
+                if hls {
+                    SessionProtocol::Hls
+                } else {
+                    SessionProtocol::Dash
+                },
             );
-            let counted = match hls.touch_existing(&self.client) {
-                KnownClient::Live(session) => Some((hls, session)),
-                KnownClient::Closed => {
-                    return Ok(plain(StatusCode::FORBIDDEN, "session closed\n"));
-                }
-                KnownClient::Unknown => {
-                    let dash = self.dvr.sessions_for(
-                        self.state.registry.sessions(),
-                        &self.stream.id,
-                        self.stream_dvr,
-                        SessionProtocol::Dash,
-                    );
-                    match dash.touch(self.client.clone()) {
-                        Some(session) => Some((dash, session)),
-                        None => return Ok(plain(StatusCode::FORBIDDEN, "session closed\n")),
-                    }
-                }
+            let Some(session) = sessions.touch(self.client.clone()) else {
+                return Ok(plain(StatusCode::FORBIDDEN, "session closed\n"));
             };
-            if !self.head
-                && let Some((sessions, session)) = counted
-            {
+            if !self.head {
                 sessions.sent(&session, body.len());
             }
         }

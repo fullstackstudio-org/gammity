@@ -357,6 +357,13 @@ its own init segment, `{track}/init-{p}.mp4`, whose `tenc` and `pssh` name the k
 `EXT-X-MAP` (no discontinuity: only the key id differs). Players that take the key id of an `identity` key from the
 init segment (Shaka) follow the change that way.
 
+## The archive
+
+The DASH and HLS-fMP4 catch-up of a stream's archive is encrypted with the `drm` of its `dash` and its `hls` (fMP4)
+output, with 16-byte per-sample `cenc` IVs and exact keys of past key periods; the clear forms of the archive (TS
+catch-up, timeshift, exports) answer 403 `drm_protected` unless `streams[].dvr.allow_clear` is set. See
+[DRM and the archive](dvr.md#drm-and-the-archive).
+
 ## The ClearKey test endpoint
 
 ClearKey hands the key to the player in the clear: it is for tests and for players under your control.

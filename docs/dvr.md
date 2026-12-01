@@ -35,6 +35,7 @@ the DVR work.
 | `max_event_h` | `6` | How far back a growing (`index-{from}-now`) playlist or a `timeshift_abs-{from}.ts` stream may start, 1 to 168 hours. |
 | `epg_padding_s` | `0` | Seconds added on both sides of a programme when the guide offers it for catch-up (`GET /streams/{id}/dvr/programmes`, `programme-{unix}.m3u8`), 0 to 3600. Needs `streams[].epg`. See [catch-up by programme](#catch-up-by-programme). |
 | `encryption` | none | `{ "method": "aes-128", "rotate_s": 3600 }`: archived segments are encrypted with AES-128 when they are served over HLS (the archive on disk stays clear). See [encryption](#encryption). |
+| `allow_clear` | `false` | For a stream with a `dash` or `hls` output that has `drm`: also serve the clear forms of the archive (HLS with TS segments without `encryption`, timeshift and clip TS, the MP4 export, and their relays). Without it they answer 403 `drm_protected`. See [DRM and the archive](#drm-and-the-archive). |
 
 Changing `play`, `max_clip_h`, `max_event_h`, `epg_padding_s` or `encryption` never restarts the recorder; they apply to the next
 request. While a stream records, `retention_h` or `max_size_gb` must be set, unless `settings.dvr.max_size_gb` bounds all
@@ -53,6 +54,7 @@ output of the stream may use it. A stream with `on_demand` records only while it
 | `flussonic_urls` | `true` | Also answer the catch-up file names at `/{stream}/<file>` (Flussonic layout). Read on every request: a change needs no restart. |
 | `max_exports` | `4` | Most clip exports (`archive-{from}-{duration}.ts`) running at the same time over all streams, 1 to 64; one more is answered with 429. Read on every request. |
 | `sync_mbps` | none | Bandwidth cap in Mbit/s for copying archives from link upstreams (`dvr.sync.mode: "mirror"` and `"repair"`), all mirrors and repairs together, 1 to 100000. At most 2 transfers run against one upstream either way. Takes effect at once. |
+| `export_tmp_dir` | `<data_dir>/tmp` | Directory of the temporary files of progressive MP4 exports (`?faststart=1`). A relative path is resolved against the config file. Leftovers are removed at start. Takes effect at once. |
 
 Put `dir` on a disk of its own. A recorder that fills the disk of the config file and the logs takes more with it than
 the archive.
@@ -236,10 +238,10 @@ segments it needs, one at a time, with the same packager the live DASH and HLS-f
 | `index-{from}-{duration}.mpd`, `archive-{from}-{duration}.mpd` | Static DASH manifest of `[from, from + duration)` (same limits as the VOD playlist). |
 | `index-{from}-now.mpd`, `timeshift_abs-{from}.mpd` | Dynamic DASH manifest from `from` to the live edge. |
 | `timeshift_rel-{seconds}.mpd` | Dynamic DASH manifest of a window of 5 segments ending `seconds` before now. |
+| `{track}/init-{from_ms}.mp4`, `{track}/{start_ms}.m4s` | The DASH init segment of a track (`video`, `audio0` ... `audio7`), as the archived segment that starts at `from_ms` describes it, and one archived segment of a track as a fragment. |
 | the HLS names with `.fmp4.m3u8`, or `.m3u8?container=fmp4` | HLS-fMP4 multivariant playlist (version 7) of the same window: the video track as the variant, every audio track a rendition of the group `aud`. |
-| `{track}/{name}.fmp4.m3u8` | The HLS-fMP4 media playlist of a track (`video`, `audio0` ... `audio7`). |
-| `{track}/init-{from_ms}.mp4` | The init segment of a track, as the archived segment that starts at `from_ms` describes it. |
-| `{track}/{start_ms}.m4s` | One archived segment of a track as an fMP4 fragment. |
+| `{track}.hls/{name}.fmp4.m3u8` | The HLS-fMP4 media playlist of a track. |
+| `{track}.hls/init-{from_ms}.mp4`, `{track}.hls/{start_ms}.m4s` | The HLS-fMP4 init segments and fragments: the same files as the DASH ones unless the two forms are encrypted differently (see below), in a directory of their own. |
 | `archive-{from}-{duration}.mp4` | The range as one fragmented MP4 download. With `?faststart=1` (also spelled `archive-{from}-{duration}.faststart.mp4`) a progressive file with the `moov` first. |
 
 ```sh
@@ -261,54 +263,80 @@ manifest lists them with a `SegmentList` (with a `SegmentTimeline`) rather than 
 **Periods.** A new DASH period (an `EXT-X-DISCONTINUITY` with its own `EXT-X-MAP` in HLS) starts at every gap and every
 segment flagged as a new timeline, where the timestamps jump without a flag, and where the decoder configuration
 changes (another resolution, another codec, other audio tracks), which gammity reads from the first 64 KiB of each
-segment and keeps in memory. A closed range plays its periods back to back from 0 (gaps take no time, as in the VOD
-playlist). A growing manifest is `type="dynamic"` with the Unix epoch (plus the delay of a `timeshift_rel`) as
-`availabilityStartTime`, so every period starts at its wall-clock time; a sliding window names its first period after
-the start of its run, so the period stays the same while the window moves. The newest segment is listed once the
-next one is recorded (its last audio frames are finished from the start of the next segment), or once it is older than
-three segment durations plus 10 seconds.
+segment and keeps in memory (at most 48 MiB). A manifest holds at most 64 periods: a closed range with more answers
+413 (ask for shorter ranges), a growing one keeps the newest 64. A closed range plays its periods back to back from 0
+(gaps take no time, as in the VOD playlist). A growing manifest is `type="dynamic"` with the Unix epoch (plus the delay
+of a `timeshift_rel`) as `availabilityStartTime`, so every period starts at its wall-clock time; a sliding window names
+its first period after the start of its run, so the period stays the same while the window moves. The newest segment
+is listed once the next one is recorded (its last audio frames are finished from the start of the next segment), or
+once it is older than three segment durations plus 10 seconds.
 
-**Caching.** The remuxed segments sit in a small cache (64 MiB, least recently used first), and one remux serves all
-requests for a segment that arrive together (a player asks for the video and the audio fragment at once). Remuxing
-runs on the blocking pool, at most half the CPU cores (1 to 8) at a time, never on the stream workers. Fragments and
-init segments are sent with `max-age=86400, immutable` once they cannot change, manifests and playlists with
-`no-cache`.
+**Caching.** What a manifest needs of a period (its tracks, init segments and bit rates) is kept per period (at most
+16 MiB), so a manifest request remuxes nothing for a period it saw before. Remuxed segments sit in a cache of 64 MiB
+(least recently used first), and one remux serves all requests for a segment that arrive together (a player asks for
+the video and the audio fragment at once). Remuxing runs on the blocking pool, at most half the CPU cores (1 to 8) at a
+time, never on the stream workers. Fragments and init segments are sent with `max-age=86400, immutable` once they
+cannot change, manifests and playlists with `no-cache`.
 
 **MP4 export.** The fragmented file (`ftyp`, a `moov` with one `trak` per track and `mvex`, then a `moof` and `mdat` per
 track and segment) is streamed while it is made; times start at 0, a gap takes no time. The progressive file is built
-through a temporary file in the system temporary directory (`TMPDIR`) and sent once the whole range is remuxed: the
-`moov` with complete sample tables and an edit list per track, then one `mdat`; a range whose TS is larger than 4 GiB is
-refused (413). Both stop where the decoder configuration changes (one `moov` cannot describe two), at the tracks of the
-first segment. Exports are admitted, limited (`max_clip_h`, `max_exports`) and counted like the TS export, with
+through a temporary file in `settings.dvr.export_tmp_dir` (default `<data_dir>/tmp`, files readable by gammity only,
+removed when the export ends, fails or the client leaves, and swept at start) and sent once the whole range is
+remuxed: the `moov` with complete sample tables and an edit list per track, then one `mdat`. It is refused when the TS
+of the range is larger than 4 GiB (413), when all progressive exports together would hold more than 16 GiB (503 with
+`Retry-After`), and when the disk of the temporary directory would keep less than 1 GiB free (507). Nothing is sent
+while the progressive file is built: a long range can take minutes, so clients and reverse proxies in front of
+gammity need an idle timeout longer than that (or use the fragmented form, which streams at once). Both stop where the
+decoder configuration changes (one `moov` cannot describe two), at the tracks of the first segment. Exports are
+admitted, limited (`max_clip_h`, `max_exports`) and counted like the TS export, with
 `Content-Disposition: attachment; filename="{stream}-{from}-{duration}.mp4"`.
 
-**Access.** The DASH manifests are admitted with protocol `dash`, the HLS-fMP4 playlists with `hls`; init segments and
-fragments, which both use, with `dash`. A viewer counts as one session with output `dvr` (its HLS session when it
-plays HLS-fMP4, else a DASH session); the MP4 export as an `http_ts` session, like the TS export.
+**Access.** The DASH forms (the manifests and `{track}/...`) are admitted with protocol `dash` and count into one DASH
+session with output `dvr`; the HLS-fMP4 forms (the playlists and `{track}.hls/...`) with protocol `hls` into one HLS
+session. The MP4 export is an `http_ts` session, like the TS export.
 
 **Codecs.** H.264 and HEVC video with AAC, AC-3, E-AC-3, MPEG audio and Opus, as for live DASH. An archive with MPEG-2
 or MPEG-4 part 2 video answers the `unsupported codec` 503 of the live outputs; transcode the stream for these forms.
 
-**Protection.** When an `hls` output with `container: "fmp4"` or a `dash` output of the stream has `drm`, the fMP4 forms
-of the archive are encrypted with that same `drm` block: the same key provider, scheme, systems and key rotation.
-Keys of a key provider follow the segment's wall-clock key period (the one the live output used when it was
-recorded); static keys follow the timeline. The manifests carry the `ContentProtection` elements and `EXT-X-KEY` tags
-of the live outputs (without a ClearKey licence URL: configure the licence server in the player). gammity keeps one
-encryptor per stream for these forms, with a constant IV derived from the stream, the output and the provider, so a
-`cbcs` file is the same on every node. A stream with `encryption` (AES-128 for the TS forms) and no such output answers
-403 for the DASH and HLS-fMP4 forms: what is protected as TS is never served clear as fMP4. The MP4 export follows the
-TS export and is clear. A link peer gets the fMP4 forms clear, as it gets the TS forms; a stream that relays catch-up
-from another gammity never answers its own encrypted fMP4 forms from the upstream.
-
 **Relays.** The fMP4 forms go through the link relay (`dvr.sync.mode: "proxy"`) and the cluster fallback like the TS
 forms: the file name is rendered again from its parsed values (`?container=fmp4` and `?faststart=1` become the
-`.fmp4.m3u8` and `.faststart.mp4` names), and a relayed manifest or playlist is checked line by line, with the viewer's
-query string added to every catch-up file it names (inside the `URI` of `EXT-X-MAP` and `EXT-X-MEDIA`, and in the
-`media`/`sourceURL` attributes of a manifest); anything that names another address ends the body.
+`.fmp4.m3u8` and `.faststart.mp4` names), growing manifests keep their source per client, and a relayed playlist or
+manifest is checked line by line. A manifest passes only through an allowlist of the elements and attributes a gammity
+archive manifest has; every catch-up file it names gets the viewer's query string (also inside the `URI` of
+`EXT-X-MAP` and `EXT-X-MEDIA`), and anything that names another address (a scheme, `//`) ends the body.
 
 Tested with `ffmpeg -i ...mpd -c copy` and ffprobe (the export's duration). Players to check by hand on a recorded
 stream: dash.js and the Shaka Player demo page with the `.mpd`, Safari and hls.js with the `.fmp4.m3u8`, QuickTime
 and a browser `<video>` with the `?faststart=1` export.
+
+### DRM and the archive
+
+When an output of a stream encrypts with `drm` (AD-67), the archive keeps that promise:
+
+- The DASH forms are encrypted with the `drm` block of the stream's `dash` output, the HLS-fMP4 forms with that of its
+  `hls` output with `container: "fmp4"`: the same key provider, scheme, systems and rotation (a `cenc` DASH and a `cbcs`
+  HLS output give `cenc` and `cbcs` files). Keys of a key provider follow the segment's wall-clock key period (the one
+  the live output used when it was recorded), static keys the timeline. The manifests carry the `ContentProtection`
+  elements and `EXT-X-KEY` tags of the live outputs (without a ClearKey licence URL: configure the licence server in
+  the player).
+- Each form has an encryptor of its own. `cenc` samples get 16-byte IVs derived from the stream, the output, the segment
+  and the sample's own bytes, so two streams that share a key, two nodes that recorded the same stream, or two remuxes of
+  a segment never encrypt different content under the same IV; `cbcs` uses a constant IV derived from the stream, the
+  output and the provider, so the files are the same on every node.
+- A past key period's key comes from the provider on demand, through a cache of its own (the live output's source and
+  its prefetch are never touched). While it is being fetched the request answers 503 with `Retry-After`; when the
+  provider has no key for that period, the fragment answers 404 and the manifests leave the period's segments out. A
+  segment is never encrypted with the key of another period.
+- A form without a matching DRM output (HLS-fMP4 of a stream whose only DRM output is `dash`, and the other way round)
+  and every clear form (HLS with TS segments unless `dvr.encryption` is set, timeshift and clip TS, the MP4 export, and
+  relays of these to viewers) answer 403 `drm_protected`, unless the stream sets `dvr.allow_clear: true`. Set it only
+  when every client that may reach the archive is allowed to have the programme unprotected: anyone who may play the
+  catch-up could otherwise copy it in the clear. Validation warns about an archive of such a stream that has neither
+  `encryption` nor `allow_clear`. Thumbnails stay available.
+- A stream with `dvr.encryption` (AES-128 for the TS forms) and no DRM output answers 403 for the DASH and HLS-fMP4
+  forms: what is protected as TS is never served clear as fMP4.
+- A link peer gets every form clear, as it gets the TS forms: the peer protects (or refuses) them under its own config.
+  A stream that relays catch-up from another gammity never answers its own encrypted fMP4 forms from the upstream.
 
 ### Recording status
 

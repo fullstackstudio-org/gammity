@@ -64,7 +64,8 @@ pub use recorder::{
     DvrHandle, DvrRecorder, DvrRecorderFactory, RecorderConfig, SystemWall, WallClock,
 };
 pub use remux::{
-    ArchiveRemuxer, Mp4ExportOptions, RemuxFailure, RemuxSettings, plan_periods, run_mp4_export,
+    ArchiveRemuxer, Mp4ExportOptions, RemuxFailure, RemuxSettings, TempRefusal, TempReservation,
+    plan_periods, reserve_temp, run_mp4_export, sweep_temp,
 };
 pub use retention::{FreeSpace, RetentionConfig, StatvfsFreeSpace};
 pub use timeshift::{End, FeedOptions, SegmentSource, run_export, run_timeshift};

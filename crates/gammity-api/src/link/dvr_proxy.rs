@@ -542,9 +542,11 @@ pub enum TextKind {
 ///   quotes; any other playlist tag with a `URI=` (`EXT-X-KEY`, ...) is refused;
 /// - a playlist tag without a `URI=` attribute and, in a track, `WEBVTT`, a cue timing line
 ///   and an empty line pass unchanged;
-/// - in a manifest, an element line whose `media`, `sourceURL` or `initialization` attribute
-///   is such a name gets it appended (XML-escaped); other element lines pass when they hold
-///   no address at all (no `://`, no `BaseURL`, `Location` or licence URL);
+/// - a manifest passes line by line through an allowlist of the elements and attributes a
+///   gammity archive manifest has (case-insensitive): `media`, `sourceURL` and
+///   `initialization` must be catch-up names and get the query appended (XML-escaped);
+///   `xmlns`, `schemeIdUri` and `profiles` must be URNs; every other attribute value and
+///   element text may neither start with `//` nor with a URI scheme;
 /// - anything else (another URI, an address of another host) ends the body with an error:
 ///   nothing of a foreign address reaches the viewer, and a player sees an incomplete file
 ///   instead of a wrong one.
@@ -555,6 +557,91 @@ pub struct Rewriter {
     kind: TextKind,
     suffix: String,
     carry: Vec<u8>,
+}
+
+/// The elements of a gammity archive manifest (case-insensitive).
+const MPD_ELEMENTS: [&str; 13] = [
+    "mpd",
+    "period",
+    "adaptationset",
+    "role",
+    "label",
+    "representation",
+    "audiochannelconfiguration",
+    "segmentlist",
+    "initialization",
+    "segmenttimeline",
+    "s",
+    "segmenturl",
+    "utctiming",
+];
+
+/// The attributes of a gammity archive manifest (lower case; `xmlns:*` besides).
+const MPD_ATTRIBUTES: [&str; 37] = [
+    "version",
+    "encoding",
+    "xmlns",
+    "profiles",
+    "type",
+    "availabilitystarttime",
+    "publishtime",
+    "minimumupdateperiod",
+    "minbuffertime",
+    "timeshiftbufferdepth",
+    "suggestedpresentationdelay",
+    "mediapresentationduration",
+    "id",
+    "start",
+    "duration",
+    "contenttype",
+    "mimetype",
+    "segmentalignment",
+    "lang",
+    "schemeiduri",
+    "value",
+    "codecs",
+    "bandwidth",
+    "width",
+    "height",
+    "sar",
+    "framerate",
+    "audiosamplingrate",
+    "timescale",
+    "presentationtimeoffset",
+    "startnumber",
+    "t",
+    "d",
+    "r",
+    "media",
+    "sourceurl",
+    "initialization",
+];
+
+fn mpd_element_ok(name: &str) -> bool {
+    MPD_ELEMENTS.iter().any(|e| e.eq_ignore_ascii_case(name))
+}
+
+/// A value that names no address: it neither starts with `//` nor with a URI scheme
+/// (`letters:`), and holds no `://`.
+fn mpd_value_ok(value: &str) -> bool {
+    let v = value.trim();
+    if v.starts_with("//") || v.contains("://") || v.contains('\\') {
+        return false;
+    }
+    let scheme_len = v
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        .count();
+    let has_scheme = scheme_len > 0
+        && v.as_bytes()[0].is_ascii_alphabetic()
+        && v.as_bytes().get(scheme_len) == Some(&b':');
+    !has_scheme
+}
+
+/// A URN of the kinds a manifest names (`urn:mpeg:...`): no slash, no other scheme.
+fn urn_ok(value: &str) -> bool {
+    let v = value.trim();
+    v.len() > 4 && v[..4].eq_ignore_ascii_case("urn:") && !v.contains('/') && !v.contains('\\')
 }
 
 /// Whether `name` is a catch-up file name: one of the stream directory, or a file of a track
@@ -639,35 +726,98 @@ impl Rewriter {
 
     /// A manifest line, checked and rewritten (see the type); `None` when it may not pass.
     fn mpd_line(&self, line: &str) -> Option<String> {
-        let t = line.trim_start();
+        let t = line.trim();
         if t.is_empty() {
             return Some(line.to_owned());
         }
-        if !t.starts_with('<')
-            || t.contains("://")
-            || ["BaseURL", "Location", "laurl", "href"]
-                .iter()
-                .any(|w| t.contains(w))
-        {
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let body = t.strip_prefix('<')?;
+        if let Some(name) = body.strip_prefix('/') {
+            let name = name.strip_suffix('>')?;
+            return mpd_element_ok(name).then(|| line.to_owned());
+        }
+        let decl = body.starts_with("?xml ");
+        let name_end = body
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .unwrap_or(body.len());
+        let name = &body[..name_end];
+        if !decl && !mpd_element_ok(name) {
             return None;
         }
-        let mut out = line.to_owned();
-        for attr in [" media=\"", " sourceURL=\"", " initialization=\""] {
-            if let Some(i) = out.find(attr) {
-                let at = i + attr.len();
-                let end = at + out[at..].find('"')?;
-                if !catchup_name(&out[at..end]) {
+        let mut rest = &body[name_end..];
+        let mut out = format!("{indent}<{name}");
+        loop {
+            let trimmed = rest.trim_start();
+            out.push_str(&rest[..rest.len() - trimmed.len()]);
+            rest = trimmed;
+            if rest.is_empty() {
+                return None;
+            }
+            if rest == "/>" || rest == "?>" || rest == ">" {
+                out.push_str(rest);
+                return Some(out);
+            }
+            if let Some(after) = rest.strip_prefix('>') {
+                // Element text (a `Label`): `>text</Name>` on the same line.
+                let (text, close) = after.split_once("</")?;
+                let close = close.strip_suffix('>')?;
+                if !name.eq_ignore_ascii_case("Label")
+                    || close != name
+                    || text.contains('<')
+                    || !mpd_value_ok(text)
+                {
                     return None;
                 }
-                let suffix = self
-                    .suffix
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;");
-                out.insert_str(end, &suffix);
+                out.push_str(rest);
+                return Some(out);
             }
+            let eq = rest.find("=\"")?;
+            let attr = &rest[..eq];
+            let value_at = eq + 2;
+            let end = value_at + rest[value_at..].find('"')?;
+            let value = &rest[value_at..end];
+            let lower = attr.to_ascii_lowercase();
+            if !MPD_ATTRIBUTES.contains(&lower.as_str()) && !lower.starts_with("xmlns:") {
+                return None;
+            }
+            out.push_str(attr);
+            out.push_str("=\"");
+            match lower.as_str() {
+                "media" | "sourceurl" | "initialization" => {
+                    if !catchup_name(value) {
+                        return None;
+                    }
+                    out.push_str(value);
+                    out.push_str(
+                        &self
+                            .suffix
+                            .replace('&', "&amp;")
+                            .replace('"', "&quot;")
+                            .replace('<', "&lt;"),
+                    );
+                }
+                "xmlns" | "schemeiduri" | "profiles" => {
+                    if !value.split(',').all(urn_ok) {
+                        return None;
+                    }
+                    out.push_str(value);
+                }
+                _ if lower.starts_with("xmlns:") => {
+                    if !urn_ok(value) {
+                        return None;
+                    }
+                    out.push_str(value);
+                }
+                _ => {
+                    if !mpd_value_ok(value) {
+                        return None;
+                    }
+                    out.push_str(value);
+                }
+            }
+            out.push('"');
+            rest = &rest[end + 1..];
         }
-        Some(out)
     }
 
     /// The rewritten complete lines of `chunk` (the rest waits for the next chunk).

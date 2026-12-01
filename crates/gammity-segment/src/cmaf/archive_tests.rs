@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use super::*;
-use crate::cmaf::encrypt::{CencConfig, ContentKey, DrmSystem, Scheme};
+use crate::cmaf::encrypt::{CencConfig, ContentKey, DrmSystem, Scheme, decrypt_sample};
+use crate::cmaf::{boxes, mp4file};
 use crate::mp4check::{
     check_fragment, check_fragment_protection, check_init, check_init_protection,
 };
@@ -295,39 +296,139 @@ fn encryptor(scheme: Scheme) -> Arc<Encryptor> {
             },
             [7; 16],
         )
-        .unwrap(),
+        .unwrap()
+        .with_derived_ivs(),
     )
 }
 
+fn prot(enc: &Arc<Encryptor>, stream: &str) -> Protection {
+    Protection {
+        encryptor: Arc::clone(enc),
+        period: 0,
+        salt: iv_salt(stream, "dash"),
+    }
+}
+
+/// Every `cenc` IV of every track of `s`, with the clear sample it encrypts.
+fn ivs_of(s: &CmafSegment, clear: &CmafSegment) -> Vec<([u8; 16], Vec<u8>)> {
+    let mut out = Vec::new();
+    for (f, c) in s.fragments.iter().zip(&clear.fragments) {
+        let p = check_fragment_protection(&f.data, 16).unwrap();
+        let read = mp4file::read_fragment(&c.data).unwrap();
+        let mut at = read.payload.start;
+        for ((iv, _), info) in p[0].samples.iter().zip(&read.samples) {
+            let len = info.size as usize;
+            out.push((
+                iv.as_slice().try_into().unwrap(),
+                c.data[at..at + len].to_vec(),
+            ));
+            at += len;
+        }
+    }
+    out
+}
+
 #[test]
-fn encrypted_remuxes_are_deterministic_and_protected() {
+fn encrypted_remuxes_are_deterministic_protected_and_decrypt() {
     let segs = cut("h264_aac_spts.ts", 4, 0);
     let rec = recorded(&segs);
     for scheme in [Scheme::Cenc, Scheme::Cbcs] {
         let enc = encryptor(scheme);
-        let prot = Protection {
-            encryptor: Arc::clone(&enc),
-            period: 0,
-        };
-        let a = remux_segment(&input(&segs, &rec, 1, true), Some(&prot)).unwrap();
-        let b = remux_segment(&input(&segs, &rec, 1, true), Some(&prot)).unwrap();
+        let pr = prot(&enc, "news");
+        let a = remux_segment(&input(&segs, &rec, 1, true), Some(&pr)).unwrap();
+        let b = remux_segment(&input(&segs, &rec, 1, true), Some(&pr)).unwrap();
         assert_eq!(a.fragments, b.fragments, "{scheme:?}");
         assert_eq!(a.drm_period, Some(0));
         let clear = remux_segment(&input(&segs, &rec, 1, true), None).unwrap();
+        let iv_size = if scheme == Scheme::Cenc { 16 } else { 0 };
         for (i, t) in a.period.tracks.iter().enumerate() {
             let p = check_init_protection(&t.init)
                 .unwrap()
                 .expect("a protected init");
             assert_eq!(p.kid, [1; 16]);
-            let iv_size = if scheme == Scheme::Cenc { 8 } else { 0 };
-            check_fragment_protection(&a.fragments[i].data, iv_size).unwrap();
-            assert_ne!(a.fragments[i].data, clear.fragments[i].data);
-        }
-        // The IVs of two segments differ (`cenc`).
-        if scheme == Scheme::Cenc {
-            let c = remux_segment(&input(&segs, &rec, 2, true), Some(&prot)).unwrap();
-            let ivs = |s: &CmafSegment| check_fragment_protection(&s.fragments[0].data, 8).unwrap();
-            assert_ne!(ivs(&a)[0].samples[0].0, ivs(&c)[0].samples[0].0);
+            assert_eq!(p.iv_size, iv_size);
+            // Round trip: every sample decrypts to the clear remux.
+            let chunks = check_fragment_protection(&a.fragments[i].data, iv_size).unwrap();
+            let read = mp4file::read_fragment(&clear.fragments[i].data).unwrap();
+            let mut at = read.payload.start;
+            for (((iv, subs), data), info) in chunks[0]
+                .samples
+                .iter()
+                .zip(&chunks[0].data)
+                .zip(&read.samples)
+            {
+                let aux = boxes::SampleAux {
+                    iv: iv.clone(),
+                    subsamples: subs
+                        .iter()
+                        .map(|&(clear, protected)| boxes::Subsample { clear, protected })
+                        .collect(),
+                };
+                let plain = decrypt_sample(
+                    scheme,
+                    &[2; 16],
+                    &[7; 16],
+                    &aux,
+                    data,
+                    t.kind == TrackKind::Video,
+                );
+                let len = info.size as usize;
+                assert_eq!(plain, &clear.fragments[i].data[at..at + len], "{scheme:?}");
+                at += len;
+            }
         }
     }
+}
+
+#[test]
+fn cenc_ivs_never_repeat_over_different_content() {
+    let segs = cut("h264_aac_spts.ts", 4, 0);
+    let rec = recorded(&segs);
+    let enc = encryptor(Scheme::Cenc);
+    let clear = |i: usize, tail: bool| remux_segment(&input(&segs, &rec, i, tail), None).unwrap();
+    let a = remux_segment(&input(&segs, &rec, 1, true), Some(&prot(&enc, "news"))).unwrap();
+    // Another stream with the same key and the same segment start: disjoint IVs.
+    let b = remux_segment(&input(&segs, &rec, 1, true), Some(&prot(&enc, "sport"))).unwrap();
+    let ia = ivs_of(&a, &clear(1, true));
+    let ib = ivs_of(&b, &clear(1, true));
+    for (iv, _) in &ia {
+        assert!(ib.iter().all(|(o, _)| o != iv), "two streams share an IV");
+        assert_eq!(&iv[12..], &[0; 4], "the block counter starts at zero");
+    }
+    // Within a segment and over its tracks: one IV per sample.
+    let mut all: Vec<[u8; 16]> = ia.iter().map(|(iv, _)| *iv).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), ia.len());
+    // The same segment remuxed without its tail (other audio samples): an IV that appears in
+    // both only ever encrypts the same bytes.
+    let c = remux_segment(&input(&segs, &rec, 1, false), Some(&prot(&enc, "news"))).unwrap();
+    let ic = ivs_of(&c, &clear(1, false));
+    for (iv, data) in &ic {
+        if let Some((_, other)) = ia.iter().find(|(o, _)| o == iv) {
+            assert_eq!(data, other, "one IV over two different samples");
+        }
+    }
+}
+
+#[test]
+fn counter_ivs_are_refused_for_the_archive() {
+    let segs = cut("h264_aac_spts.ts", 3, 0);
+    let rec = recorded(&segs);
+    let plain = Arc::new(
+        Encryptor::with_constant_iv(
+            CencConfig {
+                scheme: Scheme::Cenc,
+                keys: vec![ContentKey::new([1; 16], [2; 16])],
+                rotate_s: 0,
+                systems: vec![DrmSystem::ClearKey],
+                pssh_data: Vec::new(),
+                source: None,
+            },
+            [7; 16],
+        )
+        .unwrap(),
+    );
+    let err = remux_segment(&input(&segs, &rec, 1, true), Some(&prot(&plain, "news"))).unwrap_err();
+    assert!(matches!(err, RemuxError::KeyUnavailable(_)), "{err:?}");
 }

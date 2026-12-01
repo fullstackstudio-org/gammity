@@ -85,10 +85,18 @@ pub(crate) fn render(file: DvrFile) -> Option<String> {
         DvrFile::Dash(w) => format!("{}.mpd", w.stem()),
         DvrFile::Fmp4Master(w) => format!("{}.fmp4.m3u8", w.stem()),
         DvrFile::Fmp4Media { track, window } => {
-            format!("{}/{}.fmp4.m3u8", track_name(track), window.stem())
+            format!("{}/{}.fmp4.m3u8", track_dir(track, true), window.stem())
         }
-        DvrFile::Init { track, from_ms } => format!("{}/init-{from_ms}.mp4", track_name(track)),
-        DvrFile::Fragment { track, start_ms } => format!("{}/{start_ms}.m4s", track_name(track)),
+        DvrFile::Init {
+            track,
+            hls,
+            from_ms,
+        } => format!("{}/init-{from_ms}.mp4", track_dir(track, hls)),
+        DvrFile::Fragment {
+            track,
+            hls,
+            start_ms,
+        } => format!("{}/{start_ms}.m4s", track_dir(track, hls)),
         DvrFile::Mp4 {
             from_s,
             duration_s,
@@ -100,6 +108,15 @@ pub(crate) fn render(file: DvrFile) -> Option<String> {
             faststart: true,
         } => format!("archive-{from_s}-{duration_s}.faststart.mp4"),
     })
+}
+
+/// The directory of a track: `video` for DASH, `video.hls` for HLS-fMP4.
+pub(crate) fn track_dir(track: u8, hls: bool) -> String {
+    if hls {
+        format!("{}.hls", track_name(track))
+    } else {
+        track_name(track)
+    }
 }
 
 /// The time `file` is about, in Unix milliseconds (`now_ms` for the live forms).
@@ -625,7 +642,9 @@ impl ProxyRequest<'_> {
             }
             let protocol = if matches!(
                 file,
-                DvrFile::Dash(_) | DvrFile::Init { .. } | DvrFile::Fragment { .. }
+                DvrFile::Dash(_)
+                    | DvrFile::Init { hls: false, .. }
+                    | DvrFile::Fragment { hls: false, .. }
             ) {
                 gammity_core::SessionProtocol::Dash
             } else {
@@ -824,8 +843,9 @@ mod tests {
             "index-1796040000-now.mpd",
             "timeshift_rel-30.mpd",
             "index-1796040000-120.fmp4.m3u8",
-            "video/index-1796040000-120.fmp4.m3u8",
-            "audio0/timeshift_rel-30.fmp4.m3u8",
+            "video.hls/index-1796040000-120.fmp4.m3u8",
+            "audio0.hls/timeshift_rel-30.fmp4.m3u8",
+            "video.hls/1796040000123.m4s",
             "video/init-1796040000123.mp4",
             "audio7/1796040000123.m4s",
             "archive-1796040000-300.mp4",

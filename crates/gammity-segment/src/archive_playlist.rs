@@ -33,6 +33,7 @@
 //! on the playlist a segment is listed in.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::cmaf::{CmafSegment, TrackKind};
@@ -178,13 +179,64 @@ pub struct Fmp4Segment {
     pub drm_period: Option<u64>,
 }
 
+/// What a manifest needs of the segment a period is named after: its tracks (names, codecs,
+/// init segments), protection, start on the archive timeline and bit rates. Small; kept per
+/// period, so a manifest needs no remux of a period it has seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fmp4PeriodInfo {
+    /// The period of the segment's remux.
+    pub period: Arc<crate::cmaf::Period>,
+    /// Its start on the archive timeline (`presentationTimeOffset`).
+    pub start_90k: u64,
+    /// Its key period, when encrypted.
+    pub drm_period: Option<u64>,
+    /// The bit rate of each track (from the segment's fragments), at least 1000.
+    pub bandwidths: Vec<u64>,
+}
+
+impl Fmp4PeriodInfo {
+    /// The description of a remuxed segment.
+    #[must_use]
+    pub fn of(seg: &CmafSegment) -> Self {
+        let bandwidths = seg
+            .period
+            .tracks
+            .iter()
+            .zip(&seg.fragments)
+            .map(|(t, f)| {
+                (f.data.len() as u64 * 8 * u64::from(t.timescale))
+                    .checked_div(f.duration)
+                    .unwrap_or(0)
+                    .max(1000)
+            })
+            .collect();
+        Self {
+            period: Arc::clone(&seg.period),
+            start_90k: seg.start_90k,
+            drm_period: seg.drm_period,
+            bandwidths,
+        }
+    }
+
+    /// Approximate memory held (the init segments).
+    #[must_use]
+    pub fn memory(&self) -> usize {
+        256 + self
+            .period
+            .tracks
+            .iter()
+            .map(|t| t.init.len() + 256)
+            .sum::<usize>()
+    }
+}
+
 /// One period of an fMP4 catch-up manifest: a run of segments with one timeline and one
 /// decoder configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Fmp4Period<'a> {
     /// The remux of the period's first segment: its tracks (names, codecs, init segments),
     /// its protection and its start on the archive timeline (`presentationTimeOffset`).
-    pub first: &'a CmafSegment,
+    pub first: &'a Fmp4PeriodInfo,
     /// The segments, oldest first (the first one is the segment `first` was made from).
     pub segments: &'a [Fmp4Segment],
     /// `Period@start` in seconds.
@@ -264,24 +316,13 @@ pub fn fragment_init_uri(from_ms: i64) -> String {
 /// Peak bit rate of track `index` of a period, from the fragments of its first segment.
 #[must_use]
 pub fn fmp4_bandwidth(period: &Fmp4Period<'_>, index: usize) -> u64 {
-    let Some(t) = period.first.period.tracks.get(index) else {
-        return 1000;
-    };
-    period
-        .first
-        .fragments
-        .get(index)
-        .filter(|f| f.duration > 0)
-        .map_or(0, |f| {
-            f.data.len() as u64 * 8 * u64::from(t.timescale) / f.duration
-        })
-        .max(1000)
+    period.first.bandwidths.get(index).copied().unwrap_or(1000)
 }
 
 /// The multivariant playlist of an HLS-fMP4 catch-up: one variant (the video track, else the
 /// first audio track) with the audio tracks as renditions of the group `aud`, from the tracks
 /// of the newest period. `media` is the file name of the media playlists below each track's
-/// directory (`{track}/{media}`).
+/// HLS directory (`{track}.hls/{media}`).
 #[must_use]
 pub fn render_fmp4_master(m: &Fmp4Manifest<'_>, media: &str) -> String {
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
@@ -323,7 +364,7 @@ pub fn render_fmp4_master(m: &Fmp4Manifest<'_>, media: &str) -> String {
             if let Some(ch) = t.channels() {
                 let _ = write!(out, ",CHANNELS=\"{ch}\"");
             }
-            let _ = writeln!(out, ",URI=\"{}/{media}{suffix}\"", t.name);
+            let _ = writeln!(out, ",URI=\"{}.hls/{media}{suffix}\"", t.name);
         }
     }
     let main_track = &tracks[main];
@@ -348,7 +389,7 @@ pub fn render_fmp4_master(m: &Fmp4Manifest<'_>, media: &str) -> String {
     if with_audio_group {
         out.push_str(",AUDIO=\"aud\"");
     }
-    let _ = writeln!(out, "\n{}/{media}{suffix}", main_track.name);
+    let _ = writeln!(out, "\n{}.hls/{media}{suffix}", main_track.name);
     out
 }
 

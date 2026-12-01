@@ -73,6 +73,14 @@ pub struct StreamDvr {
     /// every segment carries its own IV in the playlist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
+    /// Serve the clear forms of the archive (the HLS catch-up with TS segments when
+    /// `encryption` is not set, the timeshift and clip TS streams, the MP4 export, and their
+    /// relays) although an output of the stream encrypts with `drm`. Default `false`: those
+    /// forms then answer 403 `drm_protected`, because anyone who may play the catch-up could
+    /// otherwise copy the protected programme in the clear. Turn it on only when every
+    /// client that may reach the archive is allowed to have the content unprotected.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub allow_clear: bool,
     /// Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
     /// every catch-up request this archive cannot answer itself is authorised here and
     /// relayed from the upstream: with `enabled: false` the stream keeps no archive at all,
@@ -222,6 +230,7 @@ impl Default for StreamDvr {
             max_event_h: d::dvr_max_event_h::get(),
             epg_padding_s: 0,
             encryption: None,
+            allow_clear: false,
             sync: None,
         }
     }
@@ -289,6 +298,12 @@ pub struct DvrSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 100_000))]
     pub sync_mbps: Option<u32>,
+    /// Directory for the temporary files of progressive MP4 exports
+    /// (`archive-{from}-{duration}.mp4?faststart=1`). A relative path is resolved against the
+    /// directory of the config file. Default: `tmp` inside `settings.data_dir`. Leftover files
+    /// are removed when gammity starts. Takes effect at once (no restart).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_tmp_dir: Option<String>,
 }
 
 impl Default for DvrSettings {
@@ -302,6 +317,7 @@ impl Default for DvrSettings {
             flussonic_urls: true,
             max_exports: d::dvr_max_exports::get(),
             sync_mbps: None,
+            export_tmp_dir: None,
         }
     }
 }

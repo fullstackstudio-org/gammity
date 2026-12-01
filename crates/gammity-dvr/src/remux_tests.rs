@@ -126,3 +126,66 @@ fn successors_and_run_starts_come_from_the_index() {
     assert_eq!(r.run_start(&all[9]).unwrap(), all[6]);
     assert_eq!(r.run_start(&all[6]).unwrap(), all[6]);
 }
+
+#[test]
+fn temporary_files_are_private_reserved_and_swept() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new("remux-tmp");
+    let dir = tmp.path().join("tmp");
+    // 0600, removed when dropped.
+    let f = TempFile::create(&dir).unwrap();
+    let mode = std::fs::metadata(&f.path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let path = f.path.clone();
+    drop(f);
+    assert!(!path.exists());
+    // Room: refused without free space or over the total, released when dropped.
+    let disk = crate::testing::FakeDisk::new(10 << 30);
+    let r = reserve_temp(&dir, 2 << 30, disk.as_ref()).unwrap();
+    assert_eq!(
+        reserve_temp(&dir, 8 << 30, disk.as_ref()).unwrap_err(),
+        TempRefusal::NoSpace
+    );
+    drop(r);
+    assert!(reserve_temp(&dir, 8 << 30, disk.as_ref()).is_ok());
+    let huge = crate::testing::FakeDisk::new(1 << 40);
+    assert_eq!(
+        reserve_temp(&dir, MAX_TEMP_TOTAL + 1, huge.as_ref()).unwrap_err(),
+        TempRefusal::Busy
+    );
+    // Leftovers of a crash go, other files stay.
+    std::fs::write(dir.join("gammity-export-0123456789abcdef.mp4.tmp"), b"x").unwrap();
+    std::fs::write(dir.join("keep.txt"), b"x").unwrap();
+    assert_eq!(sweep_temp(&dir), 1);
+    assert!(dir.join("keep.txt").exists());
+}
+
+#[tokio::test]
+async fn a_cancelled_progressive_export_leaves_no_temporary_file() {
+    let tmp = TempDir::new("remux-cancel");
+    let shared = load_shared(&tmp.path().join("arch"), "news");
+    let mut w = ArchiveWriter::open(Arc::clone(&shared), WriterConfig::default(), T0).unwrap();
+    for i in 0..3u64 {
+        w.write(&segment(376, i, 6000), T0 + i as i64 * 6000, T0)
+            .unwrap();
+    }
+    let r = ArchiveReader::new(Arc::clone(&shared), 2000);
+    let metas = r.segments(T0, T0 + 18_000).unwrap();
+    let dir = tmp.path().join("tmp");
+    let opts = Mp4ExportOptions {
+        faststart: true,
+        temp_dir: dir.clone(),
+        ..Mp4ExportOptions::default()
+    };
+    let (tx, _rx) = mpsc::channel(4);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let end = run_mp4_export(&ArchiveRemuxer::default(), &r, &metas, &tx, &cancel, &opts).await;
+    assert!(matches!(end, End::Cancelled), "{end:?}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // And one that fails (nothing remuxable, a closed client): none either.
+    let cancel = CancellationToken::new();
+    drop(_rx);
+    let _ = run_mp4_export(&ArchiveRemuxer::default(), &r, &metas, &tx, &cancel, &opts).await;
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}

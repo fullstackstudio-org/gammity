@@ -125,10 +125,53 @@ pub struct SegmentInput<'a> {
 /// Common encryption of a remux (AD-67).
 #[derive(Debug, Clone)]
 pub struct Protection {
-    /// The encryptor (one per stream and DRM setting, so init segments and fragments agree).
+    /// The encryptor (one per stream and DRM setting, so init segments and fragments agree;
+    /// `cenc` needs one [`Encryptor::with_derived_ivs`]).
     pub encryptor: Arc<Encryptor>,
     /// The key period of the segment.
     pub period: u64,
+    /// What the `cenc` IVs of the archive of this stream and output are derived from
+    /// ([`iv_salt`]).
+    pub salt: [u8; 32],
+}
+
+/// The salt of the `cenc` IVs of the archive of stream `stream` encrypted with the `drm` of
+/// its output `output`: two streams (or outputs) that share a key never share an IV.
+#[must_use]
+pub fn iv_salt(stream: &str, output: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"gammity archive cenc iv salt\0");
+    h.update(stream.as_bytes());
+    h.update([0]);
+    h.update(output.as_bytes());
+    h.finalize().into()
+}
+
+/// The 16-byte `cenc` IV of sample `index` of track `track` of the segment that started at
+/// `start_ms`: SHA-256 over the salt, these, and the sample's clear bytes, its last four bytes
+/// zero (the block counter). Two samples with different content never share an IV, whatever
+/// node remuxed them (packet loss, a tail or not); the same sample always gets the same one.
+#[must_use]
+pub fn sample_iv(
+    salt: &[u8; 32],
+    start_ms: i64,
+    track: &str,
+    index: usize,
+    clear: &[u8],
+) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(start_ms.to_be_bytes());
+    h.update(track.as_bytes());
+    h.update([0]);
+    h.update((index as u64).to_be_bytes());
+    h.update(clear);
+    let d = h.finalize();
+    let mut iv = [0u8; 16];
+    iv[..12].copy_from_slice(&d[..12]);
+    iv
 }
 
 /// Why a segment could not be remuxed.
@@ -143,13 +186,6 @@ pub enum RemuxError {
     /// The DRM key of the segment's key period is not available (fail closed).
     #[error("{}", .0.reason)]
     KeyUnavailable(KeyMissing),
-}
-
-/// The first `cenc` IV of a segment: the top bit set (outside the random range a live
-/// packager starts from in practice) and the start time above 2^20 samples, so the IVs of two
-/// segments never overlap and every remux of a segment uses the same ones.
-fn iv_start(start_ms: i64) -> u64 {
-    (1 << 63) | (u64::try_from(start_ms.max(0)).unwrap_or(0) << 20)
 }
 
 /// Remuxes one recorded segment; see the module documentation. The result's period has the
@@ -168,8 +204,15 @@ pub fn remux_segment(
         target: Duration::from_millis(input.duration_90k / 90),
     });
     if let Some(prot) = protection {
+        if prot.encryptor.scheme() == super::encrypt::Scheme::Cenc
+            && !prot.encryptor.has_derived_ivs()
+        {
+            // Counter IVs could repeat between remuxes: never encrypt the archive with them.
+            return Err(RemuxError::KeyUnavailable(KeyMissing::failed(
+                "the archive needs an encryptor with derived IVs",
+            )));
+        }
         p.drm = Some(Arc::clone(&prot.encryptor));
-        p.iv_counter = iv_start(input.start_ms);
     }
     p.feed(&[input.data], false);
     if let Some(reason) = &p.unsupported {
@@ -209,7 +252,8 @@ pub fn remux_segment(
         .into_iter()
         .map(|(i, mut run)| {
             let video = p.tracks[i].kind() == TrackKind::Video;
-            let protection = p.protect(i, &mut run, drm_period);
+            let protection =
+                protection.and_then(|prot| protect(&mut p, i, &mut run, prot, input.start_ms));
             run.fragment(sequence, video, protection.as_ref())
         })
         .collect();
@@ -260,6 +304,44 @@ pub fn remux_segment(
         key_uri: None,
         drm_period,
     })
+}
+
+/// Encrypts the samples of `run` (track `i`) with 16-byte IVs from [`sample_iv`]; the clear
+/// samples are zeroed and nothing is protected when the key is unknown (it was prepared).
+fn protect(
+    p: &mut Packager,
+    i: usize,
+    run: &mut super::Run,
+    prot: &Protection,
+    start_ms: i64,
+) -> Option<super::boxes::FragmentProtection> {
+    let t = &mut p.tracks[i];
+    let codec = t.codec();
+    let params = t.slice_params();
+    let name = t.name.clone();
+    let mut data: Vec<Vec<u8>> = run
+        .samples
+        .iter_mut()
+        .map(|s| std::mem::take(&mut s.data))
+        .collect();
+    let mut iv_of =
+        |index: usize, clear: &[u8]| sample_iv(&prot.salt, start_ms, &name, index, clear);
+    let protection = prot.encryptor.protect_derived(
+        prot.period,
+        codec,
+        &mut data,
+        &mut iv_of,
+        params.as_deref(),
+    );
+    if protection.is_none() {
+        for d in &mut data {
+            d.fill(0);
+        }
+    }
+    for (s, d) in run.samples.iter_mut().zip(data) {
+        s.data = d;
+    }
+    protection
 }
 
 /// Completes the audio PES in progress at the end of a segment from the continuation packets

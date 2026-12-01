@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use gammity_segment::archive_playlist::Fmp4PeriodInfo;
 use gammity_segment::cmaf::archive::{
     Probe, Protection, RemuxError, SegmentInput, probe, remux_segment, segment_time,
 };
@@ -46,8 +47,10 @@ pub const TAIL_BYTES: usize = 256 * 1024;
 /// Neighbouring segments whose places on the archive timeline differ from their indexed
 /// durations by more than this (90 kHz) are in different periods.
 pub const TIMELINE_TOLERANCE_90K: u64 = 45_000;
-/// Probes kept in the cache.
-const PROBE_ENTRIES: usize = 200_000;
+/// Bytes of probes kept in the cache (about 100 000 segments of two tracks).
+pub const PROBE_CACHE_BYTES: usize = 48 << 20;
+/// Bytes of period descriptions kept ([`ArchiveRemuxer::period_info`]).
+pub const PERIOD_CACHE_BYTES: usize = 16 << 20;
 /// Segments probed per blocking task.
 const PROBE_BATCH: usize = 64;
 
@@ -113,6 +116,14 @@ struct SegmentCache {
 struct ProbeCache {
     map: HashMap<(String, i64), (Arc<Probe>, u64)>,
     tick: u64,
+    bytes: usize,
+}
+
+#[derive(Debug, Default)]
+struct PeriodCache {
+    map: HashMap<Key, (Arc<Fmp4PeriodInfo>, u64)>,
+    tick: u64,
+    bytes: usize,
 }
 
 /// Remuxes recorded segments; see the module documentation. Shared by all archives.
@@ -123,6 +134,7 @@ pub struct ArchiveRemuxer {
     cache: Mutex<SegmentCache>,
     inflight: Mutex<HashMap<Key, Flight>>,
     probes: Mutex<ProbeCache>,
+    periods: Mutex<PeriodCache>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -145,6 +157,7 @@ impl ArchiveRemuxer {
             cache: Mutex::default(),
             inflight: Mutex::default(),
             probes: Mutex::default(),
+            periods: Mutex::default(),
         }
     }
 
@@ -262,6 +275,67 @@ impl ArchiveRemuxer {
         result.map(|s| (s, tail))
     }
 
+    /// Bytes held by the probe cache.
+    #[must_use]
+    pub fn probe_bytes(&self) -> usize {
+        lock(&self.probes).bytes
+    }
+
+    /// What a manifest needs of the period named after `meta` ([`Fmp4PeriodInfo`]): from a
+    /// small cache of its own (bounded in bytes), else from the remux of `meta`. A manifest
+    /// request thus remuxes nothing for a period it saw before.
+    ///
+    /// # Errors
+    ///
+    /// See [`RemuxFailure`].
+    pub async fn period_info(
+        &self,
+        reader: &ArchiveReader,
+        meta: SegmentMeta,
+        protection: Option<Protection>,
+    ) -> Result<Arc<Fmp4PeriodInfo>, RemuxFailure> {
+        let key = Key {
+            archive: reader.name(),
+            start_ms: meta.start_ms,
+            tail: false,
+            protection: protection
+                .as_ref()
+                .map(|p| (Arc::as_ptr(&p.encryptor) as usize, p.period)),
+        };
+        {
+            let mut c = lock(&self.periods);
+            c.tick += 1;
+            let tick = c.tick;
+            if let Some((info, t)) = c.map.get_mut(&key) {
+                *t = tick;
+                return Ok(Arc::clone(info));
+            }
+        }
+        let seg = self.segment(reader, meta, protection).await?;
+        let info = Arc::new(Fmp4PeriodInfo::of(&seg));
+        let mut c = lock(&self.periods);
+        c.tick += 1;
+        let tick = c.tick;
+        c.bytes += info.memory();
+        if let Some((old, _)) = c.map.insert(key, (Arc::clone(&info), tick)) {
+            c.bytes = c.bytes.saturating_sub(old.memory());
+        }
+        while c.bytes > PERIOD_CACHE_BYTES {
+            let Some(oldest) = c
+                .map
+                .iter()
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((old, _)) = c.map.remove(&oldest) {
+                c.bytes = c.bytes.saturating_sub(old.memory());
+            }
+        }
+        Ok(info)
+    }
+
     /// The remux of `meta` made now, past the cache (exports, which read every segment once).
     ///
     /// # Errors
@@ -331,18 +405,32 @@ impl ArchiveRemuxer {
             .await
             .map_err(|e| io::Error::other(format!("probe task failed: {e}")))??;
             let mut c = lock(&self.probes);
-            if c.map.len() + read.len() > PROBE_ENTRIES {
+            let adding: usize = read
+                .iter()
+                .map(|(_, _, p)| p.memory() + archive.len())
+                .sum();
+            if c.bytes + adding > PROBE_CACHE_BYTES {
                 // Forget the older half.
                 let mut ticks: Vec<u64> = c.map.values().map(|(_, t)| *t).collect();
                 ticks.sort_unstable();
                 let cut = ticks.get(ticks.len() / 2).copied().unwrap_or(0);
                 c.map.retain(|_, (_, t)| *t > cut);
+                c.bytes = c
+                    .map
+                    .iter()
+                    .map(|((a, _), (p, _))| p.memory() + a.len())
+                    .sum();
             }
             c.tick += 1;
             let tick = c.tick;
             for (i, start_ms, p) in read {
-                c.map
-                    .insert((archive.clone(), start_ms), (Arc::clone(&p), tick));
+                c.bytes += p.memory() + archive.len();
+                if let Some((old, _)) = c
+                    .map
+                    .insert((archive.clone(), start_ms), (Arc::clone(&p), tick))
+                {
+                    c.bytes = c.bytes.saturating_sub(old.memory() + archive.len());
+                }
                 out[i] = Some(p);
             }
         }
@@ -423,8 +511,10 @@ pub struct Mp4ExportOptions {
     pub faststart: bool,
     /// Largest progressive file: the export fails when the temporary file grows past this.
     pub max_bytes: u64,
-    /// Where the temporary file of a progressive file is made.
+    /// Where the temporary file of a progressive file is made (`settings.dvr.export_tmp_dir`).
     pub temp_dir: PathBuf,
+    /// The room reserved for it ([`reserve_temp`]), held until the export ends.
+    pub reservation: Option<Arc<TempReservation>>,
     /// A piece that cannot be queued for this long ends the export as a slow consumer.
     pub stall: Duration,
     /// Largest piece handed to the channel.
@@ -437,6 +527,7 @@ impl Default for Mp4ExportOptions {
             faststart: false,
             max_bytes: 4 << 30,
             temp_dir: std::env::temp_dir(),
+            reservation: None,
             stall: Duration::from_secs(5),
             chunk: 256 * 1024,
         }
@@ -541,8 +632,95 @@ struct TempFile {
     path: PathBuf,
 }
 
+/// The name prefix and suffix of the temporary files of progressive exports.
+const TEMP_PREFIX: &str = "gammity-export-";
+const TEMP_SUFFIX: &str = ".mp4.tmp";
+/// Bytes all progressive exports together may hold in temporary files.
+pub const MAX_TEMP_TOTAL: u64 = 16 << 30;
+/// Space left free on the disk of the temporary files besides an export's estimate.
+pub const TEMP_FREE_MARGIN: u64 = 1 << 30;
+
+static TEMP_RESERVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Room for the temporary file of one progressive export, released when dropped.
+#[derive(Debug)]
+pub struct TempReservation(u64);
+
+impl Drop for TempReservation {
+    fn drop(&mut self) {
+        TEMP_RESERVED.fetch_sub(self.0, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Why a progressive export cannot start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TempRefusal {
+    /// The temporary files of the running exports already hold [`MAX_TEMP_TOTAL`].
+    #[error("too many progressive exports are being built")]
+    Busy,
+    /// The disk of the temporary directory has too little free space.
+    #[error("not enough free space for the temporary file")]
+    NoSpace,
+    /// The temporary directory cannot be used.
+    #[error("the temporary directory cannot be used: {0}")]
+    Dir(String),
+}
+
+/// Reserves `estimate` bytes for the temporary file of a progressive export in `dir`
+/// (created when missing): refused when all exports together would hold more than
+/// [`MAX_TEMP_TOTAL`] or the disk would keep less than [`TEMP_FREE_MARGIN`] free. Blocking.
+///
+/// # Errors
+///
+/// See [`TempRefusal`].
+pub fn reserve_temp(
+    dir: &std::path::Path,
+    estimate: u64,
+    free: &dyn crate::retention::FreeSpace,
+) -> Result<TempReservation, TempRefusal> {
+    std::fs::create_dir_all(dir).map_err(|e| TempRefusal::Dir(e.to_string()))?;
+    let available = free
+        .free_bytes(dir)
+        .map_err(|e| TempRefusal::Dir(e.to_string()))?;
+    let reserved = TEMP_RESERVED.fetch_add(estimate, std::sync::atomic::Ordering::AcqRel);
+    let held = TempReservation(estimate);
+    if reserved.saturating_add(estimate) > MAX_TEMP_TOTAL {
+        return Err(TempRefusal::Busy);
+    }
+    if available
+        < reserved
+            .saturating_add(estimate)
+            .saturating_add(TEMP_FREE_MARGIN)
+    {
+        return Err(TempRefusal::NoSpace);
+    }
+    Ok(held)
+}
+
+/// Removes the temporary files of progressive exports left in `dir` (by a crash); returns how
+/// many. Blocking.
+pub fn sweep_temp(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(TEMP_PREFIX)
+            && name.ends_with(TEMP_SUFFIX)
+            && std::fs::remove_file(e.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 impl TempFile {
     fn create(dir: &std::path::Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(dir)?;
         let mut seed = [0u8; 8];
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -550,7 +728,7 @@ impl TempFile {
         seed.copy_from_slice(&(nanos as u64 ^ u64::from(std::process::id())).to_le_bytes());
         for attempt in 0u64..16 {
             let name = format!(
-                "gammity-export-{:016x}.mp4.tmp",
+                "{TEMP_PREFIX}{:016x}{TEMP_SUFFIX}",
                 u64::from_le_bytes(seed).wrapping_add(attempt.wrapping_mul(0x9E37_79B9))
             );
             let path = dir.join(name);
@@ -558,6 +736,7 @@ impl TempFile {
                 .read(true)
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .open(&path)
             {
                 Ok(file) => return Ok(Self { file, path }),

@@ -205,25 +205,31 @@ pub enum DvrFile {
     /// The HLS-fMP4 multivariant playlist of a window: the HLS names with `.fmp4.m3u8`, or with
     /// `.m3u8` and `?container=fmp4`.
     Fmp4Master(Window),
-    /// `{track}/{window}.fmp4.m3u8`: the HLS-fMP4 media playlist of one track.
+    /// `{track}.hls/{window}.fmp4.m3u8`: the HLS-fMP4 media playlist of one track.
     Fmp4Media {
         /// The track ([`gammity_segment::cmaf::archive::track_index`]).
         track: u8,
         /// The window.
         window: Window,
     },
-    /// `{track}/init-{from_ms}.mp4`: the init segment of a track as the segment that starts
-    /// at `from_ms` describes it.
+    /// `{track}/init-{from_ms}.mp4` (DASH) and `{track}.hls/init-{from_ms}.mp4` (HLS-fMP4):
+    /// the init segment of a track as the segment that starts at `from_ms` describes it.
     Init {
         /// The track.
         track: u8,
+        /// Of the HLS-fMP4 forms (a `.hls` directory: admitted as HLS, with the DRM of the
+        /// HLS-fMP4 output).
+        hls: bool,
         /// Wall-clock start of the segment, Unix ms.
         from_ms: i64,
     },
-    /// `{track}/{start_ms}.m4s`: one archived segment of a track as an fMP4 fragment.
+    /// `{track}/{start_ms}.m4s` (DASH) and `{track}.hls/{start_ms}.m4s` (HLS-fMP4): one
+    /// archived segment of a track as an fMP4 fragment.
     Fragment {
         /// The track.
         track: u8,
+        /// Of the HLS-fMP4 forms.
+        hls: bool,
         /// Wall-clock start of the segment, Unix ms.
         start_ms: i64,
     },
@@ -317,15 +323,23 @@ impl DvrFile {
         }
     }
 
+    /// A growing playlist or manifest (EVENT or sliding, any container): one source per
+    /// client for as long as it asks.
+    fn growing(self) -> bool {
+        matches!(
+            self.window(),
+            Some(Window::Event { .. } | Window::Sliding { .. })
+        )
+    }
+
     /// The protocol a request for this file is admitted with.
     fn access_protocol(self) -> AccessProtocol {
         if self.is_ts_stream() {
             AccessProtocol::HttpTs
         } else if matches!(
             self,
-            Self::Dash(_) | Self::Init { .. } | Self::Fragment { .. }
+            Self::Dash(_) | Self::Init { hls: false, .. } | Self::Fragment { hls: false, .. }
         ) {
-            // Init segments and fragments are shared by DASH and HLS-fMP4: admitted as DASH.
             AccessProtocol::Dash
         } else {
             AccessProtocol::Hls
@@ -418,13 +432,26 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
             duration_s: seconds(duration, 1)?,
         });
     }
-    if let Some((track, rest)) = file.split_once('/') {
-        let track = gammity_segment::cmaf::archive::track_index(track)?;
-        return parse_track_file(rest).map(|f| match f {
-            TrackFile::Init(from_ms) => DvrFile::Init { track, from_ms },
-            TrackFile::Fragment(start_ms) => DvrFile::Fragment { track, start_ms },
-            TrackFile::Media(window) => DvrFile::Fmp4Media { track, window },
-        });
+    if let Some((dir, rest)) = file.split_once('/') {
+        let (dir, hls) = match dir.strip_suffix(".hls") {
+            Some(d) => (d, true),
+            None => (dir, false),
+        };
+        let track = gammity_segment::cmaf::archive::track_index(dir)?;
+        return match parse_track_file(rest)? {
+            TrackFile::Init(from_ms) => Some(DvrFile::Init {
+                track,
+                hls,
+                from_ms,
+            }),
+            TrackFile::Fragment(start_ms) => Some(DvrFile::Fragment {
+                track,
+                hls,
+                start_ms,
+            }),
+            // Media playlists are HLS only.
+            TrackFile::Media(window) => hls.then_some(DvrFile::Fmp4Media { track, window }),
+        };
     }
     if let Some(name) = file.strip_suffix(".mpd") {
         return parse_window(name).map(DvrFile::Dash);
@@ -606,9 +633,10 @@ pub(crate) struct DvrPlay {
     sticky: Mutex<HashMap<String, (bool, Instant)>>,
     /// Remuxes recorded segments for the fMP4 forms and the MP4 export (AD-68).
     remuxer: Arc<gammity_dvr::ArchiveRemuxer>,
-    /// The common encryption of the fMP4 forms per stream (AD-67): one encryptor per stream
-    /// and DRM setting, so init segments and fragments agree. Key: stream; value: the
-    /// fingerprint of the setting and the encryptor.
+    /// The common encryption of the fMP4 forms per stream and form (AD-67): one encryptor per
+    /// stream, form and DRM setting, so init segments and fragments agree. Key:
+    /// `{stream}|dash` or `{stream}|hls`; value: the fingerprint of the setting and the
+    /// encryptor.
     drm: Mutex<HashMap<String, (u64, Arc<gammity_segment::cmaf::encrypt::Encryptor>)>>,
 }
 
@@ -624,6 +652,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl DvrPlay {
     pub(crate) fn new(handle: DvrHandle, config: ConfigStore) -> Self {
+        // Temporary files of progressive MP4 exports a crash left behind.
+        let removed = gammity_dvr::sweep_temp(&ts::export_tmp_dir(&config));
+        if removed > 0 {
+            tracing::info!(removed, "removed leftover temporary files of MP4 exports");
+        }
         Self {
             handle,
             config,
@@ -742,7 +775,10 @@ impl DvrPlay {
                 map.remove(&key);
             }
             let mut drm = lock(&self.drm);
-            drm.retain(|stream, _| config.stream(stream).is_some_and(|s| s.dvr.is_some()));
+            drm.retain(|slot, _| {
+                let stream = slot.split_once('|').map_or(slot.as_str(), |(s, _)| s);
+                config.stream(stream).is_some_and(|s| s.dvr.is_some())
+            });
         }
         self.close_orphans(|stream| config.stream(stream).is_some_and(|s| s.dvr.is_some()));
         lock(&self.limits)
@@ -902,9 +938,7 @@ impl DvrPlay {
         }
         // A growing playlist that came from another node keeps coming from one for as long as
         // the client asks, so its segment names never jump between two archives.
-        let sticky = (mode == DvrFallback::Proxy
-            && matches!(file, DvrFile::Event { .. } | DvrFile::Sliding { .. }))
-        .then(|| {
+        let sticky = (mode == DvrFallback::Proxy && file.growing()).then(|| {
             format!(
                 "cluster|{}|{file:?}|{}",
                 stream.id,
@@ -1164,6 +1198,22 @@ async fn serve_file(
         // The peer's grant was checked by the link route.
         Mode::Peer { .. } => peer_client(),
     };
+    // The clear forms of a stream that an output protects with DRM (local or relayed): only
+    // with `dvr.allow_clear`. A link peer protects (or refuses) what it gets itself.
+    let clear = match file {
+        DvrFile::Segment { .. }
+        | DvrFile::Vod { .. }
+        | DvrFile::Event { .. }
+        | DvrFile::Sliding { .. } => stream_dvr.encryption.is_none(),
+        DvrFile::TsAbs { .. }
+        | DvrFile::TsRel { .. }
+        | DvrFile::Export { .. }
+        | DvrFile::Mp4 { .. } => true,
+        _ => false,
+    };
+    if mode == Mode::Viewer && clear && !stream_dvr.allow_clear && fmp4::has_drm_output(stream) {
+        return fmp4::drm_protected();
+    }
     let Some(permit) = dvr.permit(&client, mode) else {
         let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many requests\n");
         r.headers_mut()
@@ -1247,7 +1297,8 @@ async fn serve_file(
     {
         let remote = relay.remote(&stream.id);
         // A growing playlist keeps the source it started with, for as long as the client asks.
-        let sticky = matches!(file, DvrFile::Event { .. } | DvrFile::Sliding { .. })
+        let sticky = file
+            .growing()
             .then(|| format!("{}|{file:?}|{}", stream.id, client_key(&client, mode)));
         let now = Instant::now();
         let decided = match sticky.as_deref().and_then(|k| dvr.sticky_get(k, now)) {
@@ -1892,7 +1943,7 @@ mod tests {
             Some(DvrFile::Dash(Window::Sliding { delay_s: 30 }))
         );
         assert_eq!(
-            parse_file("audio1/index-1796040000-now.fmp4.m3u8"),
+            parse_file("audio1.hls/index-1796040000-now.fmp4.m3u8"),
             Some(DvrFile::Fmp4Media {
                 track: 2,
                 window: Window::Event {
@@ -1904,6 +1955,15 @@ mod tests {
             parse_file("video/init-1796040000123.mp4"),
             Some(DvrFile::Init {
                 track: 0,
+                hls: false,
+                from_ms: 1_796_040_000_123
+            })
+        );
+        assert_eq!(
+            parse_file("video.hls/init-1796040000123.mp4"),
+            Some(DvrFile::Init {
+                track: 0,
+                hls: true,
                 from_ms: 1_796_040_000_123
             })
         );
@@ -1911,6 +1971,7 @@ mod tests {
             parse_file("audio0/1796040000123.m4s"),
             Some(DvrFile::Fragment {
                 track: 1,
+                hls: false,
                 start_ms: 1_796_040_000_123
             })
         );
@@ -1942,7 +2003,8 @@ mod tests {
         );
         let seg = parse_file("1796040000123.ts").unwrap();
         assert_eq!(seg.with_query(Some("container=fmp4")), seg);
-        // Protocols: DASH for the manifest and the track files, HLS for the playlists.
+        // Protocols: DASH for the manifest and its track files, HLS for the playlists and the
+        // `.hls` track files.
         assert_eq!(DvrFile::Dash(vod).access_protocol(), AccessProtocol::Dash);
         assert_eq!(
             parse_file("video/1796040000123.m4s")
@@ -1955,12 +2017,21 @@ mod tests {
             AccessProtocol::Hls
         );
         assert_eq!(mp4.access_protocol(), AccessProtocol::HttpTs);
+        assert_eq!(
+            parse_file("video.hls/1796040000123.m4s")
+                .unwrap()
+                .access_protocol(),
+            AccessProtocol::Hls
+        );
         for bad in [
             "audio8/1796040000123.m4s",
             "video/1796040000123.ts",
             "video/init.mp4",
             "video/init-1796040000.mp4",
             "video/index-1796040000-120.m3u8",
+            "video/index-1796040000-120.fmp4.m3u8",
+            "video.dash/1796040000123.m4s",
+            "video.hls.hls/1796040000123.m4s",
             "video/audio0/1796040000123.m4s",
             "subs/1796040000123.m4s",
             "Video/1796040000123.m4s",

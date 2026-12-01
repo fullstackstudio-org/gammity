@@ -551,6 +551,22 @@ impl Validator {
                 );
             }
         }
+        // AD-68: the clear forms of the archive (TS catch-up, timeshift, exports) are refused
+        // for such a stream; say so, unless it chose either way.
+        if let Some(dvr) = &s.dvr
+            && dvr.serves()
+            && dvr.encryption.is_none()
+            && !dvr.allow_clear
+        {
+            self.warn(
+                &format!("{base}.dvr"),
+                "an output of this stream encrypts with drm, so the clear forms of its archive \
+                 (HLS with TS segments, timeshift and clip TS, the MP4 export) answer 403 \
+                 drm_protected; DASH and HLS-fMP4 catch-up are encrypted like the outputs. Set \
+                 dvr.encryption for AES-128 TS catch-up, or dvr.allow_clear to serve them clear"
+                    .to_owned(),
+            );
+        }
     }
 }
 
@@ -676,6 +692,26 @@ mod tests {
             warned.contains(&"streams[0].outputs[0].drm.systems[0]"),
             "{list:?}"
         );
+    }
+
+    #[test]
+    fn an_archive_of_a_protected_stream_without_a_choice_is_a_warning() {
+        let outputs = serde_json::json!([
+            { "type": "dash", "id": "d", "drm": { "provider": "test" } }
+        ]);
+        let warned = |dvr: serde_json::Value| {
+            let mut cfg = base(outputs.clone());
+            cfg["streams"][0]["dvr"] = dvr;
+            issues(cfg).iter().any(|(p, s, m)| {
+                p == "streams[0].dvr" && *s == Severity::Warning && m.contains("drm_protected")
+            })
+        };
+        assert!(warned(serde_json::json!({ "retention_h": 1 })));
+        assert!(!warned(
+            serde_json::json!({ "retention_h": 1, "allow_clear": true })
+        ));
+        assert!(!warned(serde_json::json!({ "retention_h": 1,
+            "encryption": { "method": "aes-128" } })));
     }
 
     #[test]

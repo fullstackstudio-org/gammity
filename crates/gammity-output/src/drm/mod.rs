@@ -24,6 +24,7 @@
 //!
 //! Key bytes and credentials never reach a log, a metric or the status.
 
+pub mod archive;
 pub mod cpix;
 #[cfg(test)]
 pub(crate) mod fake_kms;
@@ -182,6 +183,8 @@ struct State {
     status: HashMap<String, Arc<ProviderStatus>>,
     /// Live sources by what they fetch.
     sources: HashMap<SourceKey, Weak<ProviderSource>>,
+    /// The exact-key sources of the archive (AD-68), by what they fetch.
+    archive_sources: HashMap<SourceKey, Weak<archive::ArchiveSource>>,
     /// `Some` while the ClearKey endpoint is on: the networks that get keys (empty:
     /// loopback only).
     clearkey: Option<Vec<Cidr>>,
@@ -458,8 +461,9 @@ impl DrmRegistry {
         output: &str,
         constant_iv: Option<[u8; 16]>,
     ) -> Result<Arc<Encryptor>, String> {
+        // The archive's encryptor (a given constant IV): 16-byte `cenc` IVs derived per sample.
         let make = |c: CencConfig| match constant_iv {
-            Some(iv) => Encryptor::with_constant_iv(c, iv),
+            Some(iv) => Encryptor::with_constant_iv(c, iv).map(Encryptor::with_derived_ivs),
             None => Encryptor::new(c),
         };
         let mut s = self.state.write().unwrap_or_else(PoisonError::into_inner);
@@ -535,6 +539,39 @@ impl DrmRegistry {
             systems: cfg.systems.clone(),
             rotate_s: cfg.rotate_s,
         };
+        if constant_iv.is_some() {
+            // The archive: exact keys of past periods from a source of its own, never the
+            // live source (no stand-in key, no move of its prefetch).
+            let src: Arc<archive::ArchiveSource> =
+                match s.archive_sources.get(&key).and_then(Weak::upgrade) {
+                    Some(src) => src,
+                    None => {
+                        let src = archive::ArchiveSource::new(
+                            archive::ArchiveSourceConfig {
+                                provider: cfg.provider.clone(),
+                                content_id: key.content_id.clone(),
+                                rotate_s: cfg.rotate_s,
+                                scheme,
+                                systems: systems.clone(),
+                            },
+                            Arc::clone(&remote.fetcher),
+                        );
+                        s.archive_sources.retain(|_, w| w.strong_count() > 0);
+                        s.archive_sources.insert(key, Arc::downgrade(&src));
+                        src
+                    }
+                };
+            return make(CencConfig {
+                scheme,
+                keys: Vec::new(),
+                rotate_s: cfg.rotate_s,
+                systems,
+                pssh_data: Vec::new(),
+                source: Some(src),
+            })
+            .map(Arc::new)
+            .map_err(|e| format!("DRM key provider {:?}: {e}", cfg.provider));
+        }
         let source = match s.sources.get(&key).and_then(Weak::upgrade) {
             Some(src) => src,
             None => {

@@ -239,11 +239,51 @@ impl TsRequest<'_> {
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
             return Ok(r);
         };
-        let opts = Mp4ExportOptions {
+        let mut opts = Mp4ExportOptions {
             faststart,
             max_bytes: MAX_FASTSTART_BYTES,
             ..Mp4ExportOptions::default()
         };
+        if faststart {
+            // Room for the temporary file: in `settings.dvr.export_tmp_dir`, within the total
+            // of all exports, with free space left on its disk.
+            let dir = export_tmp_dir(&self.dvr.config);
+            let estimate = metas.iter().map(|m| u64::from(m.len)).sum::<u64>();
+            let at = dir.clone();
+            let reserved = tokio::task::spawn_blocking(move || {
+                gammity_dvr::reserve_temp(&at, estimate, &gammity_dvr::StatvfsFreeSpace)
+            })
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))?;
+            match reserved {
+                Ok(r) => {
+                    opts.temp_dir = dir;
+                    opts.reservation = Some(Arc::new(r));
+                }
+                Err(gammity_dvr::TempRefusal::Busy) => {
+                    let mut r = plain(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "too many progressive MP4 exports are being built\n",
+                    );
+                    r.headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+                    return Ok(r);
+                }
+                Err(gammity_dvr::TempRefusal::NoSpace) => {
+                    return Ok(plain(
+                        StatusCode::INSUFFICIENT_STORAGE,
+                        "not enough free space for a progressive MP4 file; leave out faststart\n",
+                    ));
+                }
+                Err(gammity_dvr::TempRefusal::Dir(e)) => {
+                    tracing::warn!(dir = %dir.display(), error = %e, "the temporary directory of MP4 exports cannot be used");
+                    return Ok(plain(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the temporary directory of MP4 exports cannot be used\n",
+                    ));
+                }
+            }
+        }
         Ok(self.start(
             reader.clone(),
             Feed::Mp4(metas, Box::new(opts)),
@@ -375,6 +415,24 @@ impl TsRequest<'_> {
             disposition.as_deref(),
             content_type,
         )
+    }
+}
+
+/// `settings.dvr.export_tmp_dir`, resolved: relative to the directory of the config file;
+/// `tmp` inside the data directory by default.
+pub(super) fn export_tmp_dir(store: &gammity_config::ConfigStore) -> std::path::PathBuf {
+    let config = store.config();
+    match config.settings.dvr.export_tmp_dir.as_deref() {
+        Some(dir) if std::path::Path::new(dir).is_absolute() => std::path::PathBuf::from(dir),
+        Some(dir) => store
+            .path()
+            .parent()
+            .map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+            .join(dir),
+        None => gammity_config::history::data_dir(&config, store.path()).join("tmp"),
     }
 }
 

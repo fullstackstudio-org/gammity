@@ -11,19 +11,29 @@ All notable changes to gammity are documented in this file. The format is based 
 
 - The archive as fMP4 (AD-68): DASH and HLS-fMP4 catch-up and an MP4 export, next to the TS forms and with the same
   names. Below `/dvr/{stream}/` (and the Flussonic alias): `index-{from}-{duration}.mpd` (static),
-  `index-{from}-now.mpd`, `timeshift_abs-{from}.mpd` and `timeshift_rel-{seconds}.mpd` (dynamic), the HLS names with
-  `.fmp4.m3u8` or `.m3u8?container=fmp4`, the track files `{track}/init-{from_ms}.mp4` and `{track}/{start_ms}.m4s`,
-  and `archive-{from}-{duration}.mp4` (fragmented; `?faststart=1` gives a progressive file with the `moov` first,
-  built through a temporary file, at most 4 GiB of TS). Nothing extra is recorded: each archived segment is remuxed per
-  request into one fragment per track, placed on a timeline that follows from its own PTS and wall-clock start, so a
-  fragment has the same bytes on every node; a small cache (64 MiB) and one remux per segment for concurrent
-  requests keep the cost down, with remuxing off the stream workers. Periods start at gaps, discontinuities, timestamp
-  jumps and decoder configuration changes. Access, sessions and limits follow the TS forms (`dash` for manifests and
-  track files, `hls` for the playlists, `http_ts` for the export); MPEG-2 video answers `unsupported codec`. When a
-  DASH or HLS-fMP4 output of the stream has `drm`, the fMP4 forms are encrypted with the same `drm` block; with only
-  `dvr.encryption` they are refused (403) rather than served clear. The link relay and the cluster fallback relay the
-  new forms by their canonical names and rewrite relayed manifests and playlists. See
+  `index-{from}-now.mpd`, `timeshift_abs-{from}.mpd` and `timeshift_rel-{seconds}.mpd` (dynamic) with the track files
+  `{track}/init-{from_ms}.mp4` and `{track}/{start_ms}.m4s`; the HLS names with `.fmp4.m3u8` or
+  `.m3u8?container=fmp4`, with their media playlists and track files below `{track}.hls/`; and
+  `archive-{from}-{duration}.mp4` (fragmented; `?faststart=1` gives a progressive file with the `moov` first, built
+  through a temporary file in the new `settings.dvr.export_tmp_dir`, default `<data_dir>/tmp`, at most 4 GiB of TS,
+  16 GiB for all exports together, with free space checked first). Nothing extra is recorded: each archived segment
+  is remuxed per request into one fragment per track, placed on a timeline that follows from its own PTS and
+  wall-clock start, so a fragment has the same bytes on every node; caches of remuxed segments (64 MiB), period
+  descriptions (16 MiB) and decoder configurations (48 MiB), and one remux per segment for concurrent requests keep
+  the cost down, with remuxing off the stream workers. Periods start at gaps, discontinuities, timestamp jumps and
+  decoder configuration changes; a manifest holds at most 64 (a closed range with more answers 413). Access, sessions
+  and limits follow the TS forms (`dash` for the DASH forms, `hls` for the HLS-fMP4 forms, `http_ts` for the export);
+  MPEG-2 video answers `unsupported codec`. The link relay and the cluster fallback relay the new forms by their
+  canonical names and check relayed manifests against an allowlist. See
   [docs/dvr.md](docs/dvr.md#catch-up-over-dash-and-hls-fmp4-mp4-export).
+- DRM and the archive: the DASH forms of the archive are encrypted with the `drm` of the stream's `dash` output, the
+  HLS-fMP4 forms with that of its `hls` (fMP4) output, with 16-byte `cenc` IVs derived from the stream, the output and
+  every sample's content, and exact keys of past key periods fetched on demand from a key source of their own (503
+  while pending, the period left out when the provider has none, never another key). For a stream with a DRM output
+  the clear forms of its archive (TS catch-up without `dvr.encryption`, timeshift and clip TS, the MP4 export and their
+  relays) now answer 403 `drm_protected` unless the new `streams[].dvr.allow_clear` is set; validation warns about
+  such an archive with neither. Live `cenc` IV counters now start below 2^63. See
+  [docs/dvr.md](docs/dvr.md#drm-and-the-archive).
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
   one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them

@@ -128,7 +128,17 @@ fn config() -> String {
       "inputs": [{{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5002 }}] }},
     {{ "id": "drm", "dvr": {{ "retention_h": 1, "segment_s": 1 }},
       "inputs": [{{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5003 }}],
+      "outputs": [{{ "id": "dash", "type": "dash", "drm": {{ "provider": "test" }} }},
+        {{ "id": "hls", "type": "hls", "container": "fmp4",
+           "drm": {{ "provider": "test", "scheme": "cbcs" }} }}] }},
+    {{ "id": "dashonly", "dvr": {{ "retention_h": 1, "segment_s": 1 }},
+      "inputs": [{{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }}],
       "outputs": [{{ "id": "dash", "type": "dash", "drm": {{ "provider": "test" }} }}] }},
+    {{ "id": "opened", "dvr": {{ "retention_h": 1, "segment_s": 1, "allow_clear": true }},
+      "inputs": [{{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5006 }}],
+      "outputs": [{{ "id": "dash", "type": "dash", "drm": {{ "provider": "test" }} }}] }},
+    {{ "id": "big", "dvr": {{ "retention_h": 1, "segment_s": 1 }},
+      "inputs": [{{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5007 }}] }},
     {{ "id": "mpeg2", "dvr": {{ "retention_h": 1, "segment_s": 1 }},
       "inputs": [{{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5004 }}] }}
   ]
@@ -229,6 +239,13 @@ impl Drop for Fixture {
 }
 
 async fn fixture(tag: &str) -> Fixture {
+    fixture_with(tag, None).await
+}
+
+async fn fixture_with(
+    tag: &str,
+    decider: Option<Arc<dyn gammity_core::access::AccessDecider>>,
+) -> Fixture {
     let tmp = TempDir::new(tag);
     let config_path = tmp.path().join("gammity.json");
     std::fs::write(&config_path, config()).unwrap();
@@ -242,6 +259,8 @@ async fn fixture(tag: &str) -> Fixture {
     // The closed range: 8 segments, a hole, 6 segments, then 7 with another SPS.
     let news = record(&manager, "news", segs, T0, 8, 14);
     record(&manager, "drm", segs, T0, 8, 14);
+    record(&manager, "dashonly", segs, T0, 8, 14);
+    record(&manager, "opened", segs, T0, 8, 14);
     record(&manager, "enc", segs, T0, 8, 14);
     record(
         &manager,
@@ -259,7 +278,7 @@ async fn fixture(tag: &str) -> Fixture {
     let sessions = SessionRegistry::new();
     sessions
         .access()
-        .set(Arc::new(PolicyDecider::new(store.clone())));
+        .set(decider.unwrap_or_else(|| Arc::new(PolicyDecider::new(store.clone()))));
     let play = PlayRegistry::new(sessions.clone());
     play.drm().configure(&store.effective());
     play.hls_keys()
@@ -362,7 +381,7 @@ async fn closed_range_manifests_match_their_goldens() {
     );
     let video = get(
         f.addr,
-        &format!("/dvr/news/video/index-{from}-60.fmp4.m3u8"),
+        &format!("/dvr/news/video.hls/index-{from}-60.fmp4.m3u8"),
     )
     .await;
     assert_eq!(video.status, 200, "{}", video.text());
@@ -372,14 +391,14 @@ async fn closed_range_manifests_match_their_goldens() {
     golden("dvr_fmp4_vod_video.m3u8", &vt);
     let audio = get(
         f.addr,
-        &format!("/dvr/news/audio0/index-{from}-60.fmp4.m3u8"),
+        &format!("/dvr/news/audio0.hls/index-{from}-60.fmp4.m3u8"),
     )
     .await;
     assert_eq!(audio.status, 200);
     assert_eq!(
         get(
             f.addr,
-            &format!("/dvr/news/audio1/index-{from}-60.fmp4.m3u8")
+            &format!("/dvr/news/audio1.hls/index-{from}-60.fmp4.m3u8")
         )
         .await
         .status,
@@ -645,7 +664,7 @@ async fn growing_manifests_are_dynamic_and_keep_their_periods() {
     assert_eq!(m.status, 200);
     let v = get(
         f.addr,
-        &format!("/dvr/live/video/timeshift_rel-{delay}.fmp4.m3u8"),
+        &format!("/dvr/live/video.hls/timeshift_rel-{delay}.fmp4.m3u8"),
     )
     .await;
     let vt = v.text();
@@ -694,7 +713,8 @@ async fn protected_archives_are_never_served_clear() {
         .expect("protected");
     assert_eq!(p.scheme, "cenc");
     let frag = get(f.addr, &format!("/dvr/drm/video/{}.m4s", f.news[1])).await;
-    check_fragment_protection(&frag.body, 8).unwrap();
+    // 16-byte per-sample IVs.
+    check_fragment_protection(&frag.body, 16).unwrap();
     let clear = get(f.addr, &format!("/dvr/news/video/{}.m4s", f.news[1])).await;
     assert_ne!(frag.body, clear.body);
     assert_eq!(
@@ -703,10 +723,55 @@ async fn protected_archives_are_never_served_clear() {
             .body,
         frag.body
     );
-    let hls = get(f.addr, &format!("/dvr/drm/video/index-{from}-60.fmp4.m3u8"))
-        .await
-        .text();
-    assert!(hls.contains("#EXT-X-KEY:METHOD=SAMPLE-AES-CTR"), "{hls}");
+    // HLS-fMP4 with the DRM of the HLS output: `cbcs`, its own files.
+    let hls = get(
+        f.addr,
+        &format!("/dvr/drm/video.hls/index-{from}-60.fmp4.m3u8"),
+    )
+    .await
+    .text();
+    assert!(hls.contains("#EXT-X-KEY:METHOD=SAMPLE-AES,"), "{hls}");
+    let init = get(
+        f.addr,
+        &format!("/dvr/drm/video.hls/init-{}.mp4", f.news[0]),
+    )
+    .await;
+    let p = check_init_protection(&init.body)
+        .unwrap()
+        .expect("protected");
+    assert_eq!(p.scheme, "cbcs");
+    let hfrag = get(f.addr, &format!("/dvr/drm/video.hls/{}.m4s", f.news[1])).await;
+    check_fragment_protection(&hfrag.body, 0).unwrap();
+    assert_ne!(hfrag.body, frag.body);
+
+    // A stream with a DRM output: no clear form of its archive, unless allow_clear.
+    for p in [
+        format!("/dvr/drm/index-{from}-60.m3u8"),
+        format!("/dvr/drm/{}.ts", f.news[1]),
+        format!("/dvr/drm/archive-{from}-8.ts"),
+        format!("/dvr/drm/archive-{from}-8.mp4"),
+        "/dvr/drm/timeshift_rel-30.ts".to_owned(),
+        // DRM on DASH only: the HLS-fMP4 forms would be clear.
+        format!("/dvr/dashonly/index-{from}-60.fmp4.m3u8"),
+        format!("/dvr/dashonly/video.hls/{}.m4s", f.news[1]),
+    ] {
+        let r = get(f.addr, &p).await;
+        assert_eq!(r.status, 403, "{p}");
+        assert!(r.text().starts_with("drm_protected"), "{p}: {}", r.text());
+    }
+    assert_eq!(
+        get(f.addr, &format!("/dvr/dashonly/index-{from}-60.mpd"))
+            .await
+            .status,
+        200
+    );
+    for p in [
+        format!("/dvr/opened/index-{from}-60.m3u8"),
+        format!("/dvr/opened/archive-{from}-8.mp4"),
+        format!("/dvr/opened/index-{from}-60.fmp4.m3u8"),
+    ] {
+        assert_eq!(get(f.addr, &p).await.status, 200, "{p}");
+    }
 
     // A link peer gets the clear forms (it protects them itself).
     let r = f
@@ -729,6 +794,142 @@ async fn protected_archives_are_never_served_clear() {
     let r = get(f.addr, &format!("/dvr/mpeg2/index-{from}-60.mpd")).await;
     assert_eq!(r.status, 503);
     assert!(r.text().contains("unsupported codec"), "{}", r.text());
+}
+
+/// Admits only `protocol`.
+#[derive(Debug)]
+struct OnlyProtocol(gammity_core::access::AccessProtocol);
+
+#[async_trait::async_trait]
+impl gammity_core::access::AccessDecider for OnlyProtocol {
+    async fn decide(
+        &self,
+        request: &gammity_core::access::AccessRequest,
+    ) -> gammity_core::access::Decision {
+        if request.protocol == self.0 {
+            gammity_core::access::Decision::allow(None)
+        } else {
+            gammity_core::access::Decision::forbidden("not this protocol")
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_form_is_admitted_with_its_own_protocol() {
+    use gammity_core::access::AccessProtocol;
+    let from = T0 / 1000;
+    // HLS only: the whole HLS-fMP4 form plays (playlists and the `.hls` track files), DASH
+    // does not.
+    let f = fixture_with(
+        "fmp4-hls-only",
+        Some(Arc::new(OnlyProtocol(AccessProtocol::Hls))),
+    )
+    .await;
+    let master = get(f.addr, &format!("/dvr/news/index-{from}-60.fmp4.m3u8")).await;
+    assert_eq!(master.status, 200);
+    let media = get(
+        f.addr,
+        &format!("/dvr/news/video.hls/index-{from}-60.fmp4.m3u8"),
+    )
+    .await;
+    assert_eq!(media.status, 200);
+    let uri = media
+        .text()
+        .lines()
+        .find(|l| l.ends_with(".m4s"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/video.hls/{uri}"))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/index-{from}-60.mpd"))
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/video/{uri}")).await.status,
+        403
+    );
+    // The viewer is one HLS session.
+    assert!(
+        f.sessions
+            .list()
+            .iter()
+            .all(|s| s.protocol() == SessionProtocol::Hls)
+    );
+    drop(f);
+    // DASH only: the manifest and its track files, not the HLS playlists.
+    let f = fixture_with(
+        "fmp4-dash-only",
+        Some(Arc::new(OnlyProtocol(AccessProtocol::Dash))),
+    )
+    .await;
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/index-{from}-60.mpd"))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/video/{}.m4s", f.news[0]))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/index-{from}-60.fmp4.m3u8"))
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/video.hls/{}.m4s", f.news[0]))
+            .await
+            .status,
+        403
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manifest_over_many_periods_is_bounded() {
+    let f = fixture("fmp4-periods").await;
+    // 70 one-second segments, each after a hole: 70 periods.
+    let segs = cut("h264_aac_spts.ts", 40);
+    let t0 = T0 + 3_600_000;
+    let h = f
+        .manager
+        .open_archive("big", RetentionConfig::default())
+        .unwrap();
+    let mut t = t0;
+    for (i, s) in segs.iter().take(70).enumerate() {
+        if i % 32 == 31 {
+            // The queue of an archive holds 64 segments.
+            h.flush().unwrap();
+        }
+        let mut data = SegmentData::new(s.parts.clone(), s.duration_90k);
+        data.start_pts = s.start_pts;
+        data.keyframe = s.keyframe;
+        assert_eq!(h.push(data, t), PushOutcome::Queued);
+        t += 10_000;
+    }
+    h.flush().unwrap();
+    drop(h);
+    let from = t0 / 1000;
+    // A closed range of more than 64 periods: refused, cheaply.
+    let r = get(f.addr, &format!("/dvr/big/index-{from}-800.mpd")).await;
+    assert_eq!(r.status, 413, "{}", r.text());
+    // 60 periods: listed, each described once (a second request remuxes nothing new).
+    let path = format!("/dvr/big/index-{from}-600.mpd");
+    let a = get(f.addr, &path).await;
+    assert_eq!(a.status, 200);
+    assert_eq!(a.text().matches("<Period ").count(), 60);
+    let b = get(f.addr, &path).await;
+    assert_eq!(a.body, b.body);
 }
 
 /// The demuxers of the installed ffmpeg among `dash` and `hls` (with ffprobe); empty when
