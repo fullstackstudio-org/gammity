@@ -1,8 +1,8 @@
 # The dashboard
 
 The dashboard is served by the gammity binary itself (`http.listeners` with the `ui` role). It is light only: a white
-page, cool grey surfaces, one deep navy blue (the rail, buttons, links, focus and the active tab), and green, amber and
-red for status only. There is no dark theme and no theme toggle. Nothing is loaded from another site.
+page, a light grey rail, one deep navy blue (buttons, links, focus and the active item), and green, amber and red for
+status only. There is no dark theme and no theme toggle. Nothing is loaded from another site.
 
 ## Design system
 
@@ -22,49 +22,101 @@ Advanced area. Radii are 6 px (controls), 8 px (panels) and 12 px (dialogs); onl
 The shared components are in `ui/src/lib/components` and `ui/src/lib/form`. A page of stories for all of them is at
 `#/dev/components` (administrators only, not linked from the menu).
 
-![The streams list](images/dashboard/streams-list.png)
+![The overview](images/dashboard/overview.png)
 
 ## Navigation
 
 A narrow light icon rail on the left holds the sections; it is as wide on every page. The hamburger at its top expands
 it to show the labels; the choice is remembered in the browser. On a narrow screen the rail is a drawer that the
-hamburger of the page header opens. Settings, Help and the signed-in user (change password and, when the server
-supports it, two-factor authentication; sign out) are at the bottom of the rail.
+hamburger of the page header opens. Settings, Help and the signed-in user are at the bottom of the rail. The user menu
+has Change password, Two-factor authentication (an authenticator app, when the server supports it) and Sign out.
 An account that must replace its initial password (the default `admin` / `gammity`) sees a "Set a new password"
 page first; one that must set up two-factor authentication (`auth.require_2fa`) the setup page.
 
 | Rail item | What it holds |
 | --- | --- |
-| Overview (start page) | What is off air or degraded now, fleet health over the last hour. |
+| Overview (start page) | What is off air or degraded now, and fleet health over the last hour. |
 | Streams | Tabs: Streams, Multiplexes, Transcoders. |
-| DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). |
+| DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). Tabs: Adapters, Devices. |
 | Sessions | Tabs: Live, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log. |
 | Cluster | Only when the config has a `cluster`, link peers, upstreams or mirror rules. Tabs: Link (peers, upstreams, mirror rules, pulls, archives over the link) and, with a `cluster`, Shared configuration. See [link.md](link.md#the-link-in-the-dashboard). |
-| Servers | Only when `ui.servers` lists other servers; the server switcher is in the page header. |
-| Settings | Sections in a vertical list, see below. |
+| Servers | Only when `ui.servers` lists other servers (the page is called All servers); the server switcher is in the page header. |
+| Settings | Eleven sections in a vertical list, see [Settings](#settings). |
 
-Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Output`) and, at the right, the
-status pill: connection, version, streams online of the total, clients, inbound and outbound bit rate, uptime. Under the
-title are the tabs of the section; on a list page a square **+** at their left makes a new entry.
+Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Outputs`) and, at the right, the
+status pill: connection, version, streams online of the total (and how many are off air), clients, inbound and outbound
+bit rate, uptime. Under the title are the tabs of the section; on a list page a square **+** at their left makes a new
+entry. There are at most two levels below the rail: the tabs of a section and, in Settings, the vertical list.
 
 The old addresses keep working: `#/overview`, `#/sessions`, `#/multiplexes`, `#/adapters`, `#/settings/<category>`,
-`#/users`, `#/config`, `#/system` and the `/edit` addresses of streams, multiplexes and adapters.
+`#/users`, `#/config`, `#/system`, `#/cas`, the `/edit` addresses of streams, multiplexes and adapters, and the tabs of
+the stream page from before the redesign (`#/streams/<id>/epg`, `access`, `cas`, `dvr`, `logs`, `advanced`).
+
+## Names
+
+One name per thing, the same in the rail, the tab, the page title, the breadcrumb and the toasts.
+
+| Word | Meaning |
+| --- | --- |
+| Stream | One channel pipeline: inputs, processing, outputs. The API and the config use the same word. |
+| On air | The stream delivers a clean signal. Green, filled dot. |
+| Degraded | On air with a problem: continuity (CC) errors over the threshold, a quality alarm, partial descrambling. Amber, half dot. |
+| Waiting | No data yet, or an on-demand stream waiting for a viewer. Blue ring. |
+| Off air | Every input is down. Red square. (Adapters and softcams say "Error".) |
+| Disabled | Turned off by an operator. Grey dash. |
+| Viewers | The clients watching an output; the word is the same everywhere. |
+| Always on / On demand | How a stream starts: always, or when a viewer asks (`on_demand`). |
+| Follows global | A setting of a stream, input or adapter that has no value of its own and uses the one in Settings. |
+| Advanced | The one folded area per page, tab or drawer that holds everything that is not a key setting. |
+
+Status is always a shape and a word, never colour alone.
+
+## Every change goes through the review dialog
+
+Nothing is written to the config file straight from a form field. A **Save** (on a stream, multiplex, adapter or
+transcoder page, in Settings, in a bulk edit or in the new stream wizard) first opens the **review dialog**: the diff of
+what changes and, when the server can say so, what saving does to the running channels. The confirm button names the
+impact ("Save and restart 3 channels"; the dialog says "Nothing restarts or reconnects" for a change that applies while
+everything runs). A change the server refuses (an invalid value, two outputs to the same UDP destination) is shown in
+the dialog and cannot be saved. **Back to editing** leaves everything as it was. A saved change is one revision in the
+config history, so it can be rolled back from Settings > Backup & history.
+
+![The review dialog of a change](images/dashboard/review-dialog.png)
+
+## Overview
+
+The start page answers one question: is anything off air or degraded right now, and why.
+
+- The **status board** counts the five states (on air, degraded, waiting, off air, disabled) and shows one lamp per
+  stream, grouped by category.
+- **Needs attention** lists what is broken, with the cause and since when: streams, DVB adapters, softcams and
+  multiplexes. A stream row has a restart button and **Open**.
+- **Errors, last hour** is a heatmap with a row per channel that had errors (continuity errors in amber, no signal in
+  red); channels without errors are not listed.
+- **Traffic, last hour** (in and out), **Viewers** and the **Multiplexes** (how full each one is, how many services are
+  on air) follow below.
 
 ## The streams list
 
-A filter field, the view toggles (list, compact list, grid, and a link to the mosaic), a sort menu, and the status
-chips with counts: Online, Waiting (waiting for a signal, or an on-demand stream waiting for a viewer), Disabled and
-Error. A chip filters; the same chip again turns the filter off.
+The status board on top counts the five states and, per category, shows a lamp for every stream; clicking a count
+filters the list, clicking it again turns the filter off. Under it are a search field (name, tag, input, adapter), the
+view toggles (list, compact list, grid, and a link to the mosaic), a sort menu (Errors first, Config order, Name, Bit
+rate, Viewers) and **Columns**.
 
-The table shows per stream the name (a link) with "Always on" or "On demand" and the status word, the active input with
-one dot per input (green is on air, grey standby, red when every input is down, a ring for a disabled input), uptime
-and bit rate, what the stream's processing does, and the outputs with the clients watching and a "More" list of every
-output. The DVR column shows the state of the stream's archive and how far back it reaches ("Archive from ...", or
-"Archive disabled" for a stream without DVR). At the right are restart, preview and the on/off switch. The footer pages the list (25 to 500 per page).
-Ticking rows opens the bulk bar (enable, disable, restart, input, edit, tags, category, export, delete).
+The table has one line per stream: a lamp, the name with its tags, the active input in words, the status word with the
+cause next to it ("No signal on the active input", "190 CC errors in the last minute"), the bit rate with a small
+chart, CC errors per minute, whether the input is scrambled and descrambled (CA), viewers and uptime. Broken streams
+sort first. At the right are restart, preview, a menu and the on/off switch. **Columns** adds DVR (the state of the
+archive), Processing, Outputs and Category. The footer pages the list (25 to 500 per page). On a phone each row becomes
+a small stack.
+
+![The streams list](images/dashboard/streams-list.png)
+
+Ticking rows opens the bulk bar: **Enable**, **Disable**, **Restart**, **Input...** (switch the active input),
+**Edit...**, **Tags...**, **Category...**, **Export JSON** and **Delete...**. Changes to the config go through the review dialog.
 
 ### Editing many streams at once
 
@@ -85,29 +137,102 @@ shown in the review and cannot be saved; nothing is written before you confirm, 
 revision. Secrets are never copied between streams: a setting you do not touch keeps its stored value on every stream.
 Streams derived by the gammity link cannot be edited in bulk.
 
+![The bulk editor](images/dashboard/bulk-edit.png)
+
+## Creating a stream
+
+**+ New stream** (also **Create stream** on a scanned DVB service or a row of a link upstream's catalogue, and
+**Duplicate** in the menu of a stream) opens the wizard. It writes nothing itself: the last step is the review dialog,
+and only its **Create stream** button saves.
+
+1. **Source.** One picker with four tabs: DVB services (name, program number, scrambled or not, the adapter and its
+   lock), Network (an address with the protocol's settings and, when the server can, a **Probe** that reads what the
+   source carries), File, and Other gammity servers (the channels a link upstream offers). **+ Add backup source** adds
+   a second input that takes over when the first fails.
+2. **Outputs.** Per protocol the key fields with sensible defaults; a UDP output and an SRT listener get a free address
+   or port suggested.
+3. **Name & guide.** Name, id (checked for clashes), category and tags (suggestions from the existing ones), the EPG
+   channel (autocomplete from the EPG sources) and Always on or On demand.
+4. **Review.** The review dialog with the diff and the impact.
+
+![The new stream wizard](images/dashboard/new-stream-wizard.png)
+
 ## The stream page
 
-Tabs: Overview, Input, Processing, Output, EPG, Auth, CAS, DVR, Analysis, Play sessions, Logs and Advanced. The footer is
-always there: **Delete stream** at the left and **Save**, which stays grey until something changed and opens the
-review dialog that shows the diff and what restarts, as before.
+Tabs: **Overview, Inputs, Outputs, Processing, Analysis, Sessions**. The header holds the breadcrumb, the id and tags,
+the status ("On air for 2 h 14 min"), the bit rate, viewers and CC errors per minute, what is on now and next when the
+stream has a guide, and the actions **Restart**, **Preview** (the picture and the play addresses) and a menu
+(Duplicate, Turn off, Rename ID, Delete). The footer is always there: **Delete stream** at the left and **Save**,
+which stays grey until something changed and opens the review dialog.
+
+**Overview** shows the pipeline (inputs, what processing does, outputs, each with its state and bit rate), the stream's
+events (input switches, failover, restarts), the bit rate of the last 10 minutes with a small preview picture, and the
+**Key settings**: name, category, tags, EPG channel, Always on or On demand, and the id with a Rename action. The
+**Advanced** area under it holds the description, the idle timeout of an on-demand stream, the guide, recording
+(DVR, see [dvr.md](dvr.md)), quality monitoring and every other setting of the stream.
 
 ![A stream's overview](images/dashboard/stream-overview.png)
 
-Overview has the name, description, tags and category on top; below, at the left, Disable and Restart, a Static or
-On demand toggle (it edits `on_demand`, saved with Save), the preview and, under it, tabs for HLS, DASH and HTTP-TS
-with the address and an embed code to copy; at the right the status, bit rate, uptime, clients, the tracks of the
-active input and of the outgoing stream, and the bit rate chart.
+**Inputs** has one row per input, in priority order: lamp, the address in words, bit rate, an On air marker or
+**Switch to**. A click opens the input in a drawer with its key fields (for a DVB input the adapter and the service,
+and descrambling when the service is scrambled) and its own Advanced area; **Add input** opens the same picker as the
+wizard. Under the list are the failover settings (when to fail over, how long an input must be healthy before the
+stream returns to it), **Follow global** or custom, and an Advanced area for the rest.
+
+![A stream's inputs](images/dashboard/stream-inputs.png)
+
+**Outputs** has one row per output with its address or play URL and a copy button, lamp, viewers and bit rate. HLS,
+DASH, HTTP-TS, the JPEG preview, SRT listeners, UDP, RTP and SRT callers are listed; the addresses are worked out from
+the stream's outputs and the `http.listeners` that have the `play` role, with the host of the address bar, and an access
+policy that asks for a token is not added. **Add output** is a protocol picker. **Who may watch** (the playback policy
+of this stream, or **Follows global**) sits under the list.
 
 ![A stream's playback addresses](images/dashboard/stream-output.png)
 
-Output starts with the playback addresses: one row per output that listens or sends to an address (HLS, DASH,
-HTTP-TS, the JPEG preview, SRT listeners, UDP, RTP and SRT callers), with a check while the output runs and a copy
-button. They are worked out from the stream's outputs and the `http.listeners` that have the `play` role, with the
-host of the address bar; an access policy that asks for a token is not added to them.
+**Processing** has the key settings (program number, how PSI is made, languages, PIDs kept or dropped); tables, service
+names, PID layout, SCTE-35, timestamps and Simulcrypt scrambling are in its Advanced area. **Analysis** shows the PID
+table with bit rate and continuity errors per PID, the PSI/SI tree and the quality panel for the outgoing stream or any
+input, a Log view filtered to the stream and, when the server has them, debug tools (probe an input, capture a few
+seconds as a `.ts` file, the ECM and control word log). **Sessions** lists the viewers of the stream.
 
-The DVR tab shows the archive of the stream (state, how far it reaches, the recorded ranges, size, dropped
-segments, limits), the recording settings as a form (`dvr`) and, for administrators, **Delete before...**, which
-deletes the archive files that end before a chosen time. See [dvr.md](dvr.md).
+The DVR archive (state, how far it reaches, recorded ranges, size, limits) and **Delete before...** for administrators
+sit with the recording settings, see [dvr.md](dvr.md).
+
+## DVB
+
+**DVB** shows one card per adapter: the lock state, C/N and signal, BER and uncorrected errors, the tuning in words
+("DVB-S2, 11778 MHz V, 27500 kS/s"), the streams that use it, **Scan** and **Restart**. **Edit tuning** on a card edits
+the system, frequency, symbol rate and modulation in place (through the review dialog); the LNB and DiSEqC show as
+one line. The **Devices** tab lists the tuners found on the machine.
+
+![The DVB adapters](images/dashboard/adapters.png)
+
+An adapter has the tabs Overview (state, the signal history once the card has had lock, the streams using it), Tuning,
+Services (the scanned services, with **Create stream**), Filters, CI & descrambling, Events and Advanced. Softcams and
+the descrambling default are in Settings > DVB & CAS, with their live state next to them.
+
+## Multiplexes and transcoders
+
+The **Multiplexes** tab lists one line per multiplex: network, how the constant bit rate is filled (service packets,
+tables, null packets), the services on air and the outputs. A multiplex has the tabs Overview, Services, Delivery & SI,
+Outputs, Access, Sessions, Analysis and Advanced; see [multiplex.md](multiplex.md).
+
+![The multiplexes](images/dashboard/multiplexes.png)
+
+The **Transcoders** tab has three views: the running transcoders (state, pipeline, frames per second, speed, restarts,
+renditions and the streams they feed), the profiles, and what this machine's ffmpeg and GPUs can do. A transcoder page
+has Overview, Settings, Logo and text, and the ffmpeg log; see [transcoding.md](transcoding.md).
+
+![The transcoders](images/dashboard/transcoders.png)
+
+## EPG, Sessions, Mosaic and Logs
+
+EPG opens with one health line ("1 source, all loaded"), then the channels with what is on now and next and which
+stream shows each, the sources (state, last success, **Refresh now**) and the exports. Sessions lists who watches now
+(Live) and the statistics of ended sessions. The Mosaic shows every stream as a tile with its preview, filtered by
+category or tag, with a full-screen mode for a wall. Logs is the live server log.
+
+![The EPG page](images/dashboard/epg.png)
 
 ## Settings
 
@@ -127,12 +252,13 @@ Cluster item in the rail, so this is where you start): peers, upstreams and mirr
 form for the link id and the cluster. The full forms of the lists are under Advanced there. See
 [link.md](link.md#the-link-in-the-dashboard).
 
+**Access** holds the users, the API tokens, two-factor sign-in (`auth.require_2fa`: everyone may turn it on for their
+own account, this decides who has to), and the playback and publishing policies; the access backends and the dashboard
+session settings are under Advanced.
+
 Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
 to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.
 
-![The HTTP settings](images/dashboard/config-settings.png)
+![The network settings](images/dashboard/config-settings.png)
 
-## What is not there
-
-The dashboard only shows what gammity has. There is no transcoder and no archive (DVR) in gammity, so the stream list
-has no such columns and the stream page no such tabs.
+![Alerts: exporters with Save & test](images/dashboard/settings-alerts.png)
