@@ -9,6 +9,19 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Catch-up over the gammity link (task 15L.8). The publisher answers `GET /link/v1/streams/{id}/dvr/<file>` for
+  every catch-up file (playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) to peers
+  with the `dvr` share, through the normal archive code in a peer mode: no play policy, no viewer session, never
+  encrypted, no key route, the limits counted per peer. The subscriber gets `streams[].dvr.sync { from, mode }`;
+  `mode: "proxy"` relays what the local archive lacks (everything with `enabled: false`, only the missing ranges
+  when the stream records too) after the local policy, limits and session, sending the upstream nothing of the
+  viewer's request but the re-rendered file name, `Range` and `If-None-Match`, with a hop counter
+  (`X-Gammity-Link-Hops`, at most 4) and bounded memory (64 KiB pieces at the viewer's pace, slow consumers
+  dropped). A stream with a `gammity` input derives `{ enabled: false, sync: { mode: "proxy" } }` when its upstream
+  shares catch-up (`mirror.dvr`, default `proxy`); `recording_status.json` and `GET /streams/{id}/dvr` (new `sync`
+  and `remote_ranges`) merge the upstreams' ranges, and a relaying stream is offered on to the next server.
+  `mirror` and `repair` validate and are refused as not available yet; `encryption` with `proxy` is refused.
+
 - Dashboard: Transcoders (task 13.11). A Transcoders page under Streams with the live list (state, hardware and
   device, decoder, software hops, fps, speed, restarts, last error, renditions with their readers), a page per
   transcoder (status, settings grouped as global, video, audio, overlays and advanced with the codec and hardware

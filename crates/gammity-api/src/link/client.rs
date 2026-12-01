@@ -38,6 +38,12 @@ const WATCH_LIMIT: usize = 1024 * 1024;
 const SMALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a preview picture may take.
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the head of a catch-up answer may take (a VOD playlist of many hours is read from
+/// the index first).
+pub const DVR_HEAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a catch-up answer may go without data (paced forms deliver at least one chunk a
+/// segment).
+pub const DVR_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a catalogue page may take.
 const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(20);
 /// What a watch may take beyond the wait it asks for.
@@ -89,6 +95,54 @@ pub struct FetchedPicture {
     /// Its `ETag`, for the next conditional request.
     pub etag: Option<String>,
 }
+
+/// What a catch-up request relays to the upstream: the file name (re-rendered from its parsed
+/// values), and of the viewer's request only `Range` and `If-None-Match`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DvrAsk {
+    /// `Range`, when the viewer sent a plain byte range.
+    pub range: Option<String>,
+    /// `If-None-Match`, when the viewer sent one.
+    pub if_none_match: Option<String>,
+    /// Link hops so far (`X-Gammity-Link-Hops` of the request to the upstream).
+    pub hops: u32,
+}
+
+/// The answer of a catch-up file, being read.
+pub struct DvrAnswer {
+    /// HTTP status, as the upstream signed it (`2xx`, `3xx` or `4xx`).
+    pub status: u16,
+    /// The headers that may be passed on (`Content-Type`, `Content-Length`,
+    /// `Content-Range`, `ETag`, `Content-Disposition`, `Location`, `Cache-Control`),
+    /// lower-case names.
+    pub headers: Vec<(&'static str, String)>,
+    /// The body; the answer head was verified before this exists.
+    pub body: Box<dyn TsFeed>,
+}
+
+impl fmt::Debug for DvrAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DvrAnswer")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The headers of a catch-up answer that are passed on to a viewer; nothing else of the
+/// upstream's answer is.
+pub const DVR_PASSED_HEADERS: [&str; 7] = [
+    "content-type",
+    "content-length",
+    "content-range",
+    "etag",
+    "content-disposition",
+    "location",
+    "cache-control",
+];
+
+/// The header that counts the link hops of a relayed catch-up request.
+pub const HOPS_HEADER: &str = "x-gammity-link-hops";
 
 /// The guide document of an upstream, being read.
 pub struct EpgDocument {
@@ -171,6 +225,15 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
         head: Duration,
         idle: Duration,
     ) -> Result<Box<dyn TsFeed>, FetchError>;
+
+    /// `GET /link/v1/streams/{id}/dvr/{file}` (`file` is a checked catch-up file name).
+    /// Any status the upstream signed comes back; a `5xx` is an error.
+    async fn open_dvr(
+        &self,
+        stream: &str,
+        file: &str,
+        ask: &DvrAsk,
+    ) -> Result<DvrAnswer, FetchError>;
 }
 
 /// Builds the [`UpstreamApi`] of an upstream entry. Called at every (re)connect, so a changed
@@ -394,6 +457,43 @@ impl UpstreamApi for HttpUpstreamApi {
         let call = self.call(&path, 0, head);
         let stream = self.client.get_stream(&call, idle).await?;
         Ok(Box::new(stream))
+    }
+
+    async fn open_dvr(
+        &self,
+        stream: &str,
+        file: &str,
+        ask: &DvrAsk,
+    ) -> Result<DvrAnswer, FetchError> {
+        // The file name was parsed and re-rendered by the caller: plain ASCII, but encode it
+        // per segment anyway (it may hold one `/`, as in `key/`, which is never relayed).
+        let file: Vec<String> = file.split('/').map(segment).collect();
+        let path = format!(
+            "{PREFIX}/streams/{}/dvr/{}",
+            segment(stream),
+            file.join("/")
+        );
+        let call = self.call(&path, 0, DVR_HEAD_TIMEOUT);
+        let hops = ask.hops.to_string();
+        let answer = self
+            .client
+            .get_relay(
+                &call,
+                DVR_IDLE_TIMEOUT,
+                ask.range.as_deref(),
+                ask.if_none_match.as_deref(),
+                &[(HOPS_HEADER, hops.as_str())],
+            )
+            .await?;
+        let headers = DVR_PASSED_HEADERS
+            .iter()
+            .filter_map(|name| answer.header(name).map(|v| (*name, v.to_owned())))
+            .collect();
+        Ok(DvrAnswer {
+            status: answer.status,
+            headers,
+            body: Box::new(answer),
+        })
     }
 
     async fn open_epg(

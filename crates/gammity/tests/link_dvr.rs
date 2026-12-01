@@ -1,0 +1,338 @@
+//! Catch-up over the gammity link (AD-72 point 7 "DVR", task 15L.8), with two real processes on
+//! loopback: the origin records a stream, the edge only pulls it with a `gammity` input and so
+//! gets a derived, relayed archive (`dvr.sync.mode: "proxy"`, no recording of its own). On the
+//! edge a VOD playlist and its segments play (`ffprobe`), `timeshift_rel-60.ts` streams, the
+//! thumbnail picture and track answer, and `recording_status.json` shows the origin's ranges.
+//! Then the edge starts recording itself: a range from before its start still comes from the
+//! origin, a later one from its own disk.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use support::link::{KEY_A, LinkNode, LinkRig, Ports, fixture, peer, upstream, wait_until};
+
+/// The picture the origin's stand-in `ffmpeg` prints: a JPEG as far as the markers go.
+const PICTURE: &[u8] = &[
+    0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x08, b'l', b'i', b'n', b'k', 0xFF, 0xD9,
+];
+
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// A plain HTTP/1.1 `GET`; reads at most `limit` body bytes (a stream never ends).
+fn fetch_limited(addr: SocketAddr, path: &str, limit: usize) -> Reply {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+        }
+        if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+            && raw.len() - split - 4 >= limit
+        {
+            break;
+        }
+    }
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a complete answer");
+    let text = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let mut lines = text.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    Reply {
+        status,
+        headers: lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect(),
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+fn fetch(addr: SocketAddr, path: &str) -> Reply {
+    fetch_limited(addr, path, usize::MAX)
+}
+
+/// An executable that reads its input and prints [`PICTURE`], like `ffmpeg -f mjpeg pipe:1`.
+fn stand_in_ffmpeg(dir: &Path) -> String {
+    let picture = dir.join("picture.jpg");
+    std::fs::write(&picture, PICTURE).unwrap();
+    let script = dir.join("ffmpeg");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", picture.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script.display().to_string()
+}
+
+/// The `(from, to)` Unix seconds of the ranges of a `recording_status.json`.
+fn ranges(status: &Value) -> Vec<(i64, i64)> {
+    status["ranges"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    let from = r["from"].as_i64().unwrap();
+                    (from, from + r["duration"].as_i64().unwrap())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn segment_uris(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The stream types `ffprobe` finds in `file`.
+fn probe(file: &Path) -> String {
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file)
+        .output()
+        .expect("ffprobe runs (install ffmpeg)");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn an_edge_without_an_archive_plays_the_catch_up_of_the_origin() {
+    let rig = LinkRig::new("dvr");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let a = LinkNode::start_full(
+        rig.root(),
+        "a",
+        pa,
+        json!({ "peers": [peer("b", KEY_A)] }),
+        json!([{
+            "id": "cam",
+            "inputs": [{ "type": "file", "id": "main", "path": fixture("h264_aac_spts.ts"), "loop": true }],
+            "outputs": [{ "type": "link", "id": "link" }],
+            "dvr": { "retention_h": 1, "segment_s": 2 }
+        }]),
+        &json!(["api", "play"]),
+        &json!({ "settings": { "ffmpeg_path": stand_in_ffmpeg(rig.root()) } }),
+        &[],
+    );
+    let b = LinkNode::start_full(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([{ "id": "edge", "inputs": [
+            { "type": "gammity", "id": "g", "from": ["a"], "stream": "cam" }
+        ] }]),
+        &json!(["api", "play"]),
+        &json!({}),
+        &[],
+    );
+
+    // The edge learns the origin's ranges (its descriptor moves them at most every 10 s).
+    let mut status = Value::Null;
+    wait_until(
+        "the edge shows the origin's ranges",
+        Duration::from_secs(60),
+        || {
+            let r = fetch(b.api(), "/dvr/edge/recording_status.json");
+            if r.status != 200 {
+                return false;
+            }
+            status = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+            ranges(&status)
+                .first()
+                .is_some_and(|(from, to)| to - from >= 8)
+        },
+    );
+    assert_eq!(status["state"], "recording", "{status}");
+    // The archive section of the edge is derived, records nothing and relays.
+    let row = b.row("edge");
+    assert!(row["derived"].to_string().contains("dvr"), "{row}");
+    let info = b.data("/api/v1/streams/edge/dvr");
+    assert_eq!(info["enabled"], false, "{info}");
+    assert_eq!(info["sync"]["mode"], "proxy", "{info}");
+    assert_eq!(info["sync"]["provider"], "a", "{info}");
+    assert!(
+        !info["remote_ranges"].as_array().unwrap().is_empty(),
+        "{info}"
+    );
+
+    // A VOD playlist of the origin's range plays on the edge.
+    let (from, to) = ranges(&status)[0];
+    let vod = fetch(
+        b.api(),
+        &format!("/dvr/edge/index-{from}-{}.m3u8", to - from),
+    );
+    assert_eq!(vod.status, 200, "{}", vod.text());
+    assert_eq!(
+        vod.header("content-type"),
+        Some("application/vnd.apple.mpegurl")
+    );
+    let text = vod.text();
+    assert!(text.contains("#EXT-X-ENDLIST"), "{text}");
+    assert!(
+        !text.contains("/link/") && !text.contains("EXT-X-KEY"),
+        "{text}"
+    );
+    let uris = segment_uris(&text);
+    assert!(uris.len() >= 2, "{text}");
+    let mut ts = Vec::new();
+    for uri in &uris {
+        let seg = fetch(b.api(), &format!("/dvr/edge/{uri}"));
+        assert_eq!(seg.status, 200, "{uri}: {}", seg.text());
+        assert_eq!(seg.header("content-type"), Some("video/mp2t"));
+        ts.extend_from_slice(&seg.body);
+    }
+    let file = rig.root().join("vod.ts");
+    std::fs::write(&file, &ts).unwrap();
+    let streams = probe(&file);
+    assert!(
+        streams.contains("video") && streams.contains("audio"),
+        "{streams}"
+    );
+
+    // The paced timeshift stream: the first bytes arrive at once.
+    let shift = fetch_limited(b.api(), "/dvr/edge/timeshift_rel-60.ts", 188 * 100);
+    assert_eq!(shift.status, 200);
+    assert_eq!(shift.header("content-type"), Some("video/mp2t"));
+    // Chunked (a stream has no length): at least 100 packets of it arrived.
+    assert!(shift.body.len() >= 188 * 100);
+    assert!(shift.body.windows(2).any(|w| w == b"\nG"), "TS packets");
+
+    // Thumbnails: the picture of a moment and the track of a range.
+    let pic = fetch(b.api(), &format!("/dvr/edge/{}-preview.jpg", from + 2));
+    assert_eq!(pic.status, 200, "{}", pic.text());
+    assert_eq!(pic.body, PICTURE);
+    assert_eq!(pic.header("content-type"), Some("image/jpeg"));
+    let vtt = fetch(
+        b.api(),
+        &format!("/dvr/edge/thumbnails-{from}-{}.vtt", to - from),
+    );
+    assert_eq!(vtt.status, 200, "{}", vtt.text());
+    assert!(vtt.text().starts_with("WEBVTT"), "{}", vtt.text());
+    assert!(vtt.text().contains("-preview.jpg"));
+
+    // The same through the Flussonic layout of the edge.
+    let alias = fetch(b.api(), "/edge/recording_status.json");
+    assert_eq!(alias.status, 200);
+
+    // Now the edge records too. A range from before its start comes from the origin, a later
+    // one from its own disk.
+    let started = now_s();
+    b.edit(|config| {
+        config["streams"][0]["dvr"] =
+            json!({ "retention_h": 1, "segment_s": 2, "sync": { "mode": "proxy" } });
+    });
+    let mut local_from = 0;
+    wait_until(
+        "the edge recorded ten seconds",
+        Duration::from_secs(60),
+        || {
+            let overview = b.data("/api/v1/dvr");
+            let Some(archive) = overview["archives"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["stream"] == "edge").cloned())
+            else {
+                return false;
+            };
+            let (Some(f), Some(t)) = (archive["from_ms"].as_i64(), archive["to_ms"].as_i64())
+            else {
+                return false;
+            };
+            local_from = f / 1000;
+            t - f >= 10_000
+        },
+    );
+    assert!(local_from >= started - 1, "{local_from} {started}");
+    let early = format!("index-{from}-{}.m3u8", (local_from - from - 2).max(2));
+    let late = format!("index-{}-4.m3u8", local_from + 2);
+    let at_a = |file: &str| fetch(a.api(), &format!("/dvr/cam/{file}")).text();
+    let at_b = |file: &str| {
+        let r = fetch(b.api(), &format!("/dvr/edge/{file}"));
+        assert_eq!(r.status, 200, "{file}: {}", r.text());
+        r.text()
+    };
+    assert_eq!(
+        at_b(&early),
+        at_a(&early),
+        "the time before the edge recorded is the origin's playlist"
+    );
+    let late_b = at_b(&late);
+    assert_ne!(
+        late_b,
+        at_a(&late),
+        "a later time is the edge's own archive"
+    );
+    for uri in segment_uris(&late_b) {
+        let seg = fetch(b.api(), &format!("/dvr/edge/{uri}"));
+        assert_eq!(seg.status, 200, "{uri}");
+        // The origin has no segment with this start: it can only come from the edge's disk.
+        assert_eq!(
+            fetch(a.api(), &format!("/dvr/cam/{uri}")).status,
+            404,
+            "{uri}"
+        );
+    }
+    assert!(a.on_air("cam") && b.on_air("edge"));
+}
+
+fn now_s() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}

@@ -225,6 +225,18 @@ impl LinkPublisher {
             let mut ranges = None;
             if fixed.dvr.is_some() {
                 dynamic.dvr_state = dvr_state(api, stream);
+                // A stream that relays catch-up offers what its upstreams have as well, so a
+                // server further down can relay through it (task 15L.8).
+                let remote = stream
+                    .dvr
+                    .as_ref()
+                    .filter(|d| d.proxies())
+                    .map(|_| self.dvr_proxy().remote(&stream.id));
+                if let Some(remote) = &remote
+                    && !stream.dvr.as_ref().is_some_and(|d| d.enabled)
+                {
+                    dynamic.dvr_state = remote.state.as_deref().and_then(known_state);
+                }
                 let due = c
                     .ranges_read
                     .get(&stream.id)
@@ -233,6 +245,9 @@ impl LinkPublisher {
                     ranges_budget -= 1;
                     c.ranges_read.insert(stream.id.clone(), now);
                     ranges = read_ranges(api, &stream.id).await;
+                    if let Some(remote) = remote {
+                        ranges = Some(merged_seconds(ranges.unwrap_or_default(), &remote.ranges));
+                    }
                 }
             }
             observations.push(Observation {
@@ -277,6 +292,33 @@ impl LinkPublisher {
             .map_or(0, |e| *e.store().subscribe_changes().borrow());
         format!("{:x}.{:x}", self.inner.boot_s, n)
     }
+}
+
+/// The name of an archive state another server reported, when it is one this server knows.
+fn known_state(state: &str) -> Option<&'static str> {
+    crate::dto::DvrState::ALL
+        .iter()
+        .map(|s| s.as_str())
+        .find(|s| *s == state)
+}
+
+/// `local` (Unix seconds) merged with `remote` (Unix milliseconds), in Unix seconds.
+fn merged_seconds(local: Vec<(u64, u64)>, remote: &[(i64, i64)]) -> Vec<(u64, u64)> {
+    let to_ms = |s: u64| i64::try_from(s).unwrap_or(i64::MAX / 1000) * 1000;
+    let all = local
+        .into_iter()
+        .map(|(a, b)| (to_ms(a), to_ms(b)))
+        .chain(remote.iter().copied())
+        .collect();
+    super::dvr_proxy::merge(all)
+        .into_iter()
+        .map(|(a, b)| {
+            (
+                u64::try_from(a.max(0) / 1000).unwrap_or(0),
+                u64::try_from(b.max(0) / 1000).unwrap_or(0),
+            )
+        })
+        .collect()
 }
 
 /// The recorded ranges of the archive of `id`, in Unix seconds; `None` when there is no

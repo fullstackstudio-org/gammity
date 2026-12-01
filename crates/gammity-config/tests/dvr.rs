@@ -226,3 +226,75 @@ fn max_exports_is_validated_and_changes_live() {
     c["settings"] = json!({ "dvr": { "max_exports": 0 } });
     assert_error(&c, "settings.dvr.max_exports", "between 1 and 64");
 }
+
+fn pulled() -> serde_json::Value {
+    let mut c = base();
+    c["link"] = json!({ "upstreams": [
+        { "id": "hq", "url": "https://hq.example.net", "peer": "edge",
+          "key": "0123456789abcdef0123456789abcdef" } ] });
+    c["streams"][0]["inputs"] = json!([{ "id": "g", "type": "gammity", "from": ["hq"] }]);
+    c
+}
+
+#[test]
+fn sync_parses_with_defaults_that_stay_out_of_the_file() {
+    let mut c = pulled();
+    c["streams"][0]["dvr"] = json!({ "enabled": false, "sync": { "mode": "proxy" } });
+    assert_valid(&c);
+    let config = load_str(&c.to_string()).unwrap().config;
+    let dvr = config.streams[0].dvr.as_ref().unwrap();
+    assert!(dvr.proxies() && dvr.serves() && !dvr.enabled);
+    assert!(dvr.sync.as_ref().unwrap().from.is_input());
+    let written = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        written["streams"][0]["dvr"],
+        json!({ "enabled": false, "sync": { "mode": "proxy" } })
+    );
+    c["streams"][0]["dvr"]["sync"]["from"] = json!(["hq"]);
+    assert_valid(&c);
+    let config = load_str(&c.to_string()).unwrap().config;
+    assert_eq!(
+        config.streams[0]
+            .dvr
+            .as_ref()
+            .unwrap()
+            .sync
+            .as_ref()
+            .unwrap()
+            .from,
+        gammity_config::model::DvrSyncFrom::Upstreams(vec!["hq".to_owned()])
+    );
+}
+
+#[test]
+fn mirror_and_repair_are_not_available_yet() {
+    for mode in ["mirror", "repair"] {
+        let mut c = pulled();
+        c["streams"][0]["dvr"] = json!({ "enabled": false, "sync": { "mode": mode } });
+        assert_error(&c, "streams[0].dvr.sync.mode", "not available yet");
+    }
+}
+
+#[test]
+fn proxied_catch_up_cannot_be_encrypted() {
+    let mut c = pulled();
+    c["streams"][0]["dvr"] = json!({ "enabled": false, "sync": { "mode": "proxy" },
+        "encryption": { "method": "aes-128" } });
+    assert_error(&c, "streams[0].dvr.encryption", "mirror");
+}
+
+#[test]
+fn sync_needs_an_upstream_to_relay_from() {
+    let mut c = base();
+    c["streams"][0]["dvr"] = json!({ "enabled": false, "sync": { "mode": "proxy" } });
+    assert_error(&c, "streams[0].dvr.sync.from", "no enabled one");
+    let mut c = pulled();
+    c["streams"][0]["dvr"] =
+        json!({ "enabled": false, "sync": { "mode": "proxy", "from": ["hq", "nope", "hq"] } });
+    assert_error(&c, "streams[0].dvr.sync.from[1]", "no upstream \"nope\"");
+    assert_error(&c, "streams[0].dvr.sync.from[2]", "named twice");
+    c["streams"][0]["dvr"]["sync"]["from"] = json!([]);
+    assert_error(&c, "streams[0].dvr.sync.from", "at least one");
+    c["streams"][0]["dvr"]["sync"]["from"] = json!("everything");
+    assert!(load_str(&c.to_string()).is_err(), "only the keyword input");
+}

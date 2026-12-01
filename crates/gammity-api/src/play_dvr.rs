@@ -31,11 +31,24 @@
 //! Archive reads run on the blocking pool, at most [`MAX_PER_CLIENT`] at a time per client.
 //! The `.ts` forms with a time range are HTTP-TS: access with protocol `http_ts`, a session
 //! per stream or export (see [`ts`]).
+//!
+//! **Over the gammity link** (task 15L.8) the same code answers in two more ways:
+//!
+//! - *peer mode* ([`PlayState::serve_dvr_peer`]), for `/link/v1/streams/{id}/dvr/<file>`
+//!   of a verified peer: no access gate, no viewer session (TS forms run in a registry of
+//!   their own that nothing lists), never encrypted (no `EXT-X-KEY`, no key route), no
+//!   Flussonic alias; the limits stay, counted per peer (requests, exports);
+//! - *proxy* (see [`proxy`]), for a stream with `dvr.sync.mode: "proxy"`: after the local
+//!   checks above (pattern, method, access gate, limits), a request the local archive cannot
+//!   answer is relayed from a link upstream, with the local session opened or continued as
+//!   for a local file. `recording_status.json` answers the local ranges merged with the
+//!   upstreams'.
 
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
@@ -85,6 +98,32 @@ const CHUNK: usize = 256 * 1024;
 
 #[path = "play_dvr_ts.rs"]
 mod ts;
+
+#[path = "play_dvr_proxy.rs"]
+pub(crate) mod proxy;
+
+/// Who asks for an archive file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode<'a> {
+    /// A viewer: the access gate, viewer sessions, encryption.
+    Viewer,
+    /// A link peer (task 15L.8): no access gate, no viewer session, never encrypted.
+    Peer {
+        /// The peer id.
+        peer: &'a str,
+        /// Link hops of the request so far.
+        hops: u32,
+    },
+}
+
+impl<'a> Mode<'a> {
+    fn peer(self) -> Option<&'a str> {
+        match self {
+            Self::Viewer => None,
+            Self::Peer { peer, .. } => Some(peer),
+        }
+    }
+}
 
 /// One file of the archive routes, parsed from the last path component(s).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +312,10 @@ pub fn parse_path(path: &str, flussonic: bool) -> Option<DvrPath<'_>> {
     })
 }
 
+/// A running HTTP-TS session of the archive routes: its stream, the link peer (in peer
+/// mode), the session.
+type LiveSession = (String, Option<String>, Weak<Session>);
+
 /// State of the archive routes, shared by all clones of the [`PlayState`].
 #[derive(Debug)]
 pub(crate) struct DvrPlay {
@@ -282,12 +325,22 @@ pub(crate) struct DvrPlay {
     limits: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Running clip exports (`settings.dvr.max_exports`).
     exports: Arc<AtomicUsize>,
-    /// Running HTTP-TS sessions of the archive routes, with their stream.
-    live: Mutex<Vec<(String, Weak<Session>)>>,
+    /// Running HTTP-TS sessions of the archive routes, with their stream and, for a link
+    /// peer, the peer.
+    live: Mutex<Vec<LiveSession>>,
     stats: Arc<OutputStats>,
     cancel: CancellationToken,
     sweeper: std::sync::Once,
     thumbs: Arc<thumbs::Thumbs>,
+    /// Relays catch-up of streams with `dvr.sync.mode: "proxy"` (task 15L.8).
+    relay: OnceLock<Arc<crate::link::dvr_proxy::DvrProxy>>,
+    /// The TS streams of link peers: a registry of their own that nothing lists, so they are
+    /// never viewer sessions.
+    peer_sessions: SessionRegistry,
+    /// Bytes and chunks sent to link peers.
+    peer_stats: Arc<OutputStats>,
+    /// Running clip exports per link peer.
+    peer_exports: Mutex<HashMap<String, Arc<AtomicUsize>>>,
 }
 
 impl Drop for DvrPlay {
@@ -313,7 +366,21 @@ impl DvrPlay {
             cancel: CancellationToken::new(),
             sweeper: std::sync::Once::new(),
             thumbs: Arc::default(),
+            relay: OnceLock::new(),
+            peer_sessions: SessionRegistry::new(),
+            peer_stats: Arc::new(OutputStats::default()),
+            peer_exports: Mutex::default(),
         }
+    }
+
+    /// The catch-up relay, set once.
+    pub(crate) fn set_relay(&self, relay: Arc<crate::link::dvr_proxy::DvrProxy>) {
+        let _ = self.relay.set(relay);
+    }
+
+    /// The relay for a stream whose archive relays from a link upstream.
+    fn relay_for(&self, dvr: &StreamDvr) -> Option<&Arc<crate::link::dvr_proxy::DvrProxy>> {
+        self.relay.get().filter(|_| dvr.proxies())
     }
 
     /// The client sessions of the archive of `stream`, created on first use.
@@ -364,6 +431,12 @@ impl DvrPlay {
 
     fn sweep(&self, now: Instant) {
         let config = self.config.effective();
+        self.peer_exports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, n| {
+                Arc::strong_count(n) > 1 || n.load(std::sync::atomic::Ordering::Acquire) > 0
+            });
         let all: Vec<(String, Arc<ClientSessions>)> = lock(&self.sessions)
             .iter()
             .map(|(k, v)| (k.clone(), Arc::clone(v)))
@@ -388,12 +461,13 @@ impl DvrPlay {
             .retain(|_, s| Arc::strong_count(s) > 1 || s.available_permits() < MAX_PER_CLIENT);
     }
 
-    /// A permit for one more archive request of `client`, or `None` when it has
-    /// [`MAX_PER_CLIENT`] running.
-    fn permit(&self, client: &SegmentClient) -> Option<OwnedSemaphorePermit> {
-        let key = match &client.token {
-            Some(t) => format!("t:{t}"),
-            None => format!(
+    /// A permit for one more archive request of `client` (of the link peer, in peer mode),
+    /// or `None` when it has [`MAX_PER_CLIENT`] running.
+    fn permit(&self, client: &SegmentClient, mode: Mode<'_>) -> Option<OwnedSemaphorePermit> {
+        let key = match (&client.token, mode.peer()) {
+            (_, Some(peer)) => format!("p:{peer}"),
+            (Some(t), None) => format!("t:{t}"),
+            (None, None) => format!(
                 "a:{:?}|{}",
                 client.remote.map(|a| a.ip()),
                 client.user_agent.as_deref().unwrap_or("")
@@ -458,9 +532,86 @@ pub(super) async fn serve(
             uri,
             headers,
             peer,
+            Mode::Viewer,
         )
         .await,
     ))
+}
+
+/// A client without anything of a viewer: what peer mode runs with.
+fn peer_client() -> SegmentClient {
+    SegmentClient {
+        remote: None,
+        user_agent: None,
+        user: None,
+        admission: None,
+        token: None,
+        query: Vec::new(),
+        raw_query: None,
+    }
+}
+
+impl PlayState {
+    /// Serves archive file `file` of stream `stream` to the verified link peer `peer`
+    /// (`GET /link/v1/streams/{id}/dvr/<file>`, task 15L.8) in peer mode: no access gate,
+    /// no viewer session, never encrypted, no key route; the limits stay, counted per peer. The
+    /// caller has checked the peer's grant and share. `hops` is the link hop count of the
+    /// request.
+    pub async fn serve_dvr_peer(
+        &self,
+        stream: &str,
+        file: &str,
+        peer: &str,
+        hops: u32,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Response {
+        let Some(dvr) = self.dvr.as_ref() else {
+            return plain(StatusCode::NOT_FOUND, "no such file\n");
+        };
+        let config = dvr.config.effective();
+        let Some((s, stream_dvr)) = config
+            .stream(stream)
+            .and_then(|s| s.dvr.as_ref().filter(|d| d.serves()).map(|d| (s, d)))
+        else {
+            return plain(StatusCode::NOT_FOUND, "no such stream\n");
+        };
+        // Strictly the AD-19 and 16.9 names; never a key: a peer gets clear segments only.
+        let Some(file) = parse_file(file).filter(|f| !matches!(f, DvrFile::Key { .. })) else {
+            return plain(StatusCode::NOT_FOUND, "no such file\n");
+        };
+        serve_file(
+            self,
+            dvr,
+            s,
+            stream_dvr,
+            file,
+            method,
+            &Uri::from_static("/"),
+            headers,
+            None,
+            Mode::Peer { peer, hops },
+        )
+        .await
+    }
+
+    /// Relays the catch-up of streams with `dvr.sync.mode: "proxy"` through `relay`
+    /// (task 15L.8). Needs [`PlayState::with_dvr`] first.
+    #[must_use]
+    pub fn with_dvr_relay(self, relay: Arc<crate::link::dvr_proxy::DvrProxy>) -> Self {
+        if let Some(dvr) = &self.dvr {
+            dvr.set_relay(relay);
+        }
+        self
+    }
+
+    /// Ends the catch-up TS streams of link peers for which `revoked(peer, stream)` holds;
+    /// returns how many.
+    pub fn close_dvr_peer_streams(&self, revoked: impl Fn(&str, &str) -> bool) -> usize {
+        self.dvr
+            .as_ref()
+            .map_or(0, |dvr| dvr.close_peer_streams(revoked))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -474,6 +625,7 @@ async fn serve_file(
     uri: &Uri,
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
+    mode: Mode<'_>,
 ) -> Response {
     if method == Method::OPTIONS {
         let mut r = StatusCode::NO_CONTENT.into_response();
@@ -504,32 +656,38 @@ async fn serve_file(
     let stream_id = StreamId::new(stream.id.as_str());
     // The HTTP-TS forms are admitted like a live HTTP-TS client (a `HEAD` opens nothing).
     let is_ts = file.is_ts_stream();
-    let client = match admit_probe(
-        state,
-        uri,
-        headers,
-        peer,
-        &stream_id,
-        &OutputId::new(DVR_OUTPUT),
-        if is_ts {
-            AccessProtocol::HttpTs
-        } else {
-            AccessProtocol::Hls
+    let client = match mode {
+        Mode::Viewer => match admit_probe(
+            state,
+            uri,
+            headers,
+            peer,
+            &stream_id,
+            &OutputId::new(DVR_OUTPUT),
+            if is_ts {
+                AccessProtocol::HttpTs
+            } else {
+                AccessProtocol::Hls
+            },
+            is_ts && head,
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(response) => return *response,
         },
-        is_ts && head,
-    )
-    .await
-    {
-        Ok(client) => client,
-        Err(response) => return *response,
+        // The peer's grant was checked by the link route.
+        Mode::Peer { .. } => peer_client(),
     };
-    let Some(permit) = dvr.permit(&client) else {
+    let Some(permit) = dvr.permit(&client, mode) else {
         let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many requests\n");
         r.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         return r;
     };
-    let Some(manager) = dvr.handle.get() else {
+    let relay = dvr.relay_for(stream_dvr);
+    let manager = dvr.handle.get();
+    if manager.is_none() && relay.is_none() {
         let mut r = plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "the archive is not ready\n",
@@ -537,15 +695,44 @@ async fn serve_file(
         r.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
         return r;
-    };
-    let reader = manager.reader(&stream.id);
+    }
+    let reader = manager.as_ref().and_then(|m| m.reader(&stream.id));
     if file == DvrFile::Status {
-        return ts::status(&stream.id, reader.as_ref(), manager.state(&stream.id), head)
+        let remote = relay.map(|r| r.remote(&stream.id));
+        let local_state = manager.as_ref().and_then(|m| m.state(&stream.id));
+        return ts::status(&stream.id, reader.as_ref(), local_state, remote, head)
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
                 plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
             });
+    }
+    if let Some(relay) = relay
+        && !matches!(file, DvrFile::Key { .. })
+    {
+        let remote = relay.remote(&stream.id);
+        match proxy::wants_remote(file, reader.as_ref(), &remote.ranges, stream_dvr).await {
+            Ok(true) => {
+                let request = proxy::ProxyRequest {
+                    state,
+                    dvr,
+                    stream: &stream.id,
+                    stream_dvr,
+                    client,
+                    permit,
+                    head,
+                    mode,
+                    uri,
+                    headers,
+                };
+                return request.serve(relay, file).await;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+                return plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n");
+            }
+        }
     }
     let Some(reader) = reader else {
         return plain(StatusCode::NOT_FOUND, "nothing recorded\n");
@@ -559,6 +746,7 @@ async fn serve_file(
             client,
             permit,
             head,
+            peer: mode.peer(),
         };
         return request.serve(reader, file).await.unwrap_or_else(|e| {
             tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
@@ -573,6 +761,7 @@ async fn serve_file(
         reader: &reader,
         sessions: &sessions,
         head,
+        peer: mode.peer().is_some(),
     };
     let result = match file {
         DvrFile::Vod { from_s, duration_s } => req.vod(client, from_s, duration_s).await,
@@ -601,9 +790,30 @@ struct Request<'a> {
     reader: &'a ArchiveReader,
     sessions: &'a Arc<ClientSessions>,
     head: bool,
+    /// Peer mode: no viewer session, never encrypted.
+    peer: bool,
 }
 
 impl Request<'_> {
+    /// The encryption of the archive, unless in peer mode (a peer gets clear segments).
+    fn encryption(&self) -> Option<&gammity_config::model::HlsEncryption> {
+        self.dvr.encryption.as_ref().filter(|_| !self.peer)
+    }
+
+    /// Opens or continues the viewer's session; `Err` is the answer for a closed one. In peer
+    /// mode there is none (`Ok(None)`).
+    fn touch(&self, client: SegmentClient) -> Result<Option<Arc<Session>>, Box<Response>> {
+        if self.peer {
+            return Ok(None);
+        }
+        match self.sessions.touch(client) {
+            Some(session) => Ok(Some(session)),
+            None => Err(Box::new(
+                (StatusCode::FORBIDDEN, "session closed\n").into_response(),
+            )),
+        }
+    }
+
     async fn vod(
         &self,
         client: SegmentClient,
@@ -671,7 +881,7 @@ impl Request<'_> {
                 "nothing recorded in this range\n",
             ));
         };
-        let deriver = match &self.dvr.encryption {
+        let deriver = match self.encryption() {
             Some(_) => match self.state.registry.hls_keys().deriver() {
                 Ok(d) => Some(d),
                 Err(e) => {
@@ -684,7 +894,7 @@ impl Request<'_> {
             },
             None => None,
         };
-        let rotate_s = self.dvr.encryption.as_ref().map_or(0, |e| e.rotate_s);
+        let rotate_s = self.encryption().map_or(0, |e| e.rotate_s);
         let segments: Vec<ArchiveSegment> = metas
             .iter()
             .map(|m| ArchiveSegment {
@@ -705,12 +915,15 @@ impl Request<'_> {
             segments: &segments,
             uri_suffix: &suffix,
         });
-        let Some(session) = self.sessions.touch(client) else {
-            return Ok((StatusCode::FORBIDDEN, "session closed\n").into_response());
+        let session = match self.touch(client) {
+            Ok(s) => s,
+            Err(r) => return Ok(*r),
         };
         let len = text.len();
-        if !self.head {
-            self.sessions.sent(&session, len);
+        if !self.head
+            && let Some(session) = &session
+        {
+            self.sessions.sent(session, len);
         }
         let mut r = Response::new(if self.head {
             Body::empty()
@@ -731,7 +944,7 @@ impl Request<'_> {
         let Some(meta) = self.reader.segment_at_async(start_ms).await? else {
             return Ok(plain(StatusCode::NOT_FOUND, "no such segment\n"));
         };
-        let encrypted = match &self.dvr.encryption {
+        let encrypted = match self.encryption() {
             Some(enc) => {
                 let deriver = match self.state.registry.hls_keys().deriver() {
                     Ok(d) => d,
@@ -752,14 +965,17 @@ impl Request<'_> {
             }
             None => None,
         };
-        let Some(session) = self.sessions.touch(client) else {
-            return Ok((StatusCode::FORBIDDEN, "session closed\n").into_response());
+        let session = match self.touch(client) {
+            Ok(s) => s,
+            Err(r) => return Ok(*r),
         };
         let len = encrypted.as_ref().map_or(meta.len as usize, Bytes::len);
         let body = if self.head {
             Body::empty()
         } else {
-            self.sessions.sent(&session, len);
+            if let Some(session) = &session {
+                self.sessions.sent(session, len);
+            }
             match encrypted {
                 Some(data) => Body::from(data),
                 None => Body::from_stream(Chunks(self.reader.stream(
@@ -782,7 +998,7 @@ impl Request<'_> {
     }
 
     async fn key(&self, client: &SegmentClient, period: u64) -> io::Result<Response> {
-        let Some(enc) = &self.dvr.encryption else {
+        let Some(enc) = self.encryption() else {
             return Ok(plain(StatusCode::NOT_FOUND, "no such key\n"));
         };
         // Only periods that overlap the recorded range have a key.

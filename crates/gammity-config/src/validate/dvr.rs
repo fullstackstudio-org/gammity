@@ -1,7 +1,7 @@
 //! Validation of the DVR archives (`streams[].dvr`, `settings.dvr`, AD-16 to AD-18).
 
 use super::Validator;
-use crate::model::{Config, Stream};
+use crate::model::{Config, DvrSyncFrom, DvrSyncMode, Input, Stream, StreamDvr};
 
 /// Directories below the data directory that the DVR directory must stay out of: they hold
 /// other state, and the archive janitor deletes whole directories.
@@ -99,6 +99,7 @@ impl Validator {
             if dvr.encryption.is_some() {
                 self.hls_encryption(c, &format!("{base}.encryption"));
             }
+            self.dvr_sync(&base, stream, dvr);
             if !dvr.enabled {
                 continue;
             }
@@ -115,6 +116,61 @@ impl Validator {
                     "the stream only runs while someone watches it, so the archive only has the \
                      periods in which it was running",
                 );
+            }
+        }
+    }
+}
+
+impl Validator {
+    /// `streams[].dvr.sync` (AD-72 point 7): only `proxy` exists yet; it needs an upstream to
+    /// relay from and cannot serve encrypted catch-up.
+    fn dvr_sync(&mut self, base: &str, stream: &Stream, dvr: &StreamDvr) {
+        let Some(sync) = &dvr.sync else { return };
+        let path = format!("{base}.sync");
+        match sync.mode {
+            DvrSyncMode::Proxy => {}
+            DvrSyncMode::Mirror | DvrSyncMode::Repair => self.error(
+                &format!("{path}.mode"),
+                format!(
+                    "\"{}\" is not available yet: use \"proxy\"",
+                    sync.mode.as_str()
+                ),
+            ),
+        }
+        if sync.mode == DvrSyncMode::Proxy && dvr.encryption.is_some() {
+            self.error(
+                &format!("{base}.encryption"),
+                "encrypted catch-up needs the data on this server: it cannot be combined with \
+                 sync.mode \"proxy\" (use \"mirror\" to keep a copy of the archive)",
+            );
+        }
+        match &sync.from {
+            DvrSyncFrom::Keyword(_) => {
+                let pulls = stream
+                    .inputs
+                    .iter()
+                    .any(|i| matches!(i, Input::Gammity(g) if g.enabled));
+                if !pulls {
+                    self.error(
+                        &format!("{path}.from"),
+                        "\"input\" takes catch-up from the stream's gammity inputs, and the \
+                         stream has no enabled one: name upstreams (link.upstreams) instead",
+                    );
+                }
+            }
+            DvrSyncFrom::Upstreams(ids) => {
+                if ids.is_empty() {
+                    self.error(&format!("{path}.from"), "must name at least one upstream");
+                }
+                let mut seen = std::collections::HashSet::new();
+                for (k, id) in ids.iter().enumerate() {
+                    let at = format!("{path}.from[{k}]");
+                    if !seen.insert(id.as_str()) {
+                        self.error(&at, format!("\"{id}\" is named twice"));
+                    } else if !self.link_upstreams.iter().any(|(u, _)| u == id) {
+                        self.error(&at, format!("no upstream \"{id}\" in link.upstreams"));
+                    }
+                }
             }
         }
     }

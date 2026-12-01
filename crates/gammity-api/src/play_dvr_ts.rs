@@ -8,6 +8,10 @@
 //! the response body: a client that does not read is closed as a slow consumer, memory per
 //! client is one segment plus the channel. `HEAD` answers the status line and headers
 //! without a session or an export slot.
+//!
+//! In peer mode (a link peer, task 15L.8) the session lives in a registry of its own that
+//! nothing lists (it is not a viewer session) and is not supervised by the access gate;
+//! exports are counted per peer.
 
 use std::io;
 use std::pin::Pin;
@@ -48,6 +52,8 @@ pub(super) struct TsRequest<'a> {
     pub(super) client: SegmentClient,
     pub(super) permit: OwnedSemaphorePermit,
     pub(super) head: bool,
+    /// The link peer, in peer mode.
+    pub(super) peer: Option<&'a str>,
 }
 
 /// What a session streams.
@@ -134,7 +140,11 @@ impl TsRequest<'_> {
             return Ok(ts_response(Body::empty(), length, Some(&disposition)));
         }
         let max = self.dvr.config.config().settings.dvr.max_exports;
-        let Some(slot) = self.dvr.export_slot(max) else {
+        let slot = match self.peer {
+            None => self.dvr.export_slot(max),
+            Some(peer) => self.dvr.peer_export_slot(peer, max),
+        };
+        let Some(slot) = slot else {
             let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many exports running\n");
             r.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
@@ -156,7 +166,10 @@ impl TsRequest<'_> {
         export: Option<(Option<u64>, String)>,
         slot: Option<ExportSlot>,
     ) -> Response {
-        let sessions = self.state.registry.sessions();
+        let sessions = match self.peer {
+            None => self.state.registry.sessions(),
+            Some(_) => &self.dvr.peer_sessions,
+        };
         let guard = match sessions.open(
             NewSession {
                 stream: StreamId::new(self.stream),
@@ -183,10 +196,13 @@ impl TsRequest<'_> {
         if let Some(adm) = &self.client.admission {
             supervise(sessions.access(), &adm.request, &adm.decision, &session);
         }
-        self.dvr.track(self.stream, &session);
+        self.dvr.track(self.stream, self.peer, &session);
 
         let (tx, rx) = mpsc::channel(CHANNEL_CHUNKS);
-        let stats = Arc::clone(&self.dvr.stats);
+        let stats = Arc::clone(match self.peer {
+            None => &self.dvr.stats,
+            Some(_) => &self.dvr.peer_stats,
+        });
         {
             let session = Arc::clone(&session);
             let stats = Arc::clone(&stats);
@@ -245,7 +261,7 @@ impl TsRequest<'_> {
     }
 }
 
-fn ts_response(body: Body, length: Option<u64>, disposition: Option<&str>) -> Response {
+pub(super) fn ts_response(body: Body, length: Option<u64>, disposition: Option<&str>) -> Response {
     let mut r = Response::new(body);
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
@@ -331,57 +347,115 @@ impl DvrPlay {
         (before < max as usize).then_some(slot)
     }
 
-    /// Remembers a running TS session of `stream`, so the sweeper can end it when the stream
-    /// loses its `dvr` section.
-    fn track(self: &Arc<Self>, stream: &str, session: &Arc<Session>) {
+    /// A place for one more export of link peer `peer` (each peer has `max`), or `None`.
+    pub(super) fn peer_export_slot(&self, peer: &str, max: u32) -> Option<ExportSlot> {
+        let counter = Arc::clone(lock(&self.peer_exports).entry(peer.to_owned()).or_default());
+        let before = counter.fetch_add(1, Ordering::AcqRel);
+        let slot = ExportSlot(counter);
+        (before < max as usize).then_some(slot)
+    }
+
+    /// Remembers a running TS session of `stream` (of link peer `peer`, in peer mode), so the
+    /// sweeper can end it when the stream loses its `dvr` section.
+    pub(super) fn track(
+        self: &Arc<Self>,
+        stream: &str,
+        peer: Option<&str>,
+        session: &Arc<Session>,
+    ) {
         self.start_sweeper();
         let mut live = lock(&self.live);
-        live.retain(|(_, s)| s.upgrade().is_some_and(|s| !s.is_closed()));
-        live.push((stream.to_owned(), Arc::downgrade(session)));
+        live.retain(|(_, _, s)| s.upgrade().is_some_and(|s| !s.is_closed()));
+        live.push((
+            stream.to_owned(),
+            peer.map(str::to_owned),
+            Arc::downgrade(session),
+        ));
     }
 
     /// Ends the TS sessions of streams without a `dvr` section.
     pub(super) fn close_orphans(&self, has_dvr: impl Fn(&str) -> bool) {
+        self.close_live(|stream, _| !has_dvr(stream), REASON_STREAM_STOPPED);
+    }
+
+    /// Ends the TS sessions of link peers for which `revoked(peer, stream)` holds.
+    pub(super) fn close_peer_streams(&self, revoked: impl Fn(&str, &str) -> bool) -> usize {
+        self.close_live(
+            |stream, peer| peer.is_some_and(|p| revoked(p, stream)),
+            REASON_GRANT_REVOKED,
+        )
+    }
+
+    fn close_live(&self, end: impl Fn(&str, Option<&str>) -> bool, reason: &str) -> usize {
+        let mut closed = 0;
         let mut live = lock(&self.live);
-        live.retain(|(stream, session)| {
+        live.retain(|(stream, peer, session)| {
             let Some(s) = Weak::upgrade(session) else {
                 return false;
             };
             if s.is_closed() {
                 return false;
             }
-            if has_dvr(stream) {
+            if !end(stream, peer.as_deref()) {
                 return true;
             }
-            s.close(REASON_STREAM_STOPPED);
+            s.close(reason);
+            closed += 1;
             false
         });
+        closed
     }
 }
 
+/// Why the catch-up stream of a link peer ended: the peer lost its grant.
+const REASON_GRANT_REVOKED: &str = "grant_revoked";
+
 /// `recording_status.json`: the state of the archive and its recorded ranges (merged),
 /// as `{"stream", "state", "ranges": [{"from", "duration"}]}` with Unix seconds.
+///
+/// For a stream that relays catch-up from link upstreams (`remote`, task 15L.8) the ranges are
+/// the local ones merged with the upstreams', and without a local archive the state is the
+/// upstream's.
 pub(super) async fn status(
     stream: &str,
     reader: Option<&ArchiveReader>,
     state: Option<ArchiveState>,
+    remote: Option<crate::link::dvr_proxy::RemoteArchive>,
     head: bool,
 ) -> io::Result<Response> {
-    let ranges = match reader {
-        Some(r) => r.ranges_async().await?,
+    let local: Vec<(i64, i64)> = match reader {
+        Some(r) => r
+            .ranges_async()
+            .await?
+            .iter()
+            .map(|r| (r.start_ms, r.end_ms))
+            .collect(),
         None => Vec::new(),
+    };
+    let (ranges, state) = match remote {
+        None => (local, state.map_or("none", ArchiveState::as_str).to_owned()),
+        Some(remote) => {
+            let state = match (state, remote.state) {
+                (Some(s), _) if reader.is_some() => s.as_str().to_owned(),
+                (_, Some(s)) => s,
+                (s, None) => s.map_or("none", ArchiveState::as_str).to_owned(),
+            };
+            let mut all = local;
+            all.extend(remote.ranges);
+            (crate::link::dvr_proxy::merge(all), state)
+        }
     };
     let ranges: Vec<serde_json::Value> = ranges
         .iter()
-        .map(|r| {
-            let from = r.start_ms.div_euclid(1000);
-            let to = (r.end_ms + 999).div_euclid(1000);
+        .map(|(start_ms, end_ms)| {
+            let from = start_ms.div_euclid(1000);
+            let to = (end_ms + 999).div_euclid(1000);
             serde_json::json!({ "from": from, "duration": to - from })
         })
         .collect();
     let body = serde_json::json!({
         "stream": stream,
-        "state": state.map_or("none", ArchiveState::as_str),
+        "state": state,
         "ranges": ranges,
     })
     .to_string();

@@ -125,6 +125,7 @@ struct Fixture {
     /// Start of the segment after the hole.
     after_hole: i64,
     cancel: CancellationToken,
+    play: PlayState,
 }
 
 impl Drop for Fixture {
@@ -193,7 +194,7 @@ async fn fixture_with(tag: &str, decider: Option<Arc<dyn AccessDecider>>) -> Fix
     let cancel = CancellationToken::new();
     {
         let cancel = cancel.clone();
-        let app = router_with_play(Some(state));
+        let app = router_with_play(Some(state.clone()));
         tokio::spawn(async move {
             let _ = serve_router(listener, cancel, app).await;
         });
@@ -207,6 +208,7 @@ async fn fixture_with(tag: &str, decider: Option<Arc<dyn AccessDecider>>) -> Fix
         t0,
         after_hole,
         cancel,
+        play: state,
     }
 }
 
@@ -991,4 +993,105 @@ async fn timeshift_sessions_are_rechecked_and_closed_when_revoked() {
     revoke.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(closed_within(&mut s, Duration::from_secs(5)).await);
     wait_until("the session ends", || f.sessions.snapshots().is_empty()).await;
+}
+
+// ---- peer mode (task 15L.8) -------------------------------------------------------------
+
+async fn peer_get(f: &Fixture, stream: &str, file: &str, peer: &str) -> (u16, String, Vec<u8>) {
+    use http_body_util::BodyExt;
+    let r = f
+        .play
+        .serve_dvr_peer(
+            stream,
+            file,
+            peer,
+            0,
+            &axum::http::Method::GET,
+            &axum::http::HeaderMap::new(),
+        )
+        .await;
+    let status = r.status().as_u16();
+    let ct = r
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let body = r.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, ct, body)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peer_mode_records_no_session_and_never_encrypts() {
+    let f = fixture("dvr-peer").await;
+    let from_s = f.t0 / 1000;
+    // An encrypted archive: the peer gets clear segments and no key tags.
+    let (status, ct, body) = peer_get(&f, "enc", &format!("index-{from_s}-60.m3u8"), "edge").await;
+    assert_eq!(status, 200);
+    assert_eq!(ct, "application/vnd.apple.mpegurl");
+    let text = String::from_utf8(body).unwrap();
+    assert!(!text.contains("EXT-X-KEY"), "{text}");
+    let uris = segment_uris(&text);
+    assert!(!uris.is_empty());
+    assert!(uris.iter().all(|u| !u.contains('?')), "{uris:?}");
+    let (status, _, body) = peer_get(&f, "enc", &uris[0], "edge").await;
+    assert_eq!(status, 200);
+    let segment = body;
+    // No key route for a peer, not even on an encrypted archive.
+    let (status, _, _) = peer_get(&f, "enc", "key/0.key", "edge").await;
+    assert_eq!(status, 404);
+    // The play policy of the archive does not apply to a peer (its grant does).
+    let (status, _, _) = peer_get(&f, "locked", &format!("index-{from_s}-60.m3u8"), "edge").await;
+    assert_eq!(status, 200);
+    let (status, _, _) = peer_get(&f, "news", "recording_status.json", "edge").await;
+    assert_eq!(status, 200);
+    let (status, _, body) = peer_get(&f, "news", &format!("archive-{from_s}-60.ts"), "edge").await;
+    assert_eq!(status, 200);
+    assert!(!body.is_empty());
+    // Nothing of it is a viewer session.
+    assert_eq!(f.sessions.snapshots().len(), 0);
+    // The limits of the archive stay: max_clip_h of "news" is 1 hour.
+    let (status, _, _) = peer_get(&f, "news", &format!("index-{from_s}-7200.m3u8"), "edge").await;
+    assert_eq!(status, 400);
+    // The Flussonic alias does not exist here: only file names.
+    let (status, _, _) = peer_get(&f, "news", "../news/recording_status.json", "edge").await;
+    assert_eq!(status, 404);
+    // The segment has the bytes of the clear archive of the same recording.
+    let clear = get(f.addr, &format!("/dvr/news/{}", uris[0])).await;
+    assert_eq!(clear.status, 200);
+    assert_eq!(segment, clear.body, "the segment is clear");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peer_exports_are_counted_per_peer() {
+    let f = fixture("dvr-peer-exports").await;
+    let from_s = f.t0 / 1000;
+    let file = format!("archive-{from_s}-60.ts");
+    let open = |peer: &'static str| {
+        let play = f.play.clone();
+        let file = file.clone();
+        async move {
+            play.serve_dvr_peer(
+                "news",
+                &file,
+                peer,
+                0,
+                &axum::http::Method::GET,
+                &axum::http::HeaderMap::new(),
+            )
+            .await
+        }
+    };
+    // Two exports of peer "a" that nobody reads take both of its places (max_exports 2).
+    let a1 = open("a").await;
+    let a2 = open("a").await;
+    assert_eq!((a1.status().as_u16(), a2.status().as_u16()), (200, 200));
+    let a3 = open("a").await;
+    assert_eq!(a3.status().as_u16(), 429);
+    // Another peer and the viewers have places of their own.
+    let b1 = open("b").await;
+    assert_eq!(b1.status().as_u16(), 200);
+    let r = get(f.addr, &format!("/dvr/news/{file}")).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    drop((a1, a2, b1));
 }

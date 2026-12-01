@@ -1,4 +1,5 @@
-//! DVR (task 10.2): `GET /streams/{id}/dvr` (state, recorded ranges, size, drops),
+//! DVR (task 10.2): `GET /streams/{id}/dvr` (state, recorded ranges, size, drops; for a
+//! stream that relays catch-up from link upstreams also their ranges, task 15L.8),
 //! `GET /dvr` (every archive and the archive disk) and `DELETE /streams/{id}/dvr?before=`
 //! (deletes the closed extents of the archive up to a time; administrators only, audited as
 //! `dvr.delete`). The archives are configured through `streams[].dvr` and `settings.dvr`
@@ -61,8 +62,16 @@ pub(crate) async fn get_stream(State(api): State<ApiState>, Path(id): Path<Strin
             retention_h: s.dvr.as_ref().and_then(|d| d.retention_h),
             max_size_gb: s.dvr.as_ref().and_then(|d| d.max_size_gb),
             segment_s: s.dvr.as_ref().map(|d| d.segment_s),
+            sync: None,
+            remote_ranges: Vec::new(),
         }),
     };
+    let info = info.map(|mut info| {
+        if let Some(dvr) = stream.and_then(|s| s.dvr.as_ref()) {
+            crate::dvr::add_remote(&mut info, dvr, &api.link().dvr_proxy().remote(&id));
+        }
+        info
+    });
     match info {
         Some(info) => ok(&api, &info),
         None => not_found(&id),

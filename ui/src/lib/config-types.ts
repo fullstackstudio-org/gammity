@@ -676,6 +676,26 @@ export interface DvrSettings {
   on_full?: DvrOnFull;
 }
 
+/** `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how. */
+export interface DvrSync {
+  /** `"input"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids
+   * (`link.upstreams[]`), best first. Default: `"input"`. */
+  from?: DvrSyncFrom;
+  /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
+   * of the upstream's archive; `repair`: record locally and fill holes from the upstream.
+   * Only `proxy` is available in this version. */
+  mode: DvrSyncMode;
+}
+
+/** Where [`DvrSync`] takes catch-up from. */
+export type DvrSyncFrom = DvrSyncKeyword | string[];
+
+/** The keyword of [`DvrSyncFrom`]. */
+export type DvrSyncKeyword = "input";
+
+/** How [`DvrSync`] works. */
+export type DvrSyncMode = "proxy" | "mirror" | "repair";
+
 /** The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS. */
 export interface Ecmg {
   /** `ECM_channel_id` of the channel gammity opens. */
@@ -3099,6 +3119,12 @@ export interface StreamDvr {
   /** Target length of an archived segment in seconds. Segments end at a keyframe, so they
    * can be longer. */
   segment_s?: number;
+  /** Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
+   * every catch-up request this archive cannot answer itself is authorised here and
+   * relayed from the upstream: with `enabled: false` the stream keeps no archive at all,
+   * with `enabled: true` it records and only the ranges it lacks come from the upstream.
+   * Cannot be combined with `encryption` in `proxy` mode (use `mirror`). */
+  sync?: DvrSync | null;
 }
 
 /** Per-stream EPG settings; unset fields fall back to `epg.defaults`, then to built-in values. */
