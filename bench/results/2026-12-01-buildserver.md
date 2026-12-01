@@ -154,14 +154,17 @@ gammity / ffmpeg:
 
 **HLS packaging (remux), gammity vs ffmpeg**
 
-- 1 streams: CPU lowest **ffmpeg** (ffmpeg 3.1, gammity (old build) 4.9); PSS lowest **ffmpeg** (ffmpeg 72.9, gammity (old build) 81.3; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.2, gammity (old build) 10.0)
-- 10 streams: CPU lowest **gammity (old build)** (gammity (old build) 23.4, ffmpeg 23.9); PSS lowest **gammity (old build)** (gammity (old build) 326.1, ffmpeg 449.6; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.4, gammity (old build) 10.2)
-- 50 streams: CPU lowest **gammity (old build)** (gammity (old build) 71.7, ffmpeg 99.2); PSS lowest **gammity (old build)** (gammity (old build) 1312.2, ffmpeg 2093.3; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.3, gammity (old build) 10.0)
+- gammity (old build), 1 streams: CPU lowest **ffmpeg** (ffmpeg 3.1, gammity (old build) 4.9); PSS lowest **ffmpeg** (ffmpeg 72.9, gammity (old build) 81.3; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.2, gammity (old build) 10.0)
+- gammity (new build), 1 streams: CPU lowest **gammity (new build)** (gammity (new build) 2.7, ffmpeg 3.1); PSS lowest **ffmpeg** (ffmpeg 72.9, gammity (new build) 78.2; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.2, gammity (new build) 10.0)
+- gammity (old build), 10 streams: CPU lowest **gammity (old build)** (gammity (old build) 23.4, ffmpeg 23.9); PSS lowest **gammity (old build)** (gammity (old build) 326.1, ffmpeg 449.6; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.4, gammity (old build) 10.2)
+- gammity (new build), 10 streams: CPU lowest **gammity (new build)** (gammity (new build) 15.0, ffmpeg 23.9); PSS lowest **gammity (new build)** (gammity (new build) 292.4, ffmpeg 449.6; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.4, gammity (new build) 10.2)
+- gammity (old build), 50 streams: CPU lowest **gammity (old build)** (gammity (old build) 71.7, ffmpeg 99.2); PSS lowest **gammity (old build)** (gammity (old build) 1312.2, ffmpeg 2093.3; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.3, gammity (old build) 10.0)
+- gammity (new build), 50 streams: CPU lowest **gammity (new build)** (gammity (new build) 43.0, ffmpeg 99.2); PSS lowest **gammity (new build)** (gammity (new build) 1152.0, ffmpeg 2093.3; ffmpeg writes its segments to RAM disk, which is not in its RSS, gammity keeps them in its own memory); first segment earliest **ffmpeg** (s: ffmpeg 6.3, gammity (new build) 10.2)
 
 **Start-up** (time to the first output packet, median)
 
-- 1 stream: fastest **tsduck**; tsduck 0.04 s, gammity 0.15 s, astra 0.53 s, ffmpeg 1.85 s, ffmpeg-default 5.29 s, flussonic 5.97 s
-- 50 streams: fastest **tsduck**; tsduck 0.06 s, gammity 0.09 s, astra 0.55 s, ffmpeg 1.40 s, flussonic 6.11 s
+- 1 stream: fastest **tsduck**; tsduck 0.04 s, gammity 0.15 s, gammity-new 0.15 s, astra-multi16 0.53 s, astra 0.53 s, ffmpeg 1.85 s, ffmpeg-default 5.29 s, flussonic 5.97 s
+- 50 streams: fastest **tsduck**; tsduck 0.06 s, gammity 0.09 s, gammity-new 0.09 s, astra-multi16 0.54 s, astra 0.55 s, ffmpeg 1.40 s, flussonic 6.11 s
 
 ## Results
 
@@ -262,10 +265,13 @@ Target segment length 4 s. "Interval" is the time between two new segments showi
 | Streams | Tool | CPU % | RSS MiB | PSS MiB | First segment, s (median) | Interval mean / stdev / max dev, s | EXTINF mean / min / max, s |
 |---:|---|---:|---:|---:|---:|---|---|
 | 1 | gammity | 4.9 | 80.5 | 81.3 | 10.01 | 4.00 / 0.00 / 0.00 | 4.00 / 4.00 / 4.00 |
+| 1 | gammity-new | 2.7 | 78.2 | 78.2 | 10.01 | 4.00 / 0.00 / 0.00 | 4.00 / 4.00 / 4.00 |
 | 1 | ffmpeg | 3.1 | 74.2 | 72.9 | 6.21 | 4.00 / 0.00 / 0.00 | 4.00 / 4.00 / 4.00 |
 | 10 | gammity | 23.4 | 295.7 | 326.1 | 10.21 | 3.99 / 0.05 / 0.20 | 4.00 / 4.00 / 4.00 |
+| 10 | gammity-new | 15.0 | 273.0 | 292.4 | 10.21 | 3.98 / 0.08 / 0.20 | 4.00 / 4.00 / 4.00 |
 | 10 | ffmpeg | 23.9 | 740.0 | 449.6 | 6.41 | 3.98 / 0.09 / 0.20 | 4.00 / 4.00 / 4.00 |
 | 50 | gammity | 71.7 | 1164.8 | 1312.2 | 10.02 | 3.99 / 0.05 / 0.20 | 4.00 / 4.00 / 4.00 |
+| 50 | gammity-new | 43.0 | 1030.3 | 1152.0 | 10.21 | 3.99 / 0.06 / 0.20 | 4.00 / 4.00 / 4.00 |
 | 50 | ffmpeg | 99.2 | 3700.3 | 2093.3 | 6.34 | 3.98 / 0.17 / 0.20 | 4.00 / 4.00 / 4.00 |
 
 ### Scenario 4: start-up time to the first output packet
@@ -273,13 +279,17 @@ Target segment length 4 s. "Interval" is the time between two new segments showi
 | Variant | Streams | Repetitions | First packet, s: median (min to max) | Every stream on air, s: median |
 |---|---:|---:|---|---:|
 | gammity | 1 | 5 | 0.15 (0.08 to 0.15) | 0.15 |
+| gammity-new | 1 | 5 | 0.15 (0.09 to 0.16) | 0.15 |
 | astra | 1 | 5 | 0.53 (0.53 to 0.53) | 0.53 |
+| astra-multi16 | 1 | 5 | 0.53 (0.53 to 0.53) | 0.53 |
 | flussonic | 1 | 5 | 5.97 (5.95 to 6.47) | 5.97 |
 | tsduck | 1 | 5 | 0.04 (0.04 to 0.04) | 0.04 |
 | ffmpeg | 1 | 5 | 1.85 (1.08 to 2.11) | 1.85 |
 | ffmpeg-default | 1 | 5 | 5.29 (5.24 to 5.36) | 5.29 |
 | gammity | 50 | 2 | 0.09 (0.08 to 0.11) | 0.13 |
+| gammity-new | 50 | 2 | 0.09 (0.08 to 0.11) | 0.14 |
 | astra | 50 | 2 | 0.55 (0.54 to 0.55) | 0.55 |
+| astra-multi16 | 50 | 2 | 0.54 (0.54 to 0.54) | 0.56 |
 | flussonic | 50 | 2 | 6.11 (5.77 to 6.45) | 6.16 |
 | tsduck | 50 | 2 | 0.06 (0.06 to 0.06) | 0.21 |
 | ffmpeg | 50 | 2 | 1.40 (1.08 to 1.72) | 1.43 |
@@ -288,112 +298,112 @@ Target segment length 4 s. "Interval" is the time between two new segments showi
 
 A channel counts as in real time when, over the whole window, every transcoder keeps running, no worker restarts, no input is dropped, and every transcoder encodes at least 97 % of the real-time frame rate (frame counter of ffmpeg's progress, difference over the window). The search grows the channel count by 1.5x until a run fails, bisects to 2 channels, and re-runs the winner with a longer window. GPU: GTX 1080 Ti, NVENC session limit patched on this host. Start `staggered` puts four channels on air every 4 s (a transcoder starts when its source is on air); `simultaneous` puts all channels on air at once, which starts every ffmpeg together: above roughly two dozen channels the workers did not come up (gammity kills a worker that does not read its input for 2 s, and all of them restart together), so those rows are a limit of starting many transcoders at once, not of the encoder.
 
-| Ladder | GPUs | Start | Max channels in real time | Per GPU | First failing | Encoder util at max (mean / max %) | GPU mem at max (MiB) | System CPU at max (cores of 16) | What failed first |
-|---|---|---|---:|---:|---:|---|---|---:|---|
-| 1080p25 | 0 | simultaneous | 22 | 22.0 | 24 | gpu0 81.3 / 83.0 | gpu0 8793 | 1.5 | only 23 of 24 transcoders running after 69 s (waiting for room on a GPU, or not starting) |
-| 1080p25 | 0+1 | simultaneous | 23 | 11.5 | 25 | gpu0 44.2 / 45.0; gpu1 39.1 / 40.0 | gpu0 5047; gpu1 4701 | 1.5 | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 23 of 25 transcoders; 2 worker restarts, 0 failures in the window |
-| 720p25 | 0 | simultaneous | 24 | 24.0 | 25 | gpu0 40.6 / 41.0 | gpu0 9219 | 1.6 | only 5 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting) |
-| 720p25 | 0+1 | simultaneous | 24 | 12.0 | 25 | gpu0 19.8 / 22.0; gpu1 19.3 / 21.0 | gpu0 4576; gpu1 4488 | 1.5 | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 24 of 25 transcoders; 1 worker restarts, 0 failures in the window |
-| abr-1080-720-480 | 0 | simultaneous | 15 | 15.0 | 16 | gpu0 93.6 / 94.0 | gpu0 7389 | 1.3 | 1 transcoders encoded below 24.2 frames/s in the window (lowest -6.5); 1 worker restarts, 1 failures in the window; 8522 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | simultaneous | 24 | 12.0 | 25 | gpu0 74.5 / 76.0; gpu1 71.8 / 73.0 | gpu0 6021; gpu1 5949 | 1.9 | only 1 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 2 of 25 transcoders; 20 of 25 transcoders not running at the end of the window; 23 worker restarts, 20 failures in the window; 12038 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0 | staggered | 25 | 25.0 | 27 | gpu0 93.0 / 94.0 | gpu0 10034 | 1.7 | 1 transcoders encoded below 24.2 frames/s in the window (lowest 24.1); 7766 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0+1 | staggered | 52 | 26.0 | 54 | gpu0 97.0 / 99.0; gpu1 93.8 / 95.0 | gpu0 10620; gpu1 10604 | 3.7 | 171 input chunks dropped (ffmpeg did not read fast enough) |
-| 720p25 | 0 | staggered | 28 | 28.0 | 30 | gpu0 47.3 / 50.0 | gpu0 10534 | 1.9 | only 28 of 30 transcoders running after 103.0 s (waiting for room on a GPU, or not starting); frame counter known for 28 of 30 transcoders; 2 of 30 transcoders not running at the end of the window |
-| 720p25 | 0+1 | staggered | 55 | 27.5 | 57 | gpu0 47.5 / 50.0; gpu1 44.3 / 46.0 | gpu0 10744; gpu1 10468 | 4.0 | only 56 of 57 transcoders running after 158.0 s (waiting for room on a GPU, or not starting); frame counter known for 56 of 57 transcoders; 1 of 57 transcoders not running at the end of the window |
-| abr-1080-720-480 | 0 | staggered | 15 | 15.0 | 16 | gpu0 93.4 / 94.0 | gpu0 7265 | 1.3 | 1 transcoders encoded below 24.2 frames/s in the window (lowest 23.3); 10682 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | staggered | 31 | 15.5 | 33 | gpu0 100.0 / 100.0; gpu1 90.5 / 92.0 | gpu0 8156; gpu1 7599 | 2.9 | 5 transcoders encoded below 24.2 frames/s in the window (lowest -19.4); 3 worker restarts, 3 failures in the window; 43331 input chunks dropped (ffmpeg did not read fast enough) |
+| Build | Ladder | GPUs | Start | Max channels in real time | Per GPU | First failing | Encoder util at max (mean / max %) | GPU mem at max (MiB) | System CPU at max (cores of 16) | What failed first |
+|---|---|---|---|---:|---:|---:|---|---|---:|---|
+| gammity (old build) | 1080p25 | 0 | simultaneous | 22 | 22.0 | 24 | gpu0 81.3 / 83.0 | gpu0 8793 | 1.5 | only 23 of 24 transcoders running after 69 s (waiting for room on a GPU, or not starting) |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 23 | 11.5 | 25 | gpu0 44.2 / 45.0; gpu1 39.1 / 40.0 | gpu0 5047; gpu1 4701 | 1.5 | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 23 of 25 transcoders; 2 worker restarts, 0 failures in the window |
+| gammity (old build) | 720p25 | 0 | simultaneous | 24 | 24.0 | 25 | gpu0 40.6 / 41.0 | gpu0 9219 | 1.6 | only 5 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting) |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 24 | 12.0 | 25 | gpu0 19.8 / 22.0; gpu1 19.3 / 21.0 | gpu0 4576; gpu1 4488 | 1.5 | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 24 of 25 transcoders; 1 worker restarts, 0 failures in the window |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 15 | 15.0 | 16 | gpu0 93.6 / 94.0 | gpu0 7389 | 1.3 | 1 transcoders encoded below 24.2 frames/s in the window (lowest -6.5); 1 worker restarts, 1 failures in the window; 8522 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 24 | 12.0 | 25 | gpu0 74.5 / 76.0; gpu1 71.8 / 73.0 | gpu0 6021; gpu1 5949 | 1.9 | only 1 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 2 of 25 transcoders; 20 of 25 transcoders not running at the end of the window; 23 worker restarts, 20 failures in the window; 12038 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0 | staggered | 25 | 25.0 | 27 | gpu0 93.0 / 94.0 | gpu0 10034 | 1.7 | 1 transcoders encoded below 24.2 frames/s in the window (lowest 24.1); 7766 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 52 | 26.0 | 54 | gpu0 97.0 / 99.0; gpu1 93.8 / 95.0 | gpu0 10620; gpu1 10604 | 3.7 | 171 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 720p25 | 0 | staggered | 28 | 28.0 | 30 | gpu0 47.3 / 50.0 | gpu0 10534 | 1.9 | only 28 of 30 transcoders running after 103.0 s (waiting for room on a GPU, or not starting); frame counter known for 28 of 30 transcoders; 2 of 30 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0+1 | staggered | 55 | 27.5 | 57 | gpu0 47.5 / 50.0; gpu1 44.3 / 46.0 | gpu0 10744; gpu1 10468 | 4.0 | only 56 of 57 transcoders running after 158.0 s (waiting for room on a GPU, or not starting); frame counter known for 56 of 57 transcoders; 1 of 57 transcoders not running at the end of the window |
+| gammity (old build) | abr-1080-720-480 | 0 | staggered | 15 | 15.0 | 16 | gpu0 93.4 / 94.0 | gpu0 7265 | 1.3 | 1 transcoders encoded below 24.2 frames/s in the window (lowest 23.3); 10682 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 31 | 15.5 | 33 | gpu0 100.0 / 100.0; gpu1 90.5 / 92.0 | gpu0 8156; gpu1 7599 | 2.9 | 5 transcoders encoded below 24.2 frames/s in the window (lowest -19.4); 3 worker restarts, 3 failures in the window; 43331 input chunks dropped (ffmpeg did not read fast enough) |
 
 #### Every trial of the capacity search
 
-| Ladder | GPUs | Start | Channels | Window s | Result | Reasons |
-|---|---|---|---:|---:|---|---|
-| 1080p25 | 0 | simultaneous | 8 | 40 | pass |  |
-| 1080p25 | 0 | simultaneous | 12 | 40 | pass |  |
-| 1080p25 | 0 | simultaneous | 18 | 40 | pass |  |
-| 1080p25 | 0 | simultaneous | 27 | 40 | FAIL | only 5 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 26 of 27 transcoders; 1 worker restarts, 0 failures in the window; 19824 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0 | simultaneous | 22 | 40 | pass |  |
-| 1080p25 | 0 | simultaneous | 24 | 40 | FAIL | only 23 of 24 transcoders running after 69 s (waiting for room on a GPU, or not starting) |
-| 1080p25 | 0 | simultaneous | 22 (confirm) | 90 | pass |  |
-| 1080p25 | 0+1 | simultaneous | 16 | 40 | pass |  |
-| 1080p25 | 0+1 | simultaneous | 24 | 40 | pass |  |
-| 1080p25 | 0+1 | simultaneous | 36 | 40 | FAIL | only 2 of 36 transcoders running after 81 s (waiting for room on a GPU, or not starting); frame counter known for 2 of 36 transcoders; 33 of 36 transcoders not running at the end of the window; 34 worker restarts, 33 failures in the window; 17488 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0+1 | simultaneous | 30 | 40 | FAIL | only 1 of 30 transcoders running after 75 s (waiting for room on a GPU, or not starting); frame counter known for 1 of 30 transcoders; 29 of 30 transcoders not running at the end of the window; 29 worker restarts, 29 failures in the window; 15390 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0+1 | simultaneous | 27 | 40 | FAIL | only 0 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 27 transcoders; 26 of 27 transcoders not running at the end of the window; 27 worker restarts, 26 failures in the window; 13777 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0+1 | simultaneous | 25 | 40 | pass |  |
-| 1080p25 | 0+1 | simultaneous | 25 (confirm) | 90 | FAIL | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 23 of 25 transcoders; 2 worker restarts, 0 failures in the window |
-| 1080p25 | 0+1 | simultaneous | 23 (confirm) | 90 | pass |  |
-| 720p25 | 0 | simultaneous | 8 | 40 | pass |  |
-| 720p25 | 0 | simultaneous | 12 | 40 | pass |  |
-| 720p25 | 0 | simultaneous | 18 | 40 | pass |  |
-| 720p25 | 0 | simultaneous | 27 | 40 | FAIL | only 0 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 27 transcoders; 27 of 27 transcoders not running at the end of the window; 27 worker restarts, 27 failures in the window; 14321 input chunks dropped (ffmpeg did not read fast enough) |
-| 720p25 | 0 | simultaneous | 22 | 40 | pass |  |
-| 720p25 | 0 | simultaneous | 24 | 40 | pass |  |
-| 720p25 | 0 | simultaneous | 25 | 40 | FAIL | only 5 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting) |
-| 720p25 | 0 | simultaneous | 24 (confirm) | 90 | pass |  |
-| 720p25 | 0+1 | simultaneous | 16 | 40 | pass |  |
-| 720p25 | 0+1 | simultaneous | 24 | 40 | pass |  |
-| 720p25 | 0+1 | simultaneous | 36 | 40 | FAIL | only 0 of 36 transcoders running after 81 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 36 transcoders; 36 of 36 transcoders not running at the end of the window; 36 worker restarts, 36 failures in the window; 19092 input chunks dropped (ffmpeg did not read fast enough) |
-| 720p25 | 0+1 | simultaneous | 30 | 40 | FAIL | only 0 of 30 transcoders running after 75 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 30 transcoders; 29 of 30 transcoders not running at the end of the window; 30 worker restarts, 29 failures in the window; 15374 input chunks dropped (ffmpeg did not read fast enough) |
-| 720p25 | 0+1 | simultaneous | 27 | 40 | FAIL | only 0 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 27 transcoders; 27 of 27 transcoders not running at the end of the window; 27 worker restarts, 27 failures in the window; 14313 input chunks dropped (ffmpeg did not read fast enough) |
-| 720p25 | 0+1 | simultaneous | 25 | 40 | FAIL | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 24 of 25 transcoders; 1 worker restarts, 0 failures in the window |
-| 720p25 | 0+1 | simultaneous | 24 (confirm) | 90 | pass |  |
-| abr-1080-720-480 | 0 | simultaneous | 8 | 40 | pass |  |
-| abr-1080-720-480 | 0 | simultaneous | 12 | 40 | pass |  |
-| abr-1080-720-480 | 0 | simultaneous | 18 | 40 | FAIL | only 17 of 18 transcoders running after 63 s (waiting for room on a GPU, or not starting); 10 transcoders encoded below 24.2 frames/s in the window (lowest -38.1); 1 of 18 transcoders not running at the end of the window; 9 worker restarts, 9 failures in the window; 55879 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0 | simultaneous | 15 | 40 | pass |  |
-| abr-1080-720-480 | 0 | simultaneous | 16 | 40 | FAIL | 1 transcoders encoded below 24.2 frames/s in the window (lowest -6.5); 1 worker restarts, 1 failures in the window; 8522 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0 | simultaneous | 15 (confirm) | 90 | pass |  |
-| abr-1080-720-480 | 0+1 | simultaneous | 16 | 40 | pass |  |
-| abr-1080-720-480 | 0+1 | simultaneous | 24 | 40 | pass |  |
-| abr-1080-720-480 | 0+1 | simultaneous | 36 | 40 | FAIL | only 13 of 36 transcoders running after 81 s (waiting for room on a GPU, or not starting); 5 transcoders encoded below 24.2 frames/s in the window (lowest 22.5); frame counter known for 27 of 36 transcoders; 2 of 36 transcoders not running at the end of the window; 7 worker restarts, 0 failures in the window; 35291 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | simultaneous | 30 | 40 | FAIL | only 1 of 30 transcoders running after 75 s (waiting for room on a GPU, or not starting); frame counter known for 1 of 30 transcoders; 28 of 30 transcoders not running at the end of the window; 29 worker restarts, 28 failures in the window; 14845 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | simultaneous | 27 | 40 | FAIL | only 1 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 1 of 27 transcoders; 26 of 27 transcoders not running at the end of the window; 26 worker restarts, 26 failures in the window; 13775 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | simultaneous | 25 | 40 | FAIL | only 1 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 2 of 25 transcoders; 20 of 25 transcoders not running at the end of the window; 23 worker restarts, 20 failures in the window; 12038 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | simultaneous | 24 (confirm) | 90 | pass |  |
-| 1080p25 | 0 | staggered | 12 | 40 | pass |  |
-| 1080p25 | 0 | staggered | 18 | 40 | pass |  |
-| 1080p25 | 0 | staggered | 27 | 40 | FAIL | 1 transcoders encoded below 24.2 frames/s in the window (lowest 24.1); 7766 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0 | staggered | 22 | 40 | pass |  |
-| 1080p25 | 0 | staggered | 24 | 40 | pass |  |
-| 1080p25 | 0 | staggered | 25 | 40 | pass |  |
-| 1080p25 | 0 | staggered | 25 (confirm) | 90 | pass |  |
-| 1080p25 | 0+1 | staggered | 24 | 40 | pass |  |
-| 1080p25 | 0+1 | staggered | 36 | 40 | pass |  |
-| 1080p25 | 0+1 | staggered | 54 | 40 | FAIL | 171 input chunks dropped (ffmpeg did not read fast enough) |
-| 1080p25 | 0+1 | staggered | 45 | 40 | pass |  |
-| 1080p25 | 0+1 | staggered | 49 | 40 | pass |  |
-| 1080p25 | 0+1 | staggered | 51 | 40 | pass |  |
-| 1080p25 | 0+1 | staggered | 52 | 40 | pass |  |
-| 1080p25 | 0+1 | staggered | 52 (confirm) | 90 | pass |  |
-| 720p25 | 0 | staggered | 12 | 40 | pass |  |
-| 720p25 | 0 | staggered | 18 | 40 | pass |  |
-| 720p25 | 0 | staggered | 27 | 40 | pass |  |
-| 720p25 | 0 | staggered | 40 | 40 | FAIL | only 28 of 40 transcoders running after 121.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 28 of 40 transcoders; 12 of 40 transcoders not running at the end of the window |
-| 720p25 | 0 | staggered | 33 | 40 | FAIL | only 28 of 33 transcoders running after 110.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 28 of 33 transcoders; 5 of 33 transcoders not running at the end of the window |
-| 720p25 | 0 | staggered | 30 | 40 | pass |  |
-| 720p25 | 0 | staggered | 31 | 40 | FAIL | only 29 of 31 transcoders running after 104.0 s (waiting for room on a GPU, or not starting); frame counter known for 29 of 31 transcoders; 2 of 31 transcoders not running at the end of the window |
-| 720p25 | 0 | staggered | 30 (confirm) | 90 | FAIL | only 28 of 30 transcoders running after 103.0 s (waiting for room on a GPU, or not starting); frame counter known for 28 of 30 transcoders; 2 of 30 transcoders not running at the end of the window |
-| 720p25 | 0 | staggered | 28 (confirm) | 90 | pass |  |
-| 720p25 | 0+1 | staggered | 24 | 40 | pass |  |
-| 720p25 | 0+1 | staggered | 36 | 40 | pass |  |
-| 720p25 | 0+1 | staggered | 54 | 40 | pass |  |
-| 720p25 | 0+1 | staggered | 81 | 40 | FAIL | only 56 of 81 transcoders running after 206.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 56 of 81 transcoders; 25 of 81 transcoders not running at the end of the window |
-| 720p25 | 0+1 | staggered | 67 | 40 | FAIL | only 56 of 67 transcoders running after 176.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 56 of 67 transcoders; 11 of 67 transcoders not running at the end of the window |
-| 720p25 | 0+1 | staggered | 60 | 40 | FAIL | only 56 of 60 transcoders running after 161.0 s (waiting for room on a GPU, or not starting); frame counter known for 56 of 60 transcoders; 4 of 60 transcoders not running at the end of the window |
-| 720p25 | 0+1 | staggered | 57 | 40 | FAIL | only 56 of 57 transcoders running after 158.0 s (waiting for room on a GPU, or not starting); frame counter known for 56 of 57 transcoders; 1 of 57 transcoders not running at the end of the window |
-| 720p25 | 0+1 | staggered | 55 | 40 | pass |  |
-| 720p25 | 0+1 | staggered | 55 (confirm) | 90 | pass |  |
-| abr-1080-720-480 | 0 | staggered | 12 | 40 | pass |  |
-| abr-1080-720-480 | 0 | staggered | 18 | 40 | FAIL | only 17 of 18 transcoders running after 79.0 s (waiting for room on a GPU, or not starting); 3 transcoders encoded below 24.2 frames/s in the window (lowest 6.5); frame counter known for 15 of 18 transcoders; 3 of 18 transcoders not running at the end of the window; 6 worker restarts, 6 failures in the window; 44451 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0 | staggered | 15 | 40 | pass |  |
-| abr-1080-720-480 | 0 | staggered | 16 | 40 | FAIL | 1 transcoders encoded below 24.2 frames/s in the window (lowest 23.3); 10682 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0 | staggered | 15 (confirm) | 90 | pass |  |
-| abr-1080-720-480 | 0+1 | staggered | 24 | 40 | pass |  |
-| abr-1080-720-480 | 0+1 | staggered | 36 | 40 | FAIL | only 34 of 36 transcoders running after 113.0 s (waiting for room on a GPU, or not starting); 10 transcoders encoded below 24.2 frames/s in the window (lowest -36.4); frame counter known for 35 of 36 transcoders; 2 of 36 transcoders not running at the end of the window; 8 worker restarts, 8 failures in the window; 76905 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | staggered | 30 | 40 | pass |  |
-| abr-1080-720-480 | 0+1 | staggered | 33 | 40 | FAIL | 5 transcoders encoded below 24.2 frames/s in the window (lowest -19.4); 3 worker restarts, 3 failures in the window; 43331 input chunks dropped (ffmpeg did not read fast enough) |
-| abr-1080-720-480 | 0+1 | staggered | 31 | 40 | pass |  |
-| abr-1080-720-480 | 0+1 | staggered | 31 (confirm) | 90 | pass |  |
+| Build | Ladder | GPUs | Start | Channels | Window s | Result | Reasons |
+|---|---|---|---|---:|---:|---|---|
+| gammity (old build) | 1080p25 | 0 | simultaneous | 8 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | simultaneous | 12 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | simultaneous | 18 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | simultaneous | 27 | 40 | FAIL | only 5 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 26 of 27 transcoders; 1 worker restarts, 0 failures in the window; 19824 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0 | simultaneous | 22 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | simultaneous | 24 | 40 | FAIL | only 23 of 24 transcoders running after 69 s (waiting for room on a GPU, or not starting) |
+| gammity (old build) | 1080p25 | 0 | simultaneous | 22 (confirm) | 90 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 16 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 24 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 36 | 40 | FAIL | only 2 of 36 transcoders running after 81 s (waiting for room on a GPU, or not starting); frame counter known for 2 of 36 transcoders; 33 of 36 transcoders not running at the end of the window; 34 worker restarts, 33 failures in the window; 17488 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 30 | 40 | FAIL | only 1 of 30 transcoders running after 75 s (waiting for room on a GPU, or not starting); frame counter known for 1 of 30 transcoders; 29 of 30 transcoders not running at the end of the window; 29 worker restarts, 29 failures in the window; 15390 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 27 | 40 | FAIL | only 0 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 27 transcoders; 26 of 27 transcoders not running at the end of the window; 27 worker restarts, 26 failures in the window; 13777 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 25 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 25 (confirm) | 90 | FAIL | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 23 of 25 transcoders; 2 worker restarts, 0 failures in the window |
+| gammity (old build) | 1080p25 | 0+1 | simultaneous | 23 (confirm) | 90 | pass |  |
+| gammity (old build) | 720p25 | 0 | simultaneous | 8 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | simultaneous | 12 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | simultaneous | 18 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | simultaneous | 27 | 40 | FAIL | only 0 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 27 transcoders; 27 of 27 transcoders not running at the end of the window; 27 worker restarts, 27 failures in the window; 14321 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 720p25 | 0 | simultaneous | 22 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | simultaneous | 24 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | simultaneous | 25 | 40 | FAIL | only 5 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting) |
+| gammity (old build) | 720p25 | 0 | simultaneous | 24 (confirm) | 90 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 16 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 24 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 36 | 40 | FAIL | only 0 of 36 transcoders running after 81 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 36 transcoders; 36 of 36 transcoders not running at the end of the window; 36 worker restarts, 36 failures in the window; 19092 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 30 | 40 | FAIL | only 0 of 30 transcoders running after 75 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 30 transcoders; 29 of 30 transcoders not running at the end of the window; 30 worker restarts, 29 failures in the window; 15374 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 27 | 40 | FAIL | only 0 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 0 of 27 transcoders; 27 of 27 transcoders not running at the end of the window; 27 worker restarts, 27 failures in the window; 14313 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 25 | 40 | FAIL | only 2 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 24 of 25 transcoders; 1 worker restarts, 0 failures in the window |
+| gammity (old build) | 720p25 | 0+1 | simultaneous | 24 (confirm) | 90 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 8 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 12 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 18 | 40 | FAIL | only 17 of 18 transcoders running after 63 s (waiting for room on a GPU, or not starting); 10 transcoders encoded below 24.2 frames/s in the window (lowest -38.1); 1 of 18 transcoders not running at the end of the window; 9 worker restarts, 9 failures in the window; 55879 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 15 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 16 | 40 | FAIL | 1 transcoders encoded below 24.2 frames/s in the window (lowest -6.5); 1 worker restarts, 1 failures in the window; 8522 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0 | simultaneous | 15 (confirm) | 90 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 16 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 24 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 36 | 40 | FAIL | only 13 of 36 transcoders running after 81 s (waiting for room on a GPU, or not starting); 5 transcoders encoded below 24.2 frames/s in the window (lowest 22.5); frame counter known for 27 of 36 transcoders; 2 of 36 transcoders not running at the end of the window; 7 worker restarts, 0 failures in the window; 35291 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 30 | 40 | FAIL | only 1 of 30 transcoders running after 75 s (waiting for room on a GPU, or not starting); frame counter known for 1 of 30 transcoders; 28 of 30 transcoders not running at the end of the window; 29 worker restarts, 28 failures in the window; 14845 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 27 | 40 | FAIL | only 1 of 27 transcoders running after 72 s (waiting for room on a GPU, or not starting); frame counter known for 1 of 27 transcoders; 26 of 27 transcoders not running at the end of the window; 26 worker restarts, 26 failures in the window; 13775 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 25 | 40 | FAIL | only 1 of 25 transcoders running after 70 s (waiting for room on a GPU, or not starting); frame counter known for 2 of 25 transcoders; 20 of 25 transcoders not running at the end of the window; 23 worker restarts, 20 failures in the window; 12038 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | simultaneous | 24 (confirm) | 90 | pass |  |
+| gammity (old build) | 1080p25 | 0 | staggered | 12 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | staggered | 18 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | staggered | 27 | 40 | FAIL | 1 transcoders encoded below 24.2 frames/s in the window (lowest 24.1); 7766 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0 | staggered | 22 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | staggered | 24 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | staggered | 25 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0 | staggered | 25 (confirm) | 90 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 24 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 36 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 54 | 40 | FAIL | 171 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 45 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 49 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 51 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 52 | 40 | pass |  |
+| gammity (old build) | 1080p25 | 0+1 | staggered | 52 (confirm) | 90 | pass |  |
+| gammity (old build) | 720p25 | 0 | staggered | 12 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | staggered | 18 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | staggered | 27 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | staggered | 40 | 40 | FAIL | only 28 of 40 transcoders running after 121.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 28 of 40 transcoders; 12 of 40 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0 | staggered | 33 | 40 | FAIL | only 28 of 33 transcoders running after 110.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 28 of 33 transcoders; 5 of 33 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0 | staggered | 30 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0 | staggered | 31 | 40 | FAIL | only 29 of 31 transcoders running after 104.0 s (waiting for room on a GPU, or not starting); frame counter known for 29 of 31 transcoders; 2 of 31 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0 | staggered | 30 (confirm) | 90 | FAIL | only 28 of 30 transcoders running after 103.0 s (waiting for room on a GPU, or not starting); frame counter known for 28 of 30 transcoders; 2 of 30 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0 | staggered | 28 (confirm) | 90 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | staggered | 24 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | staggered | 36 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | staggered | 54 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | staggered | 81 | 40 | FAIL | only 56 of 81 transcoders running after 206.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 56 of 81 transcoders; 25 of 81 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0+1 | staggered | 67 | 40 | FAIL | only 56 of 67 transcoders running after 176.0 s (waiting for room on a GPU, or not starting); not all transcoders ran on NVENC (hw: ['None', 'nvenc']); frame counter known for 56 of 67 transcoders; 11 of 67 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0+1 | staggered | 60 | 40 | FAIL | only 56 of 60 transcoders running after 161.0 s (waiting for room on a GPU, or not starting); frame counter known for 56 of 60 transcoders; 4 of 60 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0+1 | staggered | 57 | 40 | FAIL | only 56 of 57 transcoders running after 158.0 s (waiting for room on a GPU, or not starting); frame counter known for 56 of 57 transcoders; 1 of 57 transcoders not running at the end of the window |
+| gammity (old build) | 720p25 | 0+1 | staggered | 55 | 40 | pass |  |
+| gammity (old build) | 720p25 | 0+1 | staggered | 55 (confirm) | 90 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | staggered | 12 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | staggered | 18 | 40 | FAIL | only 17 of 18 transcoders running after 79.0 s (waiting for room on a GPU, or not starting); 3 transcoders encoded below 24.2 frames/s in the window (lowest 6.5); frame counter known for 15 of 18 transcoders; 3 of 18 transcoders not running at the end of the window; 6 worker restarts, 6 failures in the window; 44451 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0 | staggered | 15 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0 | staggered | 16 | 40 | FAIL | 1 transcoders encoded below 24.2 frames/s in the window (lowest 23.3); 10682 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0 | staggered | 15 (confirm) | 90 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 24 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 36 | 40 | FAIL | only 34 of 36 transcoders running after 113.0 s (waiting for room on a GPU, or not starting); 10 transcoders encoded below 24.2 frames/s in the window (lowest -36.4); frame counter known for 35 of 36 transcoders; 2 of 36 transcoders not running at the end of the window; 8 worker restarts, 8 failures in the window; 76905 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 30 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 33 | 40 | FAIL | 5 transcoders encoded below 24.2 frames/s in the window (lowest -19.4); 3 worker restarts, 3 failures in the window; 43331 input chunks dropped (ffmpeg did not read fast enough) |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 31 | 40 | pass |  |
+| gammity (old build) | abr-1080-720-480 | 0+1 | staggered | 31 (confirm) | 90 | pass |  |
 
 ## Commands
 
@@ -414,10 +424,13 @@ A channel counts as in real time when, over the whole window, every transcoder k
 - http-fanout / gammity-new: `gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)`
 - hls-segmenting / gammity: `gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)`
 - hls-segmenting / ffmpeg: `ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f hls -hls_time 4 -hls_list_size 5 -hls_flags delete_segments+omit_endlist -hls_segment_filename /dev/shm/gammity-bench-hls/s0/seg%d.ts /dev/shm/gammity-bench-hls/s0/index.m3u8  (one process per stream)`
+- hls-segmenting / gammity-new: `gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)`
 - startup / gammity: `gammity run -c bench.json (config as in scenario 1)`
 - startup / astra: `astra -c bench-astra.conf -p 29090 --no-stdout --log /tmp/gammity-bench-work/logs/astra.log`
 - startup / flussonic: `systemctl restart flussonic (config as in scenario 1)`
 - startup / tsduck: `tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000`
 - startup / ffmpeg: `ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316`
 - startup / ffmpeg-default: `ffmpeg -hide_banner -loglevel error -nostdin -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316`
+- startup / gammity-new: `gammity run -c bench.json (config as in scenario 1)`
+- startup / astra-multi16: `16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)`
 - transcode-capacity / gammity: one ffmpeg process per channel, started by gammity; the full command line is in the `.json` (`command`)

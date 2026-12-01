@@ -54,7 +54,7 @@ SCENARIOS = [
         "id": "hls-segmenting",
         "title": "HLS packaging from UDP",
         "description": "N channels received on UDP and packaged as HLS (4 s target segments, window of 5, remux). The playlist of every stream is polled every 0.2 s to time when each segment appears. gammity and ffmpeg only.",
-        "tools": ["gammity", "ffmpeg"],
+        "tools": ["gammity", "gammity-new", "ffmpeg"],
         "metrics": [M_CPU, M_RSS, M_PSS,
                     {"id": "first_segment", "label": "Time from process start to the first segment in the playlist (median over streams)", "unit": "s", "better": "lower"},
                     {"id": "segment_interval_stdev", "label": "Standard deviation of the time between new segments", "unit": "s", "better": "lower"},
@@ -65,7 +65,7 @@ SCENARIOS = [
         "id": "startup",
         "title": "Start-up time",
         "description": "Time from starting the process until the first packet arrives at the receiver, with the source already running.",
-        "tools": ["gammity", "gammity-new", "astra", "flussonic", "tsduck", "ffmpeg"],
+        "tools": ["gammity", "gammity-new", "astra", "astra-multi16", "flussonic", "tsduck", "ffmpeg"],
         "metrics": [{"id": "first_packet", "label": "Time to the first output packet", "unit": "s", "better": "lower"},
                     {"id": "all_streams", "label": "Time until every one of N streams has produced a packet", "unit": "s", "better": "lower"}],
     },
@@ -73,7 +73,7 @@ SCENARIOS = [
         "id": "transcode-capacity",
         "title": "NVENC transcode capacity (gammity only)",
         "description": "Channels one gammity instance transcodes on NVIDIA GPUs (NVDEC decode, h264_nvenc encode, one ffmpeg process per channel) before any channel falls behind real time. Synthetic 1080p25 source. Not a comparison with another product.",
-        "tools": ["gammity"],
+        "tools": ["gammity", "gammity-new"],
         "metrics": [{"id": "max_channels", "label": "Most channels that stayed in real time for the whole window", "unit": "channels", "better": "higher"},
                     {"id": "channels_per_gpu", "label": "The same per GPU", "unit": "channels", "better": "higher"}],
     },
@@ -91,7 +91,7 @@ COMPARISONS = [
     {"id": "gammity-nvenc-capacity",
      "title": "gammity NVENC transcode capacity",
      "description": "How many channels gammity transcodes per GPU on this machine. Measured for gammity alone.",
-     "tools": ["gammity"], "scenarios": ["transcode-capacity"]},
+     "tools": ["gammity", "gammity-new"], "scenarios": ["transcode-capacity"]},
 ]
 
 
@@ -194,9 +194,10 @@ def gset_name(gpus):
 
 
 def result_transcode(summary, trials, versions, mode="staggered"):
-    """One result per (profile, GPU set): the confirmed maximum plus what was measured at it and at the first failure."""
+    """One result per (build, profile, GPU set): the confirmed maximum plus what was measured at it and at the first failure."""
     prof, gpus = summary["profile"], summary["gpus"]
-    mine = [t for t in trials if t["profile"] == prof and t["gpus"] == gpus]
+    gtool = summary.get("tool", "gammity")
+    mine = [t for t in trials if t["profile"] == prof and t["gpus"] == gpus and t.get("tool", "gammity") == gtool]
     start_text = summary.get("start") or ("all channels at once" if mode == "simultaneous" else "staggered")
     at_max = [t for t in mine if t["channels"] == summary["max_channels"] and t["pass"]]
     at_max = at_max[-1] if at_max else None
@@ -217,8 +218,8 @@ def result_transcode(summary, trials, versions, mode="staggered"):
     n_gpu = len(gpus)
     ex = (at_max or fail or (mine[-1] if mine else {}))
     return {
-        "id": f"transcode-capacity/gammity/{prof}/{gset_name(gpus)}/{mode}",
-        "scenario": "transcode-capacity", "tool": "gammity", "tool_version": version_of(versions, "gammity"),
+        "id": f"transcode-capacity/{gtool}/{prof}/{gset_name(gpus)}/{mode}",
+        "scenario": "transcode-capacity", "tool": gtool, "tool_version": version_of(versions, gtool),
         "params": {"profile": prof, "gpus": gpus, "start_mode": mode, "start": start_text, "renditions": (mine[0]["params"]["renditions"] if mine else None),
                    "source": mine[0]["params"]["source"] if mine else None,
                    "min_real_time_fraction": 0.97},
@@ -340,18 +341,20 @@ def verdicts(results):
     if ns:
         out.append("**HLS packaging (remux), gammity vs ffmpeg**\n")
         for n in ns:
-            g, ff = idx.get(("hls-segmenting", "gammity", n)), idx.get(("hls-segmenting", "ffmpeg", n))
-            if g and ff:
-                cw, ct = lowest([("gammity", g["metrics"]["cpu"]), ("ffmpeg", ff["metrics"]["cpu"])], "cpu")
-                mw, mt = lowest([("gammity", g["metrics"]["pss"]), ("ffmpeg", ff["metrics"]["pss"])], "pss")
-                fw, ft = lowest([("gammity", g["metrics"]["first_segment"]), ("ffmpeg", ff["metrics"]["first_segment"])], "first")
-                line(f"{n} streams: CPU lowest **{NAMES[cw]}** ({ct}); PSS lowest **{NAMES[mw]}** ({mt}; ffmpeg writes its segments to RAM disk, "
+            ff = idx.get(("hls-segmenting", "ffmpeg", n))
+            for gt in ("gammity", "gammity-new"):
+              g = idx.get(("hls-segmenting", gt, n))
+              if g and ff:
+                cw, ct = lowest([(gt, g["metrics"]["cpu"]), ("ffmpeg", ff["metrics"]["cpu"])], "cpu")
+                mw, mt = lowest([(gt, g["metrics"]["pss"]), ("ffmpeg", ff["metrics"]["pss"])], "pss")
+                fw, ft = lowest([(gt, g["metrics"]["first_segment"]), ("ffmpeg", ff["metrics"]["first_segment"])], "first")
+                line(f"{NAMES[gt]}, {n} streams: CPU lowest **{NAMES[cw]}** ({ct}); PSS lowest **{NAMES[mw]}** ({mt}; ffmpeg writes its segments to RAM disk, "
                      f"which is not in its RSS, gammity keeps them in its own memory); first segment earliest **{NAMES[fw]}** (s: {ft})")
         out.append("")
     # ---- start-up
     out.append("**Start-up** (time to the first output packet, median)\n")
     for n in (1, 50):
-        c = [(v, idx[("startup", v, n)]["metrics"]["first_packet"]) for v in ("gammity", "astra", "flussonic", "tsduck", "ffmpeg", "ffmpeg-default") if ("startup", v, n) in idx]
+        c = [(v, idx[("startup", v, n)]["metrics"]["first_packet"]) for v in ("gammity", "gammity-new", "astra", "astra-multi16", "flussonic", "tsduck", "ffmpeg", "ffmpeg-default") if ("startup", v, n) in idx]
         if len(c) > 1:
             c = sorted([x for x in c if x[1] is not None], key=lambda x: x[1])
             line(f"{n} stream{'s' if n > 1 else ''}: fastest **{c[0][0]}**; " + ", ".join(f"{v} {x:.2f} s" for v, x in c))
@@ -372,9 +375,9 @@ def transcode_table(results):
            "puts all channels on air at once, which starts every ffmpeg together: above roughly two dozen channels the workers did not "
            "come up (gammity kills a worker that does not read its input for 2 s, and all of them restart together), so those rows are "
            "a limit of starting many transcoders at once, not of the encoder.\n",
-           "| Ladder | GPUs | Start | Max channels in real time | Per GPU | First failing | Encoder util at max (mean / max %) | GPU mem at max (MiB) | System CPU at max (cores of 16) | What failed first |",
-           "|---|---|---|---:|---:|---:|---|---|---:|---|"]
-    for r in sorted(results_of(rs), key=lambda r: (r["params"]["start_mode"], r["params"]["profile"], len(r["params"]["gpus"]))):
+           "| Build | Ladder | GPUs | Start | Max channels in real time | Per GPU | First failing | Encoder util at max (mean / max %) | GPU mem at max (MiB) | System CPU at max (cores of 16) | What failed first |",
+           "|---|---|---|---|---:|---:|---:|---|---|---:|---|"]
+    for r in sorted(results_of(rs), key=lambda r: (r["tool"], r["params"]["start_mode"], r["params"]["profile"], len(r["params"]["gpus"]))):
         am, ff = r["raw"]["at_max"], r["raw"]["at_first_failure"]
         enc = "n/a"
         mem = "n/a"
@@ -384,8 +387,8 @@ def transcode_table(results):
         if am and am.get("gpu_memory"):
             mem = "; ".join(f"gpu{g} {v['used_mib']}" for g, v in sorted(am["gpu_memory"].items()) if g in [str(x) for x in r["params"]["gpus"]])
         why = "; ".join(ff["reasons"]) if ff else ("not reached (capped)" if r["raw"]["capped_by_max_channels"] else "n/a")
-        out.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
-            r["params"]["profile"], "+".join(str(g) for g in r["params"]["gpus"]), r["params"]["start_mode"], r["metrics"]["max_channels"],
+        out.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            NAMES[r["tool"]], r["params"]["profile"], "+".join(str(g) for g in r["params"]["gpus"]), r["params"]["start_mode"], r["metrics"]["max_channels"],
             f(r["metrics"]["channels_per_gpu"]), r["metrics"]["first_failing_channels"] or "n/a", enc, mem,
             f(am["system_busy_cores"], 1) if am else "n/a", why))
     out.append("")
@@ -456,12 +459,12 @@ def md_tables(results):
     if "transcode-capacity" in by:
         out.append(transcode_table(results))
         out.append("#### Every trial of the capacity search\n")
-        out.append("| Ladder | GPUs | Start | Channels | Window s | Result | Reasons |")
-        out.append("|---|---|---|---:|---:|---|---|")
-        for r in sorted(by["transcode-capacity"], key=lambda r: (r["params"]["start_mode"], r["params"]["profile"], len(r["params"]["gpus"]))):
+        out.append("| Build | Ladder | GPUs | Start | Channels | Window s | Result | Reasons |")
+        out.append("|---|---|---|---|---:|---:|---|---|")
+        for r in sorted(by["transcode-capacity"], key=lambda r: (r["tool"], r["params"]["start_mode"], r["params"]["profile"], len(r["params"]["gpus"]))):
             for t in r["raw"]["trials"]:
-                out.append("| {} | {} | {} | {}{} | {} | {} | {} |".format(
-                    r["params"]["profile"], "+".join(str(g) for g in r["params"]["gpus"]), r["params"]["start_mode"], t["channels"],
+                out.append("| {} | {} | {} | {} | {}{} | {} | {} | {} |".format(
+                    NAMES[r["tool"]], r["params"]["profile"], "+".join(str(g) for g in r["params"]["gpus"]), r["params"]["start_mode"], t["channels"],
                     " (confirm)" if t.get("confirmation") else "", t["window_s"], "pass" if t["pass"] else "FAIL",
                     "; ".join(t["reasons"])))
         out.append("")
@@ -490,13 +493,13 @@ def build(out_prefix, load_raw, machine_info_path=None, raw_dir=None):
 
     def load_raw(name):
         rows = base_load(name)
-        if name in ("udp", "http"):
+        if name in ("udp", "http", "hls", "startup", "transcode", "transcode_summary"):
             p = RAW_DIR[0] + "-gammity-new" + os.sep + f"{name}.jsonl"
             if os.path.exists(p):
                 rows += [json.loads(l) for l in open(p) if l.strip()]
-        if name == "udp":
-            # Multi-process Astra (UDP relay only), measured on its own in a sibling label directory.
-            p = RAW_DIR[0] + "-astra-multi" + os.sep + "udp.jsonl"
+        if name in ("udp", "startup"):
+            # Multi-process Astra (UDP relay and start-up only), measured on its own in a sibling label directory.
+            p = RAW_DIR[0] + "-astra-multi" + os.sep + f"{name}.jsonl"
             if os.path.exists(p):
                 rows += [json.loads(l) for l in open(p) if l.strip()]
         return rows
@@ -516,7 +519,7 @@ def build(out_prefix, load_raw, machine_info_path=None, raw_dir=None):
         trials = load_raw(tname)
         sums = {}
         for s in load_raw(sname):
-            sums[(s["profile"], tuple(s["gpus"]))] = s
+            sums[(s.get("tool", "gammity"), s["profile"], tuple(s["gpus"]))] = s
         for s in sums.values():
             results.append(result_transcode(s, trials, versions, mode))
     today = datetime.date.today().isoformat()

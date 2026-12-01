@@ -161,6 +161,7 @@
       "description": "N channels received on UDP and packaged as HLS (4 s target segments, window of 5, remux). The playlist of every stream is polled every 0.2 s to time when each segment appears. gammity and ffmpeg only.",
       "tools": [
         "gammity",
+        "gammity-new",
         "ffmpeg"
       ],
       "metrics": [
@@ -216,6 +217,7 @@
         "gammity",
         "gammity-new",
         "astra",
+        "astra-multi16",
         "flussonic",
         "tsduck",
         "ffmpeg"
@@ -240,7 +242,8 @@
       "title": "NVENC transcode capacity (gammity only)",
       "description": "Channels one gammity instance transcodes on NVIDIA GPUs (NVDEC decode, h264_nvenc encode, one ffmpeg process per channel) before any channel falls behind real time. Synthetic 1080p25 source. Not a comparison with another product.",
       "tools": [
-        "gammity"
+        "gammity",
+        "gammity-new"
       ],
       "metrics": [
         {
@@ -349,7 +352,11 @@
         "startup/gammity/50",
         "startup/astra/50",
         "startup/flussonic/50",
-        "startup/tsduck/50"
+        "startup/tsduck/50",
+        "startup/gammity-new/1",
+        "startup/gammity-new/50",
+        "startup/astra-multi16/1",
+        "startup/astra-multi16/50"
       ]
     },
     {
@@ -404,11 +411,16 @@
         "hls-segmenting/ffmpeg/10",
         "hls-segmenting/gammity/50",
         "hls-segmenting/ffmpeg/50",
+        "hls-segmenting/gammity-new/1",
+        "hls-segmenting/gammity-new/10",
+        "hls-segmenting/gammity-new/50",
         "startup/gammity/1",
         "startup/ffmpeg/1",
         "startup/ffmpeg-default/1",
         "startup/gammity/50",
-        "startup/ffmpeg/50"
+        "startup/ffmpeg/50",
+        "startup/gammity-new/1",
+        "startup/gammity-new/50"
       ]
     },
     {
@@ -416,7 +428,8 @@
       "title": "gammity NVENC transcode capacity",
       "description": "How many channels gammity transcodes per GPU on this machine. Measured for gammity alone.",
       "tools": [
-        "gammity"
+        "gammity",
+        "gammity-new"
       ],
       "scenarios": [
         "transcode-capacity"
@@ -4917,6 +4930,207 @@
       }
     },
     {
+      "id": "hls-segmenting/gammity-new/1",
+      "scenario": "hls-segmenting",
+      "tool": "gammity-new",
+      "tool_version": "gammity 0.5.0 (657f518d), release build",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T19:42:46Z",
+      "command": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
+      "metrics": {
+        "cpu": 2.7,
+        "rss": 78.2,
+        "pss": 78.2,
+        "first_segment": 10.01,
+        "segment_interval_stdev": 0.0002,
+        "segment_interval_max_dev": 0.003,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 10.01,
+          "max": 10.01,
+          "streams_with_segment": 1
+        },
+        "segment_interval_s": {
+          "n": 8,
+          "mean": 4.0028,
+          "min": 4.0025,
+          "max": 4.003,
+          "stdev": 0.0002,
+          "p99": 4.003
+        },
+        "segment_extinf_s": {
+          "n": 9,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 2,
+        "threads": 20,
+        "feeder_cpu_pct": 3.5,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.00",
+          "0.00",
+          "0.09"
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "hls-segmenting/gammity-new/10",
+      "scenario": "hls-segmenting",
+      "tool": "gammity-new",
+      "tool_version": "gammity 0.5.0 (657f518d), release build",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T19:43:35Z",
+      "command": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
+      "metrics": {
+        "cpu": 15.0,
+        "rss": 273.0,
+        "pss": 292.4,
+        "first_segment": 10.21,
+        "segment_interval_stdev": 0.0775,
+        "segment_interval_max_dev": 0.203,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 10.21,
+          "max": 10.21,
+          "streams_with_segment": 10
+        },
+        "segment_interval_s": {
+          "n": 80,
+          "mean": 3.98,
+          "min": 3.802,
+          "max": 4.2028,
+          "stdev": 0.0775,
+          "p99": 4.2026
+        },
+        "segment_extinf_s": {
+          "n": 90,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 2.0,
+        "threads": 20,
+        "feeder_cpu_pct": 7.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.00",
+          "0.00",
+          "0.09"
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "hls-segmenting/gammity-new/50",
+      "scenario": "hls-segmenting",
+      "tool": "gammity-new",
+      "tool_version": "gammity 0.5.0 (657f518d), release build",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T19:44:25Z",
+      "command": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
+      "metrics": {
+        "cpu": 43.0,
+        "rss": 1030.3,
+        "pss": 1152.0,
+        "first_segment": 10.21,
+        "segment_interval_stdev": 0.0628,
+        "segment_interval_max_dev": 0.203,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 10.21,
+          "max": 10.22,
+          "streams_with_segment": 50
+        },
+        "segment_interval_s": {
+          "n": 400,
+          "mean": 3.9899,
+          "min": 3.802,
+          "max": 4.203,
+          "stdev": 0.0628,
+          "p99": 4.2019
+        },
+        "segment_extinf_s": {
+          "n": 450,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 2.0,
+        "threads": 20,
+        "feeder_cpu_pct": 28.8,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.13",
+          "0.03",
+          "0.09"
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
       "id": "startup/gammity/1",
       "scenario": "startup",
       "tool": "gammity",
@@ -5334,6 +5548,158 @@
           ],
           "idle_busy_cores_before": 0.11,
           "md_raid_resync_running": true
+        }
+      }
+    },
+    {
+      "id": "startup/gammity-new/1",
+      "scenario": "startup",
+      "tool": "gammity-new",
+      "variant": "gammity-new",
+      "tool_version": "gammity 0.5.0 (657f518d), release build",
+      "params": {
+        "streams": 1,
+        "repetitions": 5
+      },
+      "date": "2026-12-01T19:41:50Z",
+      "command": "gammity run -c bench.json (config as in scenario 1)",
+      "metrics": {
+        "first_packet": 0.15,
+        "all_streams": 0.15
+      },
+      "raw": {
+        "first_packet_s": [
+          0.086,
+          0.141,
+          0.163,
+          0.161,
+          0.15
+        ],
+        "all_streams_s": [
+          0.086,
+          0.141,
+          0.163,
+          0.161,
+          0.15
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "startup/gammity-new/50",
+      "scenario": "startup",
+      "tool": "gammity-new",
+      "variant": "gammity-new",
+      "tool_version": "gammity 0.5.0 (657f518d), release build",
+      "params": {
+        "streams": 50,
+        "repetitions": 2
+      },
+      "date": "2026-12-01T19:41:58Z",
+      "command": "gammity run -c bench.json (config as in scenario 1)",
+      "metrics": {
+        "first_packet": 0.093,
+        "all_streams": 0.138
+      },
+      "raw": {
+        "first_packet_s": [
+          0.077,
+          0.11
+        ],
+        "all_streams_s": [
+          0.123,
+          0.153
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "startup/astra-multi16/1",
+      "scenario": "startup",
+      "tool": "astra-multi16",
+      "variant": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 1,
+        "repetitions": 5
+      },
+      "date": "2026-12-01T19:44:43Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "first_packet": 0.528,
+        "all_streams": 0.528
+      },
+      "raw": {
+        "first_packet_s": [
+          0.528,
+          0.527,
+          0.527,
+          0.53,
+          0.529
+        ],
+        "all_streams_s": [
+          0.528,
+          0.527,
+          0.527,
+          0.53,
+          0.529
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.06,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "startup/astra-multi16/50",
+      "scenario": "startup",
+      "tool": "astra-multi16",
+      "variant": "astra-multi16",
+      "tool_version": "Astra (commit:c8d87eba date:2025-06-12)",
+      "params": {
+        "streams": 50,
+        "repetitions": 2
+      },
+      "date": "2026-12-01T19:44:52Z",
+      "command": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+      "metrics": {
+        "first_packet": 0.541,
+        "all_streams": 0.559
+      },
+      "raw": {
+        "first_packet_s": [
+          0.543,
+          0.54
+        ],
+        "all_streams_s": [
+          0.56,
+          0.558
+        ],
+        "isolation": {
+          "stopped_services": [
+            "flussonic-epmd.service",
+            "astra.service"
+          ],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
         }
       }
     },

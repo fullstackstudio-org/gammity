@@ -63,7 +63,7 @@ python3 bench/bench.py report --out bench/results/my-run --machine-info my-run.m
 Useful environment variables: `GAMMITY_BIN`, `FFMPEG`, `TSP`, `ASTRA`, `BENCH_WORK` (scratch, default
 `/tmp/gammity-bench-work`), `BENCH_RESULTS` (default `bench/results`), `BENCH_GAMMITY_COMMIT` (recorded in the results;
 set it when the tree has no `.git`), `BENCH_HOST` (describes the host when this runs in a VM),
-`BENCH_NO_QUIET=1` (do not wait for an idle machine), `BENCH_NO_ISOLATION=1` (skip the check for competing processes; for
+`BENCH_TOOL_ID` (store the runs of a second gammity build under this tool id, for example `gammity-new`, with `GAMMITY_BIN` pointing at that binary, `BENCH_GAMMITY_NEW_COMMIT` naming its commit and `BENCH_LABEL=<label>-gammity-new` as the raw directory; `report` merges the sibling directories `<label>-gammity-new` and `<label>-astra-multi`), `BENCH_NO_QUIET=1` (do not wait for an idle machine), `BENCH_NO_ISOLATION=1` (skip the check for competing processes; for
 development only), `BENCH_DESCRIPTION` (machine description for the results), `BENCH_STOPPED` (services stopped, set by
 `run-all.sh`), `BENCH_BACKGROUND` (background work that kept running, mentioned in the results).
 
@@ -156,7 +156,7 @@ not counted.
 
 With the feeder already running, start the tool and time until the first packet arrives at the receiver (wall clock
 between spawning the process and the receiver's first datagram, both `CLOCK_REALTIME` on the same machine). Variants:
-gammity, Astra, Flussonic (a service start, including the Erlang VM), ffmpeg with the tuned input options above, **ffmpeg with default options** (5 s analysis), TSDuck; N = 1
+gammity, Astra, Flussonic (a service start, including the Erlang VM), Astra on several processes (`--variants astra-multi16`: up to 16 processes, one per stream at most, time until the first packet and until all streams are on air), ffmpeg with the tuned input options above, **ffmpeg with default options** (5 s analysis), TSDuck; N = 1
 (5 repetitions) and N = 50 (2 repetitions, also the time until every stream is on air). Time to the first *packet*
 says nothing about when the first picture is decodable: that depends on the next keyframe in the source, equal for
 all tools.

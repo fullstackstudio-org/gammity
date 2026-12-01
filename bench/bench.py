@@ -987,6 +987,8 @@ def run_startup(variant, n, reps):
                     "ffmpeg-default": " ".join(ffmpeg_udp_argv(0, False)),
                     "tsduck": " ".join(tsp_udp_argv(0)),
                 "astra": " ".join(astra_argv("bench-astra.conf")),
+                "astra-multi8": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
+                "astra-multi16": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
                 "flussonic": "systemctl restart flussonic (config as in scenario 1)"}[variant],
         "first_packet_s": first,
         "all_streams_s": [x for x in last if x is not None],
