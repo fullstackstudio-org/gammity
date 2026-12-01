@@ -7,8 +7,10 @@
 //! - Paths are checked against the config schema before anything runs (400 `unknown_path`).
 //! - String values may hold per-stream placeholders (`{stream.id}`, `{stream.name}`, `{n}`
 //!   and sums such as `{5000+n}`, see [`resolve`]).
-//! - The change is made on the canonical JSON of the running config through
-//!   [`mutate::edit_json`]: the stored secrets stay where they are, and a value that carries
+//! - The change is made on the config document (as written, with Astra-style URL options
+//!   expanded into their fields, the view the API shows) through [`mutate::edit_json`], so
+//!   `match`, `set` and `unset` see what the client sees; a stream input whose URL fields are
+//!   changed is written in the structured form. The stored secrets stay where they are, and a value that carries
 //!   the `***` placeholder is refused, so a secret can never be copied from one stream to
 //!   another. Everything is validated by the normal config parse, so a bad value for one
 //!   stream refuses the whole change with that stream's path.
@@ -557,7 +559,7 @@ fn unset_at(root: &mut Value, segments: &[&str]) {
         node = next;
     }
     if let Some(map) = node.as_object_mut() {
-        map.remove(segments[segments.len() - 1]);
+        map.shift_remove(segments[segments.len() - 1]);
     }
 }
 

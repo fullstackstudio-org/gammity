@@ -725,7 +725,7 @@ pub fn extract_piece(config: &Value, piece: &Piece) -> Value {
             Some(Value::Object(map)) => {
                 let mut map = map.clone();
                 for k in except {
-                    map.remove(k);
+                    map.shift_remove(k);
                 }
                 if map.is_empty() {
                     Value::Null
@@ -773,7 +773,7 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
                 Value::Object(map) => {
                     let mut map = map.clone();
                     for k in except {
-                        map.remove(k);
+                        map.shift_remove(k);
                     }
                     Value::Object(map)
                 }
@@ -792,23 +792,26 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
                 other => other,
             };
             if next.is_null() {
-                root.remove(section);
+                root.shift_remove(section);
             } else {
                 root.insert(section.to_owned(), next);
             }
         }
         Part::Key(key) => {
-            let mut map = match root.remove(section) {
-                Some(Value::Object(map)) => map,
-                _ => Map::new(),
-            };
-            if value.is_null() {
-                map.remove(key);
-            } else {
-                map.insert(key.clone(), value.clone());
+            // In place, so the section keeps its position in the document.
+            if !root.get(section).is_some_and(Value::is_object) {
+                root.shift_remove(section);
+                root.insert(section.to_owned(), Value::Object(Map::new()));
             }
-            if !map.is_empty() {
-                root.insert(section.to_owned(), Value::Object(map));
+            if let Some(Value::Object(map)) = root.get_mut(section) {
+                if value.is_null() {
+                    map.shift_remove(key);
+                } else {
+                    map.insert(key.clone(), value.clone());
+                }
+                if map.is_empty() {
+                    root.shift_remove(section);
+                }
             }
         }
         Part::Entries { .. } => {
@@ -833,7 +836,8 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
             let name = |e: &Value| e.get(key).and_then(Value::as_str).map(str::to_owned);
             let mut fresh: Vec<Option<&Value>> = entries.iter().map(Some).collect();
             let mut list: Vec<Value> = Vec::new();
-            if let Some(Value::Array(items)) = root.remove(section) {
+            let taken = root.get_mut(section).map(Value::take);
+            if let Some(Value::Array(items)) = taken {
                 for item in items {
                     if !piece.holds(&item) {
                         list.push(item);
@@ -850,7 +854,9 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
                 }
             }
             list.extend(fresh.into_iter().flatten().cloned());
-            if !list.is_empty() {
+            if list.is_empty() {
+                root.shift_remove(section);
+            } else {
                 root.insert(section.to_owned(), Value::Array(list));
             }
         }
@@ -1011,6 +1017,48 @@ pub fn touches_shared(before: &Config, after: &Config) -> bool {
     pieces
         .iter()
         .any(|p| extract_piece(&jb, p) != extract_piece(&ja, p))
+}
+
+/// The pieces of the node `config` belongs to (none without a cluster section or when nothing
+/// is shared).
+#[must_use]
+pub fn pieces_of(config: &Config) -> Vec<Piece> {
+    config
+        .cluster
+        .as_ref()
+        .filter(|c| c.shares_config())
+        .and_then(|c| node_pieces(c, &c.id).ok())
+        .unwrap_or_default()
+}
+
+/// The documents of `pieces` read out of a config document as it is written (explicit values
+/// kept), for putting those parts back as they were.
+#[must_use]
+pub fn extract_document(document: &Value, pieces: &[Piece]) -> Docs {
+    let mut docs = Docs::new();
+    for piece in pieces {
+        docs.entry(piece.scope.clone())
+            .or_default()
+            .insert(piece.key(), extract_piece(document, piece));
+    }
+    docs
+}
+
+/// Whether a change of a node's config document (`before_doc` -> `after_doc`, the documents of
+/// `before` and `after`) changes a shared part as it is written, also when the parsed config
+/// stays the same (a default written down in a shared part).
+#[must_use]
+pub fn touches_shared_document(
+    before: &Config,
+    after: &Config,
+    before_doc: &Value,
+    after_doc: &Value,
+) -> bool {
+    let mut pieces = pieces_of(before);
+    pieces.extend(pieces_of(after));
+    pieces
+        .iter()
+        .any(|p| extract_piece(before_doc, p) != extract_piece(after_doc, p))
 }
 
 #[cfg(test)]

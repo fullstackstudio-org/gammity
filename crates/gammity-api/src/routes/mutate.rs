@@ -6,8 +6,9 @@
 //! - The change runs through [`gammity_config::ConfigStore::apply_mutation`] on the blocking
 //!   pool, so mutations are serialised and either fully applied (written back, running) or
 //!   not at all.
-//! - Changes expressed as JSON ([`edit_json`]) are made on the canonical JSON of the running
-//!   config; secret placeholders (`"***"`, see [`gammity_config::redact`]) are replaced by the
+//! - Changes expressed as JSON ([`edit_json`]) are made on the config document as written
+//!   (values written down stay written; Astra-style URL options expanded into their fields,
+//!   see [`gammity_config::document`]); secret placeholders (`"***"`, see [`gammity_config::redact`]) are replaced by the
 //!   stored values and the result is parsed again, so errors carry config paths such as
 //!   `streams[2].outputs[0].port`.
 //!
@@ -435,7 +436,16 @@ where
             };
             let before = config.config().clone();
             let prepared = cluster.shared().prepare(&cluster, config)?;
+            let before_doc = config.document().clone();
             mutate(config)?;
+            let after_doc = config.document().clone();
+            crate::cluster::shared_config::SharedConfig::gate_document(
+                &cluster,
+                &before,
+                config.config(),
+                &before_doc,
+                &after_doc,
+            )?;
             if let Some(rev) = cluster.shared_gate(&before, config, gate_actor, &prepared)? {
                 tag.set(rev.to_string());
                 *gate_written
@@ -482,13 +492,17 @@ where
                 applied.base.short(),
                 applied.revision.short(),
             );
-            Json(json!({
+            let mut body = json!({
                 "ok": true,
                 "data": data(&applied.revision),
                 "revision": applied.revision.short(),
                 "plan": plan,
-            }))
-            .into_response()
+            });
+            // The file could not be kept as written: say so with the answer.
+            if let Some(message) = &applied.rewritten {
+                body["warnings"] = json!([message]);
+            }
+            Json(body).into_response()
         }
         Ok(Err(e)) if committed.is_some() => {
             // The shared revision is committed on a majority, so it takes effect cluster-wide
@@ -924,7 +938,7 @@ pub(crate) fn merge_patch(target: &mut Value, patch: &Value) {
     if let Value::Object(map) = target {
         for (key, value) in patch {
             if value.is_null() {
-                map.remove(key);
+                map.shift_remove(key);
             } else {
                 merge_patch(map.entry(key.clone()).or_insert(Value::Null), value);
             }

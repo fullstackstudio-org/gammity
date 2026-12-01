@@ -771,17 +771,7 @@ impl SharedConfig {
             return Ok(None);
         }
         if svc.controller().controller_term().is_none() {
-            let (id, _) = svc.controller_urls();
-            return Err(MutationError::rejected(
-                409,
-                "not_controller",
-                match id {
-                    Some(id) => format!(
-                        "this node is not the cluster controller: change shared config on the controller ({id})"
-                    ),
-                    None => "this node is not the cluster controller and there is no controller right now: change shared config on the controller once there is one".to_owned(),
-                },
-            ));
+            return Err(not_controller(svc));
         }
         // The result must validate for the controller itself, and pass the checks of the local
         // write, before anything is stored.
@@ -800,6 +790,47 @@ impl SharedConfig {
         handle
             .block_on(self.write_change(svc, &loaded.config, actor, prepared.base))
             .map(Some)
+    }
+
+    /// Checks a change of this node's config document against the shared config: on a node
+    /// that is not the controller, a change of a shared part as it is written (a default
+    /// written down in it, which leaves the parsed config as it was) is refused like any change
+    /// of shared config. Pins in shared parts live on the controller: the documents it
+    /// distributes carry the parsed values.
+    pub fn gate_document(
+        svc: &ClusterService,
+        before: &Config,
+        after: &Config,
+        before_doc: &serde_json::Value,
+        after_doc: &serde_json::Value,
+    ) -> Result<(), MutationError> {
+        if svc.controller().controller_term().is_some()
+            || !shared::touches_shared_document(before, after, before_doc, after_doc)
+        {
+            return Ok(());
+        }
+        Err(not_controller(svc))
+    }
+
+    /// For a restore on a node that is not the controller: the shared parts of the document
+    /// stay as they are written in `before_doc` (the document the restore replaces), so a
+    /// restore never changes them, not even in form. On the controller it changes nothing.
+    pub fn keep_shared_document(
+        svc: &ClusterService,
+        before_doc: &serde_json::Value,
+        draft: &mut gammity_config::Draft,
+    ) -> Result<(), MutationError> {
+        if svc.controller().controller_term().is_some() {
+            return Ok(());
+        }
+        let pieces = shared::pieces_of(draft.config());
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        let docs = shared::extract_document(before_doc, &pieces);
+        draft.edit_document_raw(|doc| {
+            shared::overlay_json(doc, &pieces, &docs).map_err(invalid_messages)
+        })
     }
 
     /// Records that the controller's own write of revision `rev` landed as local config
@@ -954,9 +985,15 @@ impl SharedConfig {
                 source: VersionSource::Cluster,
                 shared: SharedTag::of(task_state.rev.to_string()),
             };
-            match task_store.apply_mutation_as(&meta, snapshot.revision.as_str(), move |c| {
-                *c = next;
-                Ok(())
+            // The shared parts take the form of the documents: no value written down locally
+            // stays inside a shared part.
+            let pieces = shared::pieces_of(&next);
+            let canonical = shared::extract(&next, &pieces);
+            match task_store.apply_draft_as(&meta, snapshot.revision.as_str(), move |d| {
+                **d = next;
+                d.edit_document_raw(|doc| {
+                    shared::overlay_json(doc, &pieces, &canonical).map_err(invalid_messages)
+                })
             }) {
                 Ok(applied) => Ok((applied.revision.clone(), Some(applied))),
                 Err(MutationError::Conflict { .. }) => Err(ApplyError::Retry),
@@ -1177,6 +1214,36 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .chunks(2)
         .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
         .collect()
+}
+
+/// `409 not_controller` for a change of shared config on a node that is not the controller.
+fn not_controller(svc: &ClusterService) -> MutationError {
+    let (id, _) = svc.controller_urls();
+    MutationError::rejected(
+        409,
+        "not_controller",
+        match id {
+            Some(id) => format!(
+                "this node is not the cluster controller: change shared config on the controller ({id})"
+            ),
+            None => "this node is not the cluster controller and there is no controller right now: change shared config on the controller once there is one".to_owned(),
+        },
+    )
+}
+
+/// Messages for people as an invalid change.
+fn invalid_messages(messages: Vec<String>) -> MutationError {
+    MutationError::Invalid(
+        messages
+            .into_iter()
+            .map(|message| gammity_config::ConfigProblem {
+                path: String::new(),
+                message,
+                line: None,
+                column: None,
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

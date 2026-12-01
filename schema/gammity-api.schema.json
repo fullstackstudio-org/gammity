@@ -2701,6 +2701,13 @@
             "$ref": "#/$defs/ChangedDefaultView"
           },
           "type": "array"
+        },
+        "rewritten": {
+          "description": "Set when the last change had to rewrite the config file in canonical form, so values\nwritten down that equal their default were lost: what happened and why.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

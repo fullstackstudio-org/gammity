@@ -573,6 +573,73 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     for &i in &all {
         assert_eq!(stream_in_file(&c, i, "mine")["enabled"], true, "node {i}");
     }
+    // Pins in shared parts live on the controller; a follower holds the canonical form.
+    let f = all.iter().copied().find(|&i| i != ctrl).unwrap();
+    assert!(
+        stream_in_file(&c, f, "news1").get("enabled").is_none(),
+        "{}",
+        stream_in_file(&c, f, "news1")
+    );
+    // A follower refuses to pin a default in a shared part, although the parsed config would
+    // not change; a pin in its local part is fine.
+    let patch = |id: &str, body: Value| {
+        let rev = revision(&c, f);
+        send(
+            c.nodes[f].api(),
+            "PATCH",
+            &format!("/api/v1/streams/{id}"),
+            Some(&body),
+            &[("If-Match", rev.as_str())],
+        )
+        .unwrap()
+    };
+    let r = patch("news1", json!({ "enabled": true }));
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["error"]["code"], "not_controller", "{}", r.body);
+    assert!(stream_in_file(&c, f, "news1").get("enabled").is_none());
+    let r = patch("mine", json!({ "enabled": null }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(stream_in_file(&c, f, "mine").get("enabled").is_none());
+
+    // A pin written into a shared part of the follower's file by hand (the API refuses it)
+    // is reduced to the canonical form when the next shared change is applied; its local pin
+    // stays.
+    let r = patch("mine", json!({ "enabled": true }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let path = c.nodes[f].config_path();
+    let mut doc = file_of(&c, f);
+    for s in doc["streams"].as_array_mut().unwrap() {
+        if s["id"] == "news1" {
+            s["enabled"] = json!(true);
+        }
+    }
+    let before_reload = revision(&c, f);
+    std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    c.reload(f);
+    wait_for(&c, "the hand edit loaded", Duration::from_secs(5), |c| {
+        revision(c, f) != before_reload
+    });
+    assert_eq!(stream_in_file(&c, f, "news1")["enabled"], true);
+    let rev = revision(&c, ctrl);
+    let r = send(
+        c.nodes[ctrl].api(),
+        "PATCH",
+        "/api/v1/streams/news1",
+        Some(&json!({ "description": "late" })),
+        &[("If-Match", rev.as_str())],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(
+        &c,
+        "the change on the follower",
+        Duration::from_secs(5),
+        |c| stream_in_file(c, f, "news1")["description"] == "late",
+    );
+    let news1 = stream_in_file(&c, f, "news1");
+    assert!(news1.get("enabled").is_none(), "{news1}");
+    assert_eq!(stream_in_file(&c, f, "mine")["enabled"], true);
+    assert_eq!(stream_in_file(&c, ctrl, "news1")["enabled"], true);
 }
 
 /// A signed `POST path` with a JSON body from `from` to node `to` on its cluster listener.

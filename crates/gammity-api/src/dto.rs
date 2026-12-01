@@ -1834,6 +1834,10 @@ pub struct ChangedDefaultView {
 pub struct ChangedDefaultsView {
     /// The findings; empty when the config is not exposed to a changed default.
     pub changed: Vec<ChangedDefaultView>,
+    /// Set when the last change had to rewrite the config file in canonical form, so values
+    /// written down that equal their default were lost: what happened and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewritten: Option<String>,
 }
 
 /// Detail of an error response.

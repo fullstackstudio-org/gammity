@@ -236,31 +236,21 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
 }
 
 /// `GET /config/changed-defaults`: the settings the config file leaves out although their
-/// default changed in a release (task 18.7). The file is read as it is on disk, because the
-/// running config does not remember which values were written down.
+/// default changed in a release (task 18.7), read from the config document (the parsed config
+/// does not remember which values were written down), and whether the last change had to
+/// rewrite the file in canonical form.
 pub(crate) async fn changed_defaults(State(api): State<ApiState>) -> Response {
-    let path = api.config().path().to_path_buf();
-    let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(path))
-        .await
-        .ok()
-        .and_then(Result::ok);
-    let root = text
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or(Value::Null);
-    // An unreadable file says nothing about what it leaves out.
-    let view = if root.is_object() {
-        changed_defaults_view(&root)
-    } else {
-        ChangedDefaultsView {
-            changed: Vec::new(),
-        }
-    };
+    // The document of the running config: what the file writes down.
+    let snapshot = api.config().snapshot();
+    let mut view = changed_defaults_view(&snapshot.document);
+    view.rewritten = snapshot.rewritten.as_deref().map(str::to_owned);
     ok(&api, &view)
 }
 
 /// The findings of a parsed config file, as the API shows them.
 pub(crate) fn changed_defaults_view(root: &Value) -> ChangedDefaultsView {
     ChangedDefaultsView {
+        rewritten: None,
         changed: gammity_config::changed_defaults::findings(root)
             .into_iter()
             .map(|f| ChangedDefaultView {

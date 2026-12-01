@@ -30,12 +30,17 @@
 
   const counts = $derived(pinCounts(pinned));
 
+  let rewritten = $state<string | null>(null);
+
   async function loadChanged() {
     try {
-      changed = (await api.get<ChangedDefaultsView>('/config/changed-defaults')).changed;
+      const view = await api.get<ChangedDefaultsView>('/config/changed-defaults');
+      changed = view.changed;
+      rewritten = view.rewritten ?? null;
     } catch {
       // An older server has no such list: nothing to show.
       changed = [];
+      rewritten = null;
     }
   }
   onMount(() => void loadChanged());
@@ -109,6 +114,11 @@
       {/each}
     </ul>
   {/if}
+  {#if rewritten}
+    <p class="note warn" role="status" data-config-rewritten>
+      The last change could not keep the file as written: {rewritten}. Check the settings you had written down.
+    </p>
+  {/if}
   {#if failure}<p class="note bad" role="alert">{failure}</p>{/if}
   <div class="acts">
     <button type="button" class="btn" data-pin-all disabled={busy || saving || !live.canEditConfig} onclick={() => void start()}>
@@ -168,6 +178,12 @@
   .note.bad {
     color: var(--alarm);
     margin: 0 0 var(--s-2);
+  }
+  .note.warn {
+    margin: 0 0 var(--s-2);
+    padding: var(--s-2) var(--s-3);
+    border-radius: var(--r-control);
+    background: var(--warn-tint);
   }
   .acts {
     display: flex;

@@ -1488,7 +1488,11 @@ curl -X POST https://gammity.example:8000/api/v1/streams/news/enable \
   default ("pinned"), keys keep their order, and a key you remove (`null` in a merge patch, left out of a `PUT`) is
   gone. `GET /config` and `GET /streams/{id}` show the file's own values (pinned defaults included; Astra-style
   URL options expanded into their fields). A change made on the typed config (users, the shared cluster config) is
-  applied to the file as such a patch as well. The file is written with two-space indentation, atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
+  applied to the file as such a patch as well. An entry whose variant changes (`type`, `system`) or whose change
+  touches what an Astra-style URL stands for is written in full in the structured form, so no stale key or URL
+  option stays behind; changes from the API see URL options expanded into their fields. Should the result ever
+  not load back to the changed config, the canonical form is written instead and the answer carries `warnings`
+  (also in `GET /config` and `rewritten` of `GET /config/changed-defaults`, shown on the System page). The file is written with two-space indentation, atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
   old file), `fsync`, `rename`, `fsync` of the directory. A symlinked config path stays a symlink. The previous
   version is kept as `<name>.bak`. When writing fails (500 `config_write_failed`) nothing changes: the running
   config and the old file stay. Writing back an unchanged config does not touch the file (same revision), whatever

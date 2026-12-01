@@ -303,6 +303,7 @@ fn restoring(
             // The version's document is restored as it was written (explicit values and key
             // order included); the adjustments below are made on top of it.
             let before = draft.config().clone();
+            let before_doc = draft.document().clone();
             draft.replace_document(document)?;
             let config: &Config = &before;
             let restored: &mut Config = draft;
@@ -326,6 +327,11 @@ fn restoring(
             }
             if let Some(c) = &cluster {
                 crate::cluster::shared_config::SharedConfig::keep_shared(c, &before, restored)?;
+                crate::cluster::shared_config::SharedConfig::keep_shared_document(
+                    c,
+                    &before_doc,
+                    draft,
+                )?;
             }
             Ok(())
         }

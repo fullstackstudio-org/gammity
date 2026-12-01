@@ -197,6 +197,10 @@ pub struct ConfigSnapshot {
     /// The file as a JSON document, as the operator wrote it: explicit values (also those
     /// equal to their default) and the key order are kept ([`crate::document`]).
     pub document: Arc<Value>,
+    /// Set when the last write had to fall back to the canonical form (values written down that
+    /// equal their default were lost): the warning for the operator. Cleared by the next write
+    /// or reload that keeps the document.
+    pub rewritten: Option<Arc<str>>,
 }
 
 /// Where a config change came from.
@@ -421,6 +425,7 @@ impl ConfigStore {
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
             document: Arc::new(document),
+            rewritten: None,
         };
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         // Merged with the empty overlay, not the file itself: in a cluster a placed stream or
@@ -697,6 +702,7 @@ impl ConfigStore {
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
             document: Arc::new(document),
+            rewritten: None,
         }));
         self.refresh_effective();
         self.inner.status.store(Arc::new(ConfigStatus::Valid));
@@ -846,6 +852,7 @@ impl ConfigStore {
                 revision: current.revision.clone(),
                 before: Arc::clone(&current.config),
                 after: Arc::clone(&current.config),
+                rewritten: None,
             });
         }
         let written = writable_text(&loaded.config, next_document)?;
@@ -855,6 +862,7 @@ impl ConfigStore {
                 revision: current.revision.clone(),
                 before: Arc::clone(&current.config),
                 after: Arc::clone(&current.config),
+                rewritten: None,
             });
         }
 
@@ -870,6 +878,7 @@ impl ConfigStore {
             revision: revision.clone(),
             warnings: written.warnings.into(),
             document: Arc::new(written.document),
+            rewritten: written.rewritten.clone().map(Arc::from),
         }));
         self.refresh_effective();
         self.inner.status.store(Arc::new(ConfigStatus::Valid));
@@ -900,6 +909,7 @@ impl ConfigStore {
             revision,
             before: Arc::clone(&current.config),
             after,
+            rewritten: written.rewritten,
         })
     }
 
@@ -916,29 +926,35 @@ struct Written {
     text: String,
     document: Value,
     warnings: Vec<Issue>,
+    /// Set when the canonical form was written instead of the document: what to tell the
+    /// operator (also among `warnings`).
+    rewritten: Option<String>,
 }
 
 /// The text to write for `config` (validated), whose document is `document`: the document
-/// when it loads back to exactly `config`, else the canonical JSON. Refuses secret
+/// when it loads back to exactly `config`, else the canonical JSON, with a warning that says
+/// so (values written down that equal their default are lost then). Refuses secret
 /// placeholders, and a canonical form that would not load back either.
 fn writable_text(config: &Config, document: Value) -> Result<Written, MutationError> {
     let text = document::to_text(&document);
     refuse_placeholders(&text)?;
-    match load_str(&text) {
+    let why = match load_str(&text) {
         Ok(reloaded) if reloaded.config == *config => {
             return Ok(Written {
                 text,
                 document,
                 warnings: reloaded.warnings,
+                rewritten: None,
             });
         }
-        Ok(_) => tracing::warn!(
-            "the changed config document would not load back unchanged; writing the canonical form"
-        ),
-        Err(e) => tracing::warn!(
-            "the changed config document would not load back ({e}); writing the canonical form"
-        ),
-    }
+        Ok(_) => "the changed document would not load back to the changed config".to_owned(),
+        Err(e) => format!("the changed document would not load back ({e})"),
+    };
+    let message = format!(
+        "the config was rewritten in canonical form; written-down defaults and the key order \
+         were lost because {why}"
+    );
+    tracing::warn!("{message}");
     let text = config.to_canonical_json();
     refuse_placeholders(&text)?;
     let reloaded = load_str(&text)
@@ -948,10 +964,13 @@ fn writable_text(config: &Config, document: Value) -> Result<Written, MutationEr
             "the written config would not load back unchanged".to_owned(),
         ));
     }
+    let mut warnings = reloaded.warnings;
+    warnings.push(Issue::warning("", message.clone()));
     Ok(Written {
         document: document::canonical(config),
         text,
-        warnings: reloaded.warnings,
+        warnings,
+        rewritten: Some(message),
     })
 }
 
@@ -977,6 +996,9 @@ pub struct AppliedMutation {
     pub before: Arc<Config>,
     /// The config after the change.
     pub after: Arc<Config>,
+    /// Set when the file had to be rewritten in canonical form (see
+    /// [`ConfigSnapshot::rewritten`]): the warning for the operator.
+    pub rewritten: Option<String>,
 }
 
 /// The checks [`ConfigStore::apply_mutation`] makes before it writes, for a config that has
@@ -1402,6 +1424,40 @@ mod tests {
         assert_eq!(doc["settings"]["failover"]["warm_on_degraded"], false);
         assert_eq!(doc["streams"][0]["name"], "Renamed");
         assert_eq!(*store.document(), doc);
+    }
+
+    #[test]
+    fn a_document_that_does_not_load_back_is_written_canonical_with_a_warning() {
+        let dir = TempDir::new("fallback");
+        std::fs::write(dir.file(), PINNED).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let meta = MutationMeta::default();
+        let applied = store
+            .apply_draft_as(&meta, store.revision().short(), |d: &mut Draft| {
+                rename_a(d)?;
+                // A document that would load to another config than the change made.
+                d.document_mut()["settings"]["flush_ms"] = Value::from(7);
+                Ok(())
+            })
+            .expect("written");
+        let message = applied.rewritten.expect("a warning");
+        assert!(message.contains("rewritten in canonical form"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(dir.file()).expect("read"),
+            store.config().to_canonical_json()
+        );
+        assert_eq!(store.config().settings.flush_ms, 5);
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.rewritten.as_deref(), Some(message.as_str()));
+        assert!(snapshot.warnings.iter().any(|w| w.message == message));
+        // The next write that keeps the document clears it.
+        store
+            .apply_mutation(store.revision().short(), |c: &mut Config| {
+                c.streams[0].name = Some("Again".to_owned());
+                Ok(())
+            })
+            .expect("change");
+        assert!(store.snapshot().rewritten.is_none());
     }
 
     #[test]

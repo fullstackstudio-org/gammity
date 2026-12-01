@@ -332,6 +332,14 @@ Every node keeps its own config file. What the operator chooses to share is kept
 the file of every node it applies to; everything else stays local to the node. Without `sync` nothing is shared
 and the cluster behaves as before.
 
+Values written down in the file stay written (see [api.md](api.md)), with one rule for shared parts: their
+written form lives on the controller. The documents the controller distributes carry the parsed values, so a
+default written down in a shared part on the controller (a pin) stays in the controller's file but reaches the
+other nodes as the plain value. When a node applies a shared change, the shared parts of its file take the form
+of the documents (nothing written down locally stays inside them), and a node that is not the controller refuses
+a change of a shared part with `409 not_controller` even when it only writes a default down. Local parts keep
+whatever the node wrote.
+
 ```json
 "cluster": {
   "id": "n1",
