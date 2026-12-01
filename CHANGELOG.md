@@ -27,8 +27,14 @@ All notable changes to gammity are documented in this file. The format is based 
   (fail closed, never clear). HTTPS via rustls only, no redirects, bounded answers, timeouts and retries. Credentials
   are secrets (`***` in the API, put back on save). `GET /api/v1/drm/providers` shows the state and last error of every
   provider and `POST /api/v1/drm/providers/{id}/test` asks one for a test key. ClearKey is now refused with keys of a
-  DRM service. Tested against fake key servers only; docs/drm.md has the BuyDRM setup the operator completes with a
-  KeyOS account.
+  DRM service. Key periods of key providers follow the wall clock (UTC seconds divided by `rotate_s`), so a restart
+  never reuses an earlier key, and key ids depend on the scheme and `rotate_s` too; two streams with one content id at
+  a provider are a validation error. Tested against fake key servers only; docs/drm.md has the BuyDRM setup the
+  operator completes with a KeyOS account.
+- External key server for AES-128 HLS (task 16.4): `encryption.keyserver` (`url` that answers the 16 key bytes of a key
+  period, `publish` written as the `EXT-X-KEY` URI, token, headers, TLS, timeouts and stale limit). Keys are fetched
+  ahead and kept in memory; without a key the output publishes nothing and is `failed` until the key server answers.
+  See docs/hls.md.
 
 - Catch-up from the node that has the range (task 15.11). When a catch-up request names a range this node's archive lacks
   and the DVR range table of another cluster node holds it, `cluster.dvr_fallback` decides: `redirect` (the default)

@@ -864,6 +864,37 @@ pub struct HlsEncryption {
     )]
     #[schemars(transform = d::hls_rotate_s::schema)]
     pub rotate_s: u32,
+    /// Keys from an external key server instead of the installation secret: gammity fetches
+    /// the 16 key bytes of every key period from `keyserver.url` and the playlists name
+    /// `keyserver.publish` as the key URI (players fetch the key there, not from gammity).
+    /// See docs/hls.md. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyserver: Option<HlsKeyServer>,
+}
+
+/// An external key server of an AES-128 HLS output (`encryption.keyserver`). In `url` and
+/// `publish`, `{stream}`, `{output}` and `{period}` (the key period: the segment's start in
+/// UTC seconds divided by `rotate_s`, 0 without rotation) are replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsKeyServer {
+    /// Where gammity fetches a key (`GET`, `https://` only): the answer is the 16 key bytes.
+    pub url: String,
+    /// The key URI the playlists name (`EXT-X-KEY` `URI`): an `http(s)://` address where
+    /// players get the same key (with the key server's own authorisation).
+    pub publish: String,
+    /// `Authorization: Bearer <token>` on the key requests. Shown as `***` by the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<Secret>,
+    /// Extra request headers; values are secrets.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, Secret>,
+    /// TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    pub tls: super::ProviderTls,
+    /// Timeouts, retries and the stale limit (as for DRM key providers).
+    #[serde(flatten)]
+    pub fetch: super::KeyFetch,
 }
 
 /// Encryption method of an HLS output.

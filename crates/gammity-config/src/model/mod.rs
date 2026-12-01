@@ -94,7 +94,7 @@ pub use multiplex::{
 pub use net::{Cidr, IpRule, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
-    HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
+    HlsKeyServer, HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
     ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, OutputStage, PreviewMode,
     PreviewOutput, PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput,
     SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,

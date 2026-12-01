@@ -205,6 +205,79 @@ impl Validator {
         }
     }
 
+    /// `encryption.keyserver` of an AES-128 HLS output (task 16.4).
+    pub(super) fn hls_key_server(
+        &mut self,
+        base: &str,
+        ks: &crate::model::HlsKeyServer,
+        rotate_s: u32,
+    ) {
+        let known = |t: &str| {
+            !t.replace("{stream}", "")
+                .replace("{output}", "")
+                .replace("{period}", "")
+                .contains(['{', '}'])
+        };
+        self.key_server_url(&format!("{base}.url"), &ks.url);
+        if !known(&ks.url) {
+            self.error(
+                &format!("{base}.url"),
+                "knows only the placeholders {stream}, {output} and {period}",
+            );
+        }
+        let publish = format!("{base}.publish");
+        if !is_http_url(&ks.publish) {
+            self.error(
+                &publish,
+                "must be an http(s):// address that players can reach",
+            );
+        } else if !known(&ks.publish) {
+            self.error(
+                &publish,
+                "knows only the placeholders {stream}, {output} and {period}",
+            );
+        } else if ks.publish.len() > 900
+            || !ks
+                .publish
+                .bytes()
+                .all(|b| (0x20..0x7f).contains(&b) && b != b'"')
+        {
+            self.error(
+                &publish,
+                "must be printable ASCII without quotes (it goes into the playlists)",
+            );
+        } else if ks.publish.starts_with("http://") {
+            self.warn(&publish, "players fetch the key unencrypted: use https://");
+        }
+        if rotate_s > 0 {
+            for (field, value) in [("url", &ks.url), ("publish", &ks.publish)] {
+                if !value.contains("{period}") {
+                    self.error(
+                        &format!("{base}.{field}"),
+                        "needs {period} with rotate_s: every key period has its own key",
+                    );
+                }
+            }
+        }
+        if let Some(t) = &ks.token {
+            self.secret(&format!("{base}.token"), t);
+        }
+        for (name, value) in &ks.headers {
+            let path = format!("{base}.headers.{name}");
+            if !super::push::is_header_name(name) {
+                self.error(&path, "is not a valid header name");
+            }
+            self.secret(&path, value);
+        }
+        if ks.tls.cert.is_some() != ks.tls.key.is_some() {
+            self.error(
+                &format!("{base}.tls"),
+                "a client certificate needs both cert and key",
+            );
+        }
+        self.key_fetch(base, &ks.fetch);
+    }
+
     fn key_fetch(&mut self, base: &str, f: &KeyFetch) {
         if f.timeout_s == 0 || f.timeout_s > 120 {
             self.error(&format!("{base}.timeout_s"), "must be 1 to 120 seconds");
@@ -746,6 +819,54 @@ mod tests {
                 |(p, _, _)| p.starts_with("drm.providers[0].content_id") || p.ends_with(".drm")
             ),
             "{list:?}"
+        );
+    }
+
+    #[test]
+    fn hls_key_server_mistakes_are_errors() {
+        let cfg = |ks: serde_json::Value| {
+            providers(
+                serde_json::json!([]),
+                serde_json::json!([{ "type": "hls", "id": "h",
+                    "encryption": { "method": "aes-128", "rotate_s": 60, "keyserver": ks } }]),
+            )
+        };
+        let good = issues(cfg(serde_json::json!({
+            "url": "https://kms.example/key/{stream}/{period}",
+            "publish": "https://keys.example/{stream}/{period}.key",
+            "token": "t"
+        })));
+        assert!(
+            !good
+                .iter()
+                .any(|(p, s, _)| p.contains("keyserver") && *s == Severity::Error),
+            "{good:?}"
+        );
+        let bad = issues(cfg(serde_json::json!({
+            "url": "http://kms.example/key/{stream}",
+            "publish": "keys/{period}\".key",
+            "tls": { "key": "/k.pem" }
+        })));
+        let e = errors(&bad);
+        for path in [
+            "streams[0].outputs[0].encryption.keyserver.url",
+            "streams[0].outputs[0].encryption.keyserver.publish",
+            "streams[0].outputs[0].encryption.keyserver.tls",
+        ] {
+            assert!(e.contains(&path), "{path} missing in {bad:?}");
+        }
+        let nop = issues(cfg(serde_json::json!({
+            "url": "https://kms.example/key/{stream}",
+            "publish": "https://keys.example/{stream}.key"
+        })));
+        assert!(
+            nop.iter()
+                .filter(|(p, s, m)| p.contains("keyserver")
+                    && *s == Severity::Error
+                    && m.contains("{period}"))
+                .count()
+                == 2,
+            "{nop:?}"
         );
     }
 }

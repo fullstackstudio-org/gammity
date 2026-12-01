@@ -101,7 +101,9 @@ FairPlay from one CPIX answer.
   (CPIX key servers do). A `cenc` and a `cbcs` output of one stream never share a key. Without `rotate_s` the key of a
   content id stays the same for good: rotate when the key must change.
 - `content_id` (default `{stream}`) is what the key server sees as the content (its licence policies are usually set
-  per content id); `{stream}` and `{output}` are replaced.
+  per content id); `{stream}` and `{output}` are replaced. Two outputs of **different streams** with the same content
+  id at one provider would share keys (one licence would open both): the validation refuses that, and warns about a
+  template without `{stream}`.
 - **Ahead of time**: a background task asks for the key of the first key period before the output's first segment,
   and with `rotate_s` for the next two periods as soon as a period starts, so the packager never waits on the network.
   Outputs with the same provider, content id, scheme, systems and `rotate_s` share one cache and one request. Keys
@@ -115,7 +117,8 @@ FairPlay from one CPIX answer.
   for good (every output and every playlist agrees on it).
 - **Fail closed**: past `max_stale_s`, or before the provider ever answered, there is no key and **the output publishes
   nothing**: the segment is dropped (never sent in the clear), the playlists and the manifest answer an error, and the
-  output status is `failed` with the reason (the dashboard shows it), and the log has an error line. The first answer of the provider brings the output back.
+  output status is `failed` with the reason (the dashboard shows it), and the log has an error line. Before the
+  provider's first answer, while it has not failed either, the output is `starting` instead. The first answer of the provider brings the output back.
 - Only HTTPS (rustls): the system trust store, or `tls.ca` (a PEM file) for a private CA; `tls.cert` and `tls.key` add a
   client certificate (mutual TLS). Keys are taken in plain over TLS: a key server that encrypts the keys of its answer
   (CPIX document keys) is refused with a clear error.
@@ -149,7 +152,9 @@ What gammity sends: a CPIX 2.3 document with one `ContentKey` (with `commonEncry
 usage rules with a `KeyPeriodFilter`. What it takes from the answer: the key (`pskc:PlainValue`), `explicitIV` (with
 `cbcs`: the constant IV of that key), the `pssh` boxes as they came (the MPD `cenc:pssh`, the init segment, the HLS
 `data:` URIs; PlayReady's object also as `mspr:pro`), a `URIExtXKey` as the HLS key URI of its system, and for
-FairPlay the `skd://` URI (`URIExtXKey`, or the URI of the `HLSSignalingData` line).
+FairPlay the `skd://` URI (`URIExtXKey`, or the URI of the `HLSSignalingData` line). A key URI goes into a quoted
+playlist attribute, so it must be printable ASCII without `"`, at most 1 KiB, and `skd://` for FairPlay; an answer
+with anything else (a line break, for example) is refused as a whole.
 
 ### `widevine`
 

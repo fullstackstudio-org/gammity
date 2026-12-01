@@ -88,6 +88,36 @@ More about HLS elsewhere:
 - `low_latency` (partial segments, below) does not combine with `encryption` on the same output; the
   validation refuses the pair.
 
+### Keys from an external key server
+
+With `encryption.keyserver` the keys do not come from the installation secret: gammity fetches the 16 key bytes of
+every key period from your key server and the playlists send players there for the key.
+
+```json
+"encryption": { "method": "aes-128", "rotate_s": 3600, "keyserver": {
+  "url": "https://kms.example.com/aes/{stream}/{period}",
+  "publish": "https://keys.example.com/{stream}/{period}.key",
+  "token": "${env:KMS_TOKEN}"
+} }
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `url` | Where gammity `GET`s a key, `https://` only. The answer is exactly the 16 key bytes. | (required) |
+| `publish` | The key URI written into `EXT-X-KEY` (absolute `http(s)://`). Players fetch the key there, with the key server's own authorisation; the client's query string (gammity's token) is not added. | (required) |
+| `token` | `Authorization: Bearer` on gammity's key requests. Secret. | none |
+| `headers` | Extra request headers; values are secrets. | none |
+| `tls` | `ca`, `cert`, `key` (PEM files): a private CA, mutual TLS. | system trust store |
+| `timeout_s`, `retries`, `max_stale_s` | As for DRM key providers ([drm.md](drm.md#how-keys-are-fetched)). | 10, 2, 600 |
+
+`{stream}`, `{output}` and `{period}` are replaced in `url` and `publish`; the key period is the segment's start in UTC
+seconds divided by `rotate_s` (0 without rotation), the same number gammity's own keys use. With `rotate_s` both must
+contain `{period}`. Keys are fetched ahead of the period that needs them and kept in memory only. When the key server
+fails, a new period goes on with the last key for at most `max_stale_s`; past that, or before its first answer, **no
+segment is published** (the window is emptied, the output is `failed` with the reason) until it answers again: never a
+clear segment and never a key that the key server did not give. gammity's own key route answers `404` for these
+outputs and an HTTP push does not upload keys. The DVR archive (`streams[].dvr.encryption`) keeps gammity's own keys; a `keyserver` there is refused.
+
 ## Low-latency HLS
 
 ```json

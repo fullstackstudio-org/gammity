@@ -4590,6 +4590,17 @@
       "additionalProperties": false,
       "description": "AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
       "properties": {
+        "keyserver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HlsKeyServer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keys from an external key server instead of the installation secret: gammity fetches\nthe 16 key bytes of every key period from `keyserver.url` and the playlists name\n`keyserver.publish` as the key URI (players fetch the key there, not from gammity).\nSee docs/hls.md. Default: off."
+        },
         "method": {
           "$ref": "#/$defs/HlsEncryptionMethod",
           "description": "The method: `aes-128`."
@@ -4630,6 +4641,68 @@
       },
       "required": [
         "index"
+      ],
+      "type": "object"
+    },
+    "HlsKeyServer": {
+      "additionalProperties": false,
+      "description": "An external key server of an AES-128 HLS output (`encryption.keyserver`). In `url` and\n`publish`, `{stream}`, `{output}` and `{period}` (the key period: the segment's start in\nUTC seconds divided by `rotate_s`, 0 without rotation) are replaced.",
+      "properties": {
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "description": "Extra request headers; values are secrets.",
+          "type": "object"
+        },
+        "max_stale_s": {
+          "default": 600,
+          "description": "While the provider fails, the last key it gave is used for new key periods for at\nmost this many seconds after its last answer; then the output stops publishing (fail\nclosed) until the provider answers again. Default: 600.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publish": {
+          "description": "The key URI the playlists name (`EXT-X-KEY` `URI`): an `http(s)://` address where\nplayers get the same key (with the key server's own authorisation).",
+          "type": "string"
+        },
+        "retries": {
+          "default": 2,
+          "description": "Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a\ngrowing pause. Default: 2.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 10,
+          "description": "Timeout of one request in seconds. Default: 10.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tls": {
+          "$ref": "#/$defs/ProviderTls",
+          "description": "TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store."
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`Authorization: Bearer <token>` on the key requests. Shown as `***` by the API."
+        },
+        "url": {
+          "description": "Where gammity fetches a key (`GET`, `https://` only): the answer is the 16 key bytes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "publish"
       ],
       "type": "object"
     },

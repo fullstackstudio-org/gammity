@@ -1201,9 +1201,12 @@ impl Validator {
             }
             self.output_drm(c, &obase, output);
             if let Output::Hls(o) = output
-                && o.encryption.is_some()
+                && let Some(e) = &o.encryption
             {
                 self.hls_encryption(c, &format!("{obase}.encryption"));
+                if let Some(ks) = &e.keyserver {
+                    self.hls_key_server(&format!("{obase}.encryption.keyserver"), ks, e.rotate_s);
+                }
             }
         }
         self.drm_siblings(base, s);

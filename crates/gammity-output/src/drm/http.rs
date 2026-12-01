@@ -224,9 +224,28 @@ impl KeyClient {
         headers: &HeaderMap,
         body: Vec<u8>,
     ) -> Result<Answer, FetchError> {
+        self.send(&Method::POST, url, headers, Some(body)).await
+    }
+
+    /// `GET`s `url` with `headers`, as [`Self::post`] does.
+    ///
+    /// # Errors
+    ///
+    /// See [`FetchError`].
+    pub async fn get(&self, url: &Url, headers: &HeaderMap) -> Result<Answer, FetchError> {
+        self.send(&Method::GET, url, headers, None).await
+    }
+
+    async fn send(
+        &self,
+        method: &Method,
+        url: &Url,
+        headers: &HeaderMap,
+        body: Option<Vec<u8>>,
+    ) -> Result<Answer, FetchError> {
         let mut attempt = 0u32;
         loop {
-            let r = self.once(url, headers, body.clone()).await;
+            let r = self.once(method, url, headers, body.clone()).await;
             match r {
                 Ok(a) => return Ok(a),
                 Err(e) if e.retryable && attempt < self.retries => {
@@ -245,26 +264,27 @@ impl KeyClient {
 
     async fn once(
         &self,
+        method: &Method,
         url: &Url,
         headers: &HeaderMap,
-        body: Vec<u8>,
+        body: Option<Vec<u8>>,
     ) -> Result<Answer, FetchError> {
         let target = shown(url);
-        let resp = self
+        let mut request = self
             .client
-            .request(Method::POST, url.clone())
-            .headers(headers.clone())
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| {
-                let what = if e.is_timeout() {
-                    format!("no answer within {} s", self.timeout.as_secs())
-                } else {
-                    crate::push::error_chain(&e.without_url())
-                };
-                FetchError::transient(format!("key server {target}: {what}"))
-            })?;
+            .request(method.clone(), url.clone())
+            .headers(headers.clone());
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        let resp = request.send().await.map_err(|e| {
+            let what = if e.is_timeout() {
+                format!("no answer within {} s", self.timeout.as_secs())
+            } else {
+                crate::push::error_chain(&e.without_url())
+            };
+            FetchError::transient(format!("key server {target}: {what}"))
+        })?;
         let status = resp.status();
         if status.is_redirection() {
             return Err(FetchError::fatal(format!(

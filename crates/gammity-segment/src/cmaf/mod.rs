@@ -221,6 +221,9 @@ pub struct CmafSegment {
     /// The HLS key period when the media segments were encrypted by an encrypting
     /// [`CmafStore`] (the fragments then hold the ciphertext; init segments stay clear).
     pub key_period: Option<u64>,
+    /// The URI of the HLS key when an external key server serves it
+    /// (`encryption.keyserver`); `None`: gammity's own key route.
+    pub key_uri: Option<Arc<str>>,
     /// The key period of the common encryption (AD-67) of its fragments, when the period
     /// encrypts ([`Period::drm`]).
     pub drm_period: Option<u64>,
@@ -1401,6 +1404,7 @@ impl Packager {
             duration_90k,
             availability_start,
             key_period: None,
+            key_uri: None,
             drm_period,
         })
     }
@@ -2010,6 +2014,7 @@ impl Packager {
             duration_90k,
             availability_start,
             key_period: None,
+            key_uri: None,
             drm_period: open.drm_period,
         })
     }

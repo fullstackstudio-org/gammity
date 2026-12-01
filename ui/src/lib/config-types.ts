@@ -1370,6 +1370,11 @@ export type HlsContainer = "ts" | "fmp4";
  * segments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence
  * number as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`. */
 export interface HlsEncryption {
+  /** Keys from an external key server instead of the installation secret: gammity fetches
+   * the 16 key bytes of every key period from `keyserver.url` and the playlists name
+   * `keyserver.publish` as the key URI (players fetch the key there, not from gammity).
+   * See docs/hls.md. Default: off. */
+  keyserver?: HlsKeyServer | null;
   /** The method: `aes-128`. */
   method: HlsEncryptionMethod;
   /** A new key every `rotate_s` seconds (the period of a segment is its start time divided
@@ -1384,6 +1389,32 @@ export type HlsEncryptionMethod = "aes-128";
 export interface HlsIndex {
   /** Zero-based index in the master playlist. */
   index: number;
+}
+
+/** An external key server of an AES-128 HLS output (`encryption.keyserver`). In `url` and
+ * `publish`, `{stream}`, `{output}` and `{period}` (the key period: the segment's start in
+ * UTC seconds divided by `rotate_s`, 0 without rotation) are replaced. */
+export interface HlsKeyServer {
+  /** Extra request headers; values are secrets. */
+  headers?: Record<string, Secret>;
+  /** While the provider fails, the last key it gave is used for new key periods for at
+   * most this many seconds after its last answer; then the output stops publishing (fail
+   * closed) until the provider answers again. Default: 600. */
+  max_stale_s?: number;
+  /** The key URI the playlists name (`EXT-X-KEY` `URI`): an `http(s)://` address where
+   * players get the same key (with the key server's own authorisation). */
+  publish: string;
+  /** Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a
+   * growing pause. Default: 2. */
+  retries?: number;
+  /** Timeout of one request in seconds. Default: 10. */
+  timeout_s?: number;
+  /** TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store. */
+  tls?: ProviderTls;
+  /** `Authorization: Bearer <token>` on the key requests. Shown as `***` by the API. */
+  token?: Secret | null;
+  /** Where gammity fetches a key (`GET`, `https://` only): the answer is the 16 key bytes. */
+  url: string;
 }
 
 /** Low-latency HLS of an output (AD-28): every segment is also offered as parts of about

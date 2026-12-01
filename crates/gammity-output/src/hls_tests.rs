@@ -2224,3 +2224,99 @@ async fn an_output_without_drm_keys_fails_closed_and_recovers() {
     );
     out.stop().await;
 }
+
+/// `encryption.keyserver` (task 16.4): the keys of every key period come from an external key
+/// server (a fake on loopback, HTTPS with a test CA), the playlists name its publish URI
+/// (without the client's token), gammity never serves those keys; while the key server fails
+/// the output publishes nothing and is failed, and it recovers when the server answers.
+#[tokio::test]
+async fn an_external_key_server_supplies_the_aes_keys_and_fails_closed() {
+    use crate::drm::fake_kms::{FakeKms, Response};
+    use gammity_segment::crypto::{decrypt_segment, sequence_iv};
+    use sha2::{Digest, Sha256};
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let up2 = Arc::clone(&up);
+    let key_of = |target: &str| -> [u8; 16] {
+        let d = Sha256::digest(target.as_bytes());
+        d[..16].try_into().unwrap()
+    };
+    let kms = FakeKms::start(false, move |r| {
+        if up2.load(std::sync::atomic::Ordering::Relaxed) {
+            Response::ok(key_of(&r.target).to_vec())
+        } else {
+            Response::status(500)
+        }
+    })
+    .await;
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 3,
+        "encryption": { "method": "aes-128", "rotate_s": 60, "keyserver": {
+            "url": format!("{}/keys/{{stream}}/{{output}}/{{period}}", kms.base),
+            "publish": "https://keys.example/{stream}/{period}.key",
+            "token": "ks-token",
+            "tls": { "ca": kms.ca },
+            "timeout_s": 2, "retries": 0
+        } }
+    }))
+    .await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    // The key server fails: no segment, failed.
+    for _ in 0..30 {
+        out.send(&synth.frames(25)).await;
+        if matches!(*out.status.borrow(), OutputStatus::Failed { .. }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        matches!(&*out.status.borrow(), OutputStatus::Failed { reason } if reason.contains("500")),
+        "{:?}",
+        *out.status.borrow()
+    );
+    assert!(ep.store().is_empty(), "nothing published without a key");
+    // It answers: segments, running.
+    up.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..60 {
+        out.send(&synth.frames(25)).await;
+        if ep.store().len() >= 3 && matches!(*out.status.borrow(), OutputStatus::Running) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    let a = || HlsClient {
+        raw_query: Some("token=viewer".into()),
+        ..client("10.0.0.1", "a")
+    };
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, a(), false) else {
+        panic!("no playlist");
+    };
+    let latest = ep.store().latest().unwrap();
+    let period = latest.key_period.unwrap();
+    assert!(
+        text.contains(&format!(
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/s1/{period}.key\"\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        ep.serve(HlsResource::Key(period), a(), false),
+        HlsReply::NotFound
+    );
+    let HlsReply::Segment { parts, .. } =
+        ep.serve(HlsResource::Segment(latest.sequence), a(), false)
+    else {
+        panic!("no segment");
+    };
+    let key = key_of(&format!("/keys/s1/hls/{period}"));
+    let clear = decrypt_segment(&key, &sequence_iv(latest.sequence), &parts.concat()).unwrap();
+    assert!(clear.chunks(188).all(|p| p[0] == 0x47));
+    let seen = kms.seen();
+    assert!(seen.iter().all(|r| r.method == "GET"));
+    assert_eq!(
+        seen.last().unwrap().headers["authorization"],
+        "Bearer ks-token"
+    );
+    out.stop().await;
+}

@@ -88,13 +88,28 @@ pub fn key_uri(period: u64) -> String {
     format!("key/{period}.key")
 }
 
-/// The `#EXT-X-KEY` line of `period` (with an explicit IV when `iv` is set).
-fn key_line(out: &mut String, period: u64, iv: Option<u64>, uri_suffix: &str) {
-    let _ = write!(
-        out,
-        "#EXT-X-KEY:METHOD=AES-128,URI=\"{}{uri_suffix}\"",
-        key_uri(period)
-    );
+/// The `#EXT-X-KEY` line of `period` (with an explicit IV when `iv` is set). `external` is
+/// the key URI of an external key server (`encryption.keyserver`): written as it is, without
+/// the client's query (the token is gammity's, not the key server's).
+fn key_line(
+    out: &mut String,
+    period: u64,
+    iv: Option<u64>,
+    uri_suffix: &str,
+    external: Option<&str>,
+) {
+    match external {
+        Some(uri) => {
+            let _ = write!(out, "#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\"");
+        }
+        None => {
+            let _ = write!(
+                out,
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"{}{uri_suffix}\"",
+                key_uri(period)
+            );
+        }
+    }
     if let Some(iv) = iv {
         let _ = write!(out, ",IV=0x{iv:032X}");
     }
@@ -139,7 +154,7 @@ pub fn render_with(
             && key != Some(period)
         {
             // TS sequence numbers are consecutive: the implied IV is always right.
-            key_line(&mut out, period, None, uri_suffix);
+            key_line(&mut out, period, None, uri_suffix, s.key_uri.as_deref());
             key = Some(period);
         }
         out.push_str(&before(s.sequence));
@@ -605,7 +620,13 @@ pub fn render_cmaf_media_with(
         if let Some(period) = s.key_period {
             let wanted = (period, (s.sequence != implied).then_some(s.sequence));
             if key != Some(wanted) {
-                key_line(&mut out, wanted.0, wanted.1, uri_suffix);
+                key_line(
+                    &mut out,
+                    wanted.0,
+                    wanted.1,
+                    uri_suffix,
+                    s.key_uri.as_deref(),
+                );
                 key = Some(wanted);
             }
         }
@@ -1097,6 +1118,7 @@ mod tests {
             duration_90k: 360_000,
             availability_start: at(1_000),
             key_period: None,
+            key_uri: None,
             drm_period: None,
         }
     }
@@ -1519,6 +1541,7 @@ mod tests {
             duration_90k: 90_000,
             availability_start: at(1_000),
             key_period: None,
+            key_uri: None,
             drm_period: period.drm.as_ref().map(|_| 0),
         };
         store.push_at(segment, t(first_ms + 480));

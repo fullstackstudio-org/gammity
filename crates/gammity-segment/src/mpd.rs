@@ -688,6 +688,7 @@ mod tests {
             duration_90k: 360_000,
             availability_start: UNIX_EPOCH,
             key_period: None,
+            key_uri: None,
             drm_period: period.drm.as_ref().map(|_| 0),
         })
     }

@@ -28,6 +28,7 @@ pub mod cpix;
 #[cfg(test)]
 pub(crate) mod fake_kms;
 pub mod http;
+pub mod keyserver;
 pub mod playready;
 pub mod source;
 pub mod status;
@@ -523,6 +524,23 @@ impl DrmRegistry {
         })
         .map(Arc::new)
         .map_err(|e| format!("DRM key provider {:?}: {e}", cfg.provider))
+    }
+
+    /// The keys of an AES-128 HLS output with `encryption.keyserver` (task 16.4).
+    ///
+    /// # Errors
+    ///
+    /// The key server settings cannot be used (secrets, TLS files, URL) or there is no
+    /// async runtime.
+    pub fn aes_key_source(
+        &self,
+        ks: &gammity_config::model::HlsKeyServer,
+        stream: &str,
+        output: &str,
+        rotate_s: u32,
+    ) -> Result<Arc<dyn gammity_segment::crypto::AesKeySource>, String> {
+        keyserver::key_server_source(ks, stream, output, rotate_s)
+            .map(|s| s as Arc<dyn gammity_segment::crypto::AesKeySource>)
     }
 
     /// Whether a client at `ip` gets keys from the ClearKey endpoint: it is on and the
