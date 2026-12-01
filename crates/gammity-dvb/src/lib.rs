@@ -56,8 +56,8 @@ pub use diseqc::{SecOutcome, sec_sequence, timeline};
 pub use manager::{AdapterManager, DeviceUse, ManagerError, ManagerOptions, ShutdownReport};
 pub use params::{DeliverySystem, DtvProp, ParamError, Prepared, SatSetup, TuneProps, prepare};
 pub use scan::{
-    Band, ScanError, ScanMode, ScanProgress, ScanRequest, ScanService, ScanState, ScanTransponder,
-    TransponderOrigin,
+    AnnouncedTransponder, Band, ScanError, ScanMode, ScanProgress, ScanRequest, ScanService,
+    ScanState, ScanTransponder, TransponderOrigin,
 };
 pub use si::{
     AdapterServices, CaHook, CaHookContext, CaHookFactory, CiStatusSink, NoCaHook, ServiceInfo,

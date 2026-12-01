@@ -32,6 +32,8 @@ use tokio_util::sync::CancellationToken;
 use crate::dvb::Dvb;
 use crate::wiring::{self, StreamAnalyzers, WiringCtx};
 
+/// How often a missing `ffmpeg` is looked for again.
+const FFMPEG_RECHECK: Duration = Duration::from_secs(60);
 /// Session close reason when the server shuts down.
 const REASON_SHUTDOWN: &str = gammity_core::session::REASON_SHUTDOWN;
 /// Session close reason when a stream is removed from the config.
@@ -96,6 +98,8 @@ pub struct Engine {
     standby_hold: gammity_core::gate::StandbyHold,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
+    /// Whether the loop that looks for a missing `ffmpeg` again was started.
+    ffmpeg_watch: bool,
 }
 
 impl Engine {
@@ -197,7 +201,34 @@ impl Engine {
             standby_hold: gammity_core::gate::StandbyHold::none(),
             cancel: CancellationToken::new(),
             wake_rx,
+            ffmpeg_watch: false,
         }
+    }
+
+    /// Starts (once) the loop that looks for `ffmpeg` again every [`FFMPEG_RECHECK`] while the
+    /// previews or a transcoder miss it: installing ffmpeg needs no restart. The paths of the
+    /// settings are those of the last config apply, so a changed `ffmpeg_path` is followed.
+    fn watch_for_ffmpeg(&mut self) {
+        if std::mem::replace(&mut self.ffmpeg_watch, true) {
+            return;
+        }
+        let previews = self.play.previews().runtime().clone();
+        let transcoders = self.transcoders.clone();
+        let cancel = self.cancel.clone();
+        let tracker = self.registry.tracker().clone();
+        let token = cancel.clone();
+        tracker.spawn(async move {
+            previews.redetect_while_missing(FFMPEG_RECHECK, token).await;
+        });
+        tracker.spawn(async move {
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(FFMPEG_RECHECK) => {}
+                }
+                transcoders.redetect_ffmpeg();
+            }
+        });
     }
 
     /// The channel on which play clients ask for on-demand streams to start; the caller
@@ -464,6 +495,7 @@ impl Engine {
             config.settings.ffmpeg_path.as_deref(),
             config.settings.preview_concurrency,
         );
+        self.watch_for_ffmpeg();
         // Batching window of UDP outputs: read on every batch, so live.
         gammity_core::tuning::set_udp_flush_ms(config.settings.udp_flush_ms);
         // `settings.net`: read when a socket is opened, so it applies to new sockets.

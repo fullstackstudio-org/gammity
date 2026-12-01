@@ -37,6 +37,7 @@ pub mod bus;
 pub mod capture;
 pub mod chunk;
 pub mod component_filter;
+pub mod ffmpeg;
 pub mod gate;
 pub mod mux;
 pub mod output;

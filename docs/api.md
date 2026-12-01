@@ -1907,6 +1907,15 @@ on topic `adapter:<id>`, sent at every step and once after subscribing, has the 
                       "scrambled": false, "ca_system_ids": [], "lcn": 11, "video": 1, "audio": 1 } ] } ] }
 ```
 
+A `current` scan also lists, in `announced`, the transponders the NITs of the tuned transponder announce (NIT
+actual and NIT other), without retuning: `{ "tune": <tune>, "summary": "346 MHz", "original_network_id": 8193,
+"transport_stream_id": 2, "network_id": 12289, "network_name": "Net", "actual": true, "in_use_by": null }`. The
+`tune` comes from the delivery system descriptor (cable, satellite or terrestrial: frequency, symbol rate,
+modulation, polarization, FEC, ...) and only transponders the adapter can receive are listed (its family; for
+satellite its orbital position). `in_use_by` is the id of the adapter whose configured tuning is that transponder
+(this adapter included), else `null`: a free transponder. The list is empty in the other modes (they visit the
+transponders).
+
 `state` is `running`, `completed`, `cancelled` or `failed`; `origin` is `configured`, `nit` or `list`. A
 transponder without lock has `locked: false` and `error: "no lock"`; one whose tables were not all complete in
 time keeps what arrived, with `complete: false` and the missing tables in `error`. `lcn` comes from the logical

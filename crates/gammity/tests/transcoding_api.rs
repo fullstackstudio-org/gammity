@@ -116,6 +116,38 @@ async fn a_missing_ffmpeg_is_reported_not_an_error() {
     server.cancel.cancel();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ffmpeg_installed_after_start_is_found_by_the_refresh() {
+    let installed = fake_ffmpeg("late");
+    let late = std::path::Path::new(&installed).with_file_name("late-ffmpeg");
+    let late = late.display().to_string();
+    let server = Server::start("tc-late", &config(Some(&late))).await;
+    let first = server.get("/api/v1/transcoding/capabilities").await;
+    assert!(
+        first.json()["data"]["ffmpeg"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not found")
+    );
+
+    // ffmpeg appears at the configured path; the refresh looks for it again.
+    std::fs::rename(&installed, &late).unwrap();
+    let refreshed = server
+        .call(
+            Method::POST,
+            "/api/v1/transcoding/capabilities/refresh",
+            "127.0.0.1",
+            &[],
+        )
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK, "{}", refreshed.text);
+    let ffmpeg = &refreshed.json()["data"]["ffmpeg"];
+    assert_eq!(ffmpeg["path"], json!(late));
+    assert_eq!(ffmpeg["version"], "7.7.7");
+    assert!(ffmpeg["error"].is_null(), "{ffmpeg}");
+    server.cancel.cancel();
+}
+
 /// With the ffmpeg of this machine the encoder list equals `ffmpeg -encoders` (skipped without
 /// ffmpeg). On a machine without a GPU the device list is empty and the probe still succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

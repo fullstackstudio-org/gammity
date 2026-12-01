@@ -244,6 +244,12 @@ test('the scan wizard creates two streams in one config change and reports a tak
   await page.goto('/#/adapters/t1/scan');
   await page.getByRole('button', { name: 'Start scan' }).click();
   await expect(page.getByText('Scan finished')).toBeVisible({ timeout: 30_000 });
+
+  // The transponder the NIT announces is listed (not visited) and is free: no adapter is tuned to it.
+  await page.getByText('Announced transponders').click();
+  const announced = page.locator('table[data-table="scan-announced"]');
+  await expect(announced.getByRole('row').filter({ hasText: '506' })).toContainText('Free');
+  await expect(announced.getByRole('button', { name: 'Add adapter here' })).toBeVisible();
   await page.getByRole('button', { name: 'Choose services' }).click();
 
   await page.getByRole('checkbox', { name: 'Select Demo One' }).check();

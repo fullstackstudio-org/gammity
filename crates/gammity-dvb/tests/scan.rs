@@ -352,6 +352,24 @@ async fn a_current_scan_leaves_the_streams_alone() {
     assert_eq!(t.services.len(), 2);
     assert_eq!(t.services[0].name.as_deref(), Some("TV 1"));
     assert_eq!(t.services[0].lcn, Some(11));
+    // The transponders the NIT announces are listed, not visited; the tuned one is in use.
+    assert_eq!(result.announced.len(), 4);
+    let announced: Vec<(u16, Option<&str>)> = result
+        .announced
+        .iter()
+        .map(|a| (a.transport_stream_id, a.in_use_by.as_deref()))
+        .collect();
+    assert_eq!(
+        announced,
+        [(1, Some("a1")), (2, None), (3, None), (4, None)]
+    );
+    assert!(result.announced.iter().all(|a| a.actual));
+    assert_eq!(result.announced[1].network_id, NETWORK);
+    assert_eq!(
+        result.announced[1].network_name.as_deref(),
+        Some("Fake net")
+    );
+    assert!((result.announced[1].tune.frequency_mhz() - 482.0).abs() < 1e-6);
     // No retune, the stream kept flowing without a continuity error.
     assert_eq!(backend.tune_log().len(), tunes);
     assert_eq!(state(&manager), AdapterState::Locked);

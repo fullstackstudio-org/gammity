@@ -195,6 +195,9 @@ export interface AdapterSample {
 export interface AdapterScan {
   /** The adapter. */
   adapter: string;
+  /** `current` mode: the transponders the NITs of the tuned transponder announce (actual and
+   * other), listed without retuning. Empty in the other modes. */
+  announced?: AnnouncedTransponderInfo[];
   /** The transponder being visited, counting from 1. */
   current: number;
   /** Why the scan failed. */
@@ -388,6 +391,27 @@ export interface AnalyzerInfo {
 
 /** ITU-T J.83 annex of a cable channel. */
 export type Annex = "a" | "b" | "c";
+
+/** A transponder a NIT announces, listed by a `current` scan without visiting it. */
+export interface AnnouncedTransponderInfo {
+  /** Announced by a NIT actual (`false`: by a NIT other). */
+  actual: boolean;
+  /** The adapter whose configured tuning is this transponder (this one included), if any. */
+  in_use_by?: string | null;
+  /** `network_id` of the NIT that announces it. */
+  network_id: number;
+  /** Network name of that NIT. */
+  network_name?: string | null;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** Short description, e.g. `11778 V 27500` or `474 MHz`. */
+  summary: string;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  /** The tuning from the delivery system descriptor (the shape of `adapters[].tune`:
+   * frequency, symbol rate, modulation, polarization, FEC, ...). */
+  tune: Tune;
+}
 
 /** Body of an error response (`{ "ok": false, "error": ... }`). */
 export interface ApiError {

@@ -115,8 +115,15 @@ pub(crate) async fn capabilities(State(api): State<ApiState>) -> Response {
     ok(&api, &with_gpus(&api, &caps))
 }
 
-/// `POST /transcoding/capabilities/refresh`.
+/// `POST /transcoding/capabilities/refresh`: also looks for `ffmpeg` again for the previews
+/// and for the transcoders that waited for it, so installing it needs no restart.
 pub(crate) async fn refresh(State(api): State<ApiState>) -> Response {
+    if let Some(previews) = api.previews() {
+        previews.runtime().redetect();
+    }
+    if let Some(m) = manager(&api) {
+        m.redetect_ffmpeg();
+    }
     let caps = api.transcode_probe().refresh(options(&api)).await;
     ok(&api, &with_gpus(&api, &caps))
 }

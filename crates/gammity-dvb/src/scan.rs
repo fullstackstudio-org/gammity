@@ -284,6 +284,25 @@ impl ScanTransponder {
     }
 }
 
+/// A transponder a NIT announces, as listed by a `current` scan without visiting it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnouncedTransponder {
+    /// The tuning (from the delivery system descriptor).
+    pub tune: Tune,
+    /// `original_network_id`.
+    pub original_network_id: u16,
+    /// `transport_stream_id`.
+    pub transport_stream_id: u16,
+    /// `network_id` of the NIT that announces it.
+    pub network_id: u16,
+    /// The network name of that NIT.
+    pub network_name: Option<String>,
+    /// Announced by a NIT actual (else by a NIT other).
+    pub actual: bool,
+    /// The id of the adapter whose configured tuning is this transponder, if any.
+    pub in_use_by: Option<String>,
+}
+
 /// A scan as it runs, and its result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScanProgress {
@@ -307,6 +326,9 @@ pub struct ScanProgress {
     pub transponder: Option<Tune>,
     /// The transponders visited, in order.
     pub transponders: Vec<ScanTransponder>,
+    /// The transponders the NITs of the tuned transponder announce (`current` mode only: it
+    /// does not retune, so these are listed, not visited).
+    pub announced: Vec<AnnouncedTransponder>,
     /// Why the scan failed.
     pub error: Option<String>,
 }
@@ -359,6 +381,9 @@ pub(crate) struct ScanJob {
     progress: watch::Sender<Option<Arc<ScanProgress>>>,
     updates: broadcast::Sender<Arc<ScanProgress>>,
     state: Arc<std::sync::Mutex<ScanProgress>>,
+    /// `(adapter id, configured tuning)` of every adapter at the start of the scan (this one
+    /// included), to mark announced transponders that are in use.
+    pub peers: Arc<Vec<(String, Tune)>>,
 }
 
 impl ScanJob {
@@ -366,6 +391,7 @@ impl ScanJob {
         id: u64,
         adapter: &str,
         request: ScanRequest,
+        peers: Vec<(String, Tune)>,
         progress: watch::Sender<Option<Arc<ScanProgress>>>,
         updates: broadcast::Sender<Arc<ScanProgress>>,
     ) -> Self {
@@ -380,9 +406,11 @@ impl ScanJob {
             total: 0,
             transponder: None,
             transponders: Vec::new(),
+            announced: Vec::new(),
             error: None,
         };
         let job = Self {
+            peers: Arc::new(peers),
             request,
             cancel: CancellationToken::new(),
             progress,
@@ -728,6 +756,47 @@ pub fn nit_transponders(
                     tune,
                 });
             }
+        }
+    }
+    out
+}
+
+/// The transponders the given NITs (actual first, then other) announce and an adapter with
+/// tuning `template` can receive (see [`nit_transponders`]), each `(onid, tsid)` once per
+/// network. `peers` marks the ones that equal some adapter's configured tuning.
+#[must_use]
+pub fn announced_transponders<'a>(
+    nits: impl IntoIterator<Item = &'a Nit>,
+    template: &Tune,
+    orbital: Option<(u16, bool)>,
+    peers: &[(String, Tune)],
+) -> Vec<AnnouncedTransponder> {
+    let mut out: Vec<AnnouncedTransponder> = Vec::new();
+    for nit in nits {
+        let name = nit.network_name();
+        for t in nit_transponders(nit, template, orbital) {
+            let duplicate = out.iter().any(|o| {
+                o.network_id == nit.network_id
+                    && o.original_network_id == t.original_network_id
+                    && o.transport_stream_id == t.transport_stream_id
+                    && same_transponder(&o.tune, &t.tune)
+            });
+            if duplicate {
+                continue;
+            }
+            let in_use_by = peers
+                .iter()
+                .find(|(_, tune)| same_transponder(tune, &t.tune))
+                .map(|(id, _)| id.clone());
+            out.push(AnnouncedTransponder {
+                tune: t.tune,
+                original_network_id: t.original_network_id,
+                transport_stream_id: t.transport_stream_id,
+                network_id: nit.network_id,
+                network_name: name.clone(),
+                actual: nit.actual,
+                in_use_by,
+            });
         }
     }
     out
@@ -1211,5 +1280,66 @@ mod tests {
                 let _ = lcn_map([&n]);
             }
         }
+    }
+    #[test]
+    fn announced_transponders_mark_the_ones_in_use() {
+        let c = |f: u32, rate: u32| {
+            d(KnownDescriptor::CableDelivery(
+                CableDelivery::new(f * 1000, rate, cable_modulation::QAM256, 0).unwrap(),
+            ))
+        };
+        let mut actual = nit(vec![
+            ts(1, vec![c(346, 6875)]),
+            // The same transport stream twice (two sections): once.
+            ts(1, vec![c(346, 6875)]),
+            ts(2, vec![c(354, 6875)]),
+        ]);
+        actual.network_id = 7;
+        let mut other = nit(vec![ts(3, vec![c(362, 6900)])]);
+        other.actual = false;
+        other.network_id = 8;
+        // A satellite descriptor is not receivable by a cable adapter.
+        other.transport_streams.push(ts(
+            4,
+            vec![d(KnownDescriptor::SatelliteDelivery(sat(
+                1_177_800, 1, 192, false,
+            )))],
+        ));
+
+        let template: Tune = serde_json::from_value(
+            serde_json::json!({ "system": "dvbc", "frequency_mhz": 346.0, "symbol_rate": 6875 }),
+        )
+        .unwrap();
+        let peers = vec![
+            ("tuner-a".to_owned(), template.clone()),
+            ("tuner-b".to_owned(), with_frequency(&template, 354.0)),
+        ];
+        let found = announced_transponders([&actual, &other], &template, None, &peers);
+        let view: Vec<_> = found
+            .iter()
+            .map(|a| {
+                (
+                    a.transport_stream_id,
+                    a.network_id,
+                    a.actual,
+                    a.in_use_by.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            view,
+            [
+                (1, 7, true, Some("tuner-a")),
+                (2, 7, true, Some("tuner-b")),
+                (3, 8, false, None),
+            ]
+        );
+        let Tune::Dvbc(third) = &found[2].tune else {
+            panic!("dvbc expected");
+        };
+        assert_eq!(
+            (third.symbol_rate, third.modulation),
+            (6900, CableModulation::Qam256)
+        );
     }
 }

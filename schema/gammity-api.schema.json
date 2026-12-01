@@ -617,6 +617,14 @@
           "description": "The adapter.",
           "type": "string"
         },
+        "announced": {
+          "default": [],
+          "description": "`current` mode: the transponders the NITs of the tuned transponder announce (actual and\nother), listed without retuning. Empty in the other modes.",
+          "items": {
+            "$ref": "#/$defs/AnnouncedTransponderInfo"
+          },
+          "type": "array"
+        },
         "current": {
           "description": "The transponder being visited, counting from 1.",
           "format": "uint32",
@@ -1283,6 +1291,67 @@
           "type": "string"
         }
       ]
+    },
+    "AnnouncedTransponderInfo": {
+      "description": "A transponder a NIT announces, listed by a `current` scan without visiting it.",
+      "properties": {
+        "actual": {
+          "description": "Announced by a NIT actual (`false`: by a NIT other).",
+          "type": "boolean"
+        },
+        "in_use_by": {
+          "description": "The adapter whose configured tuning is this transponder (this one included), if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network_id": {
+          "description": "`network_id` of the NIT that announces it.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "network_name": {
+          "description": "Network name of that NIT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary": {
+          "description": "Short description, e.g. `11778 V 27500` or `474 MHz`.",
+          "type": "string"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tune": {
+          "$ref": "#/$defs/Tune",
+          "description": "The tuning from the delivery system descriptor (the shape of `adapters[].tune`:\nfrequency, symbol rate, modulation, polarization, FEC, ...)."
+        }
+      },
+      "required": [
+        "tune",
+        "summary",
+        "original_network_id",
+        "transport_stream_id",
+        "network_id",
+        "actual"
+      ],
+      "type": "object"
     },
     "ApiError": {
       "description": "Body of an error response (`{ \"ok\": false, \"error\": ... }`).",

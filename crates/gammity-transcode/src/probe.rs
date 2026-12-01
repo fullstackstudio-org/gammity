@@ -25,6 +25,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use gammity_core::ffmpeg::find_executable;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -58,12 +59,8 @@ impl ProbeOptions {
     #[must_use]
     pub fn detect(ffmpeg_path: Option<&str>) -> Self {
         Self {
-            ffmpeg: find_executable(
-                ffmpeg_path
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or("ffmpeg"),
-            ),
+            // The same detection as the preview decoder (`gammity_core::ffmpeg`).
+            ffmpeg: gammity_core::ffmpeg::detect_ffmpeg(ffmpeg_path),
             nvidia_smi: find_executable("nvidia-smi")
                 .unwrap_or_else(|| PathBuf::from("nvidia-smi")),
             dri_dir: PathBuf::from("/dev/dri"),
@@ -71,23 +68,6 @@ impl ProbeOptions {
             timeout: COMMAND_TIMEOUT,
         }
     }
-}
-
-/// An executable: a path that exists, or a name found in `PATH`.
-fn find_executable(name: &str) -> Option<PathBuf> {
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return is_executable(&p).then_some(p);
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|p| is_executable(p))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Kind of an ffmpeg codec entry.

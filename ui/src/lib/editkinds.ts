@@ -142,13 +142,13 @@ export const adapterKind: EditKind = {
     return { data: r.data.config as Obj, revision: r.revision };
   },
   starter: async () => {
-    const hint = takePrefill<{ adapter: number; frontend: number; device_path?: string; system: string[] }>('adapter');
+    const hint = takePrefill<{ adapter?: number; frontend?: number; device_path?: string; system?: string[]; tune?: Obj }>('adapter');
     const systems = (hint?.system ?? []).map((s) => (s.startsWith('dvbc') ? 'dvbc' : s));
     const first = ['dvbs2', 'dvbt2', 'dvbc'].find((s) => systems.includes(s)) ?? 'dvbt2';
-    const data: Obj = { id: '', tune: clone(START[first]) };
+    const data: Obj = { id: '', tune: hint?.tune ? clone(hint.tune) : clone(START[first]) };
     if (hint) {
-      data.adapter = hint.adapter;
-      if (hint.frontend !== 0) data.frontend = hint.frontend;
+      if (hint.adapter !== undefined) data.adapter = hint.adapter;
+      if (hint.frontend) data.frontend = hint.frontend;
       if (hint.device_path) data.device_path = hint.device_path;
     }
     return { data, revision: await configRevision() };

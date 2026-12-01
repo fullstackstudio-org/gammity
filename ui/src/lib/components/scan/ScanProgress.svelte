@@ -5,6 +5,7 @@
   import { int } from '../../format';
   import { snrText, systemLabel } from '../../adapters';
   import ConfirmButton from '../ConfirmButton.svelte';
+  import ScanAnnounced from './ScanAnnounced.svelte';
   import Icon from '../Icon.svelte';
 
   let {
@@ -83,6 +84,7 @@
           </tbody>
         </table>
       {/if}
+      <ScanAnnounced {scan} />
     {/if}
 
     <div class="foot">

@@ -408,6 +408,8 @@ struct Inner {
     gpu_sources: Arc<Mutex<UsageSources>>,
     poller_started: AtomicBool,
     probe_started: AtomicBool,
+    /// The `settings.ffmpeg_path` of the last [`TranscoderManager::apply`], for re-detection.
+    ffmpeg_path: Mutex<Option<String>>,
     entries: Mutex<HashMap<String, Entry>>,
     slots: Arc<Slots>,
     /// Runtime directories already cleaned by this manager.
@@ -479,6 +481,7 @@ impl TranscoderManager {
                 )))),
                 poller_started: AtomicBool::new(false),
                 probe_started: AtomicBool::new(false),
+                ffmpeg_path: Mutex::new(None),
                 entries: Mutex::new(HashMap::new()),
                 slots: Arc::new(Slots {
                     state: Mutex::new((0, 8)),
@@ -580,6 +583,49 @@ impl TranscoderManager {
             .unwrap_or_else(PoisonError::into_inner) = cache;
     }
 
+    /// Looks for `ffmpeg` again for the workers that were set up without one (it can be
+    /// installed while gammity runs), with the `settings.ffmpeg_path` of the last
+    /// [`TranscoderManager::apply`]. Workers that find it are woken: they probe and start
+    /// without waiting for a config change. Returns whether any worker was updated.
+    pub fn redetect_ffmpeg(&self) -> bool {
+        let setting = self
+            .inner
+            .ffmpeg_path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let fresh = ProbeOptions::detect(setting.as_deref());
+        if fresh.ffmpeg.is_none() {
+            return false;
+        }
+        let mut changed = false;
+        for entry in self.inner.entries().values() {
+            let current = entry.shared.desired.load_full();
+            if current.settings.probe.ffmpeg.is_some() {
+                continue;
+            }
+            let desired = Arc::new(Desired {
+                settings: Arc::new(Settings {
+                    probe: fresh.clone(),
+                    ..(*current.settings).clone()
+                }),
+                ..(*current).clone()
+            });
+            entry.shared.desired.store(Arc::clone(&desired));
+            entry.desired.send_replace(desired);
+            changed = true;
+        }
+        if changed {
+            tracing::info!("ffmpeg found: the transcoders that waited for it start now");
+            *self
+                .inner
+                .gpu_sources
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = UsageSources::from_probe(&fresh);
+        }
+        changed
+    }
+
     /// Brings the transcoders in line with `config`. `data_dir` holds the runtime directory
     /// of the sockets. New transcoders start supervising, removed ones stop, changed ones
     /// restart their worker (if it runs); rendition buses of unchanged renditions stay.
@@ -588,6 +634,11 @@ impl TranscoderManager {
         self.inner
             .slots
             .set_limit(usize::try_from(t.max_processes).unwrap_or(usize::MAX));
+        *self
+            .inner
+            .ffmpeg_path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = config.settings.ffmpeg_path.clone();
         let run_dir = socket_base(data_dir);
         self.clean_once(&run_dir);
         let settings = Arc::new(Settings {

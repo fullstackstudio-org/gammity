@@ -25,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use crate::dto::{
     AdapterDetail, AdapterDevice, AdapterEs, AdapterEventInfo, AdapterFilterMode, AdapterFilters,
     AdapterHistory, AdapterRow, AdapterRunState, AdapterSample, AdapterScan, AdapterService,
-    AdapterServicesInfo, AdapterSignal, AdapterStatusInfo, AdapterUser, ScanModeName, ScanOrigin,
-    ScanRequestBody, ScanServiceInfo, ScanStateName, ScanTransponderInfo,
+    AdapterServicesInfo, AdapterSignal, AdapterStatusInfo, AdapterUser, AnnouncedTransponderInfo,
+    ScanModeName, ScanOrigin, ScanRequestBody, ScanServiceInfo, ScanStateName, ScanTransponderInfo,
 };
 
 /// Samples kept per adapter: five minutes at one per second.
@@ -374,6 +374,20 @@ pub fn scan_info(p: &ScanProgress) -> AdapterScan {
                         audio: s.audio,
                     })
                     .collect(),
+            })
+            .collect(),
+        announced: p
+            .announced
+            .iter()
+            .map(|a| AnnouncedTransponderInfo {
+                summary: tune_summary(&a.tune),
+                tune: a.tune.clone(),
+                original_network_id: a.original_network_id,
+                transport_stream_id: a.transport_stream_id,
+                network_id: a.network_id,
+                network_name: a.network_name.clone(),
+                actual: a.actual,
+                in_use_by: a.in_use_by.clone(),
             })
             .collect(),
         error: p.error.clone(),
