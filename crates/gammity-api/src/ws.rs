@@ -1101,6 +1101,7 @@ mod tests {
                     max_streams: 1000,
                     sessions: 0,
                     bytes_out: 0,
+                    rotating: false,
                 })
                 .collect(),
             sessions: Vec::new(),

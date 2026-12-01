@@ -670,13 +670,14 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
                 }
             };
             field(o.id != n.id, "id", true);
-            field(o.secret != n.secret, "secret", true);
+            // The keys are derived again at once (task 18.6).
+            field(o.secret != n.secret, "secret", false);
             field(
                 o.previous_secret != n.previous_secret,
                 "previous_secret",
-                true,
+                false,
             );
-            field(o.next_secret != n.next_secret, "next_secret", true);
+            field(o.next_secret != n.next_secret, "next_secret", false);
             field(o.tls != n.tls, "tls", true);
             field(
                 o.allow_plaintext != n.allow_plaintext,

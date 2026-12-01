@@ -51,16 +51,21 @@ pub fn derive(secrets: Secrets<'_>) -> SigningKeys {
 /// the running cluster section.
 #[derive(Debug)]
 pub struct NodeRing {
-    keys: Arc<SigningKeys>,
+    keys: Arc<arc_swap::ArcSwap<SigningKeys>>,
     store: ConfigStore,
     boot: Cluster,
 }
 
 impl NodeRing {
     /// The ring of the cluster `boot` (the section this node started with), following the
-    /// node list of the running config in `store`.
+    /// node list of the running config in `store`. `keys` is swapped by a secret rotation
+    /// (task 18.6).
     #[must_use]
-    pub fn new(keys: Arc<SigningKeys>, store: ConfigStore, boot: Cluster) -> Self {
+    pub fn new(
+        keys: Arc<arc_swap::ArcSwap<SigningKeys>>,
+        store: ConfigStore,
+        boot: Cluster,
+    ) -> Self {
         Self { keys, store, boot }
     }
 
@@ -84,7 +89,7 @@ pub fn is_other_node(cluster: &Cluster, sender: &str) -> bool {
 
 impl KeyRing for NodeRing {
     fn keys(&self, sender: &str) -> Option<Arc<SigningKeys>> {
-        self.is_node(sender).then(|| Arc::clone(&self.keys))
+        self.is_node(sender).then(|| self.keys.load_full())
     }
 }
 

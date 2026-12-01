@@ -185,6 +185,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/import/*", Level::Admin),
     // The shared config of the cluster is config (redacted): admins only.
     (On::Get, "/cluster/shared", Level::Admin),
+    // Join codes and secret rotation (task 18.6): who may join this node is an admin matter.
+    (On::Get, "/pairing/codes", Level::Admin),
+    (On::Get, "/cluster/secret/rotation", Level::Admin),
     (On::Get, "/users", Level::Admin),
     (On::Get, "/users/*", Level::Admin),
 ];

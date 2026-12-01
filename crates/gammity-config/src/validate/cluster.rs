@@ -1898,14 +1898,23 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].action, SectionAction::Live);
         assert_eq!(s[0].fields, vec!["cluster.dead_after_ms", "cluster.nodes"]);
+        // The secrets apply at once (task 18.6: the keys are derived again).
+        let mut rotated = base.clone();
+        if let Some(c) = rotated.cluster.as_mut() {
+            c.secret = crate::Secret::new("another-secret-of-enough-length-1");
+        }
+        let d = diff(&base, &rotated);
+        assert!(d.sections.iter().any(|s| s.section == Section::Cluster
+            && s.action == SectionAction::Live
+            && s.fields == ["cluster.secret"]));
         let mut restart = base.clone();
         if let Some(c) = restart.cluster.as_mut() {
-            c.secret = crate::Secret::new("another-secret-of-enough-length-1");
+            c.id = "b".into();
         }
         let d = diff(&base, &restart);
         assert!(d.sections.iter().any(|s| s.section == Section::Cluster
             && s.action == SectionAction::ProcessRestartRequired
-            && s.fields == ["cluster.secret"]));
+            && s.fields == ["cluster.id"]));
         let mut gone = base.clone();
         gone.cluster = None;
         let d = diff(&base, &gone);

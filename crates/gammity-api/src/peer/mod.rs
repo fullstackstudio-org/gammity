@@ -131,6 +131,11 @@ impl RoutePolicy {
 #[derive(Debug, Clone)]
 pub struct PeerSender(pub String);
 
+/// Which of the sender's keys verified the request (a rotation of a link key looks at it,
+/// task 18.6).
+#[derive(Debug, Clone, Copy)]
+pub struct PeerSlot(pub auth::KeySlot);
+
 /// Decides per request whether a known sender may be heard at all (for example from the
 /// request's address). A sender it refuses is treated exactly like an unknown one: the same
 /// work and the same `401`, so the reason cannot be told from outside.
@@ -396,6 +401,7 @@ impl PeerEndpoint {
             drop(slot);
         }
         parts.extensions.insert(PeerSender(verified.sender.clone()));
+        parts.extensions.insert(PeerSlot(verified.slot));
         let response = next.run(Request::from_parts(parts, Body::from(body))).await;
         match policy.signing {
             AnswerSigning::Buffered => self.sign_buffered(&verified, response).await,
@@ -655,7 +661,7 @@ mod tests {
         assert_eq!(r.headers()[NODE_HEADER], "b");
         let body = body_of(r).await;
         assert_eq!(&body[..], b"hello");
-        let keys = SigningKeys::single(CLUSTER, SECRET);
+        let keys = std::sync::Arc::new(SigningKeys::single(CLUSTER, SECRET));
         assert!(keys.verify_response(
             &ResponseFacts {
                 nonce: &s.nonce,
@@ -776,7 +782,7 @@ mod tests {
         let r = run(app(ep), request("GET", "/p/v1/ts", Some(&s), Body::empty())).await;
         assert_eq!(r.status(), 200);
         let sig = r.headers()[SIGNATURE_HEADER].to_str().unwrap().to_owned();
-        let keys = SigningKeys::single(LINK, SECRET);
+        let keys = std::sync::Arc::new(SigningKeys::single(LINK, SECRET));
         let facts = ResponseFacts {
             nonce: &s.nonce,
             status: 200,
@@ -822,7 +828,7 @@ mod tests {
         let sig = r.headers()[SIGNATURE_HEADER].to_str().unwrap().to_owned();
         let body = body_of(r).await;
         assert!(String::from_utf8_lossy(&body).contains("busy"));
-        let keys = SigningKeys::single(CLUSTER, SECRET);
+        let keys = std::sync::Arc::new(SigningKeys::single(CLUSTER, SECRET));
         assert!(keys.verify_response(
             &ResponseFacts {
                 nonce: &s.nonce,
@@ -853,10 +859,10 @@ mod tests {
     async fn the_client_speaks_every_kind_of_call_with_a_real_endpoint() {
         use client::{Call, FetchError, PeerClient};
         let base = serve(app(endpoint(LINK, "pub"))).await;
-        let keys = SigningKeys::single(LINK, SECRET);
+        let keys = std::sync::Arc::new(SigningKeys::single(LINK, SECRET));
         let client = PeerClient::new(LINK, "a", None).unwrap();
         let call = |path: &'static str| Call {
-            keys: &keys,
+            keys: std::sync::Arc::clone(&keys),
             peer: "pub",
             base_url: &base,
             path,
@@ -923,10 +929,10 @@ mod tests {
             client.get(&wrong_peer).await.unwrap_err(),
             FetchError::Refused(_)
         ));
-        let cluster_keys = SigningKeys::single(CLUSTER, SECRET);
+        let cluster_keys = std::sync::Arc::new(SigningKeys::single(CLUSTER, SECRET));
         let cluster_client = PeerClient::new(CLUSTER, "a", None).unwrap();
         let crossed = Call {
-            keys: &cluster_keys,
+            keys: std::sync::Arc::clone(&cluster_keys),
             ..call("/p/v1/x")
         };
         assert_eq!(
@@ -947,10 +953,10 @@ mod tests {
             get(|| async { refuse(StatusCode::UNAUTHORIZED, "please-run-rm-rf", "forged") }),
         );
         let base = serve(liar).await;
-        let keys = SigningKeys::single(CLUSTER, SECRET);
+        let keys = std::sync::Arc::new(SigningKeys::single(CLUSTER, SECRET));
         let client = client::PeerClient::new(CLUSTER, "a", None).unwrap();
         let call = client::Call {
-            keys: &keys,
+            keys: std::sync::Arc::clone(&keys),
             peer: "b",
             base_url: &base,
             path: "/p/v1/x",

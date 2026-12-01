@@ -252,6 +252,37 @@ pub fn router_with_api(
                 .route("/cluster/rebalance", post(routes::cluster::rebalance))
                 .route("/cluster/standby", get(routes::cluster::standby))
                 .route(
+                    "/cluster/join-codes",
+                    post(crate::pairing::cluster::create_code),
+                )
+                .route("/cluster/join", post(crate::pairing::cluster::join))
+                .route(
+                    "/cluster/secret/rotate",
+                    post(routes::secrets::rotate_cluster),
+                )
+                .route(
+                    "/cluster/secret/rotation",
+                    get(routes::secrets::rotation).delete(routes::secrets::abort_rotation),
+                )
+                .route(
+                    "/cluster/secret/rotation/force",
+                    post(routes::secrets::force_rotation),
+                )
+                .route("/link/join-codes", post(crate::pairing::link::create_code))
+                .route("/link/join", post(crate::pairing::link::join))
+                .route(
+                    "/link/peers/{id}/rotate",
+                    post(routes::secrets::rotate_peer),
+                )
+                .route(
+                    "/link/upstreams/{id}/rotate",
+                    post(routes::secrets::rotate_upstream),
+                )
+                .route("/pairing/codes", get(routes::secrets::codes))
+                .route("/pairing/codes/{id}", delete(routes::secrets::revoke_code))
+                .route("/secrets/generate", post(routes::secrets::generate))
+                .route("/tokens", post(routes::secrets::create_token))
+                .route(
                     "/cluster/standby/switch",
                     post(routes::cluster::standby_switch),
                 )

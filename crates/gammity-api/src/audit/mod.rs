@@ -330,6 +330,81 @@ impl AuditLog {
         }));
     }
 
+    /// Records a change of the config that gammity made itself on behalf of another node or
+    /// a running procedure (a node that joined through a join code, a step of a secret
+    /// rotation; task 18.6): actor `system` with `name`, the action, and the diff of the
+    /// redacted configs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn system_change(
+        &self,
+        name: &str,
+        action: &str,
+        detail: serde_json::Value,
+        before: Arc<Config>,
+        after: Arc<Config>,
+        revision_before: &str,
+        revision_after: &str,
+    ) {
+        if !self.inner.config.config().settings.audit.enabled {
+            return;
+        }
+        let who = Who {
+            actor: AuditActor::System,
+            name: Some(name.to_owned()),
+            role: None,
+            ip: None,
+        };
+        let log = self.clone();
+        let action = action.to_owned();
+        let revisions = (revision_before.to_owned(), revision_after.to_owned());
+        let time = unix_ms(SystemTime::now());
+        self.inner.pending_diffs.fetch_add(1, Ordering::AcqRel);
+        drop(tokio::task::spawn_blocking(move || {
+            let diff = diff::diff(&to_json(&before), &to_json(&after));
+            let mut record = AuditRecord::new(&who, &action, time);
+            record.target = target_of(&diff.changes);
+            record.detail = Some(detail);
+            record.revision_before = Some(revisions.0);
+            record.revision_after = Some(revisions.1);
+            record.changes = diff.changes;
+            record.changes_truncated = diff.truncated;
+            log.record(&record);
+            log.inner.pending_diffs.fetch_sub(1, Ordering::AcqRel);
+        }));
+    }
+
+    /// Records something without a config change (a join code redeemed or refused, a step of
+    /// a rotation): by the current request's caller when there is one, else by `system`.
+    /// `detail` must never hold a secret or a code.
+    pub fn event(
+        &self,
+        action: &str,
+        target: Option<&str>,
+        detail: serde_json::Value,
+        failed: bool,
+        ip: Option<IpAddr>,
+    ) {
+        if !self.inner.config.config().settings.audit.enabled {
+            return;
+        }
+        let who = context::current().map_or_else(
+            || Who {
+                actor: AuditActor::System,
+                name: None,
+                role: None,
+                ip,
+            },
+            |r| r.who.clone(),
+        );
+        let mut record = AuditRecord::new(&who, action, unix_ms(SystemTime::now()));
+        record.target = target.map(str::to_owned);
+        record.detail = Some(detail);
+        if failed {
+            "failed".clone_into(&mut record.result);
+        }
+        self.record(&record);
+    }
+
     /// Records a request that changed no config (a restart, a closed session), as far as the
     /// request is known. What the request did not record itself, the guard records with this.
     pub fn action(&self, request: &RequestAudit, default_target: Option<String>) {

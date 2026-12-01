@@ -9110,6 +9110,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "rotating": {
+          "default": false,
+          "description": "A key rotation is under way: the peer's key before it is still accepted until the\npeer signs with the new one (task 18.6).",
+          "type": "boolean"
+        },
         "sessions": {
           "description": "Its running pulls.",
           "format": "uint32",
@@ -9785,9 +9790,19 @@
           "description": "The id this server has at the upstream.",
           "type": "string"
         },
+        "pinned": {
+          "default": false,
+          "description": "The upstream's certificate is pinned by its fingerprint (paired with a join code).",
+          "type": "boolean"
+        },
         "publisher": {
           "description": "The link id requests are signed to.",
           "type": "string"
+        },
+        "rotating": {
+          "default": false,
+          "description": "A key rotation is under way: the key before it is kept until the upstream confirmed\nthe new one (task 18.6).",
+          "type": "boolean"
         },
         "share": {
           "description": "What the upstream lets this server read.",

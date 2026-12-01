@@ -159,6 +159,29 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/epg/sources/{id}/refresh", "epg.refresh"),
     ("POST", "/system/update", "system.update"),
     ("POST", "/auth/logout", "auth.logout"),
+    ("POST", "/tokens", "token.create"),
+    ("POST", "/cluster/join-codes", "pairing.code_create"),
+    ("POST", "/link/join-codes", "pairing.code_create"),
+    ("DELETE", "/pairing/codes/{id}", "pairing.code_revoke"),
+    ("POST", "/cluster/join", "cluster.join"),
+    ("POST", "/link/join", "link.join"),
+    ("POST", "/cluster/secret/rotate", "cluster.secret_rotate"),
+    (
+        "POST",
+        "/cluster/secret/rotation/force",
+        "cluster.secret_rotate_force",
+    ),
+    (
+        "DELETE",
+        "/cluster/secret/rotation",
+        "cluster.secret_rotate_abort",
+    ),
+    ("POST", "/link/peers/{id}/rotate", "link.peer_rotate"),
+    (
+        "POST",
+        "/link/upstreams/{id}/rotate",
+        "link.upstream_rotate",
+    ),
 ];
 
 /// Mutating routes that change nothing, so there is nothing to record: dry runs, validation,
@@ -167,7 +190,11 @@ fn is_exempt(template: &str) -> bool {
     template.ends_with("/plan")
         || matches!(
             template,
-            "/config/validate" | "/import/{platform}" | "/auth/login" | "/auth/2fa/setup"
+            "/config/validate"
+                | "/import/{platform}"
+                | "/auth/login"
+                | "/auth/2fa/setup"
+                | "/secrets/generate"
         )
 }
 

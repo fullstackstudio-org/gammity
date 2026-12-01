@@ -516,6 +516,20 @@ impl Validator {
         {
             self.error(&format!("{base}.ca"), "must be the path of a PEM file");
         }
+        if let Some(fp) = &u.fingerprint {
+            let hex: String = fp.chars().filter(|c| *c != ':').collect();
+            if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                self.error(
+                    &format!("{base}.fingerprint"),
+                    "the SHA-256 of the certificate: 64 hex digits (pairs may be separated by :)",
+                );
+            } else if !u.url.starts_with("https://") {
+                self.error(
+                    &format!("{base}.fingerprint"),
+                    "a certificate fingerprint needs an https:// url",
+                );
+            }
+        }
     }
 
     /// The base URL of an upstream: `https://host[:port]`, nothing else (`http://` only with

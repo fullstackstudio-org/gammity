@@ -263,6 +263,13 @@ pub struct LinkUpstream {
     /// private CA); only these are trusted for this upstream. Default: the system roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca: Option<String>,
+    /// The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between
+    /// the bytes allowed): only that certificate is accepted, whoever issued it. Set by
+    /// pairing with a join code when the other server's certificate is not trusted by the
+    /// system (a self-signed one). A renewed certificate has another fingerprint: pair again,
+    /// or remove the pin once the certificate is signed by a trusted CA. Wins over `ca`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
     /// A disabled upstream is not contacted.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]

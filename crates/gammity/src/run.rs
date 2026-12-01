@@ -286,9 +286,13 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
                     note_applied(cluster.as_ref(), &state);
                     deriver.mark_applied(generation);
+                    if let Some(c) = cluster.as_ref() {
+                        // A rotation step (or an edit of the secrets) applies at once.
+                        c.reload_keys();
+                    }
                     if cluster.as_ref().is_some_and(gammity_api::cluster::ClusterService::restart_pending) {
                         tracing::warn!(
-                            "the cluster identity (cluster.id, secret, previous_secret, next_secret, tls or the section itself) changed: it takes effect after a restart of gammity"
+                            "the cluster identity (cluster.id, tls, standby or the section itself) changed: it takes effect after a restart of gammity"
                         );
                     }
                     monitoring.apply(&config.monitoring.exporters);

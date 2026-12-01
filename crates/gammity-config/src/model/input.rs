@@ -1440,6 +1440,7 @@ impl GammityInput {
             srt_latency_ms: None,
             allow_plaintext: self.allow_plaintext,
             ca: self.ca.clone(),
+            fingerprint: None,
             enabled: true,
         })
     }

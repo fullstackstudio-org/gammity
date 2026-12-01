@@ -27,6 +27,7 @@ pub mod logs;
 pub mod metrics;
 pub mod monitoring;
 pub mod optimize;
+pub mod pairing;
 pub mod peer;
 pub mod plan;
 pub mod play;
@@ -37,6 +38,7 @@ pub mod quality;
 mod router;
 mod routes;
 pub mod scte35;
+pub mod secrets;
 pub mod session_stats;
 pub mod snapshot;
 mod stable_events;
@@ -128,6 +130,7 @@ struct ApiInner {
     sources: Option<gammity_core::SourceRegistry>,
     probes: routes::testing::Limits,
     captures: routes::capture::Captures,
+    pairing: Arc<pairing::Pairing>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -181,6 +184,7 @@ impl ApiState {
                 sources: None,
                 probes: routes::testing::Limits::default(),
                 captures: routes::capture::Captures::default(),
+                pairing: Arc::new(pairing::Pairing::new()),
             }),
         };
         (state, rx)
@@ -218,6 +222,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -255,6 +260,7 @@ impl ApiState {
                 sources: Some(sources),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -309,6 +315,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -347,6 +354,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -383,6 +391,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -420,6 +429,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -484,6 +494,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -566,6 +577,7 @@ impl ApiState {
                 sources: inner.sources.clone(),
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
+                pairing: Arc::clone(&inner.pairing),
             }),
         }
     }
@@ -622,6 +634,8 @@ impl ApiState {
         self.inner
             .link
             .spawn_tick(self.clone(), self.inner.cancel.clone());
+        // Link keys the upstreams rotate are adopted, interrupted rotations finished (18.6).
+        link::rotation::spawn(self.clone(), self.inner.cancel.clone());
         self.inner.audit.start(&self.inner.cancel);
         self.inner.hub.spawn(self.inner.cancel.clone())
     }
@@ -648,6 +662,12 @@ impl ApiState {
     #[must_use]
     pub fn audit(&self) -> &audit::AuditLog {
         &self.inner.audit
+    }
+
+    /// The join codes and the lockout of the pairing routes (task 18.6).
+    #[must_use]
+    pub fn pairing(&self) -> &pairing::Pairing {
+        &self.inner.pairing
     }
 
     /// Counters that need memory (for `/metrics`).

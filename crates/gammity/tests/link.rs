@@ -70,8 +70,8 @@ fn config(token_hash: &str, edge_extra: &str, link_output: &str) -> String {
 
 const LINK_OUTPUT: &str = r#"{ "type": "link", "id": "link" }"#;
 
-fn keys(secret: &str) -> SigningKeys {
-    SigningKeys::single(LINK, secret.as_bytes())
+fn keys(secret: &str) -> std::sync::Arc<SigningKeys> {
+    std::sync::Arc::new(SigningKeys::single(LINK, secret.as_bytes()))
 }
 
 /// The signing headers of a GET of `path` by `sender` to `audience`.
@@ -210,9 +210,9 @@ impl Rig {
     }
 }
 
-fn call<'a>(keys: &'a SigningKeys, base: &'a str, path: &'a str) -> Call<'a> {
+fn call<'a>(keys: &std::sync::Arc<SigningKeys>, base: &'a str, path: &'a str) -> Call<'a> {
     Call {
-        keys,
+        keys: std::sync::Arc::clone(keys),
         peer: "origin",
         base_url: base,
         path,

@@ -1561,7 +1561,7 @@
               "type": "null"
             }
           ],
-          "description": "The secret of a coming rotation: requests signed with it are already accepted (and are\nanswered with it), while this node still signs with `secret`. Step 1 of a rotation, on\nevery node before any node signs with the new secret. Changing it needs a restart."
+          "description": "The secret of a coming rotation: requests signed with it are already accepted (and are\nanswered with it), while this node still signs with `secret`. Step 1 of a rotation, on\nevery node before any node signs with the new secret. A change applies at once.\n`POST /api/v1/cluster/secret/rotate` runs all three steps on every node by itself."
         },
         "nodes": {
           "description": "Every node of the cluster, this one included (at most 64).",
@@ -1579,7 +1579,7 @@
               "type": "null"
             }
           ],
-          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with it), so nodes can be switched one by one. Step 2 of a rotation: the new\nsecret becomes `secret`, the old one moves here. Changing it needs a restart."
+          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with it), so nodes can be switched one by one. Step 2 of a rotation: the new\nsecret becomes `secret`, the old one moves here. A change applies at once."
         },
         "scheduler": {
           "$ref": "#/$defs/SchedulerSettings",
@@ -1587,7 +1587,7 @@
         },
         "secret": {
           "$ref": "#/$defs/Secret",
-          "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. Changing it needs a restart."
+          "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. A change applies at once (the keys are derived again)."
         },
         "srt_latency_ms": {
           "description": "SRT latency in milliseconds for hops over SRT that have none of their own; the pull\nuses the larger of this and what the providing node offers. Default: what the\nproviding node offers (200 ms unless its link output says otherwise).",
@@ -6961,6 +6961,13 @@
           "default": true,
           "description": "A disabled upstream is not contacted.",
           "type": "boolean"
+        },
+        "fingerprint": {
+          "description": "The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between\nthe bytes allowed): only that certificate is accepted, whoever issued it. Set by\npairing with a join code when the other server's certificate is not trusted by the\nsystem (a self-signed one). A renewed certificate has another fingerprint: pair again,\nor remove the pin once the certificate is signed by a trusted CA. Wins over `ca`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "description": "Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name\nit in `from`.",
