@@ -153,6 +153,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_auth(api.auth().clone())
         .with_exports(epg.exports().clone())
         .with_dvr(engine.dvr().clone(), store.clone())
+        .with_epg_store(epg.store().clone())
         // A play request for a stream a mirror rule does not derive yet reads the mirrored
         // catalogues once before its 404.
         .with_miss(Arc::new(api.link().deriver().clone()));

@@ -1164,6 +1164,9 @@ export interface DvrBadge {
   state: DvrState;
 }
 
+/** How much of a programme the archive holds. */
+export type DvrCoverage = "full" | "partial" | "none";
+
 /** Answer of `DELETE /streams/{id}/dvr?before=`. */
 export interface DvrDeleted {
   /** Bytes freed. */
@@ -1188,6 +1191,47 @@ export interface DvrOverview {
   running: boolean;
   /** All archives together, in bytes. */
   total_bytes: number;
+}
+
+/** One programme of the guide of a stream, joined with what the archive holds. */
+export interface DvrProgramme {
+  /** Categories (genres). */
+  categories?: string[];
+  /** Clip download of the same range (`archive-{from}-{duration}.ts`); absent when nothing
+   * is recorded. */
+  clip_url?: string | null;
+  /** Description. */
+  description?: string | null;
+  /** How much of the programme (without padding) is recorded. */
+  recorded: DvrCoverage;
+  /** Seconds of the programme that are recorded. */
+  recorded_s: number;
+  /** Start, Unix seconds. */
+  start: number;
+  /** End, Unix seconds. */
+  stop: number;
+  /** Sub-title. */
+  sub_title?: string | null;
+  /** Title (in `streams[].epg.language` when the guide has it, else the first one). */
+  title?: string | null;
+  /** VOD playlist of the programme with `epg_padding_s` on both sides
+   * (`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded. */
+  url?: string | null;
+}
+
+/** Answer of `GET /streams/{id}/dvr/programmes`. */
+export interface DvrProgrammes {
+  /** Start of the asked window, Unix seconds. */
+  from: number;
+  /** Seconds added on both sides of a programme in `url` and `clip_url`
+   * (`streams[].dvr.epg_padding_s`). */
+  padding_s: number;
+  /** The programmes that overlap the window, in start order (at most 5000). */
+  programmes: DvrProgramme[];
+  /** The stream. */
+  stream: string;
+  /** End of the asked window, Unix seconds. */
+  to: number;
 }
 
 /** One continuous recorded range. */

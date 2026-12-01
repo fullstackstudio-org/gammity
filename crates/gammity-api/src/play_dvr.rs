@@ -10,6 +10,7 @@
 //! | `{start_ms}.ts` | one archived segment |
 //! | `timeshift_abs-{from}.ts`, `timeshift_rel-{seconds}.ts` | continuous TS from the archive, paced at 1x (HTTP-TS) |
 //! | `archive-{from}-{duration}.ts` | clip export: the range as one download (HTTP-TS) |
+//! | `programme-{unix}.m3u8`, `programme-{unix}.ts` | `302` to the `index-` / `archive-` file of the guide programme on air at `unix` (AD-21, task 10.5) |
 //! | `recording_status.json` | state and recorded ranges |
 //! | `key/{period}.key` | the AES-128 key of a period (with `streams[].dvr.encryption`) |
 //! | `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4`, `thumbnails-{from}-{duration}.vtt` | thumbnails, see the `thumbs` module (task 16.9) |
@@ -61,6 +62,7 @@ use tokio_util::sync::CancellationToken;
 use super::PlayState;
 use super::hls::{SEGMENT_CACHE, admit_probe, with_cors};
 use crate::auth::play_policy::DVR_OUTPUT;
+use crate::dvr_programmes;
 
 #[path = "play_dvr_thumbs.rs"]
 mod thumbs;
@@ -133,6 +135,14 @@ pub enum DvrFile {
         /// Length in seconds.
         duration_s: i64,
     },
+    /// `programme-{unix}.m3u8` (`ts: false`) and `programme-{unix}.ts` (`ts: true`): redirects
+    /// to the programme on air at `unix`.
+    Programme {
+        /// A moment inside the programme, Unix seconds.
+        at_s: i64,
+        /// The download form (`archive-...ts`) instead of the playlist.
+        ts: bool,
+    },
     /// `recording_status.json`.
     Status,
     /// Thumbnails: `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4` and
@@ -202,6 +212,12 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
                 delay_s: seconds(delay, 0)?,
             });
         }
+        if let Some(at) = name.strip_prefix("programme-") {
+            return Some(DvrFile::Programme {
+                at_s: unix_s(at)?,
+                ts: true,
+            });
+        }
         let (from, duration) = name.strip_prefix("archive-")?.split_once('-')?;
         return Some(DvrFile::Export {
             from_s: unix_s(from)?,
@@ -209,6 +225,12 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
         });
     }
     let name = file.strip_suffix(".m3u8")?;
+    if let Some(at) = name.strip_prefix("programme-") {
+        return Some(DvrFile::Programme {
+            at_s: unix_s(at)?,
+            ts: false,
+        });
+    }
     if let Some(rest) = name
         .strip_prefix("index-")
         .or_else(|| name.strip_prefix("archive-"))
@@ -504,6 +526,12 @@ async fn serve_file(
     let stream_id = StreamId::new(stream.id.as_str());
     // The HTTP-TS forms are admitted like a live HTTP-TS client (a `HEAD` opens nothing).
     let is_ts = file.is_ts_stream();
+    // A programme redirect plays nothing itself: it is admitted for the protocol of the file it
+    // points to, as a probe, and the redirect target is admitted again when it is fetched.
+    let programme = match file {
+        DvrFile::Programme { at_s, ts } => Some((at_s, ts)),
+        _ => None,
+    };
     let client = match admit_probe(
         state,
         uri,
@@ -511,12 +539,12 @@ async fn serve_file(
         peer,
         &stream_id,
         &OutputId::new(DVR_OUTPUT),
-        if is_ts {
+        if is_ts || programme.is_some_and(|(_, ts)| ts) {
             AccessProtocol::HttpTs
         } else {
             AccessProtocol::Hls
         },
-        is_ts && head,
+        (is_ts && head) || programme.is_some(),
     )
     .await
     {
@@ -550,6 +578,14 @@ async fn serve_file(
     let Some(reader) = reader else {
         return plain(StatusCode::NOT_FOUND, "nothing recorded\n");
     };
+    if let Some((at_s, ts)) = programme {
+        return programme_redirect(state, stream, stream_dvr, &reader, at_s, ts, uri)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+                plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
+            });
+    }
     if is_ts {
         let request = ts::TsRequest {
             state,
@@ -585,12 +621,71 @@ async fn serve_file(
         DvrFile::TsAbs { .. }
         | DvrFile::TsRel { .. }
         | DvrFile::Export { .. }
+        | DvrFile::Programme { .. }
         | DvrFile::Status => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
     };
     result.unwrap_or_else(|e| {
         tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
         plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
     })
+}
+
+/// `programme-{unix}.m3u8` and `programme-{unix}.ts` (AD-21): `302` to the VOD playlist or the
+/// clip download of the guide programme on air at `at_s`, with the padding of
+/// `streams[].dvr.epg_padding_s` and the query string of the request (so a token survives).
+/// `404` when the stream has no guide, the guide has no programme at that time, or none of it is
+/// recorded.
+async fn programme_redirect(
+    state: &PlayState,
+    stream: &Stream,
+    stream_dvr: &StreamDvr,
+    reader: &ArchiveReader,
+    at_s: i64,
+    ts: bool,
+    uri: &Uri,
+) -> io::Result<Response> {
+    let Some(snapshot) = state
+        .epg
+        .as_ref()
+        .and_then(|store| dvr_programmes::channel_of(store, stream))
+    else {
+        return Ok(plain(StatusCode::NOT_FOUND, "no guide for this stream\n"));
+    };
+    let Some(programme) = snapshot.now_next(at_s).now else {
+        return Ok(plain(StatusCode::NOT_FOUND, "no programme at that time\n"));
+    };
+    // Ranges of the local archive. A second source (an archive on a gammity peer) is appended
+    // here before the merge.
+    let ranges = dvr_programmes::merge_ranges(reader.ranges_async().await?);
+    if dvr_programmes::covered_ms(&ranges, programme.start * 1000, programme.stop * 1000) <= 0 {
+        return Ok(plain(
+            StatusCode::NOT_FOUND,
+            "nothing recorded for this programme\n",
+        ));
+    }
+    let range =
+        dvr_programmes::catchup_range(&programme, stream_dvr.epg_padding_s, stream_dvr.max_clip_h);
+    let file = if ts {
+        dvr_programmes::clip_file(range)
+    } else {
+        dvr_programmes::vod_file(range)
+    };
+    // The directory the request came in at (`/dvr/{stream}/` or the Flussonic `/{stream}/`).
+    let path = uri.path();
+    let dir = path.rfind('/').map_or("/", |i| &path[..=i]);
+    let mut location = format!("{dir}{file}");
+    if let Some(query) = uri.query().filter(|q| !q.is_empty()) {
+        location.push('?');
+        location.push_str(query);
+    }
+    let Ok(location) = HeaderValue::from_str(&location) else {
+        return Ok(plain(StatusCode::BAD_REQUEST, "bad query\n"));
+    };
+    let mut r = StatusCode::FOUND.into_response();
+    let h = r.headers_mut();
+    h.insert(header::LOCATION, location);
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(r)
 }
 
 /// One admitted archive request.
@@ -955,6 +1050,43 @@ mod tests {
         assert_eq!(parse_path("/news/recording_status.json", false), None);
         let p = parse_path("/dvr/news/archive-1796040000-60.ts", false).unwrap();
         assert!(p.canonical);
+    }
+
+    #[test]
+    fn programme_forms_parse() {
+        assert_eq!(
+            parse_file("programme-1796040000.m3u8"),
+            Some(DvrFile::Programme {
+                at_s: 1_796_040_000,
+                ts: false
+            })
+        );
+        assert_eq!(
+            parse_file("programme-1796040000.ts"),
+            Some(DvrFile::Programme {
+                at_s: 1_796_040_000,
+                ts: true
+            })
+        );
+        // Not a stream: the redirect opens no session.
+        assert!(
+            !parse_file("programme-1796040000.ts")
+                .unwrap()
+                .is_ts_stream()
+        );
+        for bad in [
+            "programme-.m3u8",
+            "programme-5.m3u8",
+            "programme-17960400001.ts",
+            "programme-1796040000-60.m3u8",
+            "programme-12x.ts",
+            "programme-1796040000.mp4",
+        ] {
+            assert_eq!(parse_file(bad), None, "{bad}");
+        }
+        let p = parse_path("/news/programme-1796040000.m3u8", true).unwrap();
+        assert!(!p.canonical);
+        assert_eq!(parse_path("/news/programme-1796040000.m3u8", false), None);
     }
 
     #[test]

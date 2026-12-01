@@ -93,6 +93,12 @@ impl Validator {
                 1,
                 168,
             );
+            self.range(
+                &format!("{base}.epg_padding_s"),
+                dvr.epg_padding_s.into(),
+                0,
+                3600,
+            );
             if let Some(play) = &dvr.play {
                 self.play_policy(&format!("{base}.play"), play);
             }

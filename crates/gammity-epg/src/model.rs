@@ -143,6 +143,20 @@ impl ChannelSnapshot {
         let next = self.programmes.get(after).cloned();
         NowNext { now, next }
     }
+
+    /// The programmes that overlap `[from, to)` (Unix seconds), in start order. A programme
+    /// that ends exactly at `from`, or starts exactly at `to`, does not overlap. An empty or
+    /// inverted range gives nothing.
+    #[must_use]
+    pub fn overlapping(&self, from: i64, to: i64) -> &[Programme] {
+        if to <= from {
+            return &[];
+        }
+        // Programmes are sorted and disjoint, so `stop` is monotonic too.
+        let first = self.programmes.partition_point(|p| p.stop <= from);
+        let end = self.programmes.partition_point(|p| p.start < to);
+        self.programmes.get(first..end.max(first)).unwrap_or(&[])
+    }
 }
 
 /// Length given to a programme without an end when no programme follows it, seconds.

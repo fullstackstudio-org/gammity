@@ -33,9 +33,10 @@ the DVR work.
 | `play` | none | Access policy of the archive (same fields as `streams[].play`). Default: the normal precedence, `streams[].play`, then `auth.play`. See [access](#access). |
 | `max_clip_h` | `6` | Longest range of a catch-up playlist and of a clip export, 1 to 168 hours. |
 | `max_event_h` | `6` | How far back a growing (`index-{from}-now`) playlist or a `timeshift_abs-{from}.ts` stream may start, 1 to 168 hours. |
+| `epg_padding_s` | `0` | Seconds added on both sides of a programme when the guide offers it for catch-up (`GET /streams/{id}/dvr/programmes`, `programme-{unix}.m3u8`), 0 to 3600. Needs `streams[].epg`. See [catch-up by programme](#catch-up-by-programme). |
 | `encryption` | none | `{ "method": "aes-128", "rotate_s": 3600 }`: archived segments are encrypted with AES-128 when they are served over HLS (the archive on disk stays clear). See [encryption](#encryption). |
 
-Changing `play`, `max_clip_h`, `max_event_h` or `encryption` never restarts the recorder; they apply to the next
+Changing `play`, `max_clip_h`, `max_event_h`, `epg_padding_s` or `encryption` never restarts the recorder; they apply to the next
 request. While a stream records, `retention_h` or `max_size_gb` must be set, unless `settings.dvr.max_size_gb` bounds all
 archives (validation refuses an archive without any limit). The output id `dvr` is reserved for the recorder: no other
 output of the stream may use it. A stream with `on_demand` records only while it runs (a warning says so).
@@ -146,6 +147,7 @@ was recorded. The play listeners (role `play`) answer, below `/dvr/{stream}/`:
 | `key/{period}.key` | The AES-128 key of a key period (only with `encryption`). |
 | `timeshift_abs-{from}.ts`, `timeshift_rel-{seconds}.ts` | An endless transport stream from the archive, paced at real time (see [HTTP-TS](#timeshift-and-clip-export-over-http-ts)). |
 | `archive-{from}-{duration}.ts` | The range as one download, unpaced (clip export, see [HTTP-TS](#timeshift-and-clip-export-over-http-ts)). |
+| `programme-{unix}.m3u8`, `programme-{unix}.ts` | A `302` to the `index-` / `archive-` file of the guide programme on air at `unix` (see [catch-up by programme](#catch-up-by-programme)). |
 | `recording_status.json` | The state of the archive and its recorded ranges. |
 
 With `settings.dvr.flussonic_urls` (the default) the same file names are also answered at `/{stream}/<file>`, so
@@ -250,6 +252,41 @@ default: the last `duration_s` of the recording), `duration_s` (default 3600) an
 `urls` (`vod`, `event`, `timeshift`, `clip`, `timeshift_ts`, `thumbnail`, `thumbnail_mp4`, `thumbnails`: paths below
 `/dvr/{id}/`), `flussonic` (the same at `/{id}/`, when enabled) and `requires_user`. The paths are relative to a play listener.
 
+### Catch-up by programme
+
+A stream with both `dvr` and `epg` (a guide channel, see [epg.md](epg.md)) can be replayed by programme. Nothing is
+stored with the archive: the guide and the recorded ranges are joined when asked.
+
+`GET /api/v1/streams/{id}/dvr/programmes?from=&to=` (any dashboard role) lists the programmes of the channel that
+overlap the window (`from` and `to` in Unix seconds or RFC 3339; default: the 24 hours until now; at most 14 days; at
+most 5000 programmes). Every row has `start`, `stop`, `title`, `sub_title`, `description`, `categories` (texts in
+`streams[].epg.language` when the guide has them, else the first) and what the archive holds of it:
+
+| Field | Meaning |
+|---|---|
+| `recorded` | `full` (at most a second of the programme missing), `partial` (it started before the recording, ended after it, still runs, or the recording has a gap) or `none`. |
+| `recorded_s` | Seconds of the programme that are recorded. |
+| `url`, `clip_url` | The VOD playlist (`/dvr/{id}/index-{from}-{duration}.m3u8`) and the clip download (`archive-{from}-{duration}.ts`) of the programme with `epg_padding_s` seconds on both sides, cut to `max_clip_h`. Absent when `recorded` is `none`. |
+
+The guide is read from the EPG store as it is. A source of type `xmltv` keeps the programmes that have not ended yet
+when it loads, so a programme is offered while the last load of its source still holds it: one that ended before the
+last refresh of the source is no longer listed (and `programme-{unix}` has nothing to resolve), although its recording
+is still in the archive and plays through `index-{from}-{duration}.m3u8`.
+
+The padding only widens the URLs; `recorded` is judged on the programme itself. Programmes missing from the guide (a
+source that has not delivered the channel yet) give an empty list. A stream without `dvr` is a 404 `dvr_not_found`,
+one without `epg` a 404 `epg_not_found`.
+
+`programme-{unix}.m3u8` (and `.ts`) below `/dvr/{stream}/` (or the Flussonic alias) answers a `302` to the playlist
+(or the clip download) of the programme on air at `unix`, with the padding and the query string of the request, so a
+token survives the redirect. It is a `404` without a guide, without a programme at that time, or when none of the
+programme is recorded. The redirect is admitted like the file it points to (output id `dvr`, protocol `hls`, or
+`http_ts` for the `.ts` form) and opens no session; the target is admitted again when it is fetched.
+
+The M3U playlist (`/playlist.m3u8`, see [operations.md](operations.md#m3u-playlists)) adds `catchup="default"`,
+`catchup-days` and `catchup-source` to the entries of streams with a `dvr` section, which is what IPTV players use to
+replay a programme from their guide.
+
 ### Encryption
 
 With `"encryption": { "method": "aes-128", "rotate_s": 3600 }` every listed segment gets an `#EXT-X-KEY` line with the
@@ -307,6 +344,7 @@ All under `/api/v1`, see [api.md](api.md).
 | `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream. 404 `dvr_not_found` when the stream has no archive. |
 | `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
 | `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive (see [access](#access)). |
+| `GET /streams/{id}/dvr/programmes` | observer | The programmes of the stream's guide channel with what is recorded of each and the URLs to play it (see [catch-up by programme](#catch-up-by-programme)). Query: `from`, `to`. 404 `dvr_not_found`, 404 `epg_not_found`, 400 for a bad window. |
 | `DELETE /streams/{id}/dvr?before=` | admin | Deletes the closed extents that ended at or before `before` (Unix seconds or an RFC 3339 time; required). The extent being written and every extent holding newer data stay. Answers `{ "extents", "bytes" }`. Audited as `dvr.delete`. |
 
 The stream rows (`GET /streams`) carry `dvr: { state, from_ms }` and the stream status `dvr: { state, from_ms, to_ms,

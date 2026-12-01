@@ -61,6 +61,13 @@ pub struct StreamDvr {
     #[schemars(transform = d::dvr_max_event_h::schema)]
     #[schemars(range(min = 1, max = 168))]
     pub max_event_h: u32,
+    /// Seconds added on both sides of a programme when the guide offers it for catch-up
+    /// (`GET /streams/{id}/dvr/programmes` and `programme-{unix}.m3u8`), so a programme that
+    /// starts a little early or runs a little late is still fully inside the range. Needs
+    /// `streams[].epg`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(max = 3600))]
+    pub epg_padding_s: u32,
     /// Encrypt archived segments with AES-128 when they are served over HLS. The archive on
     /// disk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and
     /// every segment carries its own IV in the playlist.
@@ -78,6 +85,7 @@ impl Default for StreamDvr {
             play: None,
             max_clip_h: d::dvr_max_clip_h::get(),
             max_event_h: d::dvr_max_event_h::get(),
+            epg_padding_s: 0,
             encryption: None,
         }
     }

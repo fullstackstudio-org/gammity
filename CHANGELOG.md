@@ -9,6 +9,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
+  guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs
+  to play it; `programme-{unix}.m3u8` and `.ts` below `/dvr/{stream}/` (and the Flussonic alias) redirect (302, query
+  string kept) to the programme on air at that time, and answer 404 without a guide or a recording.
+  `streams[].dvr.epg_padding_s` (default 0) widens the range on both sides. The M3U playlist adds `catchup`,
+  `catchup-days` and `catchup-source` to streams with a DVR archive; streams without one are listed exactly as
+  before. The guide is only read, never stored with the archive. `EpgStore::programmes_between` is the range query.
+
 - Dashboard: Transcoders (task 13.11). A Transcoders page under Streams with the live list (state, hardware and
   device, decoder, software hops, fps, speed, restarts, last error, renditions with their readers), a page per
   transcoder (status, settings grouped as global, video, audio, overlays and advanced with the codec and hardware

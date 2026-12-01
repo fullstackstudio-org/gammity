@@ -242,3 +242,66 @@ pub struct DvrUrls {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flussonic: Option<DvrUrlSet>,
 }
+
+/// How much of a programme the archive holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DvrCoverage {
+    /// The whole programme is in the archive.
+    Full,
+    /// Part of the programme is in the archive (it started before the recording, ended after
+    /// it, still runs, or the recording has a gap).
+    Partial,
+    /// Nothing of the programme is in the archive.
+    #[serde(rename = "none")]
+    Nothing,
+}
+
+/// One programme of the guide of a stream, joined with what the archive holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DvrProgramme {
+    /// Start, Unix seconds.
+    pub start: i64,
+    /// End, Unix seconds.
+    pub stop: i64,
+    /// Title (in `streams[].epg.language` when the guide has it, else the first one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Sub-title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_title: Option<String>,
+    /// Description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Categories (genres).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub categories: Vec<String>,
+    /// How much of the programme (without padding) is recorded.
+    pub recorded: DvrCoverage,
+    /// Seconds of the programme that are recorded.
+    pub recorded_s: u32,
+    /// VOD playlist of the programme with `epg_padding_s` on both sides
+    /// (`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Clip download of the same range (`archive-{from}-{duration}.ts`); absent when nothing
+    /// is recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip_url: Option<String>,
+}
+
+/// Answer of `GET /streams/{id}/dvr/programmes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DvrProgrammes {
+    /// The stream.
+    pub stream: String,
+    /// Start of the asked window, Unix seconds.
+    pub from: i64,
+    /// End of the asked window, Unix seconds.
+    pub to: i64,
+    /// Seconds added on both sides of a programme in `url` and `clip_url`
+    /// (`streams[].dvr.epg_padding_s`).
+    pub padding_s: u32,
+    /// The programmes that overlap the window, in start order (at most 5000).
+    pub programmes: Vec<DvrProgramme>,
+}

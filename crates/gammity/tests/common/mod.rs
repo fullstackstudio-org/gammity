@@ -64,13 +64,25 @@ impl Reply {
 impl Server {
     /// Starts gammity with `text` as its config file.
     pub async fn start(tag: &str, text: &str) -> Self {
+        Self::start_inner(tag, text, false).await
+    }
+
+    /// Like [`Server::start`], with the EPG running (sources of the config are loaded, the API
+    /// and the play routes read the guide) and the DVR routes on the play router, as the real
+    /// binary wires them.
+    pub async fn start_with_guide(tag: &str, text: &str) -> Self {
+        Self::start_inner(tag, text, true).await
+    }
+
+    async fn start_inner(tag: &str, text: &str, guide: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("gammity-p53-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("gammity.json");
         std::fs::write(&path, text).expect("write config");
         let store = ConfigStore::open(&path).expect("open config");
-        let mut engine = Engine::new(store.boot_settings(), TaskTracker::new());
+        let tracker = TaskTracker::new();
+        let mut engine = Engine::new(store.boot_settings(), tracker.clone());
         engine.set_config_path(&path);
         let mut events = store.subscribe();
         let cancel = CancellationToken::new();
@@ -80,19 +92,30 @@ impl Server {
             LogBuffer::new(100),
             cancel.child_token(),
         );
-        let api = api
+        let mut api = api
             .with_cas(engine.cas().clone())
             .with_rtmp(engine.rtmp().clone())
             .with_dvr(engine.dvr().clone())
             .with_transcoders(engine.transcoders().clone());
+        let epg = guide
+            .then(|| gammity::epg::start(&tracker, &cancel, engine.sources(), engine.runtime()));
+        if let Some(epg) = &epg {
+            api = api.with_epg(epg.clone());
+        }
         engine
             .play()
             .sessions()
             .access()
             .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
         api.start();
-        let play =
+        let mut play =
             PlayState::new(engine.play().clone(), engine.view()).with_auth(api.auth().clone());
+        if let Some(epg) = &epg {
+            play = play
+                .with_dvr(engine.dvr().clone(), store.clone())
+                .with_epg_store(epg.store().clone());
+            gammity::epg::apply(epg, &store.config());
+        }
         play.set_trusted_proxies(store.config().http.trusted_proxies.clone());
         let mut monitoring = MonitoringManager::new(api.clone(), cancel.child_token());
         engine.apply(store.config()).await;
@@ -120,6 +143,9 @@ impl Server {
                     _ = idle_tick.tick() => engine.on_demand_tick().await,
                     event = events.recv() => {
                         if matches!(event, Ok(ConfigEvent::Changed { .. }) | Err(_)) {
+                            if let Some(epg) = &epg {
+                                gammity::epg::apply(epg, &loop_store.config());
+                            }
                             engine.apply(loop_store.config()).await;
                             monitoring.apply(&loop_store.config().monitoring.exporters);
                         }

@@ -462,6 +462,24 @@ impl EpgStore {
         Some(self.channel(source, channel)?.now_next(at))
     }
 
+    /// The programmes of a channel that overlap `[from, to)` (Unix seconds), in start order, or
+    /// `None` when the source or channel does not exist (yet). Reads the current snapshot; the
+    /// lock is held only to clone it.
+    #[must_use]
+    pub fn programmes_between(
+        &self,
+        source: &str,
+        channel: &str,
+        from: i64,
+        to: i64,
+    ) -> Option<Vec<crate::model::Programme>> {
+        Some(
+            self.channel(source, channel)?
+                .overlapping(from, to)
+                .to_vec(),
+        )
+    }
+
     /// Follows one channel of one source: the receiver holds the channel as it is now (`None`
     /// when the source or channel does not exist yet) and is notified when its data changes.
     ///
@@ -601,5 +619,48 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["b", "a"]
         );
+    }
+
+    fn titles(list: &[crate::model::Programme]) -> Vec<&str> {
+        list.iter().filter_map(|p| p.primary_title()).collect()
+    }
+
+    #[test]
+    fn range_query_returns_the_programmes_that_overlap() {
+        let store = EpgStore::new();
+        store.register(info("a"));
+        let c: Arc<str> = Arc::from("c");
+        store.publish(
+            "a",
+            data(
+                "c",
+                vec![
+                    programme(&c, 100, 200, "one"),
+                    programme(&c, 200, 300, "two"),
+                    programme(&c, 400, 500, "three"),
+                ],
+            ),
+            vec![],
+            1,
+        );
+        let q = |from, to| store.programmes_between("a", "c", from, to).unwrap();
+        assert_eq!(titles(&q(0, 1000)), ["one", "two", "three"]);
+        // Inside one programme.
+        assert_eq!(titles(&q(150, 160)), ["one"]);
+        // Touching ends do not overlap: [200, 300) is exactly "two".
+        assert_eq!(titles(&q(200, 300)), ["two"]);
+        assert_eq!(titles(&q(100, 200)), ["one"]);
+        // A gap between programmes, and before or after everything.
+        assert!(q(300, 400).is_empty());
+        assert!(q(0, 100).is_empty());
+        assert!(q(500, 900).is_empty());
+        // One second into the next programme.
+        assert_eq!(titles(&q(199, 201)), ["one", "two"]);
+        // Empty and inverted ranges give nothing.
+        assert!(q(150, 150).is_empty());
+        assert!(q(300, 100).is_empty());
+        // An unknown source or channel is `None`, not an empty list.
+        assert!(store.programmes_between("a", "nope", 0, 10).is_none());
+        assert!(store.programmes_between("nope", "c", 0, 10).is_none());
     }
 }

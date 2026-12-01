@@ -472,6 +472,11 @@ https://tv.example.net/hls/news/index.m3u8?token=...
   Paths follow the outputs' `path` setting.
 - **Attributes**: `tvg-id` is `streams[].tvg_id`, else `epg.xmltv_id`, else the stream id; `tvg-name` is the
   stream name; `tvg-logo` is `logo`; `group-title` is `category` (the attribute is omitted when not set).
+- **Catch-up**: an entry of a stream with a `dvr` section also gets `catchup="default"`, `catchup-days` (the
+  retention in whole days, rounded up; 1 for an archive bounded by size only) and `catchup-source`
+  (`https://tv.example.net/dvr/news/index-${start}-${duration}.m3u8`, with the passthrough credential appended),
+  which IPTV players fill in with the start and length of the programme they replay from their guide. Streams
+  without `dvr` are listed exactly as before. See [dvr.md](dvr.md#catch-up-by-programme).
 - **Credential passthrough**: the `token` of the playlist request is appended to every URL (`?token=..`), and without
   a token its `user` and `password` (`?user=..&password=..`), but only when they were given as query parameters; nothing
   else of the query is passed on. A player given such a playlist URL can play the entries. This suits per-user tokens

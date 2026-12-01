@@ -26,14 +26,14 @@ fn bad(message: &str) -> Response {
     fail(StatusCode::BAD_REQUEST, "bad_request", message, &[])
 }
 
-fn now_s() -> u64 {
+pub(crate) fn now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
 /// Unix seconds or RFC 3339, between 2000 and 2100 (what the play routes accept).
-fn parse_from(text: &str) -> Option<i64> {
+pub(crate) fn parse_from(text: &str) -> Option<i64> {
     let text = text.trim();
     let secs = match text.parse::<i64>() {
         Ok(s) => s,

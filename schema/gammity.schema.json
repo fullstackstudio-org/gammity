@@ -10196,6 +10196,13 @@
           ],
           "description": "Encrypt archived segments with AES-128 when they are served over HLS. The archive on\ndisk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and\nevery segment carries its own IV in the playlist."
         },
+        "epg_padding_s": {
+          "description": "Seconds added on both sides of a programme when the guide offers it for catch-up\n(`GET /streams/{id}/dvr/programmes` and `programme-{unix}.m3u8`), so a programme that\nstarts a little early or runs a little late is still fully inside the range. Needs\n`streams[].epg`.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_clip_h": {
           "default": 6,
           "description": "Longest range in hours of a catch-up (VOD) playlist and of a clip export.",

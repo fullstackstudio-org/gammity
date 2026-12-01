@@ -151,6 +151,10 @@ pub fn router_with_api(
                     get(routes::dvr::get_stream).delete(routes::dvr::delete),
                 )
                 .route("/streams/{id}/dvr/urls", post(routes::dvr_urls::build))
+                .route(
+                    "/streams/{id}/dvr/programmes",
+                    get(routes::dvr_programmes::get),
+                )
                 .route("/dvr", get(routes::dvr::get))
                 .route("/streams/{id}/plan", post(routes::streams::plan))
                 .route("/streams/{id}/rename", post(routes::streams::rename))

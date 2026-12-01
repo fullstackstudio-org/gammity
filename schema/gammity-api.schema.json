@@ -3708,6 +3708,26 @@
       ],
       "type": "object"
     },
+    "DvrCoverage": {
+      "description": "How much of a programme the archive holds.",
+      "oneOf": [
+        {
+          "const": "full",
+          "description": "The whole programme is in the archive.",
+          "type": "string"
+        },
+        {
+          "const": "partial",
+          "description": "Part of the programme is in the archive (it started before the recording, ended after\nit, still runs, or the recording has a gap).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Nothing of the programme is in the archive.",
+          "type": "string"
+        }
+      ]
+    },
     "DvrDeleted": {
       "description": "Answer of `DELETE /streams/{id}/dvr?before=`.",
       "properties": {
@@ -3783,6 +3803,120 @@
         "total_bytes",
         "on_full",
         "archives"
+      ],
+      "type": "object"
+    },
+    "DvrProgramme": {
+      "description": "One programme of the guide of a stream, joined with what the archive holds.",
+      "properties": {
+        "categories": {
+          "description": "Categories (genres).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clip_url": {
+          "description": "Clip download of the same range (`archive-{from}-{duration}.ts`); absent when nothing\nis recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "Description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recorded": {
+          "$ref": "#/$defs/DvrCoverage",
+          "description": "How much of the programme (without padding) is recorded."
+        },
+        "recorded_s": {
+          "description": "Seconds of the programme that are recorded.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "Start, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "stop": {
+          "description": "End, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "sub_title": {
+          "description": "Sub-title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Title (in `streams[].epg.language` when the guide has it, else the first one).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "VOD playlist of the programme with `epg_padding_s` on both sides\n(`/dvr/{stream}/index-{from}-{duration}.m3u8`); absent when nothing is recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "stop",
+        "recorded",
+        "recorded_s"
+      ],
+      "type": "object"
+    },
+    "DvrProgrammes": {
+      "description": "Answer of `GET /streams/{id}/dvr/programmes`.",
+      "properties": {
+        "from": {
+          "description": "Start of the asked window, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "padding_s": {
+          "description": "Seconds added on both sides of a programme in `url` and `clip_url`\n(`streams[].dvr.epg_padding_s`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "programmes": {
+          "description": "The programmes that overlap the window, in start order (at most 5000).",
+          "items": {
+            "$ref": "#/$defs/DvrProgramme"
+          },
+          "type": "array"
+        },
+        "stream": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "to": {
+          "description": "End of the asked window, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stream",
+        "from",
+        "to",
+        "padding_s",
+        "programmes"
       ],
       "type": "object"
     },
@@ -16043,6 +16177,9 @@
     "dvr_overview": {
       "$ref": "#/$defs/DvrOverview"
     },
+    "dvr_programmes": {
+      "$ref": "#/$defs/DvrProgrammes"
+    },
     "dvr_urls": {
       "$ref": "#/$defs/DvrUrls"
     },
@@ -16300,6 +16437,7 @@
     "dvr_deleted",
     "dvr_urls_request",
     "dvr_urls",
+    "dvr_programmes",
     "monitoring_status",
     "exporter_test",
     "transcoding_capabilities",

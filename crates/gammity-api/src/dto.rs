@@ -3227,6 +3227,7 @@ struct ApiTypes {
     dvr_deleted: DvrDeleted,
     dvr_urls_request: DvrUrlsRequest,
     dvr_urls: DvrUrls,
+    dvr_programmes: DvrProgrammes,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
     transcoding_capabilities: TranscodingCapabilities,
