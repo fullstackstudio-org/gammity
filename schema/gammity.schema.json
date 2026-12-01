@@ -5588,7 +5588,7 @@
               "description": "Inline form: the key of that peer entry."
             },
             "latency_ms": {
-              "description": "SRT latency in milliseconds (only for the SRT transport, which comes with a later\nversion). Default: what the upstream offers.",
+              "description": "SRT latency in milliseconds (only for the SRT transport); the pull uses the larger\nof this and what the upstream offers. Default: what the upstream offers.",
               "format": "uint32",
               "maximum": 10000,
               "minimum": 20,
@@ -5665,7 +5665,7 @@
             "transport": {
               "$ref": "#/$defs/LinkPull",
               "default": "auto",
-              "description": "How the transport stream is pulled. Default: `auto`."
+              "description": "How the transport stream is pulled: `http` (HTTP-TS), `srt` (the publisher's\n`link.srt_port`), or `auto` (the upstream entry's `transport`, which is HTTP-TS unless\nit says otherwise). Default: `auto`."
             },
             "type": {
               "const": "gammity",
@@ -5790,7 +5790,7 @@
           "type": "array"
         },
         "srt_port": {
-          "description": "UDP port of the SRT listener of the link (one listener for every peer). Not used yet:\nthe SRT transport of the link comes with a later version.",
+          "description": "UDP port of the SRT listener of the link (one listener for every peer, on all IPv4\naddresses). Set it to offer the SRT transport: peers pull a stream over SRT when\ntheir `transport` says `srt`. Every caller is authorised during the SRT handshake\nwith its link key (a signed stream id, and a passphrase derived from the key); a\ncaller without a valid signature never receives a byte. Needs `peers`; without them\nno listener is started. Default: none (HTTP-TS only).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -5971,7 +5971,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "HTTP-TS today; the best offered transport once more exist.",
+          "description": "HTTP-TS (SRT is only used when it is asked for).",
           "type": "string"
         },
         {
@@ -5981,7 +5981,7 @@
         },
         {
           "const": "srt",
-          "description": "SRT (comes with a later version; not accepted yet).",
+          "description": "SRT on the publisher's `link.srt_port`; the pull fails (and the next provider is\ntried) when the publisher does not offer it.",
           "type": "string"
         }
       ]
@@ -6087,7 +6087,7 @@
         },
         {
           "const": "srt",
-          "description": "SRT on `link.srt_port` (a later version).",
+          "description": "SRT on `link.srt_port`.",
           "type": "string"
         }
       ]
@@ -6142,10 +6142,20 @@
             "null"
           ]
         },
+        "srt_latency_ms": {
+          "description": "SRT latency in milliseconds for pulls from this upstream; the pull uses the largest\nof this, the input's `latency_ms` and what the upstream offers. Default: what the\nupstream offers.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "transport": {
           "$ref": "#/$defs/LinkPull",
           "default": "auto",
-          "description": "How the transport stream is pulled. Default: `auto`."
+          "description": "How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`\n(HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`."
         },
         "url": {
           "description": "Base URL of the other server's link listener: `https://host:port`, without user info,\npath or query. `http://` needs `allow_plaintext`.",
@@ -8355,7 +8365,7 @@
                 "http",
                 "srt"
               ],
-              "description": "Transports offered. Default: `http` and `srt` (SRT comes with a later version).",
+              "description": "Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set).",
               "items": {
                 "$ref": "#/$defs/LinkTransport"
               },

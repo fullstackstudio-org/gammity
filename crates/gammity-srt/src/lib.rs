@@ -52,6 +52,7 @@ use tokio::sync::mpsc;
 mod rt;
 
 use rt::{ConnectError, Incoming, LastError, Sock};
+pub use rt::{Handshake, HandshakeHook, HandshakeInfo};
 
 /// Largest payload of one SRT data packet in live mode (7 TS packets).
 pub const MAX_PAYLOAD: usize = 1316;
@@ -110,6 +111,11 @@ pub enum RejectKind {
     EncryptionMismatch,
     /// The listener already serves as many peers as it may.
     Busy,
+    /// The listener's handshake hook refused the caller as not authorised (reject code
+    /// 1401).
+    Unauthorized,
+    /// The listener's handshake hook refused the caller's request (reject code 1403).
+    Forbidden,
     /// Any other reason, as reported by libsrt.
     Other(String),
 }
@@ -122,6 +128,8 @@ impl fmt::Display for RejectKind {
                 f.write_str("encryption mismatch (passphrase set on one side only)")
             }
             Self::Busy => f.write_str("listener busy"),
+            Self::Unauthorized => f.write_str("not authorised"),
+            Self::Forbidden => f.write_str("forbidden"),
             Self::Other(s) => f.write_str(s),
         }
     }
@@ -134,6 +142,8 @@ impl RejectKind {
             ffi::SRT_REJ_BADSECRET => Self::BadPassphrase,
             ffi::SRT_REJ_UNSECURE | ffi::SRT_REJ_CRYPTO => Self::EncryptionMismatch,
             ffi::SRT_REJX_OVERLOAD | ffi::SRT_REJ_BACKLOG => Self::Busy,
+            ffi::SRT_REJX_UNAUTHORIZED => Self::Unauthorized,
+            ffi::SRT_REJX_FORBIDDEN => Self::Forbidden,
             ffi::SRT_REJ_UNKNOWN => Self::Other("handshake failed".into()),
             other => Self::Other(rt::reject_reason_text(other)),
         }
@@ -480,11 +490,24 @@ impl SrtServer {
         opts: &SrtOptions,
         max_peers: Option<usize>,
     ) -> Result<Self, SrtError> {
+        Self::bind_with_hook(port, opts, max_peers, None).await
+    }
+
+    /// Like [`SrtServer::bind`], with a [`HandshakeHook`] that decides about every caller
+    /// during the handshake, before any data moves: it sees the caller's address and stream
+    /// id, may refuse it with a reject code and may set a passphrase for this caller alone
+    /// (the listener's `opts` then carry none).
+    pub async fn bind_with_hook(
+        port: u16,
+        opts: &SrtOptions,
+        max_peers: Option<usize>,
+        hook: Option<HandshakeHook>,
+    ) -> Result<Self, SrtError> {
         opts.validate()?;
         let addr = opts.local(port, false);
         let sock = opts.socket(false)?;
         let (listener, incoming) =
-            rt::Listener::bind(sock, addr, max_peers).map_err(SrtError::Io)?;
+            rt::Listener::bind(sock, addr, max_peers, hook).map_err(SrtError::Io)?;
         let local = listener.local_addr().unwrap_or(addr);
         Ok(Self {
             _listener: listener,

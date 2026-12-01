@@ -83,6 +83,23 @@ ssh -p <port> root@<vm-host> 'cd /opt/gammity-<name> && E2E_REQUIRE=all ~/.cargo
 `E2E_REQUIRE=all` makes a missing tool fail the test instead of skipping it.
 Nothing should be skipped on the VM.
 
+### The gammity link over SRT on a lossy loopback
+
+`crates/gammity/tests/link_srt.rs` runs real `gammity` processes on loopback: a subscriber pulls over SRT while HTTP
+stays the default for the inputs that do not ask for it, an explicit `srt` is never silently HTTP, a provider that
+dies is replaced, and a removed peer is refused in the handshake. One more test, `a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms`,
+only runs when the loopback really loses packets (it skips itself without `GAMMITY_TEST_NETEM`): 2 % loss, a stream
+over SRT at 200 ms latency that has no continuity errors after the join and shows the retransmissions that repaired it.
+Put the loss in a network namespace of its own, so nothing else on the machine feels it:
+
+```sh
+ip netns add srt15
+ip netns exec srt15 ip link set lo up
+ip netns exec srt15 tc qdisc add dev lo root netem loss 2%
+ip netns exec srt15 env GAMMITY_TEST_NETEM=1 ~/.cargo/bin/cargo test -p gammity --test link_srt a_lossy_link -- --nocapture
+ip netns del srt15
+```
+
 ## Required tools (e2e)
 
 Only `cargo` is required. The rest adds extra validation and is skipped with a visible message

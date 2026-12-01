@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
+  over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
+  on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the
+  next one, or a backup input, takes over). Every SRT caller is authorised in the handshake with the link key,
+  before a byte moves: a signed stream id (peer, stream, time, nonce, HMAC; replays, expired ids, other keys,
+  address and grant checked like HTTP, refused with an SRT reject code) and an AES-256 passphrase derived from the
+  peer's key. The latency is the largest of the input's `latency_ms`, the new `link.upstreams[].srt_latency_ms` and
+  what the publisher offers (200 ms by default); the descriptor offers `srt` only while the listener is
+  configured. `GET /api/v1/link` shows the listener, and the round-trip time, loss and retransmissions of every
+  SRT pull on both sides. See "SRT as a transport" and its threat model in docs/link.md.
+
 - Fallback picture and video through the transcoder (task 13.12). A slate (`image` input) or a looping `file` as the
   last input of a transcoder's source stream now goes through the transcoder without changing the renditions: the
   feeder maps whatever the source carries onto a fixed track layout (the main input's PAT/PMT) by role (video by

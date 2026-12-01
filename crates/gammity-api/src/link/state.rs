@@ -915,6 +915,7 @@ impl LinkState {
                     reason: info.reason,
                     provider: info.provider,
                     transport: info.transport.to_owned(),
+                    srt: info.srt,
                     generation: info.generation,
                     via: info.via,
                     reconnects: stats.reconnects.get(),

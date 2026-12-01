@@ -721,7 +721,34 @@ struct Pending {
     since: Instant,
 }
 
-#[derive(Debug)]
+/// The decision of a [`HandshakeHook`] about one caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handshake {
+    /// Let the caller connect. With a `passphrase` the connection is encrypted with it (set
+    /// on the accepted socket before libsrt reads the caller's key material, so each caller
+    /// can have its own); without one the listener's own setting applies.
+    Accept {
+        /// The passphrase of this connection.
+        passphrase: Option<String>,
+    },
+    /// Refuse the caller with this reject code (at least `SRT_REJC_PREDEFINED`, 1000; the
+    /// caller sees it as the reason of the failed connect).
+    Reject(i32),
+}
+
+/// What a [`HandshakeHook`] gets to know about a caller.
+#[derive(Debug, Clone, Copy)]
+pub struct HandshakeInfo<'a> {
+    /// The caller's address, when libsrt reported it.
+    pub peer: Option<SocketAddr>,
+    /// The stream id the caller announced.
+    pub stream_id: Option<&'a str>,
+}
+
+/// Decides about a caller during the handshake, on a libsrt thread: it must be quick, must
+/// not block and must not call back into libsrt.
+pub type HandshakeHook = Arc<dyn Fn(&HandshakeInfo<'_>) -> Handshake + Send + Sync>;
+
 pub(crate) struct ListenerShared {
     sock: ffi::SRTSOCKET,
     max_peers: Option<usize>,
@@ -729,6 +756,17 @@ pub(crate) struct ListenerShared {
     pending: Mutex<HashMap<ffi::SRTSOCKET, Pending>>,
     tx: mpsc::Sender<Incoming>,
     closed: AtomicBool,
+    hook: Option<HandshakeHook>,
+}
+
+impl std::fmt::Debug for ListenerShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenerShared")
+            .field("sock", &self.sock)
+            .field("max_peers", &self.max_peers)
+            .field("hook", &self.hook.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ListenerShared {
@@ -742,36 +780,65 @@ impl ListenerShared {
         if self.closed.load(Ordering::Acquire) {
             return false;
         }
-        let refused = {
+        let busy = {
             let mut pending = lock(&self.pending);
             pending.retain(|_, p| p.since.elapsed() < PENDING_LIMIT);
-            let busy = self
-                .max_peers
-                .is_some_and(|max| self.active.load(Ordering::Acquire) + pending.len() >= max);
-            if busy {
-                true
-            } else {
-                pending.insert(
-                    ns,
-                    Pending {
-                        peer,
-                        stream_id: stream_id.clone(),
-                        since: Instant::now(),
-                    },
-                );
-                false
-            }
+            self.max_peers
+                .is_some_and(|max| self.active.load(Ordering::Acquire) + pending.len() >= max)
         };
-        if refused {
+        let refusal = if busy {
+            Some(ffi::SRT_REJX_OVERLOAD)
+        } else {
+            self.run_hook(ns, peer, stream_id.as_deref())
+        };
+        if let Some(reason) = refusal {
             // SAFETY: setting the reject reason on the handshake socket libsrt passed us.
-            unsafe { ffi::srt_setrejectreason(ns, ffi::SRT_REJX_OVERLOAD) };
+            unsafe { ffi::srt_setrejectreason(ns, reason) };
             let _ = self.tx.try_send(Incoming::Failed {
                 peer,
                 stream_id,
-                reason: ffi::SRT_REJX_OVERLOAD,
+                reason,
             });
+            return false;
         }
-        !refused
+        lock(&self.pending).insert(
+            ns,
+            Pending {
+                peer,
+                stream_id,
+                since: Instant::now(),
+            },
+        );
+        true
+    }
+
+    /// Asks the handshake hook (when there is one); `Some(code)` refuses the caller.
+    fn run_hook(
+        &self,
+        ns: ffi::SRTSOCKET,
+        peer: Option<SocketAddr>,
+        stream_id: Option<&str>,
+    ) -> Option<c_int> {
+        let hook = self.hook.as_ref()?;
+        match hook(&HandshakeInfo { peer, stream_id }) {
+            Handshake::Reject(code) => Some(code.max(ffi::SRT_REJC_PREDEFINED)),
+            Handshake::Accept { passphrase: None } => None,
+            Handshake::Accept {
+                passphrase: Some(passphrase),
+            } => {
+                // `ns` belongs to libsrt for the length of the callback: the wrapper must not
+                // close it.
+                let sock = std::mem::ManuallyDrop::new(Sock(ns));
+                match sock.set_bytes(ffi::SRTO_PASSPHRASE, passphrase.as_bytes()) {
+                    Ok(()) => None,
+                    Err(e) => {
+                        tracing::warn!(target: "gammity::srt", "cannot set the passphrase of a caller: {e}");
+                        // SRT_REJX_ISE: an internal server error.
+                        Some(ffi::SRT_REJC_PREDEFINED + 500)
+                    }
+                }
+            }
+        }
     }
 
     /// Accepts every caller waiting in the listen queue (epoll thread).
@@ -867,6 +934,7 @@ impl Listener {
         sock: Sock,
         addr: SocketAddr,
         max_peers: Option<usize>,
+        hook: Option<HandshakeHook>,
     ) -> Result<(Self, mpsc::Receiver<Incoming>), String> {
         let rt = runtime()?;
         let err = |e: LastError| e.to_string();
@@ -884,6 +952,7 @@ impl Listener {
             pending: Mutex::new(HashMap::new()),
             tx,
             closed: AtomicBool::new(false),
+            hook,
         });
         // SAFETY: the opaque pointer refers to `shared`, which this listener keeps alive and
         // which is parked in the runtime's graveyard for GRAVE_TIME after the listener

@@ -38,6 +38,20 @@ pub struct LinkOverview {
     /// derived one, an id that cannot be used, ...).
     #[serde(default)]
     pub derived_warnings: Vec<String>,
+    /// The SRT listener of the link (`link.srt_port`); `None` while no port is configured.
+    #[serde(default)]
+    pub srt: Option<LinkSrtView>,
+}
+
+/// The SRT listener of the link publisher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSrtView {
+    /// The configured UDP port.
+    pub port: u16,
+    /// The listener is up.
+    pub listening: bool,
+    /// Why it is not up although it should be (the port could not be bound).
+    pub error: Option<String>,
 }
 
 /// One mirror rule as `GET /link` shows it.
@@ -94,6 +108,25 @@ pub struct LinkSessionView {
     pub bytes: u64,
     /// When the pull started, Unix milliseconds.
     pub since_ms: u64,
+    /// Link statistics (SRT only): round-trip time in microseconds, packets lost on the way
+    /// to the peer and packets sent again.
+    #[serde(default)]
+    pub srt: Option<LinkSrtStats>,
+}
+
+/// Link statistics of an SRT pull, from the side that shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSrtStats {
+    /// Smoothed round-trip time in microseconds (0: not measured yet).
+    pub rtt_us: u64,
+    /// Packets lost (detected by the receiver; from the sender's side: reported by it).
+    pub lost: u64,
+    /// Packets retransmitted (sender) or recovered by a retransmission (receiver).
+    pub retransmitted: u64,
+    /// Packets given up on (receiver only; 0 on the sender's side).
+    pub dropped: u64,
+    /// The latency the connection runs with, in milliseconds (receiver only).
+    pub latency_ms: Option<u32>,
 }
 
 /// Refused requests of one reason.
@@ -171,8 +204,11 @@ pub struct LinkInputView {
     pub reason: Option<String>,
     /// The upstream it pulls from now.
     pub provider: Option<String>,
-    /// How it pulls: `http`.
+    /// How it pulls: `http` or `srt`.
     pub transport: String,
+    /// Link statistics of the running pull, for `srt`.
+    #[serde(default)]
+    pub srt: Option<LinkSrtStats>,
     /// The generation of the descriptor of the stream at the provider when the pull started.
     pub generation: Option<u64>,
     /// The servers the stream passed through, the provider's own last.

@@ -2274,11 +2274,13 @@ export interface LinkInputView {
   reason?: string | null;
   /** Times the pull ended and was started again (at the same or the next provider). */
   reconnects: number;
+  /** Link statistics of the running pull, for `srt`. */
+  srt?: LinkSrtStats | null;
   /** `idle`, `connecting`, `running` or `failed`. */
   state: string;
   /** The stream it belongs to. */
   stream: string;
-  /** How it pulls: `http`. */
+  /** How it pulls: `http` or `srt`. */
   transport: string;
   /** The id of the stream at the upstream. */
   upstream_stream: string;
@@ -2323,6 +2325,8 @@ export interface LinkOverview {
   refusals: LinkRefusalCount[];
   /** The running pulls of every peer. */
   sessions: LinkSessionView[];
+  /** The SRT listener of the link (`link.srt_port`); `None` while no port is configured. */
+  srt?: LinkSrtView | null;
   /** The servers this one pulls from (`link.upstreams`, and the inline form of `gammity`
    * inputs), with their state. */
   upstreams?: LinkUpstreamView[];
@@ -2411,10 +2415,37 @@ export interface LinkSessionView {
   peer: string;
   /** When the pull started, Unix milliseconds. */
   since_ms: number;
+  /** Link statistics (SRT only): round-trip time in microseconds, packets lost on the way
+   * to the peer and packets sent again. */
+  srt?: LinkSrtStats | null;
   /** Stream id. */
   stream: string;
   /** `http` (HTTP-TS) or `srt`. */
   transport: string;
+}
+
+/** Link statistics of an SRT pull, from the side that shows them. */
+export interface LinkSrtStats {
+  /** Packets given up on (receiver only; 0 on the sender's side). */
+  dropped: number;
+  /** The latency the connection runs with, in milliseconds (receiver only). */
+  latency_ms?: number | null;
+  /** Packets lost (detected by the receiver; from the sender's side: reported by it). */
+  lost: number;
+  /** Packets retransmitted (sender) or recovered by a retransmission (receiver). */
+  retransmitted: number;
+  /** Smoothed round-trip time in microseconds (0: not measured yet). */
+  rtt_us: number;
+}
+
+/** The SRT listener of the link publisher. */
+export interface LinkSrtView {
+  /** Why it is not up although it should be (the port could not be bound). */
+  error?: string | null;
+  /** The listener is up. */
+  listening: boolean;
+  /** The configured UDP port. */
+  port: number;
 }
 
 /** What a stream is doing now. */

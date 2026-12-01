@@ -1,0 +1,371 @@
+//! SRT as a transport of the gammity link (AD-72, task 15L.11), with real processes on
+//! loopback and no `cluster` section: a subscriber pulls over SRT while HTTP stays the default
+//! for the inputs that do not ask for it, an explicit `srt` is never silently HTTP, a provider
+//! that dies is replaced by the next one, a removed peer loses its pull and is refused in the
+//! handshake, and (on a Linux machine with a lossy loopback) the stream arrives clean.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use support::cluster::free_port;
+use support::link::{
+    KEY_A, KEY_C, LinkNode, LinkRig, Ports, file_input, peer, upstream, wait_until,
+};
+
+const SECS_20: Duration = Duration::from_secs(20);
+
+fn offered(id: &str, name: &str) -> Value {
+    json!({
+        "id": id, "name": name,
+        "inputs": [file_input("main")],
+        "outputs": [{ "type": "link", "id": "link" }]
+    })
+}
+
+/// A publisher with an SRT listener on `srt`; the peer `b` signs with `key`.
+fn publisher(
+    rig: &LinkRig,
+    name: &str,
+    ports: Ports,
+    srt: u16,
+    key: &str,
+    streams: Value,
+) -> LinkNode {
+    LinkNode::start(
+        rig.root(),
+        name,
+        ports,
+        json!({ "peers": [peer("b", key)], "srt_port": srt }),
+        streams,
+    )
+}
+
+fn gammity_input(id: &str, from: &[&str], extra: Value) -> Value {
+    let mut input = json!({ "type": "gammity", "id": id, "from": from });
+    if let Value::Object(extra) = extra {
+        for (k, v) in extra {
+            input[k] = v;
+        }
+    }
+    input
+}
+
+/// Continuity errors of a stream row: the join of a new reader may count a few, none may
+/// follow.
+fn assert_clean(b: &LinkNode, stream: &str) {
+    std::thread::sleep(Duration::from_secs(2));
+    let joined = b.row(stream)["cc_errors"].as_u64().unwrap();
+    assert!(joined <= 4, "{}", b.row(stream));
+    std::thread::sleep(Duration::from_secs(5));
+    let row = b.row(stream);
+    assert_eq!(row["cc_errors"], joined, "no errors after the join: {row}");
+}
+
+#[test]
+fn a_subscriber_pulls_over_srt_and_http_stays_the_default_elsewhere() {
+    let rig = LinkRig::new("srt-pull");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let srt = free_port();
+    let a = publisher(
+        &rig,
+        "a",
+        pa,
+        srt,
+        KEY_A,
+        json!([offered("ch1", "Over SRT"), offered("ch2", "Over HTTP")]),
+    );
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([
+            { "id": "ch1", "inputs": [gammity_input("main", &["a"], json!({ "transport": "srt" }))] },
+            { "id": "ch2", "inputs": [gammity_input("main", &["a"], json!({}))] }
+        ]),
+    );
+    wait_until("both are on air", SECS_20, || {
+        b.on_air("ch1") && b.on_air("ch2")
+    });
+    wait_until("both inputs run", SECS_20, || {
+        b.input("ch1", "main")["state"] == "running" && b.input("ch2", "main")["state"] == "running"
+    });
+    // The input that asked for SRT pulls over it, at the latency the publisher offers; the
+    // other one stays with HTTP-TS.
+    let over_srt = b.input("ch1", "main");
+    assert_eq!(over_srt["transport"], "srt", "{over_srt}");
+    assert_eq!(over_srt["provider"], "a");
+    assert_eq!(over_srt["srt"]["latency_ms"], 200, "{over_srt}");
+    assert!(over_srt["bytes"].as_u64().unwrap() > 0, "{over_srt}");
+    let over_http = b.input("ch2", "main");
+    assert_eq!(over_http["transport"], "http", "{over_http}");
+    assert!(over_http["srt"].is_null(), "{over_http}");
+    assert_clean(&b, "ch1");
+    assert_clean(&b, "ch2");
+    assert_eq!(b.row("ch1")["active_input"]["id"], "main");
+
+    // The publisher shows both pulls as peer sessions, the SRT one with its link statistics.
+    let link = a.link();
+    assert_eq!(link["srt"]["port"], srt, "{link}");
+    assert_eq!(link["srt"]["listening"], true, "{link}");
+    let sessions = link["sessions"].as_array().unwrap();
+    let find = |stream: &str| {
+        sessions
+            .iter()
+            .find(|s| s["stream"] == stream)
+            .unwrap_or_else(|| panic!("no session for {stream}: {link}"))
+    };
+    assert_eq!(find("ch1")["transport"], "srt");
+    assert_eq!(find("ch1")["peer"], "b");
+    assert!(find("ch1")["srt"]["rtt_us"].is_u64(), "{link}");
+    assert_eq!(find("ch2")["transport"], "http");
+    assert!(find("ch2")["srt"].is_null());
+    // The receiver shows its own statistics.
+    wait_until(
+        "the receiver measured the round trip",
+        Duration::from_secs(5),
+        || {
+            b.input("ch1", "main")["srt"]["rtt_us"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0
+        },
+    );
+
+    // Neither side shows a key, a passphrase or a stream id anywhere.
+    for shown in [a.link().to_string(), b.link().to_string(), a.log(), b.log()] {
+        assert!(!shown.contains(KEY_A), "the key leaked");
+        assert!(!shown.contains("#!::"), "a stream id leaked");
+    }
+}
+
+#[test]
+fn an_explicit_srt_is_never_silently_http_and_the_listener_follows_the_config() {
+    let rig = LinkRig::new("srt-explicit");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let srt = free_port();
+    // The publisher has no SRT listener yet.
+    let a = LinkNode::start(
+        rig.root(),
+        "a",
+        pa,
+        json!({ "peers": [peer("b", KEY_A)] }),
+        json!([offered("ch1", "A")]),
+    );
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([{ "id": "ch1", "inputs": [
+            gammity_input("main", &["a"], json!({ "transport": "srt" })),
+            file_input("backup")
+        ] }]),
+    );
+    // The input fails (it shows the transport it was asked for, and keeps trying), and the
+    // backup input carries the stream.
+    wait_until("the input fails", SECS_20, || {
+        let i = b.input("ch1", "main");
+        i["state"] == "failed" && i["reconnects"].as_u64().unwrap_or(0) >= 1
+    });
+    assert_eq!(b.input("ch1", "main")["transport"], "srt");
+    assert_eq!(b.input("ch1", "main")["bytes"], 0);
+    wait_until("the backup is on air", SECS_20, || {
+        b.on_air("ch1") && b.row("ch1")["active_input"]["id"] == "backup"
+    });
+    assert!(a.link()["srt"].is_null());
+    assert!(
+        a.link()["sessions"].as_array().unwrap().is_empty(),
+        "nothing was pulled over HTTP either"
+    );
+
+    // The publisher gets a listener: the descriptor now offers SRT and the input takes over.
+    a.edit(|c| c["link"]["srt_port"] = json!(srt));
+    wait_until("the listener is up", SECS_20, || {
+        a.link()["srt"]["listening"] == true
+    });
+    wait_until("the input pulls over SRT", Duration::from_secs(60), || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["transport"] == "srt"
+    });
+    wait_until("the main input is the active one", SECS_20, || {
+        b.row("ch1")["active_input"]["id"] == "main"
+    });
+    assert_eq!(a.link()["sessions"][0]["transport"], "srt");
+
+    // Removing the port stops only the listener: the pull that is running is not cut (as a
+    // changed descriptor never cuts an HTTP pull either), but no new caller gets in.
+    a.edit(|c| {
+        c["link"].as_object_mut().unwrap().remove("srt_port");
+    });
+    wait_until("the listener is gone", SECS_20, || {
+        a.link()["srt"].is_null()
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let input = b.input("ch1", "main");
+    assert_eq!(input["state"], "running", "{input}");
+    assert_eq!(input["transport"], "srt");
+}
+
+#[test]
+fn the_subscriber_fails_over_between_two_srt_upstreams_and_does_not_flap_back() {
+    let rig = LinkRig::new("srt-failover");
+    let (pa, pc, pb) = (Ports::new(), Ports::new(), Ports::new());
+    let (sa, sc) = (free_port(), free_port());
+    let a = publisher(&rig, "a", pa, sa, KEY_A, json!([offered("ch1", "A")]));
+    let c = publisher(&rig, "c", pc, sc, KEY_C, json!([offered("ch1", "C")]));
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [
+            upstream("a", pa, "b", KEY_A),
+            upstream("c", pc, "b", KEY_C),
+        ] }),
+        json!([{ "id": "ch1", "inputs": [
+            gammity_input("main", &["a", "c"], json!({ "transport": "srt", "timeout_s": 3 }))
+        ] }]),
+    );
+    // The first provider is the first one whose descriptor arrives: usually A, but a loaded
+    // machine may deliver C's first. Either way the other one must take over.
+    wait_until("B pulls over SRT", SECS_20, || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["transport"] == "srt"
+    });
+    wait_until("B on air", SECS_20, || b.on_air("ch1"));
+    let first = b.input("ch1", "main")["provider"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (mut first_node, second_node, second) = if first == "a" {
+        (a, c, "c")
+    } else {
+        (c, a, "a")
+    };
+
+    // The provider dies: B moves to the other within timeout_s plus the time to connect.
+    first_node.kill();
+    let took = wait_until("B moves to the other", Duration::from_secs(15), || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["provider"] == second && i["transport"] == "srt"
+    });
+    assert!(took < Duration::from_secs(9), "failover took {took:?}");
+    wait_until("B on air again", SECS_20, || b.on_air("ch1"));
+
+    // The first one comes back: B stays with the other while it works.
+    first_node.start_again();
+    wait_until("the first is up again", SECS_20, || {
+        b.upstream(&first)["state"] == "up"
+    });
+    std::thread::sleep(Duration::from_secs(6));
+    let i = b.input("ch1", "main");
+    assert_eq!(i["provider"], second, "no flapping back: {i}");
+    assert_eq!(i["state"], "running");
+    drop(second_node);
+}
+
+#[test]
+fn a_removed_peer_loses_its_srt_pull_and_is_refused_in_the_handshake() {
+    let rig = LinkRig::new("srt-revoke");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let srt = free_port();
+    let a = LinkNode::start(
+        rig.root(),
+        "a",
+        pa,
+        json!({ "peers": [peer("b", KEY_A), peer("other", KEY_C)], "srt_port": srt }),
+        json!([offered("ch1", "A")]),
+    );
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([{ "id": "ch1", "inputs": [
+            gammity_input("main", &["a"], json!({ "transport": "srt" })),
+            file_input("backup")
+        ] }]),
+    );
+    wait_until("B pulls over SRT", SECS_20, || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["transport"] == "srt"
+    });
+    assert_eq!(a.link()["sessions"].as_array().unwrap().len(), 1);
+
+    // The peer is removed: its running pull ends within a second or two, and a new one is
+    // refused (the hello is unauthorized, so the input never gets as far as the handshake).
+    a.edit(|c| c["link"]["peers"] = json!([peer("other", KEY_C)]));
+    let took = wait_until("the pull ends", Duration::from_secs(5), || {
+        a.link()["sessions"].as_array().unwrap().is_empty()
+    });
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    wait_until(
+        "the upstream is unauthorized",
+        Duration::from_secs(60),
+        || b.upstream("a")["state"] == "unauthorized",
+    );
+    wait_until("the backup carries the stream", SECS_20, || {
+        b.row("ch1")["active_input"]["id"] == "backup"
+    });
+    assert!(a.link()["sessions"].as_array().unwrap().is_empty());
+}
+
+/// The acceptance run on a Linux machine: 2 % loss on loopback in a network namespace of its own
+/// (`ip netns add srt15; ip netns exec srt15 ip link set lo up;
+/// ip netns exec srt15 tc qdisc add dev lo root netem loss 2%`), and this test run inside it
+/// with `GAMMITY_TEST_NETEM=1`. SRT recovers within 200 ms; the stream has no continuity
+/// errors after the join, and the retransmissions are the proof that there was loss. The HTTP
+/// input in the same run is the default and is not asked to be clean (TCP retransmits, it
+/// stalls instead). Skipped without the variable.
+#[test]
+fn a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms() {
+    if std::env::var_os("GAMMITY_TEST_NETEM").is_none() {
+        eprintln!("skipped: needs GAMMITY_TEST_NETEM=1 and a lossy loopback (see the test)");
+        return;
+    }
+    let rig = LinkRig::new("srt-netem");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let srt = free_port();
+    let a = publisher(
+        &rig,
+        "a",
+        pa,
+        srt,
+        KEY_A,
+        json!([offered("ch1", "Over SRT"), offered("ch2", "Over HTTP")]),
+    );
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([
+            { "id": "ch1", "inputs": [gammity_input("main", &["a"], json!({ "transport": "srt", "latency_ms": 200 }))] },
+            { "id": "ch2", "inputs": [gammity_input("main", &["a"], json!({}))] }
+        ]),
+    );
+    wait_until("the SRT input runs", Duration::from_secs(30), || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["transport"] == "srt"
+    });
+    wait_until("B on air", SECS_20, || b.on_air("ch1"));
+    std::thread::sleep(Duration::from_secs(3));
+    let joined = b.row("ch1")["cc_errors"].as_u64().unwrap();
+    std::thread::sleep(Duration::from_secs(40));
+    let row = b.row("ch1");
+    assert_eq!(row["cc_errors"], joined, "no continuity errors: {row}");
+    let input = b.input("ch1", "main");
+    assert_eq!(input["state"], "running", "{input}");
+    assert_eq!(input["reconnects"], 0, "{input}");
+    assert!(
+        input["srt"]["retransmitted"].as_u64().unwrap() > 0,
+        "the loss was recovered by retransmissions: {input}"
+    );
+    assert_eq!(input["srt"]["dropped"], 0, "{input}");
+    assert_eq!(b.input("ch2", "main")["transport"], "http");
+    drop(a);
+}
