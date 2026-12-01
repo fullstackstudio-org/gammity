@@ -231,7 +231,9 @@ pub fn licence(
     ip: Option<IpAddr>,
     body: &[u8],
 ) -> ClearKeyReply {
-    let Some(enc) = enc else {
+    // Only an output that signals ClearKey hands out keys: the keys of a Widevine or PlayReady
+    // output belong to that DRM service, never to this endpoint.
+    let Some(enc) = enc.filter(|e| e.systems().contains(&DrmSystem::ClearKey)) else {
         return ClearKeyReply::NotFound;
     };
     if !registry.clearkey_allows(ip) {
@@ -282,7 +284,9 @@ pub fn raw_key(
     ip: Option<IpAddr>,
     kid: &[u8; 16],
 ) -> ClearKeyReply {
-    let Some(enc) = enc else {
+    // Only an output that signals ClearKey hands out keys: the keys of a Widevine or PlayReady
+    // output belong to that DRM service, never to this endpoint.
+    let Some(enc) = enc.filter(|e| e.systems().contains(&DrmSystem::ClearKey)) else {
         return ClearKeyReply::NotFound;
     };
     if !registry.clearkey_allows(ip) {
@@ -312,7 +316,10 @@ mod tests {
                 key_id: "0123456789abcdef0123456789abcdef".into(),
                 key: Secret::new("00112233445566778899aabbccddeeff"),
             }],
-            pssh: Default::default(),
+            pssh: gammity_config::model::PsshData {
+                widevine: Some("CAES".into()),
+                playready: None,
+            },
         };
         let r = DrmRegistry::default();
         r.set(vec![("t".into(), ProviderKeys::from_static(&p))], clearkey);
@@ -401,10 +408,39 @@ mod tests {
         assert_eq!(parse_key_name("0123.key"), None);
     }
 
+    /// The keys of an output that does not signal ClearKey are never handed out, whatever
+    /// the endpoint's policy: that would bypass the DRM service.
+    #[test]
+    fn a_widevine_only_output_gets_no_clearkey_answer() {
+        let r = registry(Some(Vec::new()));
+        let enc = r.encryptor(&drm(vec![CfgSystem::Widevine])).unwrap();
+        let local = Some(IpAddr::from([127, 0, 0, 1]));
+        let body = format!(r#"{{"kids":["{}"]}}"#, base64url(&KID));
+        assert_eq!(
+            licence(&r, Some(&enc), local, body.as_bytes()),
+            ClearKeyReply::NotFound
+        );
+        assert_eq!(
+            raw_key(&r, Some(&enc), local, &KID),
+            ClearKeyReply::NotFound
+        );
+        // With ClearKey next to Widevine the endpoint answers.
+        let both = r
+            .encryptor(&drm(vec![CfgSystem::Widevine, CfgSystem::Clearkey]))
+            .unwrap();
+        assert!(matches!(
+            licence(&r, Some(&both), local, body.as_bytes()),
+            ClearKeyReply::Licence(_)
+        ));
+    }
+
     #[test]
     fn encryptors_need_a_usable_provider() {
         let r = registry(None);
-        assert!(r.encryptor(&drm(vec![CfgSystem::Widevine])).is_err());
+        assert!(
+            r.encryptor(&drm(vec![CfgSystem::Playready])).is_err(),
+            "no PlayReady data"
+        );
         assert!(r.encryptor(&drm(vec![CfgSystem::Fairplay])).is_err());
         let mut unknown = drm(vec![CfgSystem::Clearkey]);
         unknown.provider = "nope".into();
