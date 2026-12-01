@@ -537,7 +537,7 @@ pub struct MuxPlacement {
     pub group: String,
     /// Higher is placed first when capacity is short (0 to 1000). Default: 0.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
-    #[schemars(range(max = 1000))]
+    #[schemars(range(max = 1000), extend("default" = 0))]
     pub priority: u32,
     /// Adapters (ids of `adapters[]` in a node's config, for example the card of a modulator
     /// that this multiplex feeds) the node must have: only nodes that list every one of them
