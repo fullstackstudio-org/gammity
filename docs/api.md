@@ -406,13 +406,13 @@ the same change, so a stream can point at a source that did not exist yet. An id
 
 `POST /bulk/{entity}` applies one action to many entities in one request; `entity` is `streams`, `multiplexes`,
 `adapters`, `users` or `sessions`. The body is `{ "action", "ids": [...] }` plus `tags` (a list) or `category`
-(a string; absent, `null` or empty clears it) where the action takes them. Ids are listed once each; none is 400
+(a string; absent, `null` or empty clears it) or `operations` (`edit`) where the action takes them. Ids are listed once each; none is 400
 `bad_request`, and so is an unknown action or a field the request does not know.
 
 | Entity | Actions | Role |
 |---|---|---|
 | `streams` | `enable`, `disable` | operator |
-| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category` | admin |
+| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category`, `edit` | admin |
 | `multiplexes` | `enable`, `disable` | operator |
 | `multiplexes` | `delete` | admin |
 | `adapters`, `users` | `enable`, `disable`, `delete` | admin |
@@ -431,6 +431,42 @@ the same change, so a stream can point at a source that did not exist yet. An id
   `GET /sessions`) change no config, so there is no revision and no plan (`/plan` is 400). Every id gets its own
   result: `data: { action, results: [{ id, ok, error? }], done, failed }`. A session that ended meanwhile is one
   failed item (`session_not_found`), not a failed request.
+
+- **Editing streams** (`"action": "edit"`) changes settings of every id in the same one change, with `"operations"`
+  (at least one) and optionally `"on_missing": "skip" | "error"`:
+
+  ```json
+  { "action": "edit", "ids": ["a", "b"], "on_missing": "skip", "operations": [
+      { "op": "set", "path": "processing.psi.tdt", "value": "generate" },
+      { "op": "set", "target": "outputs", "match": { "type": "udp" }, "path": "cbr_kbps", "value": 6000 },
+      { "op": "unset", "target": "inputs", "match": { "type": "dvb" }, "path": "descramble" },
+      { "op": "add", "target": "outputs",
+        "value": { "type": "udp", "id": "mc", "address": "239.9.0.1", "port": "{5000+n}" } },
+      { "op": "remove", "target": "outputs", "match": { "type": "icecast" } } ] }
+  ```
+
+  - `set` and `unset` take a dotted `path` (checked against the config schema: an unknown path is 400 `unknown_path`
+    naming it, and so is a path the matched kind of item does not have; the stream `id` cannot be changed, use
+    [rename](#renaming-a-stream)). Without `target` the path is on the stream; with `target` (`inputs` or `outputs`)
+    it is inside every item that `match` selects (every key must equal the item's value in the config, defaults
+    omitted; no `match`: all items). `unset` puts a setting back to its default; for `descramble` that is "follow the
+    global setting" (an input's `{ "type": "none" }` is the explicit opt-out).
+  - `add` appends the item `value` (needs `type` and `id`) to `target`; a stream that has an item with that id is
+    skipped. `remove` removes the items `match` selects (a non-empty `match` is required).
+  - String values may hold placeholders, resolved per stream: `{stream.id}`, `{stream.name}` (the id when there is no
+    name), `{n}` (the 0-based position of the stream in `ids`) and sums with an `n` term, such as `{5000+n}`,
+    `{n+1}` or `{port+n}` (`port` is a number next to the value, for a `set` also the current value). A string that
+    is only such a sum becomes a number, so `"port": "{5000+n}"` works; `"239.1.0.{1+n}"` gives an address. Other
+    braces (`/play/{id}`) are left alone.
+  - An operation that finds nothing for a stream (no output matches, the item exists) is skipped and listed in
+    `skipped` (`[{ id, operation, message }]`) of the plan (`/plan`: `data.skipped`) and of the answer; with
+    `"on_missing": "error"` the whole change is refused (422 `no_match`).
+  - The change is validated as a whole: a value that is invalid for any stream refuses everything (422
+    `config_invalid`; the details name the config path and the stream, the plan answers `validation.valid: false`).
+    Two enabled outputs that would send to the same UDP destination (address and port), listen on the same SRT port or
+    serve the same explicit URL path after the change, and did not before it, refuse it (409 `output_clash`).
+  - Secrets are never copied: a value that is the `***` placeholder is 400, stored secrets of the streams stay where
+    they are, and a secret you give is written as given. `operations` belong to `edit` only.
 
 Restarting streams, multiplexes and adapters and switching inputs have no bulk endpoint: the dashboard calls the single
 routes a few at a time and shows the result per item.

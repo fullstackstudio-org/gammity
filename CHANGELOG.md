@@ -39,6 +39,19 @@ All notable changes to gammity are documented in this file. The format is based 
   it ran dry; `cache_buster` (HLS, off by default) adds a query parameter to a stuck playlist URL without a query.
   Sources without a usable PCR, with a misplaced PCR or with a changed PMT are handled within the memory bound.
   See `docs/inputs.md`, "Unstable internet sources".
+
+- Bulk edit of streams (task 18.3). `POST /bulk/streams` (and `/plan`) takes the action `edit` with a list of
+  operations (`set` and `unset` of a schema-checked dotted path on the stream or on the inputs or outputs a `match`
+  selects, `add` of an output or input from a template, `remove`), with per-stream placeholders (`{stream.id}`,
+  `{stream.name}`, `{n}`, `{5000+n}`) so a bulk add of UDP outputs gives every stream its own port. It is one config
+  change with all-or-nothing validation (a value invalid for one stream refuses everything and names the stream),
+  clash detection (the same UDP destination, SRT port or URL path twice is 409 `output_clash`), operations that find
+  nothing reported as `skipped` in the plan (or refused with `on_missing: "error"`), and no copying of secrets. The
+  Streams page gets **Edit...** in the bulk bar: a bulk editor (Outputs, Inputs & CAS, Processing, EPG, Access, DVR,
+  Metadata) that shows the common value or "mixed" of every setting, changes only what you touch, can set
+  descrambling to "Follow global setting", and reviews one collapsed diff per stream with the server's plan.
+  See [docs/api.md](docs/api.md#bulk-actions) and [docs/dashboard.md](docs/dashboard.md).
+
 - Catch-up over the gammity link (task 15L.8). The publisher answers `GET /link/v1/streams/{id}/dvr/<file>` for
   every catch-up file (playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) to peers
   with the `dvr` share, through the normal archive code in a peer mode: no play policy, no viewer session, never

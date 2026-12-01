@@ -2526,7 +2526,7 @@ pub struct StreamWrite {
 #[serde(deny_unknown_fields)]
 pub struct BulkRequest {
     /// What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-    /// `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+    /// `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
     /// Users: `enable`, `disable`, `delete`. Sessions: `disconnect`.
     pub action: String,
     /// The ids (user names for users; session ids may also be sent as numbers). Must not be
@@ -2540,6 +2540,86 @@ pub struct BulkRequest {
     /// The category of `set_category`; absent, `null` or empty clears it.
     #[serde(default)]
     pub category: Option<String>,
+    /// The operations of `edit` (streams), applied to every id in one config change.
+    #[serde(default)]
+    pub operations: Vec<BulkOp>,
+    /// With `edit`: what to do for a stream where a targeted operation finds no input or
+    /// output to change (`skip`, the default: reported in the plan; or `error`: refuse the
+    /// whole change).
+    #[serde(default)]
+    pub on_missing: BulkMissing,
+}
+
+/// What `edit` does for a stream where a targeted operation matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkMissing {
+    /// Leave that stream as it is for this operation and report it in the plan.
+    #[default]
+    Skip,
+    /// Refuse the whole change, naming the streams.
+    Error,
+}
+
+/// What an operation of `edit` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkOpKind {
+    /// Sets `path` to `value`.
+    Set,
+    /// Removes the setting at `path` (back to its default).
+    Unset,
+    /// Appends the item `value` to `target` (needs `target`).
+    Add,
+    /// Removes the items of `target` that `match` selects (needs `target` and a `match`).
+    Remove,
+}
+
+/// Which list of the stream a targeted operation works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkTarget {
+    /// `streams[].inputs`.
+    Inputs,
+    /// `streams[].outputs`.
+    Outputs,
+}
+
+/// One operation of the `edit` action of `POST /bulk/streams`.
+///
+/// Without `target` the operation works on the stream (`path` such as `processing.psi.tot`);
+/// with `target` it works on every input or output that `match` selects (all of them without
+/// `match`), where `path` is relative to the item. String values may hold `{stream.id}`,
+/// `{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved
+/// per stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkOp {
+    /// `set`, `unset`, `add` or `remove`.
+    pub op: BulkOpKind,
+    /// The list the operation works on; absent: the stream itself.
+    #[serde(default)]
+    pub target: Option<BulkTarget>,
+    /// Selects items of `target`: every key must equal the item's value (`{ "type": "udp" }`,
+    /// `{ "id": "mc" }`, `{ "type": "dvb" }`).
+    #[serde(default, rename = "match")]
+    pub matches: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Dotted path of the setting (`set`, `unset`). Checked against the config schema.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The value (`set`) or the item (`add`, with `type` and `id`).
+    pub value: Option<serde_json::Value>,
+}
+
+/// An operation of a bulk `edit` that did nothing for one stream, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BulkSkip {
+    /// The stream.
+    pub id: String,
+    /// Index of the operation in `operations`.
+    pub operation: usize,
+    /// Why nothing happened.
+    pub message: String,
 }
 
 fn ids_from_strings_or_numbers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -2570,6 +2650,9 @@ pub struct BulkWrite {
     pub count: usize,
     /// The new short revision.
     pub revision: String,
+    /// With `edit`: operations that did nothing for a stream (nothing matched).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<BulkSkip>,
 }
 
 /// The outcome for one entity of a bulk action that is not a config change.
@@ -2726,6 +2809,9 @@ pub struct ChangePlan {
     /// node that shares no config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<PlanCluster>,
+    /// Bulk `edit` only: operations that did nothing for a stream (nothing matched).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<BulkSkip>,
 }
 
 /// What a change means for the shared config of the cluster.
@@ -3403,6 +3489,8 @@ struct ApiTypes {
     stream_write: StreamWrite,
     bulk_request: BulkRequest,
     bulk_write: BulkWrite,
+    bulk_op: BulkOp,
+    bulk_skip: BulkSkip,
     bulk_sessions: BulkSessionsResult,
     adapter_row: AdapterRow,
     adapter_detail: AdapterDetail,

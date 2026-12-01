@@ -5,6 +5,7 @@
 
 import { stableJson } from './streamedit';
 import { errorText } from './api';
+import type { BulkOp } from './bulkedit';
 
 export type BulkEntity = 'streams' | 'multiplexes' | 'adapters' | 'users';
 
@@ -14,6 +15,10 @@ export interface BulkBody {
   ids: string[];
   tags?: string[];
   category?: string | null;
+  /** The `edit` action: what to change on every stream. */
+  operations?: BulkOp[];
+  /** `edit`: what a stream does that has nothing for an operation to change. */
+  on_missing?: 'skip' | 'error';
 }
 
 export interface ItemResult {

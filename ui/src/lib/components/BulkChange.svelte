@@ -6,6 +6,9 @@
   import type { BulkWrite } from '../api-types';
   import { api, ApiFailure, errorText } from '../api';
   import { countOf, previewChange, type BulkBody, type BulkEntity } from '../bulk.svelte';
+  import { previewEdit } from '../bulkedit';
+  import { changeCount, diffLines } from '../diff';
+  import DiffView from './DiffView.svelte';
   import { live } from '../live.svelte';
   import { toasts } from '../toast.svelte';
   import ReviewDialog from './ReviewDialog.svelte';
@@ -34,6 +37,8 @@
   let saving = $state(false);
   let conflict = $state(false);
   let problem = $state<string | null>(null);
+  /** The server refuses this edit already (an output clash, nothing matched): why. */
+  let refused = $state<string | null>(null);
 
   // The revision the review is based on: read when the dialog opens, sent as If-Match.
   $effect(() => {
@@ -54,8 +59,38 @@
     };
   });
 
-  const diff = $derived(previewChange(live.configRaw, entity, body));
-  const planBody = () => ({ action: body.action, ids: body.ids, tags: body.tags ?? [], category: body.category ?? null });
+  const isEdit = $derived(body.action === 'edit');
+  const diff = $derived(isEdit ? { before: '', after: '' } : previewChange(live.configRaw, entity, body));
+  // A bulk edit shows one diff per stream, collapsed with the number of changed lines.
+  const perStream = $derived(
+    isEdit
+      ? previewEdit(live.configRaw, body.ids, body.operations ?? []).map((p) => {
+          const lines = diffLines(p.before, p.after);
+          return { ...p, ...changeCount(lines) };
+        })
+      : [],
+  );
+  const changed = $derived(perStream.filter((p) => p.added + p.removed > 0));
+  const planBody = () => ({
+    action: body.action,
+    ids: body.ids,
+    tags: body.tags ?? [],
+    category: body.category ?? null,
+    ...(isEdit ? { operations: body.operations ?? [], on_missing: body.on_missing ?? 'skip' } : {}),
+  });
+
+  // The review only shows a plan the server gives; a refusal (409, 422) is shown here instead.
+  $effect(() => {
+    refused = null;
+    if (!open || !isEdit) return;
+    let alive = true;
+    api.post(`/bulk/${entity}/plan`, planBody()).catch((e) => {
+      if (alive && e instanceof ApiFailure) refused = e.message;
+    });
+    return () => {
+      alive = false;
+    };
+  });
 
   async function save() {
     saving = true;
@@ -89,8 +124,30 @@
     </div>
   {:else if problem}
     <div class="panel alert" role="alert">{problem}</div>
+  {:else if refused}
+    <div class="panel alert" role="alert">{refused}</div>
   {/if}
   <p class="t-small">This changes {countOf(body.ids.length, noun)} in one save.</p>
+{/snippet}
+
+{#snippet diffs()}
+  {#if changed.length === 0}
+    <p class="t-small">No stream changes with these operations.</p>
+  {:else}
+    {#each changed as p (p.id)}
+      <details class="stream">
+        <summary>
+          <span class="mono">{p.id}</span>
+          <span class="num plus">+{p.added}</span>
+          <span class="num minus">-{p.removed}</span> lines
+        </summary>
+        <DiffView before={p.before} after={p.after} label="Changes of {p.id}" />
+      </details>
+    {/each}
+    {#if changed.length < perStream.length}
+      <p class="t-small">{countOf(perStream.length - changed.length, 'stream')} would not change.</p>
+    {/if}
+  {/if}
 {/snippet}
 
 <ReviewDialog
@@ -103,9 +160,32 @@
   {saving}
   onconfirm={save}
   {note}
+  blocked={refused !== null}
+  diff={isEdit ? diffs : undefined}
 />
 
 <style>
+  .stream {
+    margin: 0 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .stream summary {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-size: 13.5px;
+  }
+  .plus {
+    color: var(--onair);
+    font-weight: 600;
+  }
+  .minus {
+    color: var(--alarm);
+    font-weight: 600;
+  }
   .alert {
     padding: 8px 12px;
     color: var(--alarm);
