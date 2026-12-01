@@ -1,0 +1,170 @@
+{
+  "platform": "linux",
+  "summary": {
+    "critical": 1,
+    "warning": 9,
+    "info": 4,
+    "ok": 4,
+    "skipped": 1
+  },
+  "findings": [
+    {
+      "id": "kernel.version",
+      "title": "Kernel version",
+      "severity": "ok",
+      "observed": "6.8.0-45-generic"
+    },
+    {
+      "id": "sysctl.rmem_max",
+      "title": "Receive socket buffer limit (net.core.rmem_max)",
+      "severity": "warning",
+      "observed": "net.core.rmem_max = 212992 (208 KiB)",
+      "recommended": "at least 26214400 (25 MiB)",
+      "reason": "Caps the receive buffer of every UDP/RTP input. A burst from a multicast source or a stalled reader overflows a small buffer and the kernel drops datagrams silently (continuity errors downstream).",
+      "fix": "sysctl -w net.core.rmem_max=26214400\nprintf 'net.core.rmem_max = 26214400\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot"
+    },
+    {
+      "id": "sysctl.wmem_max",
+      "title": "Send socket buffer limit (net.core.wmem_max)",
+      "severity": "warning",
+      "observed": "net.core.wmem_max = 212992 (208 KiB)",
+      "recommended": "at least 8388608 (8 MiB)",
+      "reason": "Caps the send buffer of every UDP output. A paced output that sends ahead (kernel pacing, batches of 64 datagrams) needs room for them or sends block or fail.",
+      "fix": "sysctl -w net.core.wmem_max=8388608\nprintf 'net.core.wmem_max = 8388608\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot"
+    },
+    {
+      "id": "sysctl.netdev_max_backlog",
+      "title": "Input queue per CPU (net.core.netdev_max_backlog)",
+      "severity": "warning",
+      "observed": "net.core.netdev_max_backlog = 1000",
+      "recommended": "at least 16384",
+      "reason": "Packets that arrive faster than the CPU can process them wait here (RPS and loopback traffic); when it is full they are dropped. The default of 1000 is small for many Gbit/s of multicast.",
+      "fix": "sysctl -w net.core.netdev_max_backlog=16384\nprintf 'net.core.netdev_max_backlog = 16384\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot"
+    },
+    {
+      "id": "softnet.drops",
+      "title": "Packets dropped in the input queues",
+      "severity": "warning",
+      "observed": "10 dropped of 100000 packets since boot",
+      "recommended": "0",
+      "reason": "A CPU's input queue was full and the kernel dropped packets before any socket saw them (counted since boot; check whether it still grows).",
+      "fix": "watch -d -n1 'cat /proc/net/softnet_stat'   # does the second column still grow?\nsysctl -w net.core.netdev_max_backlog=16384\nprintf 'net.core.netdev_max_backlog = 16384\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot"
+    },
+    {
+      "id": "softnet.squeeze",
+      "title": "Softirq budget exhausted (time squeeze)",
+      "severity": "info",
+      "observed": "20 squeezes in 100000 packets since boot",
+      "recommended": "as few as possible",
+      "reason": "The softirq ran out of its budget (netdev_budget or its time slice) with packets left, so the rest waited for the next round: added latency and, at the limit, drops.",
+      "fix": "sysctl -w net.core.netdev_budget=600 net.core.netdev_budget_usecs=8000\nprintf 'net.core.netdev_budget = 600\\nnet.core.netdev_budget_usecs = 8000\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot"
+    },
+    {
+      "id": "nic.drops",
+      "title": "Interface drop and error counters",
+      "severity": "warning",
+      "observed": "eth0: rx_missed_errors=5123",
+      "recommended": "0 (counters run since boot; check that they still grow)",
+      "reason": "rx_missed/rx_fifo mean the NIC's receive ring overflowed before the kernel emptied it; rx_dropped means the kernel dropped a packet (queue or socket limits); errors point at the cable, the port or the driver.",
+      "fix": "ethtool -S eth0 | grep -Ei 'drop|miss|fifo|err'   # which counter grows\nethtool -g eth0   # current and maximum ring sizes\nethtool -G eth0 rx 4096   # bigger receive ring (up to the maximum shown)"
+    },
+    {
+      "id": "nic.queues",
+      "title": "NIC queues (RSS) against CPU cores",
+      "severity": "ok",
+      "observed": "eth0: 4 rx / 4 tx queues (4 CPUs)"
+    },
+    {
+      "id": "nic.rps_xps",
+      "title": "RPS/XPS CPU masks",
+      "severity": "ok",
+      "observed": "eth0: RPS off on 4/4 rx queues, XPS off on 0/4 tx queues"
+    },
+    {
+      "id": "nic.irq_affinity",
+      "title": "NIC interrupt spread over the CPUs",
+      "severity": "warning",
+      "observed": "eth0: 2 IRQs, 99% of the interrupts on CPU0 (1 CPUs take more than 2%)",
+      "recommended": "interrupts spread over several CPUs",
+      "reason": "When one CPU takes (almost) all of a NIC's interrupts it also runs the receive softirqs and saturates first, long before the link does.",
+      "fix": "systemctl enable --now irqbalance   # or pin them yourself, one CPU per queue IRQ of eth0:\nfor irq in 27 28; do echo <cpu> > /proc/irq/$irq/smp_affinity_list; done"
+    },
+    {
+      "id": "nic.offload",
+      "title": "Ring sizes and offload flags",
+      "severity": "skipped",
+      "observed": "ring sizes and offload flags (GRO/GSO/TSO, UDP segmentation) are not readable without the ethtool ioctl",
+      "recommended": "GRO and GSO on; tx-udp-segmentation on for unicast UDP outputs",
+      "fix": "ethtool -g eth0   # ring sizes: raise rx towards the maximum if nic.drops shows misses\nethtool -k eth0 | grep -E 'generic-receive-offload|generic-segmentation-offload|tx-udp-segmentation|rx-udp-gro-forwarding'"
+    },
+    {
+      "id": "qdisc.default",
+      "title": "Default qdisc (net.core.default_qdisc)",
+      "severity": "info",
+      "observed": "net.core.default_qdisc = fq_codel",
+      "recommended": "fq (only needed for settings.net.txtime)",
+      "reason": "New interfaces get this qdisc. Kernel pacing of CBR outputs needs fq (or etf) on the interface that sends them; the default only applies to interfaces created or reset afterwards.",
+      "fix": "sysctl -w net.core.default_qdisc=fq\nprintf 'net.core.default_qdisc = fq\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot"
+    },
+    {
+      "id": "qdisc.interfaces",
+      "title": "Qdisc per interface (kernel pacing needs fq or etf)",
+      "severity": "warning",
+      "observed": "eth0: mq, fq_codel",
+      "recommended": "fq (or etf) on every interface that sends paced UDP",
+      "reason": "settings.net.txtime is on, but an output on an interface without fq or etf falls back to the user-space pacer (about 2.5 times the pacer CPU, see docs/perf.md).",
+      "fix": "tc qdisc replace dev eth0 root fq   # multi-queue NIC: root mq with an fq child per queue, or set default_qdisc=fq and re-create the qdisc\ntc qdisc show dev eth0"
+    },
+    {
+      "id": "multicast.route",
+      "title": "Multicast route",
+      "severity": "info",
+      "observed": "no multicast route; multicast follows the default route via eth0",
+      "recommended": "a 224.0.0.0/4 route on the interface that faces the multicast sources",
+      "reason": "Without a multicast route, joins and multicast sends use the default route's interface, which is usually the wrong one on a host with a separate multicast network.",
+      "fix": "name the interface in the config (`interface` on UDP inputs and outputs), or add a route:\nip route add 224.0.0.0/4 dev <interface>   # the interface that faces your multicast network"
+    },
+    {
+      "id": "multicast.rp_filter",
+      "title": "Reverse path filter",
+      "severity": "warning",
+      "observed": "effective net.ipv4.conf.*.rp_filter: all=1, eth0=1",
+      "recommended": "2 (loose) or 0 on interfaces that receive multicast",
+      "reason": "Strict reverse path filtering drops a packet whose source address is not routed back through the interface it arrived on, which is normal for multicast from a contribution network: the stream arrives but nothing is delivered.",
+      "fix": "sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.eth0.rp_filter=2\nprintf 'net.ipv4.conf.all.rp_filter = 2\\nnet.ipv4.conf.eth0.rp_filter = 2\\n' >> /etc/sysctl.d/90-gammity-net.conf   # keep it after a reboot\n# the effective value is the larger of 'all' and the interface's own, so lower both"
+    },
+    {
+      "id": "multicast.igmp",
+      "title": "IGMP version",
+      "severity": "info",
+      "observed": "eth0: querier V2, 2 groups joined",
+      "recommended": "IGMPv3 where the network supports it",
+      "reason": "IGMPv1/v2 queriers cannot do source-specific joins (a stream input with a `source`), and a switch without a querier or snooping can stop forwarding a group after a few minutes.",
+      "fix": "sysctl -w net.ipv4.conf.all.force_igmp_version=0   # let the kernel follow the querier\n# the querier is the switch or router: enable IGMPv3 there, and an IGMP querier on the VLAN"
+    },
+    {
+      "id": "cpu.governor",
+      "title": "CPU frequency governor",
+      "severity": "ok",
+      "observed": "performance on 2 CPUs"
+    },
+    {
+      "id": "cpu.clocksource",
+      "title": "Clock source",
+      "severity": "warning",
+      "observed": "current_clocksource = hpet",
+      "recommended": "tsc (or kvm-clock in a virtual machine)",
+      "reason": "The pacer reads the clock for every datagram. Reading hpet or acpi_pm takes microseconds and traps in a virtual machine, which costs CPU and adds jitter.",
+      "fix": "cat /sys/devices/system/clocksource/clocksource0/available_clocksource\necho tsc > /sys/devices/system/clocksource/clocksource0/current_clocksource   # or boot with clocksource=tsc"
+    },
+    {
+      "id": "limits.nofile",
+      "title": "Open files limit of this process",
+      "severity": "critical",
+      "observed": "soft 1024, hard 524288 (the limit of this command; the service has its own)",
+      "recommended": "at least 65536 for the gammity service (the packaged unit sets 1048576)",
+      "reason": "Every input, output, viewer connection and DVR file takes a file descriptor. At the limit gammity cannot accept viewers or open inputs (\"too many open files\").",
+      "fix": "gammity service install   # the unit sets LimitNOFILE=1048576; in your own unit: LimitNOFILE=1048576\ngrep 'open files' /proc/$(pidof gammity)/limits   # the running service's limit\nulimit -n 1048576   # for a shell that starts gammity by hand (needs a high hard limit)"
+    }
+  ]
+}

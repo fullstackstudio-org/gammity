@@ -174,6 +174,24 @@ pub(crate) fn interface_name(index: u32) -> Option<String> {
         .map(|(_, name)| name)
 }
 
+/// Every interface by name with the kinds of its qdiscs (root and children), read over
+/// rtnetlink without privileges. For the read-only checks of `gammity doctor net`.
+#[cfg(target_os = "linux")]
+pub fn interface_qdiscs() -> io::Result<Vec<(String, Vec<String>)>> {
+    let qdiscs = rtnl::qdiscs()?;
+    Ok(rtnl::links()?
+        .into_iter()
+        .map(|(index, name)| {
+            let kinds = qdiscs
+                .iter()
+                .filter(|(i, _)| *i == index)
+                .map(|(_, k)| k.clone())
+                .collect();
+            (name, kinds)
+        })
+        .collect())
+}
+
 /// The interfaces (by name) whose qdiscs honour transmit times.
 #[cfg(target_os = "linux")]
 pub(crate) fn pacing_interfaces() -> io::Result<Vec<(String, PacingQdisc)>> {

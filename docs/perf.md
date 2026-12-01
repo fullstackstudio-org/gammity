@@ -338,6 +338,78 @@ sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t dummy -n 20 -m txt
 sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t veth -n 20 -m txtime -d 40
 ```
 
+## Tuning guide: `gammity doctor net` (task 17.3)
+
+`gammity doctor net` looks at the host the datapath runs on and tells you which settings hold delivery back. It is
+read-only (it never changes a setting), works without root (what it cannot read is reported as `skipped`, with the
+reason) and does not need a running gammity. Run it on the machine that carries the streams, as the user that
+runs gammity, ideally while the load is on, because the drop counters it reads run since boot.
+
+```sh
+gammity doctor net                       # text report
+gammity doctor net --json                # the same as JSON (id, title, severity, observed, recommended, reason, fix)
+gammity doctor net -c gammity.json       # a missing fq becomes a warning when settings.net.txtime is on
+gammity doctor net --strict              # exit 1 on warnings as well (for a provisioning check)
+```
+
+Every finding has a severity: `ok`, `info` (matters for some workloads or settings only), `warning` (holds delivery
+back or risks loss under load), `critical` (delivery fails or loses data at moderate load) or `skipped`. The exit code
+is 2 when a critical item failed, with `--strict` 1 when the worst item is a warning, 1 for an invalid `-c` file,
+otherwise 0. On a host that is not Linux (a developer's Mac) every check is `skipped` ("Linux only") and the exit
+code is 0. The fix commands are printed for you to run; most of them are `sysctl -w` lines plus the line for
+`/etc/sysctl.d/90-gammity-net.conf` that keeps them after a reboot.
+
+| Check (`id`) | Reads | Severity rule | Why it matters |
+|---|---|---|---|
+| `kernel.version` | `/proc/sys/kernel/osrelease` | warning below 4.19 | `SO_TXTIME` (4.19), `UDP_SEGMENT` (4.18) |
+| `sysctl.rmem_max` | `net.core.rmem_max` | warning below 25 MiB, **critical below 212992** (lowered under the kernel default) | caps the receive buffer of every UDP/RTP input; a burst overflows a small buffer and the kernel drops datagrams without a trace |
+| `sysctl.wmem_max` | `net.core.wmem_max` | warning below 8 MiB | caps the send buffer; kernel pacing sends up to 8 ms (64 datagrams) ahead per flow |
+| `sysctl.netdev_max_backlog` | `net.core.netdev_max_backlog` | warning below 16384 | per-CPU input queue; full means dropped packets (RPS, loopback, bursts) |
+| `softnet.drops`, `softnet.squeeze` | `/proc/net/softnet_stat` | drops: warning when any; squeeze: warning above 0.1 % of the packets, else info | the kernel dropped packets before a socket saw them, or the softirq ran out of `netdev_budget` |
+| `nic.drops` | `/sys/class/net/*/statistics/*` | warning when `rx_dropped`, `rx_missed_errors`, `rx_fifo_errors`, `rx_errors`, `tx_dropped` or `tx_errors` is above 0 | NIC ring overflow (`missed`, `fifo`) against kernel drops |
+| `nic.queues` | `/sys/class/net/*/queues`, CPU count | info for one receive queue on 4 or more CPUs | one queue means one CPU processes all incoming packets |
+| `nic.rps_xps` | `queues/*/rps_cpus`, `xps_cpus` | info when RPS is off and there are fewer queues than CPUs | RPS spreads one queue's work over several CPUs |
+| `nic.irq_affinity` | `/proc/interrupts` | warning when one CPU takes over 90 % of a NIC's interrupts | that CPU saturates long before the link does |
+| `nic.offload` | not readable | always `skipped` | ring sizes and offload flags (GRO/GSO/TSO, UDP segmentation) are behind the `ethtool` ioctl; the finding prints the `ethtool -g`/`-k` commands |
+| `qdisc.default`, `qdisc.interfaces` | `net.core.default_qdisc`, qdiscs over rtnetlink | info; **warning for an interface without `fq`/`etf` when `-c` says `txtime: true`** | kernel pacing needs `fq` (or `etf`) on the sending interface |
+| `multicast.route` | `/proc/net/route` | info: only the default route; warning: neither | which interface a join or multicast send uses |
+| `multicast.rp_filter` | `conf/all` and `conf/<if>/rp_filter` (the larger wins) | warning when an active interface is strict (1) | strict filtering drops multicast from a network that is not routed back through that interface |
+| `multicast.igmp` | `/proc/net/igmp`, `force_igmp_version` | info for a V1/V2 querier on an interface with joined groups, or a forced version | source-specific joins need IGMPv3; switches without a querier stop forwarding |
+| `cpu.governor` | `cpufreq/scaling_governor` | info when not `performance` | a CPU that clocks down answers the pacer thread late |
+| `cpu.clocksource` | `current_clocksource` | warning for `hpet`, `acpi_pm`, `jiffies` | the pacer reads the clock per datagram |
+| `limits.nofile` | `/proc/self/limits` | **critical below 4096**, warning below 65536 | every input, output and viewer takes a descriptor |
+
+`limits.nofile` reports the limit of the `gammity doctor` process itself, which is the shell's. The service has its
+own (the packaged unit sets `LimitNOFILE=1048576`); read it with `grep 'open files' /proc/$(pidof gammity)/limits`.
+
+### When does what help
+
+The numbers are from the UDP measurements of task 17.1 above (8 vCPU Xeon VM, shared and heavily loaded, 8 Mbit/s CBR
+outputs); the other levers have not been benchmarked in this repository, so only the mechanism is described.
+
+- **Socket buffers (`rmem_max`, `wmem_max`) and `netdev_max_backlog`.** Free to raise, cost memory only when used.
+  Raise them on every host that carries more than a few streams: a receive buffer of 208 KiB (the usual default)
+  holds only about 200 ms of one 8 Mbit/s stream, so a single stalled read turns into continuity errors. Watch
+  `softnet.drops` and the `nic.drops` counters before and after.
+- **`fq` and `settings.net.txtime`.** At 20 outputs of 8 Mbit/s the kernel-paced pacer thread used 18 to 24 % of a core
+  against 46 to 65 % for the user-space pacer (about 40 %), the largest PCR deviation dropped from 1.8 to 3.7 ms to
+  under 0.9 ms, and send system calls dropped by 68 to 75 %. It needs `fq` or `etf` on the interface that sends
+  (`qdisc.interfaces` tells you which interfaces lack it). At 100 such outputs on that VM the pacer thread still
+  saturated one core with either pacer: the cost is per datagram, so more cores or fewer, larger datagrams
+  (`packets_per_datagram` 7) are the remaining levers. See "UDP offload and kernel pacing" above.
+- **`settings.net.busy_poll_us`.** Lowers receive latency and interrupt load on a host dedicated to ingest, at the cost
+  of CPU while polling. It pays off only with a NAPI driver and a receive queue that is busy all the time, and needs
+  `CAP_NET_ADMIN`. Start at 50 and measure; not part of the 17.1 benchmark.
+- **Larger rings (`ethtool -G ... rx`).** Help when `nic.drops` shows `rx_missed_errors` or `rx_fifo_errors` that keep
+  growing: the NIC ran out of receive descriptors during a burst. They do not help when the CPU is the bottleneck
+  (then spread the load: queues, RPS, IRQ affinity) and a very large ring adds latency under overload.
+- **Queues, RPS and IRQ affinity.** Matter from a few Gbit/s of ingest, where one CPU takes all packets. Use RSS
+  (`ethtool -L`) first, `irqbalance` or pinned IRQs next, RPS when the NIC has fewer queues than the host has CPUs.
+- **Governor and clock source.** Small effects on jitter and pacer CPU; cheap to set on a dedicated host.
+
+Reading a report: fix the `critical` and `warning` items that match what the host does (multicast items for multicast
+ingest, `qdisc.interfaces` only if you use `txtime`), run it again under load, and compare the counters.
+
 ## Software transcoding density (task 13.8)
 
 How many renditions one core encodes in real time with libx264, measured through the real binary on
