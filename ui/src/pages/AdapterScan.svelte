@@ -188,7 +188,7 @@
   /** The id each service would get without a clash, to tell the operator when a stream gets a number. */
   function wantedIds(): Map<number, string> {
     const names = new Map((current?.services ?? []).map((s) => [s.pnr, s.name ?? null]));
-    return new Map(pnrs.map((p) => [p, `${templates.prefix}${slug(names.get(p) ?? '') || `${id}-${p}`}`]));
+    return new Map(pnrs.map((p) => [p, `${templates.prefix}${slug(names.get(p) ?? '').slice(0, 48).replace(/-+$/, '') || `${id}-${p}`}`]));
   }
 
   async function refreshPreview() {

@@ -23,6 +23,7 @@
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
+  import { uniqueId } from '../lib/ids';
   import { live } from '../lib/live.svelte';
   import { followLabel } from '../lib/descramble';
   import { openNewStream, setPrefill } from '../lib/prefill';
@@ -150,12 +151,8 @@
 
   const services = $derived(detail?.services.services ?? []);
 
-  function uniqueStreamId(base: string): string {
-    const root = base === '' ? `${id}-service` : base;
-    let candidate = root;
-    for (let n = 2; live.order.includes(candidate); n += 1) candidate = `${root}-${n}`;
-    return candidate;
-  }
+  /** A free stream id: streams and multiplexes share one namespace. */
+  const uniqueStreamId = (base: string) => uniqueId(base === '' ? `${id}-service` : base, [...live.order, ...live.muxes.map((m) => m.id)]);
 
   /** Opens the new-stream wizard with this service as its source. */
   function createStream(s: AdapterService) {

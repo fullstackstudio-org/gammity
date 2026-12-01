@@ -5,6 +5,7 @@
   // diff per stream and the server's plan, and nothing is written before that is confirmed.
   // "Find a setting" narrows the fields by what they are called.
   import { countOf } from '../bulk.svelte';
+  import { typeBase } from '../ids';
   import {
     describeObserved,
     FIELDS,
@@ -49,7 +50,13 @@
   let tot = $state<{ mode: 'keep' | 'set' | 'unset'; country: string; timezone: string }>({ mode: 'keep', country: 'NLD', timezone: 'Europe/Amsterdam' });
 
   // Add an output to every stream, remove the outputs of a kind.
-  let add = $state({ on: false, type: 'udp', id: '', address: '', port: '', own: true, path: '' });
+  let add = $state({ on: false, type: 'udp', id: typeBase('udp'), address: '', port: '', own: true, path: '' });
+  /** Whether the id was typed: until then it follows the kind (`udp`, `hls`, `http`). */
+  let addIdTyped = false;
+  $effect(() => {
+    const id = typeBase(add.type);
+    if (!addIdTyped) add.id = id;
+  });
   let remove = $state({ on: false, type: '' });
 
   // Component filter of the outputs of a kind.
@@ -284,7 +291,7 @@
                 <option value="http_ts">HTTP-TS</option>
               </select>
               <label class="t-label" for="be-add-id">Output id</label>
-              <input id="be-add-id" class="field compact" placeholder="out2 or {'{stream.id}'}-hls" bind:value={add.id} />
+              <input id="be-add-id" class="field compact" placeholder="{'{stream.id}'}-hls" bind:value={add.id} oninput={() => (addIdTyped = true)} />
               {#if add.type === 'udp'}
                 <label class="t-label" for="be-add-addr">Address</label>
                 <input id="be-add-addr" class="field compact" placeholder="239.1.1.1" bind:value={add.address} />

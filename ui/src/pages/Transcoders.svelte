@@ -9,7 +9,7 @@
   import { router, transcoderHref, transcodersHref } from '../lib/router.svelte';
   import { streamsTabs } from '../lib/nav';
   import { TranscodeEdit } from '../lib/transcode/edit.svelte';
-  import { freeId } from '../lib/transcode/ladder';
+  import { numberedId } from '../lib/ids';
   import { transcodeLive } from '../lib/transcode/live.svelte';
   import { summary } from '../lib/transcode/caps';
   import Icon from '../lib/components/Icon.svelte';
@@ -58,7 +58,7 @@
 
   function addTranscoder() {
     const ids = ((s.draft.transcoders as { id: string }[]) ?? []).map((t) => t.id);
-    const id = freeId('transcoder', ids);
+    const id = numberedId('transcoder', ids);
     const firstStream = (s.streams as { id: string; inputs?: { type: string }[] }[]).find((st) => !(st.inputs ?? []).some((i) => i.type === 'transcode'));
     s.add('transcoders', {
       id,

@@ -2539,8 +2539,10 @@ pub struct UserInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUserRequest {
-    /// User name (1 to 128 characters).
-    pub name: String,
+    /// User name (1 to 128 characters). Left out, the server picks `user-1`, `user-2`, ... (the
+    /// first not in use); the answer carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Plain password; hashed with argon2id, never stored.
     pub password: String,
     /// Role.

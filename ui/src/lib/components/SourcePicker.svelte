@@ -9,6 +9,7 @@
   import { COMMON_FPS, formatsOf, deviceDetail, loadCaptureDevices, sizeText, sizesOf, suggestedFormat, videoPath, audioChoices } from '../capture';
   import { serviceTypeLabel } from '../adapters';
   import { api, errorText } from '../api';
+  import { typeBase, uniqueId } from '../ids';
   import type { InputConfig } from '../prefill';
   import { features } from '../features.svelte';
   import { live } from '../live.svelte';
@@ -42,11 +43,8 @@
     { key: 'gammity', label: 'Other gammity servers' },
   ];
 
-  const freeId = (base: string) => {
-    let id = base;
-    for (let n = 2; takenIds.includes(id); n += 1) id = `${base}-${n}`;
-    return id;
-  };
+  /** The id of a new input: its type, `-2` when the stream has one of that type already. */
+  const freeId = (base: string) => uniqueId(typeBase(base), takenIds);
 
   // ---- DVB services -----------------------------------------------------------------------
 

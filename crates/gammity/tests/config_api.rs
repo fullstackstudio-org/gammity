@@ -2908,3 +2908,108 @@ async fn bulk_edit_never_copies_secrets_between_streams() {
     // Neither answer shows a secret.
     assert!(!r.body.to_string().contains(PASSPHRASE));
 }
+
+/// `body` without its `id`.
+fn without_id(mut body: Value) -> Value {
+    body.as_object_mut().unwrap().remove("id");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_entry_without_an_id_gets_a_generated_one_that_the_answer_carries() {
+    let h = Harness::start("new-ids", false).await;
+    let create = |uri: &'static str, body: Value| h.admin(Method::POST, uri, Some(body));
+
+    // A stream: the slug of its name, `-2` when taken, else `stream-1`.
+    let mut named = without_id(udp_stream("x", 39401));
+    named["name"] = json!("NPO 1");
+    let r = create("/api/v1/streams", named.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "npo-1");
+    named["outputs"][0]["port"] = json!(39402);
+    let r = create("/api/v1/streams", named).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "npo-1-2");
+    let r = create("/api/v1/streams", without_id(udp_stream("x", 39403))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "stream-1");
+    let file = h.file_json();
+    let ids: Vec<&str> = file["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"npo-1") && ids.contains(&"npo-1-2") && ids.contains(&"stream-1"));
+
+    // A multiplex shares the id namespace of the streams.
+    let r = create("/api/v1/multiplexes", without_id(mux_body("m", 15000))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "multiplex-1");
+    let mut named = without_id(mux_body("m", 15000));
+    named["name"] = json!("Stream 1");
+    named["tsid"] = json!(2);
+    let r = create("/api/v1/multiplexes", named).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["data"]["id"], "stream-1-2",
+        "the id of a stream is taken for a multiplex too: {}",
+        r.body
+    );
+
+    // An adapter starts as its delivery system.
+    let r = create("/api/v1/adapters", without_id(adapter_body("x", 11778))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "dvbs2-1");
+
+    // A user without a name.
+    let r = create(
+        "/api/v1/users",
+        json!({ "password": "a long enough password", "role": "observer" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["name"], "user-1");
+    let r = create(
+        "/api/v1/users",
+        json!({ "name": "", "password": "a long enough password", "role": "observer" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // An id that is given is used as it is (and a clash is still a 409).
+    let r = create("/api/v1/streams", udp_stream("npo-1", 39404)).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "stream_exists");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_edit_adds_an_output_without_an_id_per_stream() {
+    let h = bulk_edit_harness("bulk-edit-add-no-id").await;
+    let admin = h.tokens.admin.clone();
+    // `c` gets an HLS output called `http`; then both get an HTTP-TS output without an id: its
+    // base is `http`, which `c` has taken, so `c` gets `http-2` and `d` plain `http`.
+    let taken =
+        json!([{ "op": "add", "target": "outputs", "value": { "type": "hls", "id": "http" } }]);
+    let r = bulk(&h, &admin, "streams", false, edit(&["c"], taken)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let ts = json!([{ "op": "add", "target": "outputs", "value": { "type": "http_ts" } }]);
+    let r = bulk(&h, &admin, "streams", false, edit(&["c", "d"], ts)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    let outputs_of = |id: &str| -> Vec<String> {
+        file["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(outputs_of("c"), ["u", "http", "http-2"]);
+    assert_eq!(outputs_of("d"), ["u", "http"]);
+}

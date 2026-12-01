@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pick } from './pick';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CONFIG = join(here, '.run', 'config.json');
@@ -126,4 +127,64 @@ test('renaming a stored softcam keeps its secrets and is accepted in the review'
   const cam = () => configInFile().softcam?.find((c: { id: string }) => c.id === 'oscam-renamed');
   await expect.poll(() => cam()?.id).toBe('oscam-renamed');
   expect(cam().password).toBe('secret-pass');
+});
+
+// ---- ids of every new entry (task 18.6) -------------------------------------------------------
+
+test('a new stream starts with stream-N and follows its name until the id is typed by hand', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams');
+  await page.getByRole('link', { name: 'New stream' }).click();
+  const wizard = page.getByRole('dialog', { name: 'New stream' });
+  const step = wizard.locator('.step:not([hidden])');
+  await step.getByRole('tab', { name: 'File' }).click();
+  const path = String(((configInFile().streams as { id: string; inputs: { path?: string }[] }[]).find((s) => s.id === 'demo'))?.inputs[0]?.path);
+  await step.getByLabel('File path').fill(path);
+  await wizard.getByRole('button', { name: 'Next' }).click();
+  await wizard.getByRole('button', { name: 'Next' }).click();
+
+  // No name yet: a numbered id. With a name it is the slug; an id typed by hand stops following.
+  const id = step.getByLabel(/^ID/);
+  await expect(id).toHaveValue(/^stream-\d+$/);
+  await step.getByLabel('Name', { exact: true }).fill('NPO 1');
+  await expect(id).toHaveValue('npo-1');
+  await id.fill('my-own');
+  await step.getByLabel('Name', { exact: true }).fill('NPO 1 HD');
+  await expect(id).toHaveValue('my-own');
+  await wizard.getByRole('button', { name: /^(Close|Cancel)/ }).first().click();
+  await expect(wizard).toBeHidden();
+});
+
+test('new outputs of a stream are named after their type: hls, hls-2', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/demo/outputs');
+  const add = async (kind: RegExp) => {
+    await page.getByRole('button', { name: 'Add output' }).first().click();
+    await page.getByRole('dialog', { name: 'Add output' }).getByRole('button', { name: kind }).click();
+  };
+  await add(/^HLS/);
+  const drawer = page.getByRole('dialog').last();
+  await expect(drawer.getByLabel(/^ID/)).toHaveValue(/^hls(-\d+)?$/);
+  const first = await drawer.getByLabel(/^ID/).inputValue();
+  await drawer.getByRole('button', { name: 'Done' }).click();
+  await add(/^HLS/);
+  const second = await page.getByRole('dialog').last().getByLabel(/^ID/).inputValue();
+  expect(second).not.toBe(first);
+  expect(second).toMatch(/^hls-\d+$/);
+
+  // Changing the type of an output that was only named after its type renames it; a typed id stays.
+  const open = page.getByRole('dialog').last();
+  await pick(page, open.getByRole('combobox', { name: 'Type of output' }), /udp/i);
+  await expect(open.getByLabel(/^ID/)).toHaveValue('udp');
+  await open.getByLabel(/^ID/).fill('mine');
+  await pick(page, open.getByRole('combobox', { name: 'Type of output' }), /^hls/i);
+  await expect(open.getByLabel(/^ID/)).toHaveValue('mine');
+});
+
+test('a new user starts with a free name', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  await page.getByRole('button', { name: 'Add user' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Add user' });
+  await expect(dialog.getByLabel(/^User name|^Name/).first()).toHaveValue(/^user-\d+$/);
 });

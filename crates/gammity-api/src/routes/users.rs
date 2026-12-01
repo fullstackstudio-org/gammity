@@ -194,7 +194,16 @@ pub(crate) async fn create(
         Ok(v) => v,
         Err(r) => return r,
     };
-    if req.name.is_empty() || req.name.len() > MAX_NAME {
+    // A request without a name gets `user-1`, `user-2`, ... (the first not in use). The pick is made
+    // from the config as it is now; a concurrent create that takes it first makes this one a 409.
+    let name = match req.name.clone() {
+        Some(name) => name,
+        None => {
+            let config = api.config().config();
+            gammity_config::ids::id_from_name(None, "user", config.users.iter().map(|u| &u.name))
+        }
+    };
+    if name.is_empty() || name.len() > MAX_NAME {
         return bad_request("the user name must have 1 to 128 characters");
     }
     if let Err(r) = check_password(&req.password) {
@@ -204,20 +213,20 @@ pub(crate) async fn create(
         Ok(h) => h,
         Err(r) => return r,
     };
-    let name = req.name.clone();
+    let created = name.clone();
     mutate::run(
         &api,
         revision,
         move |config| {
-            if config.users.iter().any(|u| u.name == req.name) {
+            if config.users.iter().any(|u| u.name == name) {
                 return Err(MutationError::rejected(
                     409,
                     "user_exists",
-                    format!("user '{}' already exists", req.name),
+                    format!("user '{name}' already exists"),
                 ));
             }
             config.users.push(User {
-                name: req.name,
+                name,
                 password_hash,
                 role: req.role,
                 enabled: req.enabled.unwrap_or(true),
@@ -227,7 +236,7 @@ pub(crate) async fn create(
             });
             keeps_an_admin(config)
         },
-        user_write(name),
+        user_write(created),
     )
     .await
 }

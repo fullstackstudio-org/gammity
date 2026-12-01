@@ -63,7 +63,7 @@ test('HLS and HTTP-TS: add with an id and options, remove by kind', () => {
 test('UDP multicast: the port counts up per stream by default', () => {
   const r = recipe('udp-add', { address: '239.1.0.1', port: '5000' });
   assert.deepEqual(r.errors, []);
-  assert.deepEqual(r.operations, [{ op: 'add', target: 'outputs', value: { type: 'udp', id: 'mc', address: '239.1.0.1', port: '{5000+n}' } }]);
+  assert.deepEqual(r.operations, [{ op: 'add', target: 'outputs', value: { type: 'udp', id: 'udp', address: '239.1.0.1', port: '{5000+n}' } }]);
   const ports = [0, 1, 2].map((n) => (run(stream('s' + n), r.operations, n).outputs as { port: number }[])[0].port);
   assert.deepEqual(ports, [5000, 5001, 5002]);
 });
@@ -75,8 +75,8 @@ test('UDP multicast: the last number of the address can count up instead', () =>
   const r = recipe('udp-add', { address: '239.1.0.10', port: '5000', step: 'address' });
   const addrs = [0, 1].map((n) => (run(stream('s' + n), r.operations, n).outputs as { address: string; port: number }[])[0]);
   assert.deepEqual(addrs, [
-    { type: 'udp', id: 'mc', address: '239.1.0.10', port: 5000 },
-    { type: 'udp', id: 'mc', address: '239.1.0.11', port: 5000 },
+    { type: 'udp', id: 'udp', address: '239.1.0.10', port: 5000 },
+    { type: 'udp', id: 'udp', address: '239.1.0.11', port: 5000 },
   ]);
 });
 

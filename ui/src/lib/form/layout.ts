@@ -3,6 +3,7 @@
 // the schema is never unreachable.
 
 import type { SchemaModel, Node } from '../schema';
+import { isTypeId, typeBase, uniqueId } from '../ids';
 
 export const PRIMARY: Record<string, string[]> = {
   'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble', 't2mi'],
@@ -212,12 +213,10 @@ export function newItem(
       if (key in props && previous[key] !== undefined && previous[key] !== null) item[key] = previous[key];
     }
   }
-  if (item.id === undefined) {
-    const base = tag === 'http_ts' ? 'http' : tag;
-    let id = base;
-    for (let n = 2; taken.includes(id); n += 1) id = `${base}-${n}`;
-    item.id = id;
-  }
+  // An id that only said what the old type was (`hls`, `hls-2`) says what the new one is; an id
+  // somebody typed stays.
+  if (typeof item.id === 'string' && typeof previous?.type === 'string' && isTypeId(item.id, previous.type)) delete item.id;
+  if (item.id === undefined) item.id = uniqueId(typeBase(tag), taken);
   return item;
 }
 

@@ -2,6 +2,7 @@
 // service types, and which streams read from an adapter.
 
 import type { AdapterRunState, AdapterSignal, AdapterStatusInfo } from './api-types';
+import { slugId } from './ids';
 import { live } from './live.svelte';
 
 export const SYSTEM_LABEL: Record<string, string> = {
@@ -146,14 +147,7 @@ export function serviceTypeLabel(type: number | null | undefined): string {
 }
 
 /** A service id made of letters, digits and dashes, for suggestions. */
-export function slug(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^\x20-\x7e]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
+export const slug = slugId;
 
 export interface AdapterUse {
   stream: string;

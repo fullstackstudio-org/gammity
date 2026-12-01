@@ -193,6 +193,32 @@ pub(crate) fn create_body_with_id(mut body: Value, id: &str) -> Result<Value, Re
     Ok(body)
 }
 
+/// For a create request without an `id` (absent, null or empty): gives the body one and returns
+/// it. The id follows the slug of the body's `name`, else it is `noun-1`, `noun-2`, ... (the same
+/// rules as the dashboard, see `gammity_config::ids`), and is not in `taken`. A body that names an
+/// id is left as it is (its validity is the validation's business); a body that is not an object
+/// is left alone and returns `None`.
+///
+/// The id is chosen from the config as it is now. A concurrent create can take it first; the write
+/// then fails with the usual `409 ..._exists`, nothing is overwritten.
+pub(crate) fn fill_new_id<I>(body: &mut Value, noun: &str, taken: I) -> Option<String>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    let map = body.as_object_mut()?;
+    match map.get("id") {
+        Some(Value::String(s)) if !s.is_empty() => return Some(s.clone()),
+        Some(Value::Null) | None => {}
+        Some(Value::String(_)) => {}
+        Some(_) => return None,
+    }
+    let name = map.get("name").and_then(Value::as_str).map(str::to_owned);
+    let id = gammity_config::ids::id_from_name(name.as_deref(), noun, taken);
+    map.insert("id".to_owned(), Value::String(id.clone()));
+    Some(id)
+}
+
 /// Writes (with [`run`]) or plans (with [`plan`]) `mutate`, depending on `mode`.
 pub(crate) async fn execute<F, D, T>(api: &ApiState, mode: Mode, mutate: F, data: D) -> Response
 where

@@ -365,7 +365,7 @@ Admin. Adds a stream, appended to the list. Revision required. Answers `{ "id", 
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | string | yes | The stream id. Shares one namespace with the multiplex ids; `409 stream_exists` when taken. |
+| `id` | string | no | The stream id. Shares one namespace with the multiplex ids; `409 stream_exists` when taken. Left out (or empty), the server makes one: the slug of `name` (`NPO 1` becomes `npo-1`), else `stream-1`; `-2`, `-3`, ... when that is taken, see [Generated ids](#generated-ids). The answer carries it. |
 | `inputs` | array | yes | The inputs, in priority order. |
 | `outputs` | array | no | The outputs. |
 | `name`, `description`, `category`, `tags`, `enabled`, ... | | no | Any other setting of a stream; the full list is in the [config schema](../schema/gammity.schema.json) and `GET /config/schema`. |
@@ -632,7 +632,7 @@ services on air, outputs and sessions. `POST` (admin) adds a multiplex, appended
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | string | yes | The multiplex id (the namespace is shared with the stream ids). |
+| `id` | string | no | The multiplex id (the namespace is shared with the stream ids). Left out, the server makes one from `name`, else `multiplex-1`, ..., see [Generated ids](#generated-ids). The answer carries it. |
 | `tsid` | integer | yes | Transport stream id. |
 | `onid` | integer | yes | Original network id. |
 | `bitrate_kbps` | integer | yes | The constant output bitrate. |
@@ -775,7 +775,7 @@ Admin, revision required. Creates a user; the password is hashed server-side (ar
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | string | yes | User name, 1 to 128 characters. |
+| `name` | string | no | User name, 1 to 128 characters. Left out, the server picks `user-1`, `user-2`, ... (the first not in use, see [Generated ids](#generated-ids)); the answer carries it. |
 | `password` | string | yes | Plain password; never stored. |
 | `role` | string | yes | `admin`, `operator`, `observer` or `stream`. |
 | `enabled` | boolean | no | Default `true`. |
@@ -858,7 +858,7 @@ streams in `details`. Adapters have no `PATCH`.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | string | yes | The adapter id. |
+| `id` | string | no | The adapter id. Left out, the server makes one from `name`, else from the delivery system (`dvbs2-1`, `dvbt2-1`, ...) or `adapter-1`, see [Generated ids](#generated-ids). The answer carries it. |
 | (other fields) | | no | `tune`, `adapter`, `frontend`, `lnb`, `diseqc`, ... see the [config schema](../schema/gammity.schema.json). |
 
 ```endpoint
@@ -1657,8 +1657,9 @@ plan](#change-plans). Nothing is written (see "Dry run" below).
     it is inside every item that `match` selects (every key must equal the item's value in the config, defaults
     omitted; no `match`: all items). `unset` puts a setting back to its default; for `descramble` that is "follow the
     global setting" (an input's `{ "type": "none" }` is the explicit opt-out).
-  - `add` appends the item `value` (needs `type` and `id`) to `target`; a stream that has an item with that id is
-    skipped. `remove` removes the items `match` selects (a non-empty `match` is required).
+  - `add` appends the item `value` (needs `type`; `id` may be left out, then each stream gets its own free id of the
+    type: `hls`, or `hls-2` where that is taken, `http` for `http_ts`) to `target`; a stream that has an item with
+    that id is skipped. `remove` removes the items `match` selects (a non-empty `match` is required).
   - String values may hold placeholders, resolved per stream: `{stream.id}`, `{stream.name}` (the id when there is no
     name), `{n}` (the 0-based position of the stream in `ids`) and sums with an `n` term, such as `{5000+n}`,
     `{n+1}` or `{port+n}` (`port` is a number next to the value, for a `set` also the current value). A string that
@@ -1676,6 +1677,24 @@ plan](#change-plans). Nothing is written (see "Dry run" below).
 
 Restarting streams, multiplexes and adapters and switching inputs have no bulk endpoint: the dashboard calls the single
 routes a few at a time and shows the result per item.
+
+### Generated ids
+
+Every entry that has an `id` can be created without one where the server can pick it safely. The rules are the ones
+the dashboard prefills its forms with:
+
+- With a `name`: its slug, lowercase letters and digits with a single `-` for anything else (`Sky News HD` becomes
+  `sky-news-hd`, `Één & Twee` becomes `een-twee`), at most 64 characters.
+- Without: the kind of entry and a number, `stream-1`, `multiplex-1`, `dvbs2-1` (a tuner is named after its delivery
+  system), `user-1`.
+- Typed entries inside a stream (an `add` of the bulk edit): the type, `hls`, `udp`, `http` for `http_ts`, `hls-2`
+  where the stream has an `hls` already.
+- A taken id gets `-2`, `-3`, ... The pick is made from the configuration as it is when the request arrives; if
+  another request takes it first, the write is `409 ..._exists` and nothing is overwritten, so send the request again.
+
+Applies to `POST /streams`, `POST /multiplexes`, `POST /adapters` (the answers carry the `id`), `POST /users` (`name`
+left out: `user-1`, ...; the answer carries it) and `add` in `POST /bulk/streams`. The id always follows the id rule of
+the config (`^[a-z0-9][a-z0-9_-]{0,63}$`). An id that is given is used as it is.
 
 ### Renaming a stream
 

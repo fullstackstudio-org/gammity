@@ -7,6 +7,7 @@
   import type { CreateUserRequest, DevicesRevoked, Role, UpdateUserRequest, UserInfo, UserWrite } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
+  import { numberedId } from '../lib/ids';
   import { live } from '../lib/live.svelte';
   import { target } from '../lib/target.svelte';
   import { toasts } from '../lib/toast.svelte';
@@ -168,7 +169,8 @@
   function openAdd() {
     formRev = revision;
     editing = null;
-    fName = '';
+    // A new user starts with a free name (`user-1`) to type over.
+    fName = numberedId('user', users.map((u) => u.name));
     fRole = users.length === 0 ? 'admin' : 'observer';
     fEnabled = true;
     fAllow = [];
@@ -203,16 +205,16 @@
       };
       askReview(
         {
-          title: `Add user ${body.name}`,
+          title: `Add user ${fName.trim()}`,
           verb: 'Add user',
           before: '',
-          after: entryText({ name: body.name, role: fRole, enabled: fEnabled, allow: body.allow ?? [] }),
+          after: entryText({ name: fName.trim(), role: fRole, enabled: fEnabled, allow: body.allow ?? [] }),
           withPassword: true,
           run: async (rev) => {
             const outcome = await change('POST', '/users', body, rev);
             if (outcome === 'ok') {
               formOpen = false;
-              toasts.show('ok', `User ${body.name} added.`);
+              toasts.show('ok', `User ${fName.trim()} added.`);
             }
             return outcome;
           },

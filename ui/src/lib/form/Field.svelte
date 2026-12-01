@@ -22,7 +22,7 @@
   import { OFFERED, PRIMARY, SINGULAR, newItem, refusedTypes, retag, typeLabel } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
   import { plain as wordsOf } from '../plainhint';
-  import { IdFollower, numberedId, slugId } from '../ids';
+  import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
 
   let {
@@ -312,23 +312,33 @@
       // A key server starts as BuyDRM, the service most setups use first (its url is the preset's own).
       if (itemShape.ref === 'DrmProvider' && adding === 'cpix') {
         made.preset = 'buydrm';
-        made.id = numberedId('buydrm', taken);
+        made.id = uniqueId('buydrm', taken);
       }
       list.push(made);
     }
-    else list.push(newObject(taken));
+    else list.push(newObject(taken, list));
     value = list;
   }
+
+  /** One entry of the list `key` in a sentence or as the base of its id: "exporter", "CA system". */
+  const singularOf = (key: string) => SINGULAR[key] ?? labelOf(key).toLowerCase().replace(/ies$/, 'y').replace(/s$/, '');
 
   // A new entry of a list of objects with an `id` starts with a numbered id (`newcamd-1`); while
   // it has a `name`, the id follows the slug of the name until the id is edited by hand. The
   // followers are found by the id they last wrote: an id changed by hand is no longer found.
   const followers = new Map<string, IdFollower>();
-  function newObject(taken: string[]): Record<string, unknown> {
+  function newObject(taken: string[], list: Record<string, unknown>[]): Record<string, unknown> {
     const props = itemShape?.node.properties ?? {};
-    if (!props.id) return {};
     const typeDefault = props.type ? ctx.model.shape(props.type).node.default : undefined;
-    const base = typeof typeDefault === 'string' ? typeDefault : slugId(SINGULAR[keyName] ?? labelOf(keyName));
+    const base = typeof typeDefault === 'string' ? typeDefault : slugId(singularOf(keyName));
+    if (!props.id) {
+      // A list keyed by a required `name` (API tokens, servers, users of a backend) starts with a
+      // numbered name (`token-1`) the person can type over; nothing follows it.
+      if (props.name && itemShape?.node.required?.includes('name')) {
+        return { name: numberedId(base, list.map((x) => String(x?.name ?? ''))) };
+      }
+      return {};
+    }
     const id = numberedId(base, taken);
     followers.set(id, new IdFollower(id));
     return { id };
@@ -358,15 +368,19 @@
     const list = value as Record<string, unknown>[];
     const taken = list.filter((_, n) => n !== i).map((x) => String(x?.id ?? ''));
     const previous = list[i];
-    const keepId = previous?.id;
     const next = newItem(ctx.model, shape.item as Node, tag, taken, previous);
-    if (keepId !== undefined) next.id = keepId;
+    // An id that only named the old type moved to the new type: what follows the name follows on.
+    const was = String(previous?.id);
+    if (followers.has(was) && next.id !== was) {
+      followers.delete(was);
+      followers.set(String(next.id), new IdFollower(String(next.id)));
+    }
     if (previous?.enabled === false) next.enabled = false;
     list[i] = next;
   }
   /** The list's name inside a sentence: "exporters", but "API tokens" keeps its capitals. */
   const lowered = $derived(text.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase()));
-  const singular = $derived(SINGULAR[keyName] ?? labelOf(keyName).toLowerCase().replace(/ies$/, 'y').replace(/s$/, ''));
+  const singular = $derived(singularOf(keyName));
 
   // Maps (request headers, tags): rows of a name and a value of the map's item type.
   const mapItem = $derived(shape.kind === 'map' && shape.item ? ctx.model.shape(shape.item) : null);

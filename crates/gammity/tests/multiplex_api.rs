@@ -513,7 +513,8 @@ async fn crud_with_revisions_validation_paths_and_live_apply() {
     assert_eq!(r.body["error"]["code"], "revision_conflict");
     assert_eq!(r.body["revision"], rev0);
 
-    // A body without an id is a bad request, and so is a list.
+    // A body without an id gets one (see the id tests) and is then judged like any other: this one
+    // misses its `tsid`. A list is a bad request.
     let r = h
         .admin(
             Method::POST,
@@ -521,7 +522,7 @@ async fn crud_with_revisions_validation_paths_and_live_apply() {
             Some(json!({ "name": "x" })),
         )
         .await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text);
     let r = h
         .admin(Method::POST, "/api/v1/multiplexes", Some(json!([1])))
         .await;
