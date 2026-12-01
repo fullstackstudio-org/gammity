@@ -401,6 +401,25 @@ both builds at 500 streams (`d`, `d1`, `d2`) gave 193.7 and 185.3 % after (the t
 and 325.9 % before, all with full delivery. (**) The second "before" run at 1000 clients could not keep up: 75 %
 of the stream reached the clients, at 612 % CPU.
 
+#### After the review fixes (`m3`)
+
+The final build (filter per chunk, hub lag not an episode, sequence numbers, the window bounded by the bus and by
+the socket buffer, `0` restoring the old paths) against the same "before", one interleaved run each on a quiet VM
+(no stalls, largest receiver gap 37 ms):
+
+| Scenario | CPU before | CPU after | Change | RSS before / after | Delivered before / after | PCR p99 before / after |
+|---|---:|---:|---:|---|---|---|
+| UDP relay, 10 streams | 13.8 % | 8.0 % | -42 % | 132 / 119 MiB | 100.1 / 100.1 %, no CC errors | 4.3 / 6.0 ms |
+| UDP relay, 100 streams | 74.1 % | 44.7 % | -40 % | 236 / 208 MiB | 100.1 / 100.1 %, no CC errors | 3.8 / 6.1 ms |
+| UDP relay, 500 streams | 281.3 % | 193.7 % | -31 % | 448 / 397 MiB | 100.2 / 100.2 %, no CC errors | 4.0 / 6.2 ms |
+| HTTP-TS, 100 clients | 80.8 % | 10.1 % | -88 % | 132 / 155 MiB | 100.7 / 100.2 % | |
+| HTTP-TS, 500 clients | 298.6 % | 44.5 % | -85 % | 189 / 195 MiB | 100.6 / 100.1 % | |
+| HTTP-TS, 1000 clients | 525.7 % | 63.3 % | -88 % | 220 / 211 MiB | 100.7 / 100.2 % | |
+
+UDP 100 streams `recvmmsg` 94 600 to 30 100 and `sendmmsg` 20 200 to 11 100 per second; HTTP-TS 1000 clients
+`writev` 332 000 to 43 000 and futex 22 700 to 4 200 per second. The 500-stream UDP gain is smaller than in `m1`/`m2`
+mostly because this "before" run was faster (281 % against 312 to 349 % earlier).
+
 System calls per second (`perf stat`, 5 s inside the window), before to after: UDP 100 streams `recvmmsg` 107 000
 to 30 000, `sendmmsg` 23 000 to 11 000, futex 15 500 to 6 800; UDP 500 streams `recvmmsg` 475 000 to 150 000,
 `sendmmsg` 102 000 to 56 000, futex 26 700 to 16 000; HTTP-TS 1000 clients `writev` 272 000 to 41 600, futex
