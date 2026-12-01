@@ -8,7 +8,7 @@ import type { AdapterDetail, ConfigView } from './api-types';
 import { copyOf, type EditKind } from './editsession.svelte';
 import { live } from './live.svelte';
 import { networkIssues, serviceIssues, muxTabOf, multiplexRelative, type CfgMux } from './muxcfg';
-import { takePrefill } from './prefill';
+import { takePrefill, type StreamPrefill } from './prefill';
 import { adapterHref, muxHref, streamHref, type AdapterTab } from './router.svelte';
 import { adapterRelative, streamRelative } from './schema';
 import { streamTabOf, clone } from './streamedit';
@@ -49,12 +49,16 @@ export const streamKind: EditKind = {
       const r = await api.read<Obj>(`/streams/${encodeURIComponent(from)}`);
       return { data: copyOf(r.data, from), revision: r.revision };
     }
-    // A button on the adapter page can hand over a stream to start from (a DVB service).
-    const start = takePrefill<Obj>('stream');
-    return {
-      data: start ?? { id: '', inputs: [{ type: 'udp', id: 'udp', address: '', port: 1234 }], outputs: [] },
-      revision: await configRevision(),
-    };
+    // A button elsewhere can hand over what to start from: sources (openNewStream) or, as the
+    // adapter page does, a whole stream.
+    const start = takePrefill<Obj & Partial<StreamPrefill>>('stream');
+    let data: Obj = { id: '', inputs: [], outputs: [] };
+    if (start && Array.isArray(start.sources)) {
+      data = { id: start.id ?? '', ...(start.name ? { name: start.name } : {}), inputs: start.sources, outputs: [] };
+    } else if (start) {
+      data = start;
+    }
+    return { data, revision: await configRevision() };
   },
 };
 

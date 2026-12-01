@@ -1,0 +1,492 @@
+<script lang="ts">
+  // One picker for "where does the signal come from": the services a DVB adapter sees, a network
+  // address (UDP, SRT, HTTP, HLS, RTSP, RTMP), a file, or a stream another gammity server offers
+  // over the link. It returns the config of one input. The new stream wizard uses it for its first
+  // step and for a backup source; the Inputs tab uses it for "Add input". It reads nothing it
+  // does not show and writes nothing: the caller puts the input in its draft.
+  import { onMount } from 'svelte';
+  import type { AdapterRow, AdapterServicesInfo, LinkUpstreamCatalogue } from '../api-types';
+  import { serviceTypeLabel } from '../adapters';
+  import { api, errorText } from '../api';
+  import type { InputConfig } from '../prefill';
+  import { features } from '../features.svelte';
+  import { live } from '../live.svelte';
+  import SearchableSelect from '../form/SearchableSelect.svelte';
+  import EmptyState from './EmptyState.svelte';
+  import Icon from './Icon.svelte';
+  import StatusMark from './StatusMark.svelte';
+  import TestResult, { type TestOutcome } from './TestResult.svelte';
+
+  type Tab = 'dvb' | 'network' | 'file' | 'gammity';
+  type Obj = Record<string, unknown>;
+
+  let {
+    value = $bindable(null),
+    takenIds = [],
+    tab = $bindable('dvb'),
+  }: {
+    /** The chosen input, or null while nothing is chosen. */
+    value?: InputConfig | null;
+    /** Input ids already used in the stream, so the new input gets a free one. */
+    takenIds?: string[];
+    tab?: Tab;
+  } = $props();
+
+  const uid = $props.id();
+  const tabs: { key: Tab; label: string }[] = [
+    { key: 'dvb', label: 'DVB services' },
+    { key: 'network', label: 'Network' },
+    { key: 'file', label: 'File' },
+    { key: 'gammity', label: 'Other gammity servers' },
+  ];
+
+  const freeId = (base: string) => {
+    let id = base;
+    for (let n = 2; takenIds.includes(id); n += 1) id = `${base}-${n}`;
+    return id;
+  };
+
+  // ---- DVB services -----------------------------------------------------------------------
+
+  onMount(() => {
+    live.watchAdapters();
+    return () => live.unwatchAdapters();
+  });
+
+  const adapters = $derived(live.adapters.filter((a) => a.enabled && a.kind !== 'ci'));
+  // Without a DVB adapter the picker starts on Network, unless a tab was chosen.
+  let chosen = false;
+  $effect(() => {
+    if (!chosen && live.adaptersLoaded && adapters.length === 0 && tab === 'dvb') tab = 'network';
+  });
+  let services = $state<Record<string, AdapterServicesInfo | null>>({});
+  let dvbQuery = $state('');
+  let dvbAdapter = $state<string | undefined>(undefined);
+  let dvbLoading = $state(false);
+
+  $effect(() => {
+    if (tab !== 'dvb') return;
+    const ids = adapters.map((a) => a.id).join(',');
+    if (ids === '') return;
+    let alive = true;
+    dvbLoading = true;
+    void Promise.all(
+      adapters.map((a) =>
+        api
+          .get<AdapterServicesInfo>(`/adapters/${encodeURIComponent(a.id)}/services`)
+          .then((info) => [a.id, info] as const)
+          .catch(() => [a.id, null] as const),
+      ),
+    ).then((pairs) => {
+      if (!alive) return;
+      services = Object.fromEntries(pairs);
+      dvbLoading = false;
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
+  interface ServiceItem {
+    adapter: AdapterRow;
+    pnr: number;
+    name: string;
+    scrambled: boolean;
+    kind: string;
+    usedBy: string[];
+  }
+  /** The streams whose `dvb` input reads this service, from the running config. */
+  function usedBy(adapter: string, pnr: number): string[] {
+    return Object.values(live.streamConfig)
+      .filter((s) => s.inputs.some((i) => i.type === 'dvb' && i.adapter === adapter && i.pnr === pnr))
+      .map((s) => s.name ?? s.id);
+  }
+  const all = $derived<ServiceItem[]>(
+    adapters.flatMap((adapter) =>
+      (services[adapter.id]?.services ?? []).map((sv) => ({
+        adapter,
+        pnr: sv.pnr,
+        name: sv.name ?? `Service ${sv.pnr}`,
+        scrambled: sv.scrambled,
+        kind: serviceTypeLabel(sv.service_type),
+        usedBy: usedBy(adapter.id, sv.pnr),
+      })),
+    ),
+  );
+  const LIMIT = 200;
+  const shown = $derived.by(() => {
+    const q = dvbQuery.trim().toLowerCase();
+    return all.filter(
+      (s) => (!dvbAdapter || s.adapter.id === dvbAdapter) && (q === '' || s.name.toLowerCase().includes(q) || String(s.pnr) === q || s.adapter.id.toLowerCase().includes(q)),
+    );
+  });
+
+  function pickService(s: ServiceItem) {
+    value = { type: 'dvb', id: freeId('dvb'), adapter: s.adapter.id, pnr: s.pnr } as InputConfig;
+  }
+  const isService = (s: ServiceItem) => value?.type === 'dvb' && (value as Obj).adapter === s.adapter.id && (value as Obj).pnr === s.pnr;
+  const lampOf = (a: AdapterRow) => (a.status.state === 'locked' ? 'onair' : a.status.state === 'tuning' || a.status.state === 'scanning' ? 'starting' : a.status.state === 'no_lock' || a.status.state === 'error' ? 'error' : 'off');
+
+  // ---- network ----------------------------------------------------------------------------
+
+  const PROTOCOLS = [
+    { value: 'udp', detail: 'UDP or RTP multicast and unicast' },
+    { value: 'srt', detail: 'SRT caller or listener' },
+    { value: 'http', detail: 'HTTP transport stream' },
+    { value: 'hls', detail: 'HLS playlist' },
+    { value: 'rtsp', detail: 'RTSP' },
+    { value: 'rtmp', detail: 'RTMP' },
+  ];
+  let proto = $state('udp');
+  let address = $state('');
+  let port = $state<number | undefined>(undefined);
+  let url = $state('');
+  let srtMode = $state('caller');
+
+  function networkInput(): InputConfig | null {
+    switch (proto) {
+      case 'udp':
+        return address.trim() === '' || port === undefined ? null : ({ type: 'udp', id: freeId('udp'), address: address.trim(), port } as InputConfig);
+      case 'srt':
+        return port === undefined || (srtMode !== 'listener' && address.trim() === '')
+          ? null
+          : ({ type: 'srt', id: freeId('srt'), mode: srtMode, ...(address.trim() === '' ? {} : { host: address.trim() }), port } as InputConfig);
+      default:
+        return url.trim() === '' ? null : ({ type: proto, id: freeId(proto), url: url.trim() } as InputConfig);
+    }
+  }
+  // The input follows the form while the network tab is open.
+  $effect(() => {
+    if (tab !== 'network') return;
+    value = networkInput();
+    probe = null;
+  });
+
+  // ---- file -------------------------------------------------------------------------------
+
+  let path = $state('');
+  let loop = $state(true);
+  $effect(() => {
+    if (tab !== 'file') return;
+    value = path.trim() === '' ? null : ({ type: 'file', id: freeId('file'), path: path.trim(), loop } as InputConfig);
+  });
+
+  // ---- other gammity servers ----------------------------------------------------------------
+
+  const upstreams = $derived(
+    (((live.configRaw as { link?: { upstreams?: { id: string; url?: string }[] } } | null)?.link?.upstreams ?? []) as { id: string; url?: string }[]).map((u) => ({
+      value: u.id,
+      detail: u.url,
+    })),
+  );
+  let upstream = $state<string | undefined>(undefined);
+  let catalogue = $state<LinkUpstreamCatalogue | null>(null);
+  let catalogueError = $state<string | null>(null);
+  let gQuery = $state('');
+  $effect(() => {
+    if (tab !== 'gammity') return;
+    if (upstream === undefined && upstreams.length > 0) upstream = upstreams[0].value;
+  });
+  $effect(() => {
+    const id = upstream;
+    if (tab !== 'gammity' || !id) return;
+    let alive = true;
+    catalogue = null;
+    catalogueError = null;
+    api
+      .get<LinkUpstreamCatalogue>(`/link/upstreams/${encodeURIComponent(id)}/catalogue`)
+      .then((c) => alive && (catalogue = c))
+      .catch((e: unknown) => alive && (catalogueError = errorText(e)));
+    return () => {
+      alive = false;
+    };
+  });
+  const entries = $derived.by(() => {
+    const q = gQuery.trim().toLowerCase();
+    return (catalogue?.streams ?? []).filter((e) => q === '' || (e.id ?? '').toLowerCase().includes(q) || (e.name ?? '').toLowerCase().includes(q));
+  });
+  const isEntry = (id: string) => value?.type === 'gammity' && (value as Obj).stream === id && (value as Obj).from === upstream;
+
+  // ---- probe (when the server has the endpoint) ----------------------------------------------
+
+  let probing = $state(false);
+  let probe = $state<TestOutcome | null>(null);
+  $effect(() => {
+    void features.detect('probe');
+  });
+  async function runProbe() {
+    if (!value) return;
+    probing = true;
+    probe = null;
+    try {
+      const r = await api.post<Obj>('/inputs/probe', { input: value });
+      const numbers: { label: string; value: string }[] = [];
+      if (typeof r.bitrate_bps === 'number') numbers.push({ label: 'Bit rate', value: `${(r.bitrate_bps / 1e6).toFixed(2)} Mbit/s` });
+      if (Array.isArray(r.pids)) numbers.push({ label: 'PIDs', value: String(r.pids.length) });
+      const ok = r.ok !== false && !r.error;
+      probe = { ok, title: ok ? 'Source answers' : `Source does not answer: ${String(r.error ?? 'no data')}`, numbers, raw: JSON.stringify(r, null, 2) };
+    } catch (e) {
+      probe = { ok: false, title: `Probe failed: ${errorText(e)}` };
+    } finally {
+      probing = false;
+    }
+  }
+
+  function setTab(t: Tab) {
+    chosen = true;
+    tab = t;
+    value = null;
+    probe = null;
+  }
+</script>
+
+<div class="sp">
+  <div class="seg" role="tablist" aria-label="Kind of source">
+    {#each tabs as t (t.key)}
+      <button type="button" role="tab" aria-selected={tab === t.key} onclick={() => setTab(t.key)}>{t.label}</button>
+    {/each}
+  </div>
+
+  {#if tab === 'dvb'}
+    {#if adapters.length > 0}
+    <div class="tools">
+      <input class="field compact grow" type="search" placeholder="Search service name or program number" aria-label="Search services" bind:value={dvbQuery} />
+      {#if adapters.length > 1}
+        <div class="sel">
+          <SearchableSelect id="{uid}-ad" label="Adapter" options={adapters.map((a) => ({ value: a.id, detail: a.tune, status: lampOf(a) }))} bind:value={dvbAdapter} clearable noneLabel="All adapters" placeholder="All adapters" />
+        </div>
+      {/if}
+    </div>
+    {/if}
+    {#if adapters.length === 0}
+      <EmptyState title="No DVB adapters." text="Add an adapter under DVB and scan it; its services show up here." art="adapters">
+        <a class="btn" href="#/adapters">Open DVB</a>
+      </EmptyState>
+    {:else if all.length === 0 && !dvbLoading}
+      <p class="t-meta pad">No service found yet. An adapter without lock has none: check the signal on its page, then scan again.</p>
+    {:else}
+      <div class="list" role="group" aria-label="DVB services">
+        {#each shown.slice(0, LIMIT) as s (`${s.adapter.id}-${s.pnr}`)}
+          <button type="button" class="row" class:on={isService(s)} aria-pressed={isService(s)} onclick={() => pickService(s)}>
+            <span class="name">
+              {s.name}
+              {#if s.scrambled}<span class="key" title="Scrambled" aria-label="Scrambled"><Icon name="key" size={14} /></span>{/if}
+            </span>
+            <span class="meta num">program {s.pnr} · {s.kind}</span>
+            <span class="ad"><StatusMark status={lampOf(s.adapter)} word={false} /> {s.adapter.id} <span class="t-meta">{s.adapter.tune}</span></span>
+            <span class="used t-meta">{s.usedBy.length > 0 ? `Used by ${s.usedBy[0]}${s.usedBy.length > 1 ? ` +${s.usedBy.length - 1}` : ''}` : 'Free'}</span>
+          </button>
+        {:else}
+          <p class="t-meta pad">No service matches.</p>
+        {/each}
+        {#if shown.length > LIMIT}<p class="t-meta pad">Showing {LIMIT} of {shown.length}. Search to narrow it down.</p>{/if}
+      </div>
+    {/if}
+  {:else if tab === 'network'}
+    <div class="form">
+      <div class="f">
+        <span class="t-label">Protocol</span>
+        <SearchableSelect id="{uid}-proto" label="Protocol" options={PROTOCOLS} bind:value={proto} mono />
+      </div>
+      {#if proto === 'udp'}
+        <label class="f"><span class="t-label">Address</span><input class="field mono" placeholder="239.1.1.1" bind:value={address} autocomplete="off" spellcheck="false" /></label>
+        <label class="f"><span class="t-label">Port</span><input class="field num" type="number" min="1" max="65535" placeholder="5000" bind:value={port} /></label>
+      {:else if proto === 'srt'}
+        <div class="f">
+          <span class="t-label">Mode</span>
+          <select class="field" bind:value={srtMode} aria-label="SRT mode">
+            <option value="caller">Caller (we connect)</option>
+            <option value="listener">Listener (they connect)</option>
+          </select>
+        </div>
+        <label class="f"><span class="t-label">Host</span><input class="field mono" placeholder="srt.example.net" bind:value={address} autocomplete="off" spellcheck="false" /></label>
+        <label class="f"><span class="t-label">Port</span><input class="field num" type="number" min="1" max="65535" bind:value={port} /></label>
+      {:else}
+        <label class="f wide"><span class="t-label">URL</span><input class="field mono" placeholder="https://example.net/live/stream" bind:value={url} autocomplete="off" spellcheck="false" /></label>
+      {/if}
+    </div>
+    {#if features.has('probe') && value}
+      <div class="probe">
+        <button type="button" class="btn" disabled={probing} onclick={runProbe}>{probing ? 'Probing' : 'Probe'}</button>
+        <span class="t-meta">Checks that the source answers and fills in what it carries.</span>
+      </div>
+      <TestResult result={probe} running={probing} />
+    {/if}
+  {:else if tab === 'file'}
+    <div class="form">
+      <label class="f wide"><span class="t-label">File path</span><input class="field mono" placeholder="/var/lib/gammity/media/demo.ts" bind:value={path} autocomplete="off" spellcheck="false" /></label>
+      <label class="inl"><input type="checkbox" bind:checked={loop} /> Play in a loop</label>
+    </div>
+    <p class="t-meta pad">A transport stream file on the server, played at its own pace.</p>
+  {:else}
+    {#if upstreams.length === 0}
+      <EmptyState title="No link upstreams yet." text="A gammity server you pull streams from is added under Settings, Link & cluster.">
+        <a class="btn" href="#/settings/link">Open Link settings</a>
+      </EmptyState>
+    {:else}
+      <div class="tools">
+        <input class="field compact grow" type="search" placeholder="Search stream name or id" aria-label="Search streams" bind:value={gQuery} />
+        {#if upstreams.length > 1}
+          <div class="sel"><SearchableSelect id="{uid}-up" label="Upstream" options={upstreams} bind:value={upstream} mono /></div>
+        {/if}
+      </div>
+      {#if catalogueError}
+        <p class="t-meta pad err">Could not read the catalogue of {upstream}: {catalogueError}</p>
+      {:else if !catalogue}
+        <p class="t-meta pad" aria-busy="true">Reading the catalogue.</p>
+      {:else}
+        <div class="list" role="group" aria-label="Streams of {upstream}">
+          {#each entries.slice(0, LIMIT) as e (e.id)}
+            <button type="button" class="row g" class:on={isEntry(e.id ?? '')} aria-pressed={isEntry(e.id ?? '')} onclick={() => (value = { type: 'gammity', id: freeId('gammity'), from: upstream, stream: e.id } as InputConfig)}>
+              <span class="name"><StatusMark status={e.on_air ? 'onair' : 'off'} word={false} /> {e.name ?? e.id}</span>
+              <span class="meta mono">{e.id}</span>
+              <span class="used t-meta">{upstream}{e.on_air ? '' : ' · not on air'}</span>
+            </button>
+          {:else}
+            <p class="t-meta pad">No stream matches.</p>
+          {/each}
+          {#if catalogue.truncated}<p class="t-meta pad">The upstream has more streams than listed. Search to narrow it down.</p>{/if}
+        </div>
+      {/if}
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .sp {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+  .seg {
+    align-self: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .tools {
+    display: flex;
+    gap: var(--s-2);
+    align-items: center;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .sel {
+    width: 220px;
+    flex: 0 0 auto;
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+    max-height: 340px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+  }
+  .row {
+    all: unset;
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr) 90px;
+    gap: var(--s-3);
+    align-items: center;
+    padding: 9px var(--s-3);
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+  }
+  .row.g {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .row:last-child {
+    border-bottom: 0;
+  }
+  .row:hover {
+    background: var(--sunk);
+  }
+  .row.on {
+    background: var(--navy-tint);
+    box-shadow: inset 3px 0 0 var(--navy);
+  }
+  .row:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: -2px;
+  }
+  .name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .key {
+    display: inline-grid;
+    color: var(--warn);
+  }
+  .meta,
+  .ad,
+  .used {
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ad {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pad {
+    margin: 0;
+    padding: var(--s-3);
+  }
+  .err {
+    color: var(--alarm);
+  }
+  .form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s-4);
+    align-items: start;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .f.wide {
+    grid-column: 1 / -1;
+  }
+  .inl {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .probe {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+  }
+  @media (max-width: 640px) {
+    .row,
+    .row.g {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+    }
+    .form {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .tools {
+      flex-wrap: wrap;
+    }
+    .sel {
+      width: 100%;
+    }
+  }
+</style>

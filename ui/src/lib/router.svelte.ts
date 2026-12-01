@@ -36,35 +36,32 @@ export const routes: Route[] = [
 
 export { settingsHref };
 
-export type StreamTab =
-  | 'overview'
-  | 'inputs'
-  | 'processing'
-  | 'outputs'
-  | 'epg'
-  | 'access'
-  | 'cas'
-  | 'dvr'
-  | 'analysis'
-  | 'sessions'
-  | 'logs'
-  | 'advanced';
+export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'processing' | 'analysis' | 'sessions';
 
-/** `settings`: the tab holds settings, so it also shows in create mode. */
+/** `settings`: the tab holds settings (it shows the unsaved-changes dot and problem counts). */
 export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[] = [
   { key: 'overview', label: 'Overview', settings: true },
-  { key: 'inputs', label: 'Input', settings: true },
+  { key: 'inputs', label: 'Inputs', settings: true },
+  { key: 'outputs', label: 'Outputs', settings: true },
   { key: 'processing', label: 'Processing', settings: true },
-  { key: 'outputs', label: 'Output', settings: true },
-  { key: 'epg', label: 'EPG', settings: true },
-  { key: 'access', label: 'Auth', settings: true },
-  { key: 'cas', label: 'CAS', settings: true },
-  { key: 'dvr', label: 'DVR', settings: true },
   { key: 'analysis', label: 'Analysis' },
-  { key: 'sessions', label: 'Play sessions' },
-  { key: 'logs', label: 'Logs' },
-  { key: 'advanced', label: 'Advanced' },
+  { key: 'sessions', label: 'Sessions' },
 ];
+
+/**
+ * The tabs of the stream page before the redesign and where their content lives now: the guide,
+ * recording and the raw JSON are in Overview (key settings or Advanced), "who may watch" in
+ * Outputs, scrambling in Processing and the log in Analysis (its Log view).
+ */
+export const MOVED_STREAM_TABS: Record<string, { tab: StreamTab; view?: string }> = {
+  epg: { tab: 'overview' },
+  access: { tab: 'outputs' },
+  cas: { tab: 'processing' },
+  dvr: { tab: 'overview' },
+  logs: { tab: 'analysis', view: 'log' },
+  advanced: { tab: 'overview' },
+  config: { tab: 'overview' },
+};
 
 export type MuxTab = 'overview' | 'services' | 'delivery' | 'outputs' | 'access' | 'sessions' | 'analysis' | 'advanced';
 
@@ -134,6 +131,8 @@ interface Location {
   /** Stream id on the stream page. */
   streamId: string | null;
   tab: StreamTab;
+  /** The view inside a tab (`?view=log` on Analysis). */
+  streamView: string | null;
   creating: Creating | null;
   /** Multiplex id on the multiplex page. */
   muxId: string | null;
@@ -180,6 +179,7 @@ function current(): Location {
     path: fallback.path,
     streamId: null,
     tab: 'overview',
+    streamView: null,
     creating: null,
     muxId: null,
     muxTab: 'overview',
@@ -213,10 +213,16 @@ function current(): Location {
     const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
     if (id === NEW) {
       const from = tab ? decodeURIComponent(tab) : null;
-      return { ...base, path: '/streams', creating: { from }, tab: pick(streamTabs.filter((t) => t.settings), query.get('tab')) };
+      return { ...base, path: '/streams', creating: { from } };
     }
-    // The old Config tab is Advanced now.
-    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: pick(streamTabs, tab === 'config' ? 'advanced' : tab) };
+    // The tabs that were folded into the six: their addresses open the new home.
+    const moved = tab ? MOVED_STREAM_TABS[tab] : undefined;
+    if (moved) {
+      const there = `#${STREAM_PREFIX}${id}${moved.tab === 'overview' ? '' : `/${moved.tab}`}${moved.view ? `?view=${moved.view}` : ''}`;
+      window.history.replaceState(null, '', there);
+      return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: moved.tab, streamView: moved.view ?? null };
+    }
+    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: pick(streamTabs, tab), streamView: query.get('view') };
   }
   if (path.startsWith(MUX_PREFIX) && path.length > MUX_PREFIX.length) {
     const [id, rest] = path.slice(MUX_PREFIX.length).split('/');
@@ -248,6 +254,7 @@ class RouterState {
   path = $state(fallback.path);
   streamId = $state<string | null>(null);
   tab = $state<StreamTab>('overview');
+  streamView = $state<string | null>(null);
   creating = $state<Creating | null>(null);
   muxId = $state<string | null>(null);
   muxTab = $state<MuxTab>('overview');
@@ -283,6 +290,7 @@ class RouterState {
     this.path = here.path;
     this.streamId = here.streamId;
     this.tab = here.tab;
+    this.streamView = here.streamView;
     this.creating = here.creating;
     this.muxId = here.muxId;
     this.muxTab = here.muxTab;
@@ -313,14 +321,14 @@ class RouterState {
 
 export const router = new RouterState();
 
-export function streamHref(id: string, tab?: StreamTab): string {
+export function streamHref(id: string, tab?: StreamTab, view?: string): string {
   const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
-  return `#${STREAM_PREFIX}${encodeURIComponent(id)}${suffix}`;
+  return `#${STREAM_PREFIX}${encodeURIComponent(id)}${suffix}${view ? `?view=${view}` : ''}`;
 }
 
 /** The page in create mode for a new stream, optionally starting from a copy of another one. */
-export function newStreamHref(from?: string, tab?: StreamTab): string {
-  return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}${tab && tab !== 'overview' ? `?tab=${tab}` : ''}`;
+export function newStreamHref(from?: string): string {
+  return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
 }
 
 /** Softcams and CA systems live in Settings > DVB & CAS now. */
