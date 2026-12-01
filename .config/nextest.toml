@@ -25,8 +25,11 @@ all()
 - binary_id(gammity::cluster_stage)
 - binary_id(gammity::link_leak)
 - binary_id(gammity::cluster_link)
+- binary_id(gammity::cluster_mirror)
+- binary_id(gammity::cluster_dvr)
 - binary_id(gammity::link_filter)
 - binary_id(gammity::link_dvr_mirror)
+- binary_id(gammity::link_dvr_repair)
 - binary_id(gammity::abr_ladder_e2e)
 - binary_id(gammity::fallback_e2e)
 - binary_id(gammity::dvr_programmes_e2e)
@@ -48,6 +51,9 @@ all()
 - test(=a_removed_peer_loses_its_srt_pull_and_is_refused_in_the_handshake)
 - test(=a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms)
 - test(=a_cluster_node_pulls_from_another_node_over_srt)
+- test(=cluster_transport_rules_send_cross_site_hops_over_srt_and_keep_the_local_hop_on_http)
+- test(=a_rule_never_silently_becomes_http_and_an_inputs_own_transport_wins)
+- test(=a_lossy_cross_site_hop_is_clean_over_srt_at_200_ms_while_the_local_hop_stays_http)
 - test(=the_real_ffmpeg_keeps_delivering_through_the_loops)
 - test(=hls_output_into_hls_input_gives_a_continuous_ts)
 - test(=fixture_cues_read_back_with_ocr)
@@ -89,7 +95,7 @@ setup = "build-gammity"
 # - the transcoder scenarios (transcode_matrix, fallback_e2e) and LL-HLS blocking reloads run real ffmpeg
 #   workers and wall-clock deadlines; under the full tier on one machine they miss a frame or a deadline.
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | binary_id(gammity::cluster_placement) | binary_id(gammity::cluster_stage) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | binary_id(gammity::cluster_placement) | binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_stage) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
 retries = 2
 
 # ---------------------------------------------------------------------------------------------------------

@@ -1480,6 +1480,16 @@
           "$ref": "#/$defs/Secret",
           "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. Changing it needs a restart."
         },
+        "srt_latency_ms": {
+          "description": "SRT latency in milliseconds for hops over SRT that have none of their own; the pull\nuses the larger of this and what the providing node offers. Default: what the\nproviding node offers (200 ms unless its link output says otherwise).",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "sync": {
           "anyOf": [
             {
@@ -1501,6 +1511,18 @@
             }
           ],
           "description": "Mutual TLS for the cluster listeners and the cluster client: listeners with the\n`cluster` role present `cert` and require a client certificate that chains to `ca`;\nthe client presents the same certificate and verifies peers against `ca`."
+        },
+        "transport": {
+          "$ref": "#/$defs/ClusterTransport",
+          "default": "http",
+          "description": "How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;\nHTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It\nis the default for every hop; `transport_rules` override it per pair of nodes, groups\nor zones. A `gammity` input with its own `transport` other than `auto` wins over both."
+        },
+        "transport_rules": {
+          "description": "Transport per pair of nodes, groups or zones (at most 64). A hop between two nodes\ntakes the transport of the most specific rule that covers it (a node id counts more\nthan a group, a group more than a zone; equal: the first rule); a hop no rule covers\ntakes `transport`. Changing the rules applies live: a running pull whose transport\nchanged is restarted, the others are left alone.",
+          "items": {
+            "$ref": "#/$defs/TransportRule"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1653,7 +1675,7 @@
           "type": "array"
         },
         "share": {
-          "description": "The shared parts: a section (`\"auth\"`), a part of a section (`\"epg.sources\"`,\n`\"settings.failover\"`, `\"link.mirrors\"`), entries of a list by tag or id pattern\n(`\"streams:tag=news\"`, `\"streams:id=npo-*\"`), `\"<section>:none\"` (local, also when the\nwhole cluster shares it), or `\"defaults\"` (auth, users, api_tokens, epg, monitoring,\nstreams, multiplexes, transcoders, transcode_profiles, softcam and cas).",
+          "description": "The shared parts: a section (`\"auth\"`), a part of a section (`\"epg.sources\"`,\n`\"settings.failover\"`, `\"link.mirrors\"`), entries of a list by tag or id pattern\n(`\"streams:tag=news\"`, `\"streams:id=npo-*\"`), `\"<section>:none\"` (local, also when the\nwhole cluster shares it), or `\"defaults\"` (auth, users, api_tokens, epg, monitoring,\nstreams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors).",
           "items": {
             "type": "string"
           },
@@ -1685,6 +1707,21 @@
         "key"
       ],
       "type": "object"
+    },
+    "ClusterTransport": {
+      "description": "The transport of a hop between two nodes (`cluster.transport`).",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "HTTP-TS on the cluster link (the default; TCP, TLS and signing of the cluster).",
+          "type": "string"
+        },
+        {
+          "const": "srt",
+          "description": "SRT on the providing node's `link.srt_port`, authorised in the handshake with the link\nkeys derived from the cluster secret.",
+          "type": "string"
+        }
+      ]
     },
     "CodeRate": {
       "description": "Terrestrial code rate.",
@@ -2488,11 +2525,11 @@
         "from": {
           "$ref": "#/$defs/DvrSyncFrom",
           "default": "input",
-          "description": "`\"input\"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids\n(`link.upstreams[]`), best first. Default: `\"input\"`."
+          "description": "`\"input\"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids\n(`link.upstreams[]`), best first. In a cluster the list may also name nodes and groups\n(a group stands for its other members; the node whose archive holds the most of the\nretention window is copied from first). Default: `\"input\"`."
         },
         "mode": {
           "$ref": "#/$defs/DvrSyncMode",
-          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive and serve catch-up from it (needs `enabled: true` and the\nupstream's `dvr_mirror` share; this server does not record the stream itself);\n`repair`: record locally and fill holes from the upstream (not available yet)."
+          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive and serve catch-up from it (needs `enabled: true` and the\nupstream's `dvr_mirror` share; this server does not record the stream itself);\n`repair`: record locally and fill the holes of the archive (outages of this server)\nfrom the upstream's archive, at the start and then every minute (needs\n`enabled: true` and the upstream's `dvr_mirror` share; until a hole is filled, catch-up\nof it is relayed from the upstream when it shares `dvr`)."
         }
       },
       "required": [
@@ -2507,7 +2544,7 @@
           "description": "`\"input\"`."
         },
         {
-          "description": "Upstream ids of `link.upstreams`, best first.",
+          "description": "Upstream ids of `link.upstreams`, cluster node ids and cluster group ids, best first.",
           "items": {
             "type": "string"
           },
@@ -2541,7 +2578,7 @@
         },
         {
           "const": "repair",
-          "description": "Record locally and fill holes from the upstream.",
+          "description": "Record locally and fill the holes of the archive from the upstream's.",
           "type": "string"
         }
       ]
@@ -5921,7 +5958,7 @@
           "description": "Which components the derived streams accept from the upstream (the `filter` of their\n`gammity` input)."
         },
         "from": {
-          "description": "The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first.",
+          "description": "The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. Inside\na cluster also nodes and groups of `cluster` (a group stands for its members); a stream\nthat several of them offer becomes one derived stream that pulls from all of them.",
           "items": {
             "type": "string"
           },
@@ -5946,6 +5983,13 @@
           "$ref": "#/$defs/GammityMirror",
           "default": {},
           "description": "Which facilities of the upstream the derived streams take over (like the `mirror` of\na `gammity` input)."
+        },
+        "nodes": {
+          "description": "Inside a cluster: the nodes and groups that apply this rule (a node applies it when it\nor one of its groups is named; a node outside the scope ignores the rule). Absent: the\nnodes with the role `deliver`. Only meaningful with a `cluster` section.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "on_demand": {
           "$ref": "#/$defs/MirrorOnDemand",
@@ -12170,6 +12214,46 @@
           "type": "string"
         }
       ]
+    },
+    "TransportRule": {
+      "additionalProperties": false,
+      "description": "A transport for the hops between two sets of nodes (`cluster.transport_rules[]`).\n\nEach side lists selectors: a node id, a group id, or `zone:<name>` (the nodes with that\n`zone`). A hop (one node pulling a stream from another) is covered when one end is on side\n`a` and the other on side `b`, in either direction. When several rules cover a hop the most\nspecific wins: per side a node id counts 3, a group 2 and a zone 1 (the best selector that\nmatches), and the rule with the highest sum wins; equal sums go to the first rule in the\nlist.",
+      "properties": {
+        "a": {
+          "description": "One side of the hop: node ids, group ids or `zone:<name>`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "b": {
+          "description": "The other side of the hop.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "latency_ms": {
+          "description": "SRT latency in milliseconds for these hops (only with `srt`). Default:\n`cluster.srt_latency_ms`, else what the providing node offers.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/ClusterTransport",
+          "description": "The transport of the covered hops."
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "transport"
+      ],
+      "type": "object"
     },
     "TsSubtitles": {
       "additionalProperties": false,

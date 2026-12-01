@@ -102,6 +102,14 @@ const config = {
       inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'mpeg2_mp2_spts.ts') }],
       outputs: [{ type: 'http_ts', id: 'ts' }],
     },
+    {
+      // Idle until somebody asks: an on-demand stream with an on-demand preview (mosaic.spec.ts).
+      id: 'lazy',
+      name: 'Lazy channel',
+      on_demand: { idle_timeout_s: 30 },
+      inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true }],
+      outputs: [{ type: 'preview', id: 'pic', mode: 'on_demand' }],
+    },
   ],
 };
 const file = join(run, 'config.json');

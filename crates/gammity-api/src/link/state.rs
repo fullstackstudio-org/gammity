@@ -596,11 +596,16 @@ fn wanted_streams(config: &Config) -> HashMap<String, BTreeSet<String>> {
 }
 
 /// The upstreams named by an enabled mirror rule: their catalogue is read and followed.
-fn mirrored_upstreams(config: &Config) -> HashSet<String> {
+///
+/// Inside a cluster (task 15.5) only the rules this node applies count (the catalogues of the
+/// others are never read), and a group or node in `from` stands for its member nodes.
+pub(crate) fn mirrored_upstreams(config: &Config) -> HashSet<String> {
+    let cluster = crate::cluster::derive::ClusterContext::of(config);
     config
         .link
         .enabled_mirrors()
-        .flat_map(|m| m.from.iter().cloned())
+        .filter(|m| crate::cluster::derive::rule_applies(cluster.as_ref(), m))
+        .flat_map(|m| crate::cluster::derive::rule_providers(cluster.as_ref(), m))
         .collect()
 }
 
@@ -1090,6 +1095,7 @@ impl LinkState {
                         reason: info.reason,
                         provider: info.provider,
                         transport: info.transport.to_owned(),
+                        transport_rule: info.transport_origin,
                         srt: info.srt,
                         generation: info.generation,
                         via: info.via,

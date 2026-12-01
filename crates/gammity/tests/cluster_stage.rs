@@ -347,7 +347,7 @@ fn start(tag: &str, push_port: u16) -> TestCluster {
         { "id": "edge", "nodes": ["n2", "n3"], "roles": ["deliver"] }
     ] });
     let options = Options {
-        play: true,
+        play: (0..4).collect(),
         roles: vec![
             (0, json!(["controller", "ingest"])),
             (1, json!(["controller", "ingest"])),

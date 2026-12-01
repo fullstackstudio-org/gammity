@@ -23,11 +23,19 @@
 //!
 //! Providers of `from` that are not cluster nodes (link upstreams) follow, ranked by the
 //! standalone resolver. Without a controller nothing changes: `from` is static.
+//!
+//! **Transport per hop** (task 15.13, AD-50): [`ProviderResolver::pull_hint`] hands the
+//! source the transport and SRT latency of the hop between this node and the chosen provider,
+//! from `cluster.transport` and `cluster.transport_rules` of the running config ([`hop_hint`]).
+//! The source reads it when a pull starts and again every second: a changed rule restarts the
+//! pulls whose transport changed and leaves the others running. The resolver adds no SRT code;
+//! the pull itself, its signed stream id and its keys are the link's (15L.11).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use gammity_core::{ProviderChoice, ProviderResolver, ProviderState};
+use gammity_config::model::{Cluster, ClusterTransport};
+use gammity_core::{ProviderChoice, ProviderResolver, ProviderState, PullHint};
 use tokio::sync::watch;
 
 use super::ClusterService;
@@ -265,6 +273,26 @@ impl ProviderResolver for ClusterResolver {
         self.sticky()
             .insert(stream.to_owned(), (provider.to_owned(), generation));
     }
+
+    fn pull_hint(&self, provider: &str) -> Option<PullHint> {
+        // Read from the running config on every call: a changed rule applies to the next
+        // check of every pull without a restart of the sources.
+        let config = self.state.config();
+        hop_hint(config.cluster.as_ref()?, provider)
+    }
+}
+
+/// The transport the cluster config asks for on the hop from `provider` to this node; `None`
+/// when `provider` is not a node of the cluster.
+#[must_use]
+pub fn hop_hint(cluster: &Cluster, provider: &str) -> Option<PullHint> {
+    cluster.node(provider)?;
+    let hop = cluster.hop(&cluster.id, provider);
+    Some(PullHint {
+        srt: hop.transport == ClusterTransport::Srt,
+        latency_ms: hop.latency_ms,
+        origin: hop.source.describe(),
+    })
 }
 
 #[cfg(test)]
@@ -290,6 +318,28 @@ mod tests {
 
     fn all_ready(_: &str) -> ProviderState {
         ProviderState::Ready
+    }
+
+    #[test]
+    fn the_hop_hint_follows_the_rules_between_this_node_and_the_provider() {
+        let cluster: Cluster = serde_json::from_str(
+            r#"{ "id": "a1", "secret": "0123456789abcdef0123456789abcdef", "srt_latency_ms": 250,
+                 "nodes": [
+                   { "id": "a1", "url": "http://127.0.0.1:1", "zone": "a" },
+                   { "id": "a2", "url": "http://127.0.0.1:2", "zone": "a" },
+                   { "id": "b1", "url": "http://127.0.0.1:3", "zone": "b" } ],
+                 "transport_rules": [
+                   { "a": ["zone:a"], "b": ["zone:b"], "transport": "srt" } ] }"#,
+        )
+        .unwrap();
+        let far = hop_hint(&cluster, "b1").unwrap();
+        assert!(far.srt, "another site: SRT");
+        assert_eq!(far.latency_ms, Some(250));
+        assert_eq!(far.origin, "cluster.transport_rules[0]");
+        let near = hop_hint(&cluster, "a2").unwrap();
+        assert!(!near.srt, "the same site: HTTP");
+        assert_eq!(near.origin, "cluster.transport");
+        assert_eq!(hop_hint(&cluster, "hq"), None, "not a node: no say");
     }
 
     #[test]

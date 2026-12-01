@@ -816,3 +816,36 @@ async fn a_hostile_playlist_ends_the_body_instead_of_reaching_the_viewer() {
     let body = axum::body::to_bytes(r.into_body(), 1 << 20).await;
     assert!(body.is_err(), "the body is cut, not finished");
 }
+
+#[tokio::test]
+async fn groups_and_nodes_of_the_cluster_are_sources_of_a_replication() {
+    // Task 15.10: `sync.from` names nodes and groups; a group stands for its other members
+    // and every node holds the stream under the stream's own id.
+    let (state, _) = crate::link::state::testing::test_state("");
+    let proxy = DvrProxy::new(state.clone(), state.inner_store());
+    let config = gammity_config::load_str(
+        r#"{ "version": 1,
+             "http": { "listeners": [{ "bind": "127.0.0.1:8000" },
+                                      { "bind": "127.0.0.1:9000", "roles": ["cluster"] }] },
+             "cluster": { "id": "n1", "secret": "cluster-secret-0123456789abcdef-0123",
+                 "allow_plaintext": true,
+                 "nodes": [ { "id": "n0", "url": "http://127.0.0.1:9001" },
+                            { "id": "n1", "url": "http://127.0.0.1:9002" },
+                            { "id": "n2", "url": "http://127.0.0.1:9003" } ],
+                 "groups": [ { "id": "dvr", "nodes": ["n0", "n1", "n2"] } ] },
+             "streams": [ { "id": "cam",
+                 "inputs": [ { "type": "udp", "id": "i", "address": "239.255.0.1", "port": 5000 } ],
+                 "dvr": { "retention_h": 1, "sync": { "mode": "repair", "from": ["dvr", "n2"] } } } ] }"#,
+    )
+    .unwrap()
+    .config;
+    let got = proxy.candidates(&config, "cam");
+    assert_eq!(
+        got,
+        vec![
+            ("n0".to_owned(), "cam".to_owned()),
+            ("n2".to_owned(), "cam".to_owned())
+        ],
+        "this node is never its own source, and n2 is listed once"
+    );
+}

@@ -281,12 +281,22 @@ pub(crate) struct ArchiveShared {
     pub(crate) digests: Mutex<std::collections::HashMap<i64, String>>,
 }
 
-/// The discontinuities of a sealed extent: whether its first record carries a flag, and how
-/// many of the other records start a discontinuity (flag, sequence jump or time hole).
+/// The discontinuities of a sealed extent: the flags of its first record (discontinuity, and
+/// the gap flag, which an imported extent right before it cancels: [`gap_flag`]), and how many
+/// of the other records start a discontinuity (flag, sequence jump or time hole).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtentDiscontinuities {
-    pub(crate) first_flagged: bool,
+    pub(crate) first_disc: bool,
+    pub(crate) first_gap: bool,
     pub(crate) internal: u64,
+}
+
+/// Whether record `r` says data are missing before it. The gap flag of the first record of an
+/// extent is about what preceded it when it was written: when an extent imported by the gap
+/// repair (task 15L.10) now lies right before it, the hole it marked was filled, and only the
+/// time between the two (checked by the callers) can still be a gap.
+pub(crate) fn gap_flag(r: &Record, first_after_import: bool) -> bool {
+    r.flags & format::flags::GAP_BEFORE != 0 && !first_after_import
 }
 
 impl ArchiveShared {

@@ -93,6 +93,10 @@ pub struct NodeStatus {
     pub catalogue_gen: u64,
     /// Generation of the DVR range table.
     pub dvr_gen: u64,
+    /// The largest replication lag of this node's archive copies (`dvr.sync` mirrors), in
+    /// milliseconds; absent while the node copies nothing (the topology view shows it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dvr_lag_ms: Option<u64>,
     /// The shared config of the cluster on this node (task 15.3).
     pub shared: SharedSync,
 }
@@ -304,14 +308,96 @@ pub struct DvrRanges {
     pub streams: Vec<DvrStreamRanges>,
 }
 
-/// The recorded ranges of one stream.
+/// The recorded ranges of one stream, and how this node keeps them.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct DvrStreamRanges {
     /// Stream id.
     pub stream: String,
-    /// `[start_ms, end_ms]` pairs, oldest first.
+    /// `[start_ms, end_ms]` pairs, oldest first, at most as many as a link descriptor carries
+    /// (older ranges are merged across the smallest gaps).
     pub ranges: Vec<(u64, u64)>,
+    /// How the node keeps the archive (`record`, `mirror` or `repair`) and, for the two
+    /// replication modes, where that stands.
+    pub sync: DvrNodeSync,
+}
+
+/// How a node keeps the archive of one stream (task 15.10). The numbers are rounded so the
+/// table's generation moves when something worth showing changed, not on every second of lag.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DvrNodeSync {
+    /// `record` (the node records the stream), `mirror` (a copy of another node's archive) or
+    /// `repair` (it records and fills its holes from another node).
+    pub mode: String,
+    /// What the copy or the repair does (`live`, `syncing`, `complete`, `pending`, ...; the
+    /// states of `GET /streams/{id}/dvr`). Absent for `record`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// The node it copies from now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// For `mirror`: how far the copy is behind its provider, milliseconds (rounded).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lag_ms: Option<u64>,
+    /// For `repair`: holes in the archive after the last pass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holes: Option<u64>,
+    /// For `mirror`: bytes still to copy (rounded up to a power of two).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_behind: Option<u64>,
+}
+
+/// `GET /api/v1/cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster,
+/// what every node holds and how the copies stand, from this node's own table and the range
+/// tables fetched from the others (never a request to a peer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterDvr {
+    /// Whether this node has a `cluster` section.
+    pub enabled: bool,
+    /// The streams, by id.
+    pub streams: Vec<ClusterDvrStream>,
+}
+
+/// The archives of one stream in the cluster.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterDvrStream {
+    /// Stream id.
+    pub stream: String,
+    /// Every node that keeps an archive of it, this one first.
+    pub nodes: Vec<ClusterDvrNode>,
+}
+
+/// One node's archive of a stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterDvrNode {
+    /// Node id.
+    pub node: String,
+    /// Whether this is the node that answers.
+    pub is_self: bool,
+    /// The node's state in the view (a node that is not `up` shows its last table).
+    pub state: NodeState,
+    /// `record`, `mirror` or `repair`.
+    pub mode: String,
+    /// What the copy or the repair does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_state: Option<String>,
+    /// The node it copies from now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// For `mirror`: seconds behind the provider (rounded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_s: Option<f64>,
+    /// For `repair`: holes in the archive after the last pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holes: Option<u64>,
+    /// For `mirror`: bytes still to copy (rounded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_behind: Option<u64>,
+    /// Seconds of archive the node holds (the ranges, summed).
+    pub seconds: f64,
+    /// The ranges the node holds, oldest first.
+    pub ranges: Vec<crate::dto::DvrRange>,
 }
 
 /// Answer of `GET /api/v1/cluster`.

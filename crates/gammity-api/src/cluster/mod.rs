@@ -34,6 +34,7 @@ pub mod catalogue;
 pub mod clock;
 pub mod controller;
 pub mod derive;
+pub mod dvr_ranges;
 pub mod election;
 #[cfg(test)]
 mod election_sim;
@@ -47,6 +48,7 @@ pub mod shared_config;
 #[cfg(test)]
 mod shared_sim;
 pub mod shared_store;
+pub mod stage;
 pub mod status;
 pub mod table;
 pub mod term;
@@ -71,8 +73,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    Catalogue, ClusterGroupView, ClusterNodeView, ClusterOverview, DvrRanges, NodeState,
-    NodeStatus, StateCount,
+    Catalogue, ClusterDvr, ClusterGroupView, ClusterNodeView, ClusterOverview, DvrRanges,
+    NodeState, NodeStatus, StateCount,
 };
 use crate::peer::auth::{CLUSTER, KeyRing, Secrets, SigningKeys, Verifier, now_ms};
 use crate::peer::client::{Call, FetchError, PeerClient};
@@ -558,12 +560,21 @@ impl ClusterService {
                 .set_failed(failed_jobs(&config, &hub.manager().statuses()));
         }
         let stages = self.inner.placement.stages();
+        let effective = api.config().effective();
         let entries = catalogue::entries(
             &rows,
             |id| api.link().generation_of(id),
             |id| api.link().codecs_of(id),
+            // What runs here: a placed stream records only on its DVR nodes (task 15.7).
+            |id| {
+                effective
+                    .stream(id)
+                    .and_then(|s| s.dvr.as_ref())
+                    .is_some_and(|d| d.records())
+            },
             |id| stages.get(id).cloned(),
         );
+        let archives = local_archives(api, &config);
         let revision = api.config().revision();
         let mut local = self
             .inner
@@ -571,8 +582,11 @@ impl ClusterService {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let catalogue_gen = local.catalogue.update(entries);
+        if let Some(table) = dvr_ranges::next_table(&local.dvr, dvr_ranges::entries(&archives)) {
+            local.dvr = Arc::new(table);
+        }
         let dvr_gen = local.dvr.generation;
-        let built = status::build(&status::LocalFacts {
+        let mut built = status::build(&status::LocalFacts {
             config: &config,
             cluster: &cluster,
             rows: &rows,
@@ -585,6 +599,7 @@ impl ClusterService {
             dvr_gen,
             revision: revision.short(),
         });
+        built.dvr_lag_ms = dvr_ranges::worst_lag_ms(&archives);
         local.status = Arc::new(built);
         local.rows = rows;
     }
@@ -868,6 +883,90 @@ impl ClusterService {
         out
     }
 
+    /// `GET /api/v1/cluster/dvr`: the archives of every node, this one first, from the
+    /// range tables this node holds (nothing is fetched).
+    #[must_use]
+    pub fn dvr_overview(&self) -> ClusterDvr {
+        let cluster = self.current();
+        let own = Arc::clone(
+            &self
+                .inner
+                .local
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .dvr,
+        );
+        let view = self.view();
+        let mut nodes: Vec<(&str, bool, NodeState, Option<&DvrRanges>)> =
+            vec![(self.inner.own_id.as_str(), true, NodeState::Up, Some(&*own))];
+        let tables: Vec<(&str, Option<Arc<DvrRanges>>, NodeState)> = cluster
+            .nodes
+            .iter()
+            .filter(|n| n.id != self.inner.own_id)
+            .map(|n| {
+                let peer = view.peer(&n.id);
+                (
+                    n.id.as_str(),
+                    peer.and_then(|p| p.dvr.clone()),
+                    peer.map_or(NodeState::Down, |p| p.state),
+                )
+            })
+            .collect();
+        nodes.extend(
+            tables
+                .iter()
+                .map(|(id, table, state)| (*id, false, *state, table.as_deref())),
+        );
+        dvr_ranges::overview(nodes)
+    }
+
+    /// Orders the sources (`(node or upstream id, the stream's id there)`) a DVR replication
+    /// of `stream` may copy from (task 15.10): the cluster nodes among them first, ranked by
+    /// how much of `[from_ms, to_ms)` their archive holds (their range tables), the least
+    /// loaded first among equals; nodes that do not answer are left out. Other upstreams
+    /// follow in their order. No I/O: it reads the view.
+    #[must_use]
+    pub fn order_dvr_sources(
+        &self,
+        stream: &str,
+        sources: Vec<(String, String)>,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> Vec<(String, String)> {
+        let cluster = self.current();
+        let (nodes, others): (Vec<_>, Vec<_>) = sources
+            .into_iter()
+            .partition(|(id, _)| *id != cluster.id && cluster.node(id).is_some());
+        if nodes.is_empty() {
+            return others;
+        }
+        let facts: Vec<dvr_ranges::DvrFacts> = self.with_view(|view| {
+            nodes
+                .iter()
+                .map(|(id, _)| {
+                    let peer = view.peer(id);
+                    dvr_ranges::DvrFacts {
+                        id: id.clone(),
+                        state: peer.map_or(NodeState::Down, |p| p.state),
+                        load: peer
+                            .and_then(|p| p.status.as_deref())
+                            .map_or(0.0, resolver::node_load),
+                        coverage_ms: peer
+                            .and_then(|p| p.dvr.as_ref())
+                            .and_then(|t| t.streams.iter().find(|s| s.stream == stream))
+                            .map_or(0, |s| dvr_ranges::coverage_ms(&s.ranges, from_ms, to_ms)),
+                    }
+                })
+                .collect()
+        });
+        let mut out: Vec<(String, String)> = dvr_ranges::rank_sources(&facts)
+            .into_iter()
+            .filter_map(|id| nodes.iter().find(|(n, _)| *n == id).cloned())
+            .collect();
+        out.extend(others);
+        out
+    }
+
     /// `GET /api/v1/cluster`.
     #[must_use]
     pub fn overview(&self) -> ClusterOverview {
@@ -901,6 +1000,43 @@ impl ClusterService {
             controller: Some(self.inner.controller.view()),
         }
     }
+}
+
+/// The archives of this node that go into its DVR range table: every enabled stream whose
+/// archive it keeps itself (records, mirrors or repairs; a stream that only relays catch-up
+/// keeps none). Reads the link registry's bounded ranges and the workers' statuses, no disk.
+fn local_archives(
+    api: &ApiState,
+    config: &gammity_config::model::Config,
+) -> Vec<dvr_ranges::LocalArchive> {
+    use dvr_ranges::{Keeping, LocalArchive};
+    let mirrors = api.link().dvr_mirrors();
+    config
+        .streams
+        .iter()
+        .filter(|s| s.enabled)
+        .filter_map(|s| {
+            let d = s.dvr.as_ref().filter(|d| d.enabled && !d.proxies())?;
+            let keeping = if d.mirrors() {
+                Keeping::Mirror
+            } else if d.repairs() {
+                Keeping::Repair
+            } else {
+                Keeping::Record
+            };
+            Some(LocalArchive {
+                stream: s.id.clone(),
+                keeping,
+                ranges_s: api.link().archive_ranges_of(&s.id),
+                mirror: (keeping == Keeping::Mirror)
+                    .then(|| mirrors.status(&s.id))
+                    .flatten(),
+                repair: (keeping == Keeping::Repair)
+                    .then(|| mirrors.repair_status(&s.id))
+                    .flatten(),
+            })
+        })
+        .collect()
 }
 
 fn ms(d: Duration) -> u64 {
@@ -1257,7 +1393,7 @@ struct ClusterStage {
 impl crate::link::derive::StageSource for ClusterStage {
     fn stage(&self, file: &gammity_config::Config) -> gammity_config::Stage {
         let (table, fenced_in) = self.placement.stage_input(clock::now_ms());
-        let out = derive::derive(derive::StageInput {
+        let out = stage::derive(stage::StageInput {
             file,
             own: &self.own,
             table: &table,
@@ -1365,7 +1501,7 @@ pub fn running_jobs(
             continue;
         };
         stages.insert(id.clone(), m.stage.clone());
-        let gated_only = !derive::stops_when_fenced(stream);
+        let gated_only = !stage::stops_when_fenced(stream);
         for job in &m.jobs {
             let r = running
                 .entry(job.clone())

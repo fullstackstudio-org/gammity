@@ -42,9 +42,12 @@ use crate::peer::refuse;
 
 /// The checks before the archive (see the module documentation).
 pub(crate) fn admit(config: &Config, peer: &str, id: &str) -> Result<(), Response> {
-    let (Some(peer), Some(stream)) = (config.link.peer(peer), config.stream(id)) else {
+    // `grants::peer`: a node of the cluster is an implicit peer (task 15.4), which is what
+    // lets cluster nodes replicate archives (task 15.10).
+    let (Some(peer), Some(stream)) = (grants::peer(config, peer), config.stream(id)) else {
         return Err(not_found());
     };
+    let peer = &*peer;
     if !peer.enabled || !grants::visible(peer, stream) {
         return Err(not_found());
     }
@@ -352,6 +355,32 @@ mod tests {
         // Outside the grant or unknown: the same 404.
         assert_eq!(status(admit(&c, "mirror", "hidden")), 404);
         assert_eq!(status(admit(&c, "mirror", "nope")), 404);
+        assert_eq!(status(admit(&c, "stranger", "rec")), 404);
+    }
+
+    #[test]
+    fn a_node_of_the_cluster_may_read_the_raw_archive_without_a_peer_entry() {
+        // Task 15.10: nodes replicate archives over the implicit peers of task 15.4.
+        let c: Config = serde_json::from_str(
+            r#"{ "version": 1,
+                 "http": { "listeners": [{ "bind": "127.0.0.1:8000" },
+                                          { "bind": "127.0.0.1:9000", "roles": ["cluster"] }] },
+                 "cluster": { "id": "n0", "secret": "cluster-secret-0123456789abcdef-0123",
+                     "allow_plaintext": true,
+                     "nodes": [ { "id": "n0", "url": "http://127.0.0.1:9001" },
+                                { "id": "n1", "url": "http://127.0.0.1:9002" } ] },
+                 "streams": [ { "id": "rec", "inputs": [], "dvr": { "retention_h": 1 } },
+                              { "id": "relay", "inputs": [],
+                                "dvr": { "enabled": false, "sync": { "mode": "proxy" } } } ] }"#,
+        )
+        .unwrap();
+        assert_eq!(status(admit(&c, "n1", "rec")), 200);
+        assert_eq!(
+            status(admit(&c, "n1", "relay")),
+            404,
+            "no archive of its own"
+        );
+        assert_eq!(status(admit(&c, "n0", "rec")), 404, "never itself");
         assert_eq!(status(admit(&c, "stranger", "rec")), 404);
     }
 

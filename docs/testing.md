@@ -525,6 +525,25 @@ the bandwidth cap, a refused share, provider failover, a session that fails mid-
 placements that keep being refused, a deleted range, a paused and a renamed archive, an incompatible provider) run
 in the quick tier as unit tests of `gammity-dvr`.
 
+### DVR gap repair over the link (`crates/gammity/tests/link_dvr_repair.rs`, `crates/gammity-dvr/src/sync/repair*.rs`)
+
+The harness test starts two servers without a `cluster` section that record the same looping file and name each
+other as upstream with `dvr.sync.mode: "repair"` (extents of 10 s through `GAMMITY_DVR_EXTENT_S`). B is killed for two
+minutes and started again; the test then requires, within two minutes, one range on B covering the outage, the
+repair's status `complete` with no hole, imported extents on disk, the imported segments equal to A's in both
+archives (read through the extent indexes; served segments get continuity counters of their own), and, with A
+killed, a VOD playlist across the former hole served by B alone with a discontinuity before and after the imported
+block. `GAMMITY_TEST_REPAIR_DOWN_S` shortens the outage for a quick local run. It is in the slow set (about 2.5
+minutes). The unit tests of `gammity-dvr` (quick tier) cover hole computation, clipping, numbering and the import
+index; a recording archive whose hole is filled byte for byte while its recorder keeps writing; a restart that
+finishes a half-done repair without duplicates; an upstream missing part of or all of the range; a refused share, an
+unreachable and a busy upstream; a paused and a removed archive; a locally deleted range; a refused import backing
+off; a crash at every step of an import's placement; a hole while the stream was off air (recorder attached); an
+unfillable hole that is never looked up; a range deleted during a download (refused at the placement); and a property
+test of sequence numbers and archive order over random outages and off-air pauses on our side and two upstreams with
+outages of their own, the second one coming up between passes, ending with nothing fillable left open
+(`PROPTEST_CASES` raises its 24 cases).
+
 ### The link in the dashboard (`ui/e2e/link.spec.ts`, `crates/gammity/tests/link.rs`)
 
 `link.spec.ts` runs against the same `gammity run` as the other dashboard tests, which has no link peers, so it

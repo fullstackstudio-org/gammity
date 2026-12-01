@@ -57,6 +57,9 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `nodes[]` | required | Every node, this one included, at most 64. |
 | `groups[]` | none | Named sets of nodes that share work for some roles. |
 | `scheduler` | `{ "rebalance": "manual" }` | `rebalance`: `manual` (only on request) or `auto` (guarded, see [Placement and the scheduler](#placement-and-the-scheduler)). |
+| `transport` | `http` | How a node pulls a stream from another node: `http` (HTTP-TS) or `srt`. The default of every hop; see [Transport per hop](#transport-per-hop-srt-between-sites). |
+| `srt_latency_ms` | what the providing node offers | SRT latency (20 to 10000) for hops over SRT that have none of their own. |
+| `transport_rules[]` | none | Transport per pair of nodes, groups or zones: `{ "a", "b", "transport", "latency_ms" }`, at most 64. |
 
 A node (`nodes[]`):
 
@@ -76,7 +79,7 @@ Validation also requires 1, 3 or 5 nodes with the `controller` role (2 or 4 cann
 partition; none is a warning, since placement and shared configuration need a controller), at least one listener
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
-Changes of `nodes`, `groups`, `scheduler`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts. The
+Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
 node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
 effect after a restart (gammity logs a warning until then).
 
@@ -347,7 +350,7 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 | `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
 | `<section>:none` | nothing: the section stays local, also when `cluster.sync` shares it |
-| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` |
+| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` and `link.mirrors` (never `link.peers`, `link.upstreams` or `link.srt_port`: those are a node's own trust relations) |
 
 Never shared: `version`, `http`, `cluster` (except its `sync` and `groups`, see below), `settings.data_dir`,
 `link.peers`, `link.upstreams` and `link.srt_port` (a node's trust relations with servers outside the cluster are its
@@ -731,10 +734,138 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   any link upstream (the EPG source `_link_<node>`, a preview output with `source: "link"`, `dvr.sync` in `proxy`
   mode), without configuration.
 - **Hops.** Each `gammity` input in `GET /api/v1/link` shows its provider, bitrate (`bitrate_bps`), reconnects, bytes
-  and `cluster_hop: true` when the provider is a node: the data of the topology view. The descriptor of a node's
-  stream says the stage it runs as (`state.stage`).
+  and `cluster_hop: true` when the provider is a node, plus its `transport` (`http` or `srt`), what decided it
+  (`transport_rule`) and, over SRT, the round-trip time, loss and retransmissions (`srt`): the data of the topology
+  view. The descriptor of a node's stream says the stage it runs as (`state.stage`).
 - **Picking a source.** `GET /api/v1/sources?kind=gammity&q=` merges the catalogues of the other nodes and the link
   upstreams into one searchable list (name, provider, its health, codecs, stage); the new-stream wizard uses it.
+
+### Transport per hop: SRT between sites
+
+A hop is one node pulling a stream from another. By default every hop is HTTP-TS on the cluster link: the cluster is
+usually one LAN or data centre, and HTTP reuses the listener, TLS and signing. Between sites a lossy path makes TCP
+stall, so a hop can run over SRT instead (the link's SRT transport, [link.md](link.md#srt-as-a-transport): signed
+stream id, AES-256 passphrase derived from the cluster secret; nothing about it is new here). `cluster.transport` is
+the default of every hop and `cluster.transport_rules` override it per pair:
+
+```json
+"cluster": {
+  "transport": "http",
+  "srt_latency_ms": 200,
+  "groups": [ { "id": "site-a", "nodes": ["a1", "a2"] }, { "id": "site-b", "nodes": ["b1", "b2"] } ],
+  "transport_rules": [
+    { "a": ["site-a"], "b": ["site-b"], "transport": "srt", "latency_ms": 300 },
+    { "a": ["a1"], "b": ["b1"], "transport": "http" }
+  ]
+}
+```
+
+- **Selectors.** Each side of a rule lists node ids, group ids and `zone:<name>` (the nodes whose `zone` is `<name>`).
+  A rule covers a hop when one end is on side `a` and the other on side `b`, in either direction (the path is the
+  same both ways), so one rule per pair of sites is enough.
+- **Precedence.** When several rules cover a hop the most specific wins: per side a node id counts 3, a group 2 and a
+  zone 1 (the best selector that matches), and the rule with the highest sum wins; equal sums go to the first rule.
+  A hop no rule covers takes `cluster.transport`. In the example the pair `a1` and `b1` stays on HTTP while every
+  other hop between the sites runs over SRT.
+- **Who decides.** The consuming node: its `ClusterResolver` hands the transport and latency of the hop between this
+  node and the chosen provider to the `gammity` input together with the provider, so the choice follows the provider
+  when the input fails over. A `gammity` input with its own `transport` other than `auto` wins over the rules (it
+  shows `transport_rule: "input"`). Derived streams (mirror rules) follow the rules like any other input. HTTP-only
+  traffic (guide, preview picture, catch-up, `dvr.sync`) is not affected.
+- **Latency.** The rule's `latency_ms`, else `cluster.srt_latency_ms`, else what the providing node offers; the pull
+  uses the larger of this and the input's own `latency_ms` and what the provider offers. 20 to 10000 ms.
+- **Both ends need the listener.** A node with a hop over SRT must have `link.srt_port` (a `link` section with only
+  the port is enough): validation refuses the rule on a node that lacks it (error at the rule, or at
+  `cluster.transport`). It can only check its own config: the other nodes of the rule need their own `link.srt_port`
+  and the same rules (or none: a pull is decided by the consuming node alone). A hop the rules send over SRT to a node
+  without the listener fails, shows the reason in `GET /api/v1/link` and in the log, and is never silently HTTP;
+  the next provider or a backup input takes over.
+- **Changing rules.** The rules are read when a pull starts and again every second. A change restarts only the pulls
+  whose transport (or SRT latency) it changed, over the new transport; every other pull keeps running untouched.
+  The rules are not part of the shared configuration (`cluster.sync` never carries `cluster`); put the same rules on
+  every node that pulls over those hops.
+- **Status per hop.** Each input of `GET /api/v1/link` has `transport`, `transport_rule` (the config path that
+  decided: `cluster.transport_rules[1]`, `cluster.transport`, `input`) and, over SRT, `srt`: `rtt_us`, `lost`,
+  `retransmitted`, `dropped` and the running `latency_ms`. The serving node lists the same pull as a session with its
+  transport.
+
+### Mirror rules in a cluster
+
+The delivery nodes of a cluster get their streams from other nodes with the mirror rules of the link
+(`link.mirrors[]`, [link.md](link.md)); one rule, shared through the controller, serves every edge. The reference
+case is the plain origin/edge install without groups or a scheduler:
+
+```json
+"cluster": {
+  "id": "edge1",
+  "sync": { "share": ["defaults"] },
+  "nodes": [ { "id": "origin1", ... }, { "id": "origin2", ... }, { "id": "edge1", "roles": ["deliver"], ... } ]
+},
+"link": { "mirrors": [{
+  "id": "origins", "from": ["origin1", "origin2"],
+  "outputs": [{ "type": "hls", "id": "hls" }], "on_demand": { "idle_timeout_s": 30 } }] }
+```
+
+- **`from` names nodes and groups** next to the ids of `link.upstreams`: a group stands for its members (without this
+  node), the order of `from` is the order of preference. The catalogue of a node is the one its heartbeat follows
+  (its `link_generation` per stream), read in full once and again whenever it changes.
+- **One stream, several providers.** A stream that several of the named nodes offer becomes one derived stream whose
+  `gammity` input lists all of them; the cluster ranking of the previous section picks the provider and fails over
+  to the next one (a derived stream is on demand by default: the pull starts with the first play request, and a play
+  request for a stream that is not derived yet reads the catalogues again, at most once a second, before it answers
+  404). A node that stops offering a stream, or leaves the cluster, drops out of that input; when no node offers the
+  stream any more it goes after the usual grace period of 10 s.
+- **Scope: `nodes`.** `nodes` names the nodes and groups that apply the rule; a node outside it ignores the rule and
+  never reads the catalogues the rule names. Without `nodes` a rule is applied by the nodes with the role `deliver`
+  (validation warns when no node has it). `nodes` is only valid with a `cluster` section.
+- **Shared.** `link.mirrors` is part of `"defaults"` (AD-55): enter the rule on the controller and every node gets
+  it; `link.peers`, `link.upstreams` and `link.srt_port` stay local. A configured stream with the id of a derived one
+  wins, as without a cluster.
+- **Cost.** A recomputation is one linear pass over the catalogues of the rules' providers (5,000 streams on 64 nodes
+  is 320,000 entries, tens of milliseconds in a release build), runs at most once a second, and nothing per entry is
+  copied except for the streams that are derived.
+
+
+### DVR replication between nodes
+
+The archive of a stream can be kept on several nodes with the two replication modes of the link
+(`streams[].dvr.sync`, [dvr.md](dvr.md#catch-up-from-another-gammity), [link.md](link.md)); the cluster adds the
+providers, the range tables and the view:
+
+```json
+"streams": [{ "id": "cam", "inputs": [ ... ],
+  "dvr": { "retention_h": 168, "sync": { "from": ["dvr"], "mode": "repair" } } }]
+```
+
+- **`sync.from` names nodes and groups** next to the ids of `link.upstreams`: a group stands for its members (without
+  this node). A node holds the stream under the stream's own id, and the nodes of a cluster share every raw archive
+  with each other (the share `dvr_mirror` needs no configuration between nodes). `mode: "mirror"` keeps a
+  byte-identical copy of one node's archive on this node (which records nothing itself); `mode: "repair"` is for
+  nodes that record the same stream (the DVR replicas of placement, both nodes of a standby pair): each fills its
+  holes from the others. The replicas of a placed stream use `repair` with `from` set to the DVR group; the
+  scheduler of the next stage wires that up for them.
+- **The provider is the node with the most complete range.** Every node publishes a DVR range table: per stream
+  its archive's recorded ranges (the ones its link descriptor carries, at most 256 per stream, merged across the
+  smallest gaps) and how it keeps them. The replication of a node orders the nodes of `from` that answer by how much of
+  its retention window their archive holds (differences below one minute are equal, then the less loaded node, then
+  the order of `from`), asks the first one and goes to the next when it cannot help. Nodes that are `down`,
+  `unauthorized` or `incompatible` are not asked; a node whose table has not been read yet is still a candidate.
+- **The tables are generation-gated.** The status document carries `dvr_gen`; a node fetches
+  `GET /cluster/v1/dvr/ranges` of a peer only when it moved, at most four fetches per round (every 500 ms), never
+  on a request path. The generation moves when a range starts or ends differently or the open end of the newest range
+  grew by 30 s or more (so the published end can lag the truth by about 40 s, which only under-claims), or when
+  the mode, the state, the provider, the holes, the lag (rounded: live under 5 s, then 5 s steps up to a minute and
+  30 s steps after) or the bytes behind (rounded up to a power of two) changed. A stream that only relays catch-up
+  (`mode: "proxy"`) is not in the table, and the table is empty (generation 0) on a node without an archive.
+- **`GET /api/v1/cluster/dvr`** lists every stream with an archive on any node and, per node (this one first), its
+  `mode` (`record`, `mirror`, `repair`), `sync_state`, `provider`, `lag_s` (mirror), `holes` (repair), `bytes_behind`
+  (mirror), `seconds` and `ranges`, with the node's `state`: a node that is not `up` shows the last table it
+  published. It is answered from the tables this node already holds; the node status of each node carries
+  `dvr_lag_ms`, its largest mirror lag, for the topology view. The catalogue entry of a node says `has_dvr` for the
+  streams it records.
+- **Failure behaviour.** With the node that records gone, a mirror or repair node serves catch-up from its own
+  archive; a restarted recorder fills its outage from the others within a few passes (the first pass runs five
+  seconds after the start, then every minute). Retention is local on every node.
 
 ## API, metrics and the command line
 
@@ -770,6 +901,9 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   `stopping`, `fencing`) and `gammity_cluster_job_moves_total` (moves this node decided as controller); the alert events `cluster_job_unplaced`, `cluster_job_moved` and `cluster_node_down`.
 - Stage derivation: `GET /api/v1/cluster/streams/{id}` (see [Stage derivation](#stage-derivation)); job reports carry
   `failed` with a `reason`.
+- DVR replication (see [DVR replication between nodes](#dvr-replication-between-nodes)): `GET /api/v1/cluster/dvr`
+  (per stream and node: `mode`, `sync_state`, `provider`, `lag_s`, `holes`, `bytes_behind`, `seconds`, `ranges`);
+  `dvr_gen` and `dvr_lag_ms` in every status document.
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
@@ -807,3 +941,10 @@ exclusive push from two nodes within 200 ms. `crates/gammity/tests/cluster_place
 processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.
+
+`crates/gammity/tests/cluster_dvr.rs` covers DVR replication with three processes (slow set): a mirror node keeps
+byte-identical sealed extents of the recording node's archive, a third node shows both archives with the mirror's
+provider and lag, and with the recording node killed the mirror serves catch-up alone; two recorders that name the
+DVR group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after
+the restart (`GAMMITY_TEST_REPAIR_DOWN_S` shortens the two-minute outage for a quick run). The provider choice is
+tested as a pure function (`cluster/dvr_ranges.rs`).

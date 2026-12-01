@@ -49,18 +49,23 @@
           : (row.video_codec ?? 'Audio only'),
   );
 
-  /** What to say on the frame when there is no picture. */
+  /**
+   * What to say on the frame when there is no picture, below the headline. The headline already
+   * names the stream's state, so an idle on-demand stream gets no second message (its preview
+   * request is expected to come up empty); the picture problems (waiting, failed) are only told
+   * while the stream is on air, where they are about the picture and not about the stream.
+   */
   const note = $derived.by(() => {
-    if (!preview || shown) return null;
+    if (!preview || shown || row.status === 'idle') return null;
     switch (preview.state) {
       case 'disabled':
         return 'Preview is off';
       case 'unavailable':
         return 'Previews need ffmpeg';
       case 'error':
-        return failure ?? preview.reason ?? 'Preview failed';
+        return row.status === 'onair' ? (failure ?? preview.reason ?? 'Preview failed') : null;
       default:
-        return failure ?? 'Waiting for the first picture';
+        return row.status === 'onair' ? (failure ?? 'Waiting for the first picture') : null;
     }
   });
 

@@ -44,10 +44,10 @@ use std::cell::Cell;
 
 use super::assignments::{Placement, RunningJob, fence_until};
 use super::capacity::{Health, JobState, NodeFacts, Reported};
-use super::derive::GateRule;
 use super::jobs::Job;
 use super::scheduler::tests::job;
 use super::scheduler::{Input, MoveRequest, Requests, Settings, schedule};
+use super::stage::GateRule;
 use super::table::Table;
 
 const LEASE_MS: u64 = 3000;

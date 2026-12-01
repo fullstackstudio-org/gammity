@@ -185,6 +185,8 @@ struct Fault {
 struct Status {
     enabled: bool,
     user_paused: bool,
+    /// Paused by the recorder because the stream is off air ([`DvrManager::set_idle`]).
+    idle: bool,
     pressure: bool,
     fault: Option<Fault>,
     last_error: Option<String>,
@@ -230,6 +232,7 @@ impl Archive {
             status: Mutex::new(Status {
                 enabled: true,
                 user_paused: false,
+                idle: false,
                 pressure: false,
                 fault: None,
                 last_error: None,
@@ -245,7 +248,7 @@ impl Archive {
         let st = lock(&self.status);
         if st.removed || !st.enabled {
             ArchiveState::Disabled
-        } else if st.user_paused || (st.pressure && on_full == OnFull::Pause) {
+        } else if st.user_paused || st.idle || (st.pressure && on_full == OnFull::Pause) {
             ArchiveState::Paused
         } else if st.pressure {
             ArchiveState::DiskFull
@@ -428,7 +431,41 @@ impl DvrManager {
         Ok(MirrorArchive {
             archive: a,
             inner: Arc::clone(&self.inner),
+            exclusive: true,
         })
+    }
+
+    /// A hold on archive `name` for the gap repair (`dvr.sync.mode: "repair"`, task 15L.10),
+    /// loading (and recovering) the archive first. Unlike [`DvrManager::open_mirror`] it is not
+    /// exclusive: the recorder keeps writing the archive, and the repair only places whole
+    /// sealed extents into holes of the past ([`crate::sync::repair`]). Blocking.
+    pub fn open_importer(
+        &self,
+        name: &str,
+        retention: RetentionConfig,
+    ) -> Result<MirrorArchive, DvrError> {
+        if self.inner.closing.load(Ordering::Acquire) {
+            return Err(DvrError::ShuttingDown);
+        }
+        let a = self.load(name, Some(retention))?;
+        Ok(MirrorArchive {
+            archive: a,
+            inner: Arc::clone(&self.inner),
+            exclusive: false,
+        })
+    }
+
+    /// [`DvrManager::open_importer`] on the blocking pool.
+    pub async fn open_importer_async(
+        self: &Arc<Self>,
+        name: &str,
+        retention: RetentionConfig,
+    ) -> Result<MirrorArchive, DvrError> {
+        let m = Arc::clone(self);
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || m.open_importer(&name, retention))
+            .await
+            .map_err(|e| DvrError::Io(io::Error::other(e.to_string())))?
     }
 
     /// [`DvrManager::open_mirror`] on the blocking pool.
@@ -484,6 +521,18 @@ impl DvrManager {
         Ok(())
     }
 
+    /// Pauses or resumes an archive whose stream is off air (the recorder's own pause; shown as
+    /// `paused` like the operator's, but a gap repair keeps working meanwhile: the archive
+    /// can still take imports into its past).
+    pub fn set_idle(&self, name: &str, idle: bool) -> Result<(), DvrError> {
+        let a = self.get(name)?;
+        lock(&a.status).idle = idle;
+        if idle {
+            enqueue(&self.inner, &a, Item::CloseExtent);
+        }
+        Ok(())
+    }
+
     /// A reader of archive `name`.
     #[must_use]
     pub fn reader(&self, name: &str) -> Option<ArchiveReader> {
@@ -526,8 +575,10 @@ impl DvrManager {
     pub fn delete_before(&self, name: &str, before_ms: i64) -> Result<(usize, u64), DvrError> {
         let a = self.get(name)?;
         // A mirrored archive must not copy the deleted range back in: the mirror keeps the
-        // time as a floor it never copies below.
-        let dir = read(&a.shared.dir);
+        // time as a floor it never copies below (so does a repair). Under the write lock of
+        // the directory: a placement holds the read lock from its floor check to its end, so
+        // none slips in between the floor and the deletion.
+        let dir = write(&a.shared.dir);
         if dir.join(crate::sync::mirror::PART_DIR).is_dir() {
             crate::sync::mirror::store_floor(&dir, before_ms)?;
         }
@@ -804,9 +855,13 @@ impl Drop for ArchiveHandle {
 
 /// The mirror's hold on an archive ([`DvrManager::open_mirror`]): the mirror writes the
 /// archive itself (see [`crate::sync::mirror`]). Dropping it lets a recorder attach again.
+/// The gap repair's hold ([`DvrManager::open_importer`]) is the same type without the
+/// exclusive claim: it only places sealed extents beside a running recorder.
 pub struct MirrorArchive {
     archive: Arc<Archive>,
     inner: Arc<Inner>,
+    /// Holds the archive instead of a recorder (a mirror), not beside one (the repair).
+    exclusive: bool,
 }
 
 impl std::fmt::Debug for MirrorArchive {
@@ -842,15 +897,21 @@ impl MirrorArchive {
         &self.archive.shared
     }
 
+    /// Whether this hold is exclusive (a mirror) rather than beside a recorder (the repair).
+    #[must_use]
+    pub fn exclusive(&self) -> bool {
+        self.exclusive
+    }
+
     /// The archive was removed, or the manager is shutting down: stop writing.
     #[must_use]
     pub fn closed(&self) -> bool {
         self.inner.closing.load(Ordering::Acquire) || lock(&self.archive.status).removed
     }
 
-    /// Whether the mirror may write now: what stops a recorder stops it too (removed,
-    /// shutting down, disabled, paused by the operator, disk pressure, also with
-    /// `on_full: pause`).
+    /// Whether the mirror (or the repair) may write now: what stops a recorder stops it too
+    /// (removed, shutting down, disabled, paused by the operator, disk pressure, also with
+    /// `on_full: pause`). The recorder's own pause while its stream is off air does not.
     #[must_use]
     pub fn may_write(&self) -> bool {
         if self.inner.closing.load(Ordering::Acquire) {
@@ -873,7 +934,9 @@ impl MirrorArchive {
 
 impl Drop for MirrorArchive {
     fn drop(&mut self) {
-        lock(&self.archive.status).attached = false;
+        if self.exclusive {
+            lock(&self.archive.status).attached = false;
+        }
     }
 }
 
@@ -1046,7 +1109,7 @@ fn handle(inner: &Inner, a: &Archive, item: Item) {
 
 fn mode(inner: &Inner, a: &Archive, now: i64) -> Mode {
     let st = lock(&a.status);
-    if st.removed || !st.enabled || st.user_paused {
+    if st.removed || !st.enabled || st.user_paused || st.idle {
         return Mode::Skip(false);
     }
     if st.pressure {

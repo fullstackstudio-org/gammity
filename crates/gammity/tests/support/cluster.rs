@@ -112,8 +112,6 @@ pub struct Options {
     pub tls_without_id: Option<usize>,
     /// `cluster.dead_after_ms` (default 2000 in the harness).
     pub dead_after_ms: Option<u32>,
-    /// The API listener also serves the play paths (HTTP-TS, HLS).
-    pub play: bool,
     /// The `roles` of node `i` in `cluster.nodes` (default: controller and ingest).
     pub roles: Vec<(usize, Value)>,
     /// Extra top-level config keys per node (merged into the generated config).
@@ -122,6 +120,9 @@ pub struct Options {
     pub cluster_extra: Vec<(usize, Value)>,
     /// Extra environment variables per node (name, value).
     pub env: Vec<(usize, String, String)>,
+    /// The nodes whose API listener also has the `play` role (HLS, HTTP-TS and the like are
+    /// served on the API port).
+    pub play: Vec<usize>,
 }
 
 /// One gammity process.
@@ -351,7 +352,8 @@ impl TestCluster {
                 "version": 1,
                 "settings": { "data_dir": dir.join("data") },
                 "http": { "listeners": [
-                    { "bind": format!("127.0.0.1:{api_port}"), "roles": if options.play { json!(["api", "play"]) } else { json!(["api"]) } },
+                    { "bind": format!("127.0.0.1:{api_port}"),
+                      "roles": if options.play.contains(&i) { json!(["api", "play"]) } else { json!(["api"]) } },
                     { "bind": format!("127.0.0.1:{cluster_port}"), "roles": ["cluster"] }
                 ] },
                 "cluster": cluster,
@@ -490,6 +492,16 @@ impl TestCluster {
             }
         }
         std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    }
+
+    /// Makes node `i` read its (possibly edited) config file again without restarting it
+    /// (SIGHUP), as [`TestCluster::edit_cluster`] changes it.
+    pub fn reload(&self, i: usize) {
+        if let Some(child) = &self.nodes[i].child {
+            let _ = Command::new("kill")
+                .args(["-HUP", &child.id().to_string()])
+                .status();
+        }
     }
 
     /// Restarts node `i` with its (possibly edited) config and waits until its API answers.

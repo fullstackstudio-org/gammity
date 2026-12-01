@@ -63,9 +63,9 @@ use tokio::sync::watch;
 
 use super::capacity::{self, Health, JobState};
 use super::clock;
-use super::derive::GateRule;
 use super::jobs::{self, Job, JobKind};
 use super::scheduler::{self, Output, Requests, Settings};
+use super::stage::GateRule;
 use super::table::{self, Table};
 use super::{ClusterService, PREFIX};
 use crate::ApiState;

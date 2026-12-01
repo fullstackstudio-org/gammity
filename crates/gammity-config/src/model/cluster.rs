@@ -107,6 +107,111 @@ pub struct Cluster {
     /// transcoders are moved between nodes.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub scheduler: SchedulerSettings,
+    /// How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;
+    /// HTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It
+    /// is the default for every hop; `transport_rules` override it per pair of nodes, groups
+    /// or zones. A `gammity` input with its own `transport` other than `auto` wins over both.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    #[schemars(transform = super::defaults::default_schema::<ClusterTransport>)]
+    pub transport: ClusterTransport,
+    /// SRT latency in milliseconds for hops over SRT that have none of their own; the pull
+    /// uses the larger of this and what the providing node offers. Default: what the
+    /// providing node offers (200 ms unless its link output says otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 20, max = 10_000))]
+    pub srt_latency_ms: Option<u32>,
+    /// Transport per pair of nodes, groups or zones (at most 64). A hop between two nodes
+    /// takes the transport of the most specific rule that covers it (a node id counts more
+    /// than a group, a group more than a zone; equal: the first rule); a hop no rule covers
+    /// takes `transport`. Changing the rules applies live: a running pull whose transport
+    /// changed is restarted, the others are left alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transport_rules: Vec<TransportRule>,
+}
+
+/// Most `cluster.transport_rules`.
+pub const MAX_TRANSPORT_RULES: usize = 64;
+
+/// The transport of a hop between two nodes (`cluster.transport`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterTransport {
+    /// HTTP-TS on the cluster link (the default; TCP, TLS and signing of the cluster).
+    #[default]
+    Http,
+    /// SRT on the providing node's `link.srt_port`, authorised in the handshake with the link
+    /// keys derived from the cluster secret.
+    Srt,
+}
+
+impl ClusterTransport {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Srt => "srt",
+        }
+    }
+}
+
+/// Prefix of a zone selector in a transport rule: `zone:<name>` stands for the nodes whose
+/// `zone` is `<name>`.
+pub const ZONE_SELECTOR: &str = "zone:";
+
+/// A transport for the hops between two sets of nodes (`cluster.transport_rules[]`).
+///
+/// Each side lists selectors: a node id, a group id, or `zone:<name>` (the nodes with that
+/// `zone`). A hop (one node pulling a stream from another) is covered when one end is on side
+/// `a` and the other on side `b`, in either direction. When several rules cover a hop the most
+/// specific wins: per side a node id counts 3, a group 2 and a zone 1 (the best selector that
+/// matches), and the rule with the highest sum wins; equal sums go to the first rule in the
+/// list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TransportRule {
+    /// One side of the hop: node ids, group ids or `zone:<name>`.
+    pub a: Vec<String>,
+    /// The other side of the hop.
+    pub b: Vec<String>,
+    /// The transport of the covered hops.
+    pub transport: ClusterTransport,
+    /// SRT latency in milliseconds for these hops (only with `srt`). Default:
+    /// `cluster.srt_latency_ms`, else what the providing node offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 20, max = 10_000))]
+    pub latency_ms: Option<u32>,
+}
+
+/// Where the transport of a hop came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopSource {
+    /// `cluster.transport`: no rule covers the hop.
+    Default,
+    /// `cluster.transport_rules[index]`.
+    Rule(usize),
+}
+
+impl HopSource {
+    /// The config path that decided, for status and logs.
+    #[must_use]
+    pub fn describe(self) -> String {
+        match self {
+            Self::Default => "cluster.transport".to_owned(),
+            Self::Rule(i) => format!("cluster.transport_rules[{i}]"),
+        }
+    }
+}
+
+/// The transport of one hop and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hop {
+    /// The transport to pull with.
+    pub transport: ClusterTransport,
+    /// The SRT latency asked for, for `srt` (none: what the provider offers).
+    pub latency_ms: Option<u32>,
+    /// What decided.
+    pub source: HopSource,
 }
 
 /// The scheduler of the controller (`cluster.scheduler`, AD-49).
@@ -224,7 +329,7 @@ pub struct ClusterSync {
     /// `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
     /// (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
     /// whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
-    /// streams, multiplexes, transcoders, transcode_profiles, softcam and cas).
+    /// streams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub share: Vec<String>,
     /// Parts of what `share` names that stay local: a part of a shared section
@@ -262,6 +367,71 @@ impl Cluster {
     #[must_use]
     pub fn node(&self, id: &str) -> Option<&ClusterNode> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// How `consumer` pulls a stream from `provider` (task 15.13): the most specific
+    /// `transport_rules` entry that covers the hop, else `transport`. See [`TransportRule`]
+    /// for the precedence.
+    #[must_use]
+    pub fn hop(&self, consumer: &str, provider: &str) -> Hop {
+        let mut best: Option<(u32, usize, &TransportRule)> = None;
+        for (index, rule) in self.transport_rules.iter().enumerate() {
+            let score = |a: &[String], b: &[String]| {
+                Some(self.side_score(a, consumer)? + self.side_score(b, provider)?)
+            };
+            let Some(score) = score(&rule.a, &rule.b).max(score(&rule.b, &rule.a)) else {
+                continue;
+            };
+            if best.is_none_or(|(s, _, _)| score > s) {
+                best = Some((score, index, rule));
+            }
+        }
+        match best {
+            Some((_, index, rule)) => Hop {
+                transport: rule.transport,
+                latency_ms: rule.latency_ms.or(self.srt_latency_ms),
+                source: HopSource::Rule(index),
+            },
+            None => Hop {
+                transport: self.transport,
+                latency_ms: self.srt_latency_ms,
+                source: HopSource::Default,
+            },
+        }
+    }
+
+    /// How specifically the selectors of one side of a rule name `node`: 3 for its id, 2 for
+    /// a group it is in, 1 for its zone; `None` when no selector matches.
+    fn side_score(&self, selectors: &[String], node: &str) -> Option<u32> {
+        selectors
+            .iter()
+            .filter_map(|s| self.selector_score(s, node))
+            .max()
+    }
+
+    fn selector_score(&self, selector: &str, node: &str) -> Option<u32> {
+        if let Some(zone) = selector.strip_prefix(ZONE_SELECTOR) {
+            let own = self.node(node)?.zone.as_deref()?;
+            return (own == zone).then_some(1);
+        }
+        if selector == node {
+            return Some(3);
+        }
+        self.groups
+            .iter()
+            .find(|g| g.id == selector)
+            .filter(|g| g.nodes.iter().any(|n| n == node))
+            .map(|_| 2)
+    }
+
+    /// The nodes a transport rule selector stands for (empty when it names nothing).
+    #[must_use]
+    pub fn selector_nodes(&self, selector: &str) -> Vec<&str> {
+        self.nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .filter(|n| self.selector_score(selector, n).is_some())
+            .collect()
     }
 
     /// The ids of the groups `node` is a member of.
@@ -415,4 +585,145 @@ pub struct ClusterGroup {
     /// gets the parts of all of them; two of its groups sharing the same part is an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<ClusterSync>,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Two sites: `a1`, `a2` in zone `a` (group `site-a`), `b1`, `b2` in zone `b`.
+    fn cluster(rules: &str, transport: &str) -> Cluster {
+        serde_json::from_str(&format!(
+            r#"{{
+                "id": "a1", "secret": "0123456789abcdef0123456789abcdef",
+                "transport": "{transport}",
+                "nodes": [
+                    {{ "id": "a1", "url": "http://127.0.0.1:1", "zone": "a" }},
+                    {{ "id": "a2", "url": "http://127.0.0.1:2", "zone": "a" }},
+                    {{ "id": "b1", "url": "http://127.0.0.1:3", "zone": "b" }},
+                    {{ "id": "b2", "url": "http://127.0.0.1:4", "zone": "b" }}
+                ],
+                "groups": [
+                    {{ "id": "site-a", "nodes": ["a1", "a2"] }},
+                    {{ "id": "site-b", "nodes": ["b1", "b2"] }}
+                ],
+                "transport_rules": {rules}
+            }}"#
+        ))
+        .expect("cluster")
+    }
+
+    fn hop(c: &Cluster, consumer: &str, provider: &str) -> (ClusterTransport, HopSource) {
+        let h = c.hop(consumer, provider);
+        (h.transport, h.source)
+    }
+
+    #[test]
+    fn without_rules_every_hop_takes_the_default() {
+        let c = cluster("[]", "http");
+        assert_eq!(
+            hop(&c, "a1", "b1"),
+            (ClusterTransport::Http, HopSource::Default)
+        );
+        let c = cluster("[]", "srt");
+        assert_eq!(
+            hop(&c, "a1", "a2"),
+            (ClusterTransport::Srt, HopSource::Default)
+        );
+    }
+
+    #[test]
+    fn a_node_pair_rule_covers_that_pair_in_both_directions_only() {
+        let c = cluster(
+            r#"[{ "a": ["a1"], "b": ["b1"], "transport": "srt", "latency_ms": 300 }]"#,
+            "http",
+        );
+        for (x, y) in [("a1", "b1"), ("b1", "a1")] {
+            let h = c.hop(x, y);
+            assert_eq!(h.transport, ClusterTransport::Srt, "{x} {y}");
+            assert_eq!(h.latency_ms, Some(300));
+            assert_eq!(h.source, HopSource::Rule(0));
+        }
+        for (x, y) in [("a1", "b2"), ("a2", "b1"), ("a1", "a2"), ("b1", "b2")] {
+            assert_eq!(hop(&c, x, y).1, HopSource::Default, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_group_pair_and_a_zone_pair_cover_every_cross_site_hop() {
+        for rules in [
+            r#"[{ "a": ["site-a"], "b": ["site-b"], "transport": "srt" }]"#,
+            r#"[{ "a": ["zone:a"], "b": ["zone:b"], "transport": "srt" }]"#,
+            r#"[{ "a": ["site-a", "nowhere"], "b": ["zone:b"], "transport": "srt" }]"#,
+        ] {
+            let c = cluster(rules, "http");
+            for (x, y) in [("a1", "b1"), ("a2", "b2"), ("b1", "a2")] {
+                assert_eq!(hop(&c, x, y).0, ClusterTransport::Srt, "{rules} {x} {y}");
+            }
+            for (x, y) in [("a1", "a2"), ("b1", "b2")] {
+                assert_eq!(hop(&c, x, y).0, ClusterTransport::Http, "{rules} {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_most_specific_rule_wins_whatever_the_order() {
+        let rules = r#"[
+            { "a": ["zone:a"], "b": ["zone:b"], "transport": "srt", "latency_ms": 100 },
+            { "a": ["site-a"], "b": ["site-b"], "transport": "srt", "latency_ms": 200 },
+            { "a": ["a1"], "b": ["b1"], "transport": "http" }
+        ]"#;
+        let c = cluster(rules, "http");
+        assert_eq!(
+            hop(&c, "a1", "b1"),
+            (ClusterTransport::Http, HopSource::Rule(2))
+        );
+        assert_eq!(c.hop("a2", "b1").latency_ms, Some(200));
+        assert_eq!(
+            hop(&c, "a2", "b1").1,
+            HopSource::Rule(1),
+            "group beats zone"
+        );
+        // A node against a group (3 + 2) beats a group pair (2 + 2).
+        let rules = r#"[
+            { "a": ["site-a"], "b": ["site-b"], "transport": "srt" },
+            { "a": ["a1"], "b": ["site-b"], "transport": "http" }
+        ]"#;
+        let c = cluster(rules, "srt");
+        assert_eq!(hop(&c, "a1", "b2").1, HopSource::Rule(1));
+        assert_eq!(hop(&c, "a2", "b2").1, HopSource::Rule(0));
+    }
+
+    #[test]
+    fn equal_rules_go_to_the_first_and_the_cluster_latency_is_the_fallback() {
+        let rules = r#"[
+            { "a": ["site-a"], "b": ["site-b"], "transport": "srt" },
+            { "a": ["site-b"], "b": ["site-a"], "transport": "http" }
+        ]"#;
+        let mut c = cluster(rules, "http");
+        assert_eq!(
+            hop(&c, "a1", "b1"),
+            (ClusterTransport::Srt, HopSource::Rule(0))
+        );
+        assert_eq!(c.hop("a1", "b1").latency_ms, None);
+        c.srt_latency_ms = Some(400);
+        assert_eq!(c.hop("a1", "b1").latency_ms, Some(400));
+        assert_eq!(
+            c.hop("a1", "a2").latency_ms,
+            Some(400),
+            "also on the default"
+        );
+    }
+
+    #[test]
+    fn a_zone_selector_needs_the_zone_and_selectors_name_their_nodes() {
+        let mut c = cluster("[]", "http");
+        c.nodes[3].zone = None;
+        assert_eq!(c.selector_nodes("zone:b"), ["b1"]);
+        assert_eq!(c.selector_nodes("site-a"), ["a1", "a2"]);
+        assert_eq!(c.selector_nodes("a2"), ["a2"]);
+        assert!(c.selector_nodes("zone:nowhere").is_empty());
+        assert!(c.selector_nodes("ghost").is_empty());
+    }
 }

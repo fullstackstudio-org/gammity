@@ -27,6 +27,42 @@ All notable changes to gammity are documented in this file. The format is based 
   catalogue says the stage a node runs a stream as (`ingest`, `transcode`, `dvr`, `deliver`). See "Stage
   derivation" in [docs/cluster.md](docs/cluster.md#stage-derivation).
 
+- `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
+  the qdiscs over rtnetlink) without root and reports, per check, a severity, what it found, the recommended value, why
+  it matters and the command that fixes it: `rmem_max`/`wmem_max`/`netdev_max_backlog`, packets dropped in the input
+  queues and by the NICs, NIC queues against CPU cores, RPS/XPS, interrupt spread, `fq` or `etf` per interface (a
+  warning when `-c <config>` has `settings.net.txtime` on), multicast route, `rp_filter`, IGMP version, CPU governor,
+  clock source and the open-files limit. `--json` prints the report as JSON, `--strict` also fails on warnings; the exit
+  code is 2 when a critical item fails. On other platforms every check is skipped. The guide to the checks, with the
+  measurements of task 17.1, is "Tuning guide" in docs/perf.md. The same report over the API and in the dashboard
+  (`GET /system/net`) is not part of this change.
+
+- SRT between cluster nodes, by rule (task 15.13). `cluster.transport` (`http`, the default, or `srt`) and
+  `cluster.transport_rules[]` choose the transport of every hop between two nodes: a rule names two sides of node ids,
+  group ids or `zone:<name>` and covers the hops between them in both directions, with an optional `latency_ms` (and
+  `cluster.srt_latency_ms` as the default). The most specific rule wins (node over group over zone, then the first),
+  so lossy hops between sites run over SRT while hops inside a site stay on HTTP-TS. The cluster resolver hands the
+  transport to the `gammity` input with the provider, an input's own `transport` still wins, a rule changed in the
+  config restarts only the pulls whose transport it changed, and a node with SRT hops must have `link.srt_port`
+  (validation). `GET /api/v1/link` shows per hop the transport, what decided it (`transport_rule`) and the
+  round-trip time, loss and retransmissions. The SRT security properties of the link are unchanged (signed stream id,
+  per-peer AES-256 passphrase from the cluster secret). See "Transport per hop" in docs/cluster.md.
+
+- DVR replication between cluster nodes (task 15.10). `streams[].dvr.sync.from` also names the nodes and groups of the
+  cluster (a group stands for its other members); the mirror and repair workers of the link copy from the node whose
+  archive holds the most of the retention window, skip nodes that do not answer, and fall back to the next. Every node
+  publishes a DVR range table (per stream the recorded ranges and how the node keeps them, generation-gated and
+  bounded like a link descriptor) that the others fetch from `GET /cluster/v1/dvr/ranges`; the new
+  `GET /api/v1/cluster/dvr` shows per stream and node the mode, provider, lag, holes and bytes behind, and the node
+  status carries `dvr_lag_ms` for the topology view. The catalogue entry now says `has_dvr` for streams a node
+  records. See "DVR replication between nodes" in docs/cluster.md.
+- Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
+  stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
+  ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups
+  (default inside a cluster: the nodes with the role `deliver`; a node outside the scope ignores the rule and never
+  reads its catalogues). `link.mirrors` is now part of the shared `"defaults"`, so one rule entered on the controller
+  serves every edge; `link.peers`, `link.upstreams` and `link.srt_port` stay local. See "Mirror rules in a cluster" in
+  docs/cluster.md.
 - SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
   over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
   on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the
@@ -116,6 +152,29 @@ All notable changes to gammity are documented in this file. The format is based 
   event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
   listed in `GET /streams/{id}/ecm`.
 
+- DVR gap repair over the gammity link (task 15L.10). `streams[].dvr.sync.mode: "repair"` (no longer refused as "not
+  available yet") records the stream and fills the holes of the archive from an upstream that shares `dvr_mirror`:
+  shortly after the start and then every minute, the gaps of more than 2 s between two local extents (inside the
+  retention, above the delete floor) are compared with the upstream's extents, and the upstream's whole segments that
+  fit into a hole (at most 1 s of overlap on either side) are imported as new local extents flagged imported, under
+  sequence numbers from the top of the block the recorder skipped at its restart (one left free before the data after
+  the hole, so both joins are discontinuities). Imports reuse the mirror's verified, crash-safe placement (a crash
+  leaves nothing or the whole extent; a half-filled hole is finished at the next pass, never duplicated), never touch
+  a sealed local extent, share the bandwidth cap and the two transfers per upstream, retry a failed upstream soon and
+  back off per hole after a refusal (1 min doubling to 1 h), and respect pause, disk pressure and removal. Until a
+  hole is filled its catch-up is relayed from the upstream (the range fallback now also works in `repair` mode).
+  `GET /streams/{id}/dvr` shows `sync.state`, `holes`, `pending`, `repaired` and `segments`; metric
+  `gammity_dvr_repair_holes`. Readers ignore the gap flag of the first segment after an imported extent (the hole it
+  marked is filled), so a repaired archive is one range again. A placement whose directory sync fails after its index
+  is in place now enters the extent table (nothing can be placed beside it). The recorder now also reserves a
+  sequence number per second of a pause while the stream is off air (not only at a restart), and that pause no longer
+  stops a repair (a separate idle flag beside the operator's pause). Imports are numbered by time, so gaps left inside
+  an import stay fillable from another upstream; holes without free numbers are reported as `unfillable` and never
+  looked up; holes no upstream covers are looked up again after 5 min (doubling to 1 h). The copy floor is checked
+  again at every placement (mirror too), and the mirror no longer plans extents that start below it. Imported segments
+  must start with a TS sync byte, part files carry a hash of the upstream's records, and parts of waiting holes are
+  kept. The link's extent list is read page by page when it is truncated, and a switch between `mirror` and `repair`
+  waits for the old worker to stop.
 - DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
   crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
   thumbnails and the programme list included), also while the upstream is down; no recorder runs for such a stream.

@@ -87,14 +87,19 @@ pub struct StreamDvr {
 #[serde(deny_unknown_fields)]
 pub struct DvrSync {
     /// `"input"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids
-    /// (`link.upstreams[]`), best first. Default: `"input"`.
+    /// (`link.upstreams[]`), best first. In a cluster the list may also name nodes and groups
+    /// (a group stands for its other members; the node whose archive holds the most of the
+    /// retention window is copied from first). Default: `"input"`.
     #[serde(default, skip_serializing_if = "DvrSyncFrom::is_input")]
     #[schemars(transform = d::default_schema::<DvrSyncFrom>)]
     pub from: DvrSyncFrom,
     /// `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
     /// of the upstream's archive and serve catch-up from it (needs `enabled: true` and the
     /// upstream's `dvr_mirror` share; this server does not record the stream itself);
-    /// `repair`: record locally and fill holes from the upstream (not available yet).
+    /// `repair`: record locally and fill the holes of the archive (outages of this server)
+    /// from the upstream's archive, at the start and then every minute (needs
+    /// `enabled: true` and the upstream's `dvr_mirror` share; until a hole is filled, catch-up
+    /// of it is relayed from the upstream when it shares `dvr`).
     pub mode: DvrSyncMode,
 }
 
@@ -104,7 +109,7 @@ pub struct DvrSync {
 pub enum DvrSyncFrom {
     /// `"input"`.
     Keyword(DvrSyncKeyword),
-    /// Upstream ids of `link.upstreams`, best first.
+    /// Upstream ids of `link.upstreams`, cluster node ids and cluster group ids, best first.
     Upstreams(Vec<String>),
 }
 
@@ -138,7 +143,7 @@ pub enum DvrSyncMode {
     Proxy,
     /// Keep a byte-identical copy of the upstream's archive.
     Mirror,
-    /// Record locally and fill holes from the upstream.
+    /// Record locally and fill the holes of the archive from the upstream's.
     Repair,
 }
 
@@ -170,6 +175,25 @@ impl StreamDvr {
         self.sync
             .as_ref()
             .is_some_and(|s| s.mode == DvrSyncMode::Mirror)
+    }
+
+    /// Whether the archive's holes are filled from an upstream (`sync.mode: "repair"`): the
+    /// stream records and a repair imports what its outages missed.
+    #[must_use]
+    pub fn repairs(&self) -> bool {
+        self.enabled
+            && self
+                .sync
+                .as_ref()
+                .is_some_and(|s| s.mode == DvrSyncMode::Repair)
+    }
+
+    /// Whether catch-up of a range the local archive lacks is relayed from a link upstream:
+    /// in `proxy` mode, and in `repair` mode until the repair filled the range (the range
+    /// fallback of AD-72 point 7).
+    #[must_use]
+    pub fn falls_back(&self) -> bool {
+        self.proxies() || self.repairs()
     }
 
     /// Whether this server records the stream into the archive itself: enabled and not a

@@ -234,6 +234,7 @@ pub fn router_with_api(
                     "/cluster/nodes/{id}/undrain",
                     post(routes::cluster::undrain),
                 )
+                .route("/cluster/dvr", get(routes::cluster::dvr))
                 .route("/cluster/jobs", get(routes::cluster::jobs))
                 .route("/cluster/streams/{id}", get(routes::cluster::stream))
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))

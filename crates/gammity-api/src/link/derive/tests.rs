@@ -346,7 +346,7 @@ fn a_derived_part_added_to_a_configured_stream_restarts_nothing_else() {
     );
     let extra = DeriveExtra {
         parts: vec![Arc::new(PreviewDeriver)],
-        stage: None,
+        ..DeriveExtra::default()
     };
     let down = LinkSnapshot::default();
     let mut up = LinkSnapshot::default();
