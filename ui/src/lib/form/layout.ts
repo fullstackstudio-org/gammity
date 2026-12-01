@@ -3,6 +3,7 @@
 // the schema is never unreachable.
 
 import type { SchemaModel, Node } from '../schema';
+import { prefillDefaults } from '../defaults';
 
 export const PRIMARY: Record<string, string[]> = {
   'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble', 't2mi'],
@@ -218,7 +219,8 @@ export function newItem(
     for (let n = 2; taken.includes(id); n += 1) id = `${base}-${n}`;
     item.id = id;
   }
-  return item;
+  // The entry starts with the defaults of the settings its form shows (task 18.7), so it is pinned.
+  return prefillDefaults(model, variant, `${model.shape(unionNode).ref ?? ''}:${tag}`, PRIMARY, item);
 }
 
 /** Settings that carry over when the delivery system of a tuning changes. */

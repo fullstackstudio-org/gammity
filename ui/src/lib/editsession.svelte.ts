@@ -10,6 +10,8 @@
 import { api, ApiFailure, errorText } from './api';
 import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
+import { PRIMARY } from './form/layout';
+import { prefillDefaults } from './defaults';
 import { IdFollower, numberedId } from './ids';
 import { shortRevision } from './format';
 import { live } from './live.svelte';
@@ -275,6 +277,8 @@ export class EditSession {
       const reply =
         this.mode === 'edit' && this.id ? await this.kind.read(this.id) : await this.kind.starter(this.from);
       this.derived = !!(reply.data as Obj | null)?.origin;
+      // A new entity (not a copy) starts with the defaults of its settings, so it is pinned (task 18.7).
+      if (this.mode === 'new' && !this.from) prefillDefaults(m, node, this.kind.def, PRIMARY, reply.data);
       this.raw = clone(reply.data);
       this.draft = clone(reply.data);
       this.follower = null;
