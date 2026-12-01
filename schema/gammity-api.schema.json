@@ -7265,9 +7265,16 @@
             "null"
           ]
         },
+        "reason": {
+          "description": "Why the node cannot run it (`failed`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "default": "",
-          "description": "State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the\nnode stopped by itself: no controller that sees it for `lease_ms`).",
+          "description": "State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that\nproduces nothing exclusive on the node: no controller that sees it for `lease_ms`, or\nthe table took it away) or `failed` (the node cannot run it, see `reason`).",
           "type": "string"
         }
       },

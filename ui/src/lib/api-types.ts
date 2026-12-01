@@ -2250,8 +2250,11 @@ export interface JobReport {
   id?: string;
   /** Measured bitrate of the job, Mbit/s. */
   mbps?: number | null;
-  /** State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the
-   * node stopped by itself: no controller that sees it for `lease_ms`). */
+  /** Why the node cannot run it (`failed`). */
+  reason?: string | null;
+  /** State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that
+   * produces nothing exclusive on the node: no controller that sees it for `lease_ms`, or
+   * the table took it away) or `failed` (the node cannot run it, see `reason`). */
   state?: string;
 }
 

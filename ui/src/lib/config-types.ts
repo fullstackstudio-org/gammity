@@ -2247,6 +2247,11 @@ export type Output = {
   scramble?: OutputScramble | null;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
@@ -2272,6 +2277,11 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   type: "http_ts";
@@ -2314,6 +2324,11 @@ export type Output = {
    * a quarter second), so ad boundaries fall on segment boundaries. Never cuts without a
    * keyframe; segments stay at least one second long. */
   split_at_cues?: boolean;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "hls";
@@ -2355,6 +2370,11 @@ export type Output = {
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
    * HLS output). */
   split_at_cues?: boolean;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "dash";
@@ -2388,6 +2408,11 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   type: "icecast";
 } | {
   /** Connection timeout in seconds. */
@@ -2434,6 +2459,11 @@ export type Output = {
   port: number;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
@@ -2465,6 +2495,11 @@ export type Output = {
    * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
    * viewer asks for it). */
   source?: PreviewSource;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   type: "preview";
   /** Image width in pixels. */
   width?: number;
@@ -2499,6 +2534,11 @@ export type Output = {
    * wait doubles up to 30 seconds (or this value, if larger) while the server stays
    * unavailable. Default: 5. */
   reconnect_s?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   type: "rtmp";
   /** `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
    * 1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names
@@ -2535,6 +2575,11 @@ export type Output = {
   input_bitrate_kbps?: number | null;
   /** Constellation. */
   modulation?: ModulatorModulation;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Broadcast standard. */
   standard?: ModulatorStandard;
   /** DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the
@@ -2560,6 +2605,11 @@ export type Output = {
   /** Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this
    * value, if larger) while the server stays unavailable. Default: 5. */
   reconnect_s?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Seconds to wait for the connection and for each write. Default: 10. */
   timeout_s?: number;
   type: "http_push";
@@ -2582,6 +2632,11 @@ export type Output = {
   share?: LinkShare[] | null;
   /** SRT latency offered to subscribers, in milliseconds. Default: 200. */
   srt_latency_ms?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
   /** Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set). */
   transports?: LinkTransport[];
   type: "link";
@@ -2597,6 +2652,9 @@ export type OutputScramble = {
   pids?: ScramblePids;
   type: "biss";
 };
+
+/** `outputs[].stage`: which stage of a placed stream an output runs with (AD-48). */
+export type OutputStage = "ingest" | "deliver";
 
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";

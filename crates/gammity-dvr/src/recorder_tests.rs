@@ -164,6 +164,7 @@ impl Rig {
             status: status_tx,
             cancel: self.cancel.clone(),
             stats: Arc::new(OutputStats::default()),
+            gate: gammity_core::gate::SendGate::open(),
         };
         self.task = Some(tokio::spawn(factory.create().unwrap().run(ctx)));
     }

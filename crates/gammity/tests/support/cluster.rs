@@ -112,6 +112,10 @@ pub struct Options {
     pub tls_without_id: Option<usize>,
     /// `cluster.dead_after_ms` (default 2000 in the harness).
     pub dead_after_ms: Option<u32>,
+    /// The API listener also serves the play paths (HTTP-TS, HLS).
+    pub play: bool,
+    /// The `roles` of node `i` in `cluster.nodes` (default: controller and ingest).
+    pub roles: Vec<(usize, Value)>,
     /// Extra top-level config keys per node (merged into the generated config).
     pub extra: Vec<(usize, Value)>,
     /// Extra keys of the `cluster` section per node (merged into it).
@@ -300,7 +304,10 @@ impl TestCluster {
                     "id": format!("n{i}"),
                     "url": format!("{scheme}://127.0.0.1:{cp}"),
                     "api_url": format!("http://127.0.0.1:{ap}"),
-                    "roles": if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
+                    "roles": options.roles.iter().find(|(k, _)| *k == i).map_or_else(
+                        || if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
+                        |(_, r)| r.clone(),
+                    ),
                 })
             })
             .collect();
@@ -344,7 +351,7 @@ impl TestCluster {
                 "version": 1,
                 "settings": { "data_dir": dir.join("data") },
                 "http": { "listeners": [
-                    { "bind": format!("127.0.0.1:{api_port}"), "roles": ["api"] },
+                    { "bind": format!("127.0.0.1:{api_port}"), "roles": if options.play { json!(["api", "play"]) } else { json!(["api"]) } },
                     { "bind": format!("127.0.0.1:{cluster_port}"), "roles": ["cluster"] }
                 ] },
                 "cluster": cluster,

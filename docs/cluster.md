@@ -488,9 +488,9 @@ the placed streams and transcoders into **jobs** and assigns each to one node wi
   and memory are counted from task 15.8 on.
 - Changing `placement` never restarts a stream; it only changes where the controller places it.
 
-**Stage derivation is the next step (task 15.7).** Until it is built, placement computes and shows assignments
-(table, reports, events, API) but every node still runs every stream of its config as before (limit with
-`streams[].cluster.nodes`).
+**Placed streams run only where the table says** ([Stage derivation](#stage-derivation), task 15.7): a node runs a
+placed stream (or transcoder) only for a job its table gives it, or to deliver it. Before a node has a table nothing
+placed runs on it.
 
 **Jobs.** `ingest:<stream>`, `transcode:<transcoder>` and `dvr:<stream>#<n>`. Each has a demand per resource (CPU
 cores, Mbit/s in and out, archive GB) and hard constraints: its group, the adapters of its `dvb` inputs (a job that
@@ -562,15 +562,17 @@ candidates stable networking.
 A simulation (`crates/gammity-api/src/cluster/placement_sim.rs`) checks this over seeded schedules with per-message
 latency, clocks running 1% fast or slow, one-way and two-way link failures, lost table fetches (also for seconds in a
 row on one node), stale reports, stop delays, crashes, controller changes with the adoption wait, drains, moves and
-rebalances. A variant in which nodes report from their table only (and outputs take up to 3 s to stop) does find
-overlaps: it keeps the requirement on stage derivation below visible.
+rebalances. Its nodes run the real reporting path of stage derivation: a real `Placement` per node with the real
+gates and report, streams that take up to 3 s to stop, and an exclusive job counted as sent only while its stream runs
+and the real gate of its push output is open. Two variants keep the reasons visible: nodes that report from their
+table only (abstract model, outputs taking up to 3 s to stop) and the real path with every gate open both find
+overlaps.
 
-**What stage derivation must do (tasks 15.7 and 15.12).** The fencing above is only as good as the node that obeys it:
-
-- report the jobs that are actually running (including one that is still stopping), not the jobs of the table;
-- gate exclusive outputs on the fence at every flush, like the hot-standby `ActiveGate`, reading the cluster clock;
-- arm a timer on the fence's end so an exclusive output stops within 500 ms (the stop latency of the budget) even
-  when no packet flows.
+**How a node obeys the fence** ([Stage derivation](#stage-derivation)): it reports the jobs its data plane actually
+runs (a stopping job until it stopped); every push output of a placed stream sends through a gate that is a deadline
+on the cluster clock (the end of the fence while the table gives the node the job, else closed), checked at every
+flush, so a lapsed fence stops the output at its next flush without a timer, a packet or a running task; and a timer
+on the fence's end derives again, which stops a tuner or Simulcrypt job.
 
 **Drain.** `POST /api/v1/cluster/nodes/{id}/drain` (on any node; it reaches the node over `/cluster/v1/drain`) makes
 the node `draining`; the controller moves its jobs one at a time. A non-exclusive job moves make-before-break: the
@@ -600,6 +602,70 @@ job on air) together with `assignments`, the version of the table they were read
 **Limits.** A round looks at each job once against each member of its group; 5,000 jobs over 64 nodes take a few
 milliseconds in a release build (the test bounds it at 50 ms). A transcode job is reported `starting` until task 15.8
 reports its state, so its moves end on the 30 s handover timeout.
+
+## Stage derivation
+
+Every node turns the shared config and its assignment table into the streams it runs itself (AD-48):
+`effective streams = derive(shared config, table, own id, fenced in)`, a pure function applied through the normal
+diff and apply path, so a change restarts only what it changes. Streams without `placement` are untouched, and a
+server without a `cluster` section derives nothing.
+
+For a placed stream:
+
+- **ingest**: the node the table gives `ingest:<id>` (and the old node of a make-before-break move until the new one is
+  on air) runs the stream as configured, with its `ingest` outputs: push outputs (`udp`, `modulator`, an `srt` caller,
+  `rtmp`, `http_push`) and previews by default. When the node is also in a deliver group it runs the `deliver` outputs
+  too: **one node holding every role runs one local stream, without a link hop**.
+- **deliver**: every member of `placement.deliver` serves the stream's `deliver` outputs (HLS, DASH, HTTP-TS, SRT
+  listener, radio, `link` by default). A deliver node that does not ingest pulls the stream with one `gammity` input
+  `{ "id": "cluster", "from": ["<ingest group>"], "stage": "ingest" }` (no processing, scrambling, backup, guide or
+  quality monitor of its own: the ingest node did that; the guide, preview and catch-up arrive through the link
+  derivation). The cluster resolver finds the node that runs the stage and follows the assignment generation, so a
+  move of the ingest job changes nothing in the consumer's config: it switches provider without a restart, with at
+  most one discontinuity.
+- **dvr**: the nodes of `dvr:<id>#<n>` record the stream (its `dvr` section), pulling it like a deliver node when they
+  do not ingest it. Without `placement.dvr` the stream records where it is ingested. (The repair sync between the
+  replicas comes with tasks 15L.10 and 15.10.)
+- **transcode**: a transcoder with `placement` runs on the node of `transcode:<id>` together with its rendition streams
+  (streams without placement with a `transcode` input of it); the source is pulled there when that node does not
+  ingest it. Other members of the source's deliver groups pull the rendition streams from the transcode group.
+- Anything else does not run on the node: the stream is kept but disabled, so references to it stay valid.
+
+`outputs[].stage` (`ingest` or `deliver`) moves an output to the other stage: a multicast with `"stage": "deliver"`
+is sent by every deliver node (and no longer makes the ingest job exclusive); an HLS output with `"stage": "ingest"`
+is served by the ingest node only. On a stream without `placement` the key is a warning.
+
+The catalogue of a node says the stage it runs each stream as (`ingest`, `transcode`, `dvr`, `deliver`; `local` for
+an unplaced stream), so a `gammity` input that asks for `stage: "ingest"` never pulls from another deliver node.
+Placed streams are read-only in the API like other derived config.
+
+**Exclusive jobs on the wire.** Every push output of a placed stream sends through a gate. The gate is a deadline on
+the cluster clock: the end of the node's fence while the node's table gives it the job, else closed; the placement sets
+it under its lock whenever the table, the fence or the rules change, so a table that takes a job away closes its gates
+before the fence can be extended on it. The output asks the gate at every flush (the UDP output for every batch, the
+CBR pacer for every datagram, the other push outputs for every chunk they take) and drops what it would send while the
+gate is closed. A lapsed fence therefore stops the output at its next flush, without a timer, a packet or a working
+cluster task; while the gate is closed the stream itself keeps running, so its viewer outputs and its pulls go on. A
+job that is exclusive for more than its push outputs (it reads a tuner or scrambles with Simulcrypt) is not derived
+while the node is not fenced in: a timer on the fence's end derives again and the stream stops. A stream whose job
+waits to come back to the node (`fencing` after a controller change, `stopping` during a drain or a move towards it)
+keeps or starts running with its gates closed, so it is not restarted when the job is given back and viewers do not
+notice a controller change. The residual: what an output handed to the kernel or to libsrt before the deadline still
+leaves (a UDP batch in flight, the SRT send buffer within its latency, datagrams scheduled ahead with kernel pacing).
+
+**What a node reports.** The jobs its data plane runs (from the effective config the runtime applied last, so a
+stopping job is reported until the runtime stopped it) and the jobs of its table that have not started yet: `running`
+on air, else `starting`; an exclusive job is `fenced` only when it produces nothing exclusive (not running, or running
+with every gate closed when its push outputs are its only exclusivity); `failed` (with `reason`) when an adapter its
+`dvb` input reads has no device or is unusable on this node: the scheduler then places it elsewhere and not back
+there while the node reports it (it reports such a job with generation 0 when the table gives it elsewhere).
+
+**Fail static.** Without a controller a node keeps its last table: everything keeps running, only the gates of
+exclusive jobs close when the fence ends.
+
+`GET /api/v1/cluster/streams/{id}` shows a placed stream as this node sees it: the ingest job (node, handover, pending
+reason), the DVR replicas and transcoders, the deliver nodes, every involved node with its stage, state and bitrate
+from its catalogue, and the hops from the ingest node with the bitrate each consumer receives.
 
 ## Component filters
 
@@ -702,6 +768,8 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
   `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
   `stopping`, `fencing`) and `gammity_cluster_job_moves_total` (moves this node decided as controller); the alert events `cluster_job_unplaced`, `cluster_job_moved` and `cluster_node_down`.
+- Stage derivation: `GET /api/v1/cluster/streams/{id}` (see [Stage derivation](#stage-derivation)); job reports carry
+  `failed` with a `reason`.
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
@@ -729,7 +797,13 @@ constraints, anti-affinity, stickiness, totality, determinism whatever the input
 previous table, rebalancing never makes the hottest node hotter) and a performance test (5,000 jobs over 64 nodes).
 `placement_sim.rs` runs seeded schedules of a whole cluster with the real scheduler and the nodes' fence rule
 (`GAMMITY_PLACEMENT_SIM_SCHEDULES`; 300 in the quick tier, 3,000 in the slow set) and asserts that no exclusive job is ever produced by two nodes and
-that every job runs again after the network heals. `crates/gammity/tests/cluster_placement.rs` places jobs with real
+that every job runs again after the network heals. Stage derivation is tested as a pure function for every stage
+combination (with a property test over random tables), the gates and the running-set report as units, the UDP output
+with a gate that closes and lapses on the wire, and with four real processes in
+`crates/gammity/tests/cluster_stage.rs` (two ingest and two deliver nodes): a placed stream plays on both deliver
+nodes, a drain moves its ingest with at most one discontinuity and no reconnect, a killed ingest node's shared job
+plays again within `dead_after_ms` + 5 s, the controller going down stops no viewer, and a UDP receiver never hears the
+exclusive push from two nodes within 200 ms. `crates/gammity/tests/cluster_placement.rs` places jobs with real
 processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.

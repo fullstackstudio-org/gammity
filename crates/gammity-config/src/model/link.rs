@@ -493,6 +493,12 @@ pub struct LinkOutput {
     /// `filter` is applied on top (a component passes only when both let it through).
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// Narrows what peers may read of this stream (intersected with each peer's `share`).
     /// Default: no narrowing.
     #[serde(default, skip_serializing_if = "Option::is_none")]

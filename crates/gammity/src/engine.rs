@@ -82,6 +82,9 @@ pub struct Engine {
     config_path: Option<std::path::PathBuf>,
     /// The subscriber side of the gammity link (`gammity` inputs pull through it).
     link: Option<gammity_api::link::state::LinkState>,
+    /// The send gates of the cluster (task 15.7): the push outputs of placed streams send
+    /// through them. `None` outside a cluster.
+    gates: Option<Arc<gammity_core::gate::Gates>>,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -171,6 +174,7 @@ impl Engine {
             transcode_sources,
             config_path: None,
             link: None,
+            gates: None,
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -251,6 +255,12 @@ impl Engine {
     /// before the first [`Engine::apply`].
     pub fn set_link(&mut self, link: gammity_api::link::state::LinkState) {
         self.link = Some(link);
+    }
+
+    /// Sets the cluster's send gates (task 15.7): the push outputs of placed streams send
+    /// through them.
+    pub fn set_gates(&mut self, gates: Arc<gammity_core::gate::Gates>) {
+        self.gates = Some(gates);
     }
 
     /// The transcoders (for the API and the `transcode` inputs).
@@ -361,7 +371,18 @@ impl Engine {
 
     /// Brings the running streams in line with `config` and returns what changed.
     pub async fn apply(&mut self, config: Arc<Config>) -> ConfigDiff {
-        let diff = gammity_config::diff(&self.applied, &config);
+        let mut diff = gammity_config::diff(&self.applied, &config);
+        // A stream that becomes placed (or stops being placed) keeps running, but its push
+        // outputs change their gate (task 15.7): they are reconciled.
+        for d in &mut diff.streams {
+            if matches!(d.change, StreamChange::Unchanged | StreamChange::UpdateMeta)
+                && let (Some(old), Some(new)) = (self.applied.stream(&d.id), config.stream(&d.id))
+                && gammity_config::effective::is_placed(&self.applied, old)
+                    != gammity_config::effective::is_placed(&config, new)
+            {
+                d.change = StreamChange::ReconcileOutputs;
+            }
+        }
         // Adapters that appear or change first: a stream finds its adapter running.
         self.dvb.apply_before_streams(&diff, &config).await;
         self.apply_cam(&config);
@@ -579,6 +600,10 @@ impl Engine {
             transcode: Some(&self.transcoders),
             link: self.link.as_ref(),
             link_upstreams: &config.link.upstreams,
+            gates: self
+                .gates
+                .as_deref()
+                .filter(|_| gammity_config::effective::is_placed(config, stream)),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);

@@ -146,6 +146,71 @@ impl Output {
     }
 }
 
+impl Output {
+    /// Whether the output pushes to a destination of its own (`udp`, `modulator`, an `srt`
+    /// caller, `rtmp`, `http_push`): two copies of it on two nodes would send twice (AD-49).
+    #[must_use]
+    pub fn is_push(&self) -> bool {
+        match self {
+            Self::Udp(_) | Self::Modulator(_) | Self::Rtmp(_) | Self::HttpPush(_) => true,
+            Self::Srt(s) => s.mode == SrtMode::Caller,
+            _ => false,
+        }
+    }
+
+    /// The `stage` key as written.
+    #[must_use]
+    pub fn stage_setting(&self) -> Option<OutputStage> {
+        match self {
+            Self::Udp(o) => o.stage,
+            Self::HttpTs(o) => o.stage,
+            Self::Hls(o) => o.stage,
+            Self::Dash(o) => o.stage,
+            Self::Icecast(o) => o.stage,
+            Self::Srt(o) => o.stage,
+            Self::Preview(o) => o.stage,
+            Self::Rtmp(o) => o.stage,
+            Self::Modulator(o) => o.stage,
+            Self::HttpPush(o) => o.stage,
+            Self::Link(o) => o.stage,
+        }
+    }
+
+    /// The stage of a placed stream this output runs with (AD-48): the `stage` key, else
+    /// `ingest` for push outputs and previews (the picture is made once, where the stream is
+    /// ingested; deliver nodes relay it over the link), `deliver` for the others.
+    #[must_use]
+    pub fn stage(&self) -> OutputStage {
+        self.stage_setting()
+            .unwrap_or(if self.is_push() || matches!(self, Self::Preview(_)) {
+                OutputStage::Ingest
+            } else {
+                OutputStage::Deliver
+            })
+    }
+}
+
+/// `outputs[].stage`: which stage of a placed stream an output runs with (AD-48).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStage {
+    /// On the one node that ingests the stream.
+    Ingest,
+    /// On every node of the stream's deliver groups.
+    Deliver,
+}
+
+impl OutputStage {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ingest => "ingest",
+            Self::Deliver => "deliver",
+        }
+    }
+}
+
 /// UDP or RTP output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +226,12 @@ pub struct UdpOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// Destination address (unicast or multicast).
     pub address: IpAddr,
     /// Destination port.
@@ -297,6 +368,12 @@ pub struct HttpTsOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// URL path. Default: `/play/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -337,6 +414,12 @@ pub struct IcecastOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// URL path. Default: `/radio/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -652,6 +735,12 @@ pub struct HlsOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// URL path. Default: `/hls/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -823,6 +912,12 @@ pub struct DashOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// URL path. Default: `/dash/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -922,6 +1017,12 @@ pub struct RtmpOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// `push` (the default): publish to the server at `url`. `listener`: wait for players on
     /// the RTMP server of gammity (`rtmp.listeners`).
     #[serde(default, skip_serializing_if = "is_default")]
@@ -990,6 +1091,12 @@ pub struct SrtOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// `caller` connects to `host`, `listener` waits on `port`.
     pub mode: SrtMode,
     /// Remote host (caller) or local address to bind (listener).
@@ -1106,6 +1213,12 @@ pub struct PreviewOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// Where the picture comes from: decoded here (`decode`) or relayed from the gammity
     /// upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
     /// viewer asks for it).
@@ -1213,6 +1326,12 @@ pub struct ModulatorOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
+    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<super::OutputStage>,
     /// The modulator driver.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ModulatorBackendKind>)]

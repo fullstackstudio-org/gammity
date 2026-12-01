@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use gammity_config::model::{Config, Input, Output, Rendition, SrtMode, Stream, Transcoder, Video};
+use gammity_config::model::{Config, Input, OutputStage, Rendition, Stream, Transcoder, Video};
 use serde::{Deserialize, Serialize};
 
 /// The bitrate counted for a stream without `placement.bitrate_mbps`, Mbit/s.
@@ -257,13 +257,10 @@ fn exclusive_reasons(stream: &Stream) -> Vec<String> {
     {
         reasons.push("tuner".to_owned());
     }
+    // Push outputs of the ingest stage: one moved to `deliver` (task 15.7) runs on every
+    // deliver node by the operator's choice and does not make the ingest job exclusive.
     for output in stream.outputs.iter().filter(|o| o.enabled()) {
-        let push = match output {
-            Output::Udp(_) | Output::Modulator(_) | Output::Rtmp(_) | Output::HttpPush(_) => true,
-            Output::Srt(s) => s.mode == SrtMode::Caller,
-            _ => false,
-        };
-        if push {
+        if output.is_push() && output.stage() == OutputStage::Ingest {
             let reason = format!("push output {} ({})", output.id(), output.kind());
             reasons.push(reason);
         }

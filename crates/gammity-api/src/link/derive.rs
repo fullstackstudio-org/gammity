@@ -35,7 +35,11 @@
 //!   ([`mirror_dvr`], task 15L.9): this server keeps a byte-identical copy of the upstream's
 //!   archive and serves catch-up from it;
 //! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the other mirrored
-//!   facilities (catch-up) and of the cluster's assignments.
+//!   facilities (catch-up);
+//! - inside a cluster, first of all, the **stage** of this node ([`StageSource`], task 15.7):
+//!   the placed streams as this node runs them. Everything above is derived from the file
+//!   config with the stage applied, so a stream a deliver node pulls from another node gets
+//!   the guide, preview and catch-up of that node like any `gammity` input.
 //!
 //! [`Deriver`] runs it: at once when the config file changed (the run loop calls
 //! [`Deriver::refresh_now`] before it applies), and when the link state moved, debounced to
@@ -135,11 +139,20 @@ pub trait PartDeriver: Send + Sync + fmt::Debug {
     fn derive(&self, file: &Config, link: &LinkSnapshot) -> Vec<DerivedPart>;
 }
 
+/// The stage of this node in a cluster (task 15.7): which placed streams run here and how.
+/// Must be fast; it reads the node's assignment table and fence.
+pub trait StageSource: Send + Sync + fmt::Debug {
+    /// The stage for `file`.
+    fn stage(&self, file: &Config) -> gammity_config::Stage;
+}
+
 /// The extra input of [`derive`] besides the config and the link state.
 #[derive(Debug, Clone, Default)]
 pub struct DeriveExtra {
     /// Derivers of parts, in order.
     pub parts: Vec<Arc<dyn PartDeriver>>,
+    /// The cluster's stage derivation (none outside a cluster).
+    pub stage: Option<Arc<dyn StageSource>>,
 }
 
 /// Whether `file` can derive anything at all: a mirror rule, an enabled `gammity` input or a
@@ -174,6 +187,19 @@ fn rule_matches(m: &LinkMirror, e: &LinkCatalogueEntry) -> bool {
 #[must_use]
 pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overlay {
     let mut overlay = Overlay::default();
+    let staged;
+    let file = match &extra.stage {
+        Some(source) => {
+            overlay.stage = source.stage(file);
+            let arc = Arc::new(file.clone());
+            staged = gammity_config::effective::apply_stage(
+                &gammity_config::effective::placed(&arc),
+                &overlay.stage,
+            );
+            &*staged
+        }
+        None => file,
+    };
     if is_active(file) {
         mirror_streams(file, link, &mut overlay);
         meta_parts(file, link, &mut overlay);
@@ -761,6 +787,15 @@ impl Deriver {
             .unwrap_or_else(PoisonError::into_inner) = extra;
     }
 
+    /// Sets the cluster's stage derivation (task 15.7).
+    pub fn set_stage(&self, stage: Arc<dyn StageSource>) {
+        self.inner
+            .extra
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stage = Some(stage);
+    }
+
     /// Derives now and sets the overlay. Returns whether the overlay changed and when the
     /// next stream that left a catalogue expires. Pure computation plus one swap; safe to
     /// call from the run loop.
@@ -781,7 +816,7 @@ impl Deriver {
         // file it was derived from (derive again otherwise).
         let (changed, next, streams, parts) = loop {
             let file = store.config();
-            if !is_active(&file) && extra.parts.is_empty() {
+            if !is_active(&file) && extra.parts.is_empty() && extra.stage.is_none() {
                 let current = store.overlay();
                 if current.is_empty() && current.warnings.is_empty() {
                     return (false, None);

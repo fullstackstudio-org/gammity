@@ -339,6 +339,7 @@ pub fn build_mux(
                     _ => output_fingerprint(output),
                 },
                 factory,
+                gate: gammity_core::gate::SendGate::open(),
             }),
             Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),

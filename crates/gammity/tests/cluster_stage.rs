@@ -1,0 +1,617 @@
+//! Stage derivation (task 15.7) end to end: four real `gammity run` processes on loopback
+//! (`support/cluster.rs`), two ingest nodes (`n0`, `n1`, group `in`) and two deliver nodes
+//! (`n2`, `n3`, group `edge`), with placed streams that only the scheduler places:
+//!
+//! - `tv`: a looping file, an HTTP-TS output for viewers (stage `deliver`) and a UDP push
+//!   (stage `ingest`, so the ingest job is exclusive) to a receiver of the test that counts
+//!   the sources it hears from;
+//! - `web`: the same without the push (a shared job).
+//!
+//! A placed stream plays on both deliver nodes, pulled over the link from the node that
+//! ingests it; a drain moves the ingest with at most one discontinuity for the viewers and no
+//! reconnect; killing the ingest node moves the job and the viewers recover within
+//! `dead_after_ms` + 5 s; with the controller down every viewer keeps playing. Throughout, the
+//! UDP receiver never hears the push from two nodes within 200 ms.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::cluster::{Options, TestCluster, get, send};
+
+/// `dead_after_ms` of the harness.
+const DEAD_AFTER: Duration = Duration::from_millis(2000);
+
+fn fixture() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/h264_aac_spts.ts")
+        .display()
+        .to_string()
+}
+
+fn api(c: &TestCluster, i: usize, path: &str) -> Value {
+    get(c.nodes[i].api(), path, &[])
+        .map(|r| r.json())
+        .unwrap_or(Value::Null)
+}
+
+fn jobs(c: &TestCluster, i: usize) -> Value {
+    api(c, i, "/api/v1/cluster/jobs")["data"].clone()
+}
+
+/// Job id -> (node, handover_from), as node `i` has it.
+fn placement(c: &TestCluster, i: usize) -> BTreeMap<String, (String, Option<String>)> {
+    jobs(c, i)["jobs"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|j| {
+                    Some((
+                        j["id"].as_str()?.to_owned(),
+                        (
+                            j["node"].as_str()?.to_owned(),
+                            j["handover_from"].as_str().map(str::to_owned),
+                        ),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn controller(c: &TestCluster, alive: &[usize]) -> Option<usize> {
+    let ids: Vec<String> = alive
+        .iter()
+        .map(|&i| {
+            api(c, i, "/api/v1/cluster/controller")["data"]["id"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .collect();
+    let first = ids.first()?.clone();
+    if first.is_empty() || ids.iter().any(|i| *i != first) {
+        return None;
+    }
+    first.strip_prefix('n')?.parse().ok()
+}
+
+fn index(node: &str) -> usize {
+    node.strip_prefix('n').unwrap().parse().unwrap()
+}
+
+/// What a viewer saw.
+#[derive(Default)]
+struct ViewerLog {
+    /// When bytes arrived.
+    arrivals: Vec<Instant>,
+    /// Times the connection ended.
+    reconnects: usize,
+    /// When a continuity error was seen (per PID tracking).
+    cc_errors: Vec<Instant>,
+}
+
+/// A player reading `/play/<stream>` of `addr`, reconnecting when the connection ends.
+struct Viewer {
+    log: Arc<Mutex<ViewerLog>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Viewer {
+    fn start(addr: SocketAddr, stream: &str) -> Self {
+        let log = Arc::new(Mutex::new(ViewerLog::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (l, s, path) = (
+            Arc::clone(&log),
+            Arc::clone(&stop),
+            format!("/play/{stream}"),
+        );
+        std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                let Ok(mut conn) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
+                conn.set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                let _ = conn.write_all(
+                    format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").as_bytes(),
+                );
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut head: Vec<u8> = Vec::new();
+                let mut in_body = false;
+                let mut ok = false;
+                let mut pending: Vec<u8> = Vec::new();
+                let mut cc: BTreeMap<u16, u8> = BTreeMap::new();
+                while !s.load(Ordering::SeqCst) {
+                    match conn.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let mut data = &buf[..n];
+                            if !in_body {
+                                head.extend_from_slice(data);
+                                let Some(p) = head.windows(4).position(|w| w == b"\r\n\r\n") else {
+                                    continue;
+                                };
+                                ok = head.starts_with(b"HTTP/1.1 200")
+                                    || head.starts_with(b"HTTP/1.0 200");
+                                in_body = true;
+                                pending.extend_from_slice(&head[p + 4..]);
+                                data = &[];
+                                if !ok {
+                                    break;
+                                }
+                            }
+                            pending.extend_from_slice(data);
+                            let now = Instant::now();
+                            let mut log = l.lock().unwrap();
+                            log.arrivals.push(now);
+                            // Align and check continuity per PID.
+                            while pending.len() >= 188 {
+                                if pending[0] != 0x47 {
+                                    pending.remove(0);
+                                    continue;
+                                }
+                                let p: Vec<u8> = pending.drain(..188).collect();
+                                let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+                                let afc = (p[3] >> 4) & 0x3;
+                                let counter = p[3] & 0x0F;
+                                if pid == 0x1FFF || afc & 0x1 == 0 {
+                                    continue;
+                                }
+                                if let Some(prev) = cc.insert(pid, counter)
+                                    && counter != (prev + 1) & 0x0F
+                                    && counter != prev
+                                {
+                                    log.cc_errors.push(now);
+                                }
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if ok {
+                    l.lock().unwrap().reconnects += 1;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Self { log, stop }
+    }
+
+    /// Whether bytes arrived in the last `window`.
+    fn playing(&self, window: Duration) -> bool {
+        self.log
+            .lock()
+            .unwrap()
+            .arrivals
+            .last()
+            .is_some_and(|t| t.elapsed() < window)
+    }
+
+    /// The longest gap between arrivals after `since`.
+    fn longest_gap(&self, since: Instant) -> Duration {
+        let log = self.log.lock().unwrap();
+        let mut last = since;
+        let mut longest = Duration::ZERO;
+        for t in log.arrivals.iter().filter(|t| **t >= since) {
+            longest = longest.max(t.duration_since(last));
+            last = *t;
+        }
+        longest.max(last.elapsed())
+    }
+
+    /// The first arrival after `since`.
+    fn first_after(&self, since: Instant) -> Option<Instant> {
+        self.log
+            .lock()
+            .unwrap()
+            .arrivals
+            .iter()
+            .find(|t| **t > since)
+            .copied()
+    }
+
+    /// Discontinuities after `since`: continuity errors less than a second apart are one.
+    fn discontinuities(&self, since: Instant) -> usize {
+        let log = self.log.lock().unwrap();
+        let mut events = 0;
+        let mut last: Option<Instant> = None;
+        for t in log.cc_errors.iter().filter(|t| **t >= since) {
+            if last.is_none_or(|l| t.duration_since(l) > Duration::from_secs(1)) {
+                events += 1;
+            }
+            last = Some(*t);
+        }
+        events
+    }
+
+    fn reconnects(&self) -> usize {
+        self.log.lock().unwrap().reconnects
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A UDP receiver that records the source of every datagram.
+struct Receiver {
+    port: u16,
+    seen: Arc<Mutex<Vec<(Instant, SocketAddr)>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Receiver {
+    fn start() -> Self {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let port = sock.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, st) = (Arc::clone(&seen), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 2048];
+            while !st.load(Ordering::SeqCst) {
+                if let Ok((_, from)) = sock.recv_from(&mut buf) {
+                    s.lock().unwrap().push((Instant::now(), from));
+                }
+            }
+        });
+        Self { port, seen, stop }
+    }
+
+    /// The sources heard after `since`, in order of their first datagram.
+    fn sources(&self, since: Instant) -> Vec<SocketAddr> {
+        let mut out = Vec::new();
+        for (t, from) in self.seen.lock().unwrap().iter() {
+            if *t >= since && !out.contains(from) {
+                out.push(*from);
+            }
+        }
+        out
+    }
+
+    /// Whether a datagram arrived in the last `window`.
+    fn hearing(&self, window: Duration) -> bool {
+        self.seen
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|(t, _)| t.elapsed() < window)
+    }
+
+    /// Asserts that no 200 ms window holds datagrams of two sources: the push is never sent
+    /// by two nodes at once.
+    fn assert_one_sender(&self) {
+        let seen = self.seen.lock().unwrap();
+        let window = Duration::from_millis(200);
+        for (i, (t, from)) in seen.iter().enumerate() {
+            for (u, other) in seen[i + 1..].iter() {
+                if u.duration_since(*t) > window {
+                    break;
+                }
+                assert_eq!(
+                    from, other,
+                    "two nodes sent the exclusive push within 200 ms"
+                );
+            }
+        }
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn start(tag: &str, push_port: u16) -> TestCluster {
+    let file = fixture();
+    let input = json!([ { "id": "f", "type": "file", "path": file, "loop": true } ]);
+    let streams = json!([
+        {
+            "id": "tv",
+            "inputs": input,
+            "outputs": [
+                { "type": "http_ts", "id": "play" },
+                { "type": "udp", "id": "mc", "address": "127.0.0.1", "port": push_port }
+            ],
+            "placement": { "ingest": "in", "deliver": ["edge"], "bitrate_mbps": 2 }
+        },
+        {
+            "id": "web",
+            "inputs": input,
+            "outputs": [ { "type": "http_ts", "id": "play" } ],
+            "placement": { "ingest": "in", "deliver": ["edge"], "bitrate_mbps": 2 }
+        }
+    ]);
+    let groups = json!({ "groups": [
+        { "id": "in", "nodes": ["n0", "n1"], "roles": ["ingest"] },
+        { "id": "edge", "nodes": ["n2", "n3"], "roles": ["deliver"] }
+    ] });
+    let options = Options {
+        play: true,
+        roles: vec![
+            (0, json!(["controller", "ingest"])),
+            (1, json!(["controller", "ingest"])),
+            (2, json!(["controller", "deliver"])),
+            (3, json!(["deliver"])),
+        ],
+        extra: (0..4).map(|i| (i, json!({ "streams": streams }))).collect(),
+        cluster_extra: (0..4).map(|i| (i, groups.clone())).collect(),
+        ..Options::default()
+    };
+    TestCluster::start(tag, 4, &options)
+}
+
+/// Waits until both jobs are placed (and not moving) and returns the controller and the
+/// ingest node of each stream.
+fn settled(c: &TestCluster, alive: &[usize]) -> (usize, BTreeMap<String, usize>) {
+    // Placed, and still the same (controller, term, table) three seconds later: the start
+    // of the cluster may need a second election.
+    let snapshot = |c: &TestCluster| {
+        controller(c, alive).and_then(|ctl| {
+            let v = jobs(c, ctl);
+            let p = placement(c, ctl);
+            ["ingest:tv", "ingest:web"]
+                .iter()
+                .all(|j| p.get(*j).is_some_and(|(_, from)| from.is_none()))
+                .then(|| (ctl, v["term"].clone(), p))
+        })
+    };
+    c.wait_until("both jobs placed for good", Duration::from_secs(60), |c| {
+        snapshot(c).is_some_and(|a| {
+            std::thread::sleep(Duration::from_secs(3));
+            snapshot(c) == Some(a)
+        })
+    });
+    let ctl = controller(c, alive).unwrap();
+    let ingest = placement(c, ctl)
+        .into_iter()
+        .map(|(j, (n, _))| (j.trim_start_matches("ingest:").to_owned(), index(&n)))
+        .collect();
+    (ctl, ingest)
+}
+
+fn viewers(c: &TestCluster, stream: &str) -> Vec<Viewer> {
+    let v: Vec<Viewer> = [2, 3]
+        .iter()
+        .map(|&i| Viewer::start(c.nodes[i].api(), stream))
+        .collect();
+    c.wait_until(
+        "the stream plays on both deliver nodes",
+        Duration::from_secs(40),
+        |_| v.iter().all(|v| v.playing(Duration::from_millis(500))),
+    );
+    v
+}
+
+#[test]
+fn a_placed_stream_plays_on_the_deliver_nodes_and_a_drain_moves_its_ingest() {
+    let rx = Receiver::start();
+    let c = start("stage-drain", rx.port);
+    let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
+    let tv = viewers(&c, "tv");
+    let src = ingest["tv"];
+    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
+        rx.hearing(Duration::from_millis(500))
+    });
+    // Only the ingest node runs the inputs and the push; the deliver nodes pull it.
+    c.wait_until("the hops are known", Duration::from_secs(20), |c| {
+        let v = api(c, 2, "/api/v1/cluster/streams/tv")["data"].clone();
+        v["ingest"]["node"] == format!("n{src}").as_str()
+            && v["hops"].as_array().is_some_and(|h| {
+                h.len() == 2
+                    && h.iter()
+                        .all(|h| h["stage"] == "deliver" && h["bitrate_bps"].as_u64() > Some(0))
+            })
+    });
+    let other = 1 - src;
+    let rows = api(&c, other, "/api/v1/streams")["data"].clone();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != "tv" || r["enabled"] == false),
+        "the other ingest node runs nothing of tv: {rows}"
+    );
+    // A drain of the ingest node moves the ingest; the viewers stay connected with at most
+    // one discontinuity, and the push is never sent twice.
+    let before = Instant::now();
+    let reconnects: Vec<usize> = tv.iter().map(Viewer::reconnects).collect();
+    let path = format!("/api/v1/cluster/nodes/n{src}/drain");
+    let r = send(c.nodes[ctl].api(), "POST", &path, None, &[]).unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    c.wait_until(
+        "both jobs left the drained node",
+        Duration::from_secs(60),
+        |c| {
+            let p = placement(c, ctl);
+            ["ingest:tv", "ingest:web"].iter().all(|j| {
+                p.get(*j)
+                    .is_some_and(|(n, from)| *n == format!("n{other}") && from.is_none())
+            })
+        },
+    );
+    c.wait_until(
+        "the push from the new node",
+        Duration::from_secs(20),
+        |_| rx.sources(before).len() == 2 && rx.hearing(Duration::from_millis(500)),
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    for (v, r) in tv.iter().zip(reconnects) {
+        assert!(v.playing(Duration::from_millis(500)));
+        assert_eq!(v.reconnects(), r, "the viewer stayed connected");
+        assert!(
+            v.discontinuities(before) <= 1,
+            "{} discontinuities",
+            v.discontinuities(before)
+        );
+        assert!(v.longest_gap(before) < Duration::from_secs(3));
+    }
+    rx.assert_one_sender();
+}
+
+#[test]
+fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
+    let rx = Receiver::start();
+    let mut c = start("stage-kill", rx.port);
+    let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
+    // Both jobs on the ingest node that is not the controller (if one of them is).
+    let victim = if ctl < 2 { 1 - ctl } else { ingest["web"] };
+    for job in ["ingest:tv", "ingest:web"] {
+        if placement(&c, ctl)[job].0 != format!("n{victim}") {
+            let path = format!("/api/v1/cluster/jobs/{job}/move");
+            let r = send(
+                c.nodes[ctl].api(),
+                "POST",
+                &path,
+                Some(&json!({ "to": format!("n{victim}") })),
+                &[],
+            )
+            .unwrap();
+            assert_eq!(r.status, 200, "{}", r.body);
+        }
+    }
+    c.wait_until("both jobs on the victim", Duration::from_secs(60), |c| {
+        let p = placement(c, ctl);
+        ["ingest:tv", "ingest:web"].iter().all(|j| {
+            p.get(*j)
+                .is_some_and(|(n, from)| *n == format!("n{victim}") && from.is_none())
+        })
+    });
+    let web = viewers(&c, "web");
+    let tv = viewers(&c, "tv");
+    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
+        rx.hearing(Duration::from_millis(500))
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let killed = Instant::now();
+    c.stop(victim);
+    // The shared job: the viewers recover within dead_after_ms + 5 s.
+    let budget = DEAD_AFTER + Duration::from_secs(5);
+    c.wait_until("web plays again", budget + Duration::from_secs(5), |_| {
+        web.iter()
+            .all(|v| v.first_after(killed + Duration::from_millis(300)).is_some())
+    });
+    for v in &web {
+        let back = v
+            .first_after(killed + Duration::from_millis(300))
+            .unwrap()
+            .duration_since(killed);
+        assert!(back <= budget, "web came back after {back:?}");
+    }
+    // The exclusive job moves after the fence; its viewers follow.
+    c.wait_until("tv plays again", Duration::from_secs(30), |_| {
+        tv.iter()
+            .all(|v| v.first_after(killed + Duration::from_millis(300)).is_some())
+    });
+    c.wait_until(
+        "the push from the survivor",
+        Duration::from_secs(30),
+        |_| rx.sources(killed).len() == 1 && rx.hearing(Duration::from_millis(500)),
+    );
+    let survivor = 1 - victim;
+    let ctl = controller(&c, &[survivor, 2, 3]).unwrap_or(ctl);
+    assert_eq!(
+        placement(&c, ctl)["ingest:tv"].0,
+        format!("n{survivor}"),
+        "tv runs on the surviving ingest node"
+    );
+    rx.assert_one_sender();
+}
+
+#[test]
+fn with_the_controller_down_everything_keeps_playing() {
+    let rx = Receiver::start();
+    let mut c = start("stage-ctl", rx.port);
+    let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
+    // The jobs away from the controller, so its loss moves nothing.
+    if ctl < 2 {
+        let path = format!("/api/v1/cluster/nodes/n{ctl}/drain");
+        let r = send(c.nodes[ctl].api(), "POST", &path, None, &[]).unwrap();
+        assert_eq!(r.status, 200, "{}", r.body);
+        c.wait_until(
+            "the controller ingests nothing",
+            Duration::from_secs(60),
+            |c| {
+                let p = placement(c, ctl);
+                ["ingest:tv", "ingest:web"].iter().all(|j| {
+                    p.get(*j)
+                        .is_some_and(|(n, from)| *n != format!("n{ctl}") && from.is_none())
+                })
+            },
+        );
+    }
+    let _ = ingest;
+    // Viewers on the deliver nodes that stay up.
+    let edges: Vec<usize> = [2, 3].into_iter().filter(|&i| i != ctl).collect();
+    let web: Vec<Viewer> = edges
+        .iter()
+        .map(|&i| Viewer::start(c.nodes[i].api(), "web"))
+        .collect();
+    let tv: Vec<Viewer> = edges
+        .iter()
+        .map(|&i| Viewer::start(c.nodes[i].api(), "tv"))
+        .collect();
+    c.wait_until("everything plays", Duration::from_secs(40), |_| {
+        web.iter()
+            .chain(tv.iter())
+            .all(|v| v.playing(Duration::from_millis(500)))
+            && rx.hearing(Duration::from_millis(500))
+    });
+    let down = Instant::now();
+    c.stop(ctl);
+    // Ten seconds without (and then with a new) controller: the viewers never stop. The
+    // push pauses while the fence is lapsed and comes back from the same node.
+    std::thread::sleep(Duration::from_secs(12));
+    for v in web.iter().chain(tv.iter()) {
+        assert!(
+            v.longest_gap(down) < Duration::from_millis(1500),
+            "a viewer stalled for {:?}",
+            v.longest_gap(down)
+        );
+    }
+    c.wait_until("the push is back", Duration::from_secs(30), |_| {
+        rx.hearing(Duration::from_millis(500))
+    });
+    let alive: Vec<usize> = (0..4).filter(|&i| i != ctl).collect();
+    let now_ctl = controller(&c, &alive);
+    let p = now_ctl.map(|n| placement(&c, n));
+    let log = rx
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _)| *t >= down)
+        .map(|(t, f)| (t.duration_since(down).as_millis(), *f))
+        .fold(Vec::<(u128, SocketAddr)>::new(), |mut acc, x| {
+            if acc.last().is_none_or(|l| l.1 != x.1) {
+                acc.push(x);
+            }
+            acc
+        });
+    assert_eq!(
+        rx.sources(down).len(),
+        1,
+        "from the same node: {log:?} ctl was n{ctl}, placement {p:?}"
+    );
+    rx.assert_one_sender();
+}

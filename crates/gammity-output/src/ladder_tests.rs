@@ -46,6 +46,7 @@ impl Member {
             status,
             cancel: cancel.clone(),
             stats: Arc::new(OutputStats::default()),
+            gate: gammity_core::gate::SendGate::open(),
         };
         let task = tokio::spawn(factory.create().unwrap().run(ctx));
         let _ = play;

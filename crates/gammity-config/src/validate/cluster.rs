@@ -376,6 +376,20 @@ impl Validator {
     /// exists and shares the role of its stage, DVR replicas fit the group, a zone names a
     /// zone of a member.
     fn placements(&mut self, c: &Config) {
+        // `outputs[].stage` (task 15.7) only means something for a placed stream.
+        for (i, stream) in c.streams.iter().enumerate() {
+            if crate::effective::is_placed(c, stream) {
+                continue;
+            }
+            for (k, o) in stream.outputs.iter().enumerate() {
+                if o.stage_setting().is_some() {
+                    self.warn(
+                        &format!("streams[{i}].outputs[{k}].stage"),
+                        "has no effect: the stream is not placed by a cluster (no placement)",
+                    );
+                }
+            }
+        }
         for (i, stream) in c.streams.iter().enumerate() {
             let Some(p) = &stream.placement else {
                 continue;
@@ -688,6 +702,31 @@ mod tests {
                 .any(|i| i.to_string().contains("streams[0].placement")
                     && i.to_string().contains("without a cluster")),
             "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn an_output_stage_without_placement_is_a_warning() {
+        let streams = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "hls", "id": "h", "stage": "ingest" } ] } ]"#;
+        let issues = placed(GROUPS, streams, "[]");
+        assert!(errors(&issues).is_empty(), "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.to_string().contains("streams[0].outputs[0].stage")),
+            "{issues:?}"
+        );
+        let placed_ok = placed(
+            GROUPS,
+            r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "hls", "id": "h", "stage": "ingest" } ],
+              "placement": { "ingest": "in", "deliver": ["edge"] } } ]"#,
+            "[]",
+        );
+        assert!(
+            !placed_ok.iter().any(|i| i.to_string().contains(".stage")),
+            "{placed_ok:?}"
         );
     }
 

@@ -136,6 +136,7 @@ fn start(behaviour: Behaviour) -> (Running, Arc<Card>) {
         status: status_tx,
         cancel: cancel.clone(),
         stats: Arc::clone(&stats),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let task = tokio::spawn(factory.create().unwrap().run(ctx));
     (
@@ -268,6 +269,7 @@ async fn an_unimplemented_driver_reports_unavailable() {
             status: status_tx,
             cancel: cancel.clone(),
             stats: Arc::new(OutputStats::default()),
+            gate: gammity_core::gate::SendGate::open(),
         };
         let task = tokio::spawn(factory.create().unwrap().run(ctx));
         assert!(

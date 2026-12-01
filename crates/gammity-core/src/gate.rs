@@ -1,0 +1,202 @@
+//! Send gates: whether an output may send at this instant (task 15.7, AD-49).
+//!
+//! An output of a cluster job that must never run on two nodes at once (a push output of an
+//! exclusive job: multicast, a modulator, an SRT caller, RTMP or HTTP push) holds a
+//! [`SendGate`]. The cluster sets the gate's cell to the end of the node's fence (or closes
+//! it) whenever its assignment table or its fence changes; the output asks
+//! [`SendGate::is_open`] at every flush and drops what it would send while the gate is
+//! closed. The gate is a deadline, not a flag: it closes by itself at the end of the fence,
+//! at the first flush after it, without a timer or a message, even when the cluster task is
+//! stuck.
+//!
+//! An output without a gate ([`SendGate::open`], every output outside a cluster and every
+//! output of an unplaced stream) costs one branch per check; a gated one one atomic load and
+//! one read of the cluster clock.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The value of a cell that is open without a deadline.
+pub const OPEN: u64 = u64::MAX;
+/// The value of a closed cell.
+pub const CLOSED: u64 = 0;
+
+/// The clock a gate's deadline is on: milliseconds of the cluster clock.
+pub type GateClock = fn() -> u64;
+
+/// One gate: open while the clock is before `until`.
+#[derive(Debug)]
+pub struct GateCell {
+    until: AtomicU64,
+    clock: GateClock,
+}
+
+impl GateCell {
+    /// A cell on `clock` with the deadline `until`.
+    #[must_use]
+    pub fn new(clock: GateClock, until: u64) -> Self {
+        Self {
+            until: AtomicU64::new(until),
+            clock,
+        }
+    }
+
+    /// Whether the gate is open now.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        match self.until.load(Ordering::Acquire) {
+            OPEN => true,
+            CLOSED => false,
+            until => (self.clock)() < until,
+        }
+    }
+
+    /// The deadline: [`OPEN`], [`CLOSED`] or a time of the clock.
+    #[must_use]
+    pub fn until(&self) -> u64 {
+        self.until.load(Ordering::Acquire)
+    }
+
+    /// Sets the deadline.
+    pub fn set_until(&self, until: u64) {
+        self.until.store(until, Ordering::Release);
+    }
+}
+
+/// What an output asks before it sends. Cheap to clone.
+#[derive(Debug, Clone, Default)]
+pub struct SendGate(Option<Arc<GateCell>>);
+
+impl SendGate {
+    /// A gate that is always open (no cell).
+    #[must_use]
+    pub fn open() -> Self {
+        Self(None)
+    }
+
+    /// A gate on `cell`.
+    #[must_use]
+    pub fn on(cell: Arc<GateCell>) -> Self {
+        Self(Some(cell))
+    }
+
+    /// Whether the output may send now.
+    #[inline]
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.0.as_ref().is_none_or(|c| c.is_open())
+    }
+
+    /// Whether this gate has a cell (it can close).
+    #[must_use]
+    pub fn is_gated(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// The gate cells of a node, by key (`<stream>/<output>`). The cluster owns it; the wiring
+/// of outputs takes a cell for every gated output from it. A new cell is closed: an output
+/// never sends before the cluster opened its gate.
+#[derive(Debug)]
+pub struct Gates {
+    clock: GateClock,
+    cells: Mutex<HashMap<String, Arc<GateCell>>>,
+}
+
+impl Gates {
+    /// An empty set on `clock`.
+    #[must_use]
+    pub fn new(clock: GateClock) -> Self {
+        Self {
+            clock,
+            cells: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The key of the gate of output `output` of stream `stream`.
+    #[must_use]
+    pub fn key(stream: &str, output: &str) -> String {
+        format!("{stream}/{output}")
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<GateCell>>> {
+        self.cells.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cell of `key`, created closed when there is none. The same cell every time, so an
+    /// output that keeps running keeps following it.
+    #[must_use]
+    pub fn cell(&self, key: &str) -> Arc<GateCell> {
+        Arc::clone(
+            self.lock()
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(GateCell::new(self.clock, CLOSED))),
+        )
+    }
+
+    /// The gate of `key` for an output.
+    #[must_use]
+    pub fn gate(&self, key: &str) -> SendGate {
+        SendGate::on(self.cell(key))
+    }
+
+    /// Sets every cell from `until(key)`; keys it answers `None` for are closed.
+    pub fn update(&self, mut until: impl FnMut(&str) -> Option<u64>) {
+        for (key, cell) in self.lock().iter() {
+            cell.set_until(until(key).unwrap_or(CLOSED));
+        }
+    }
+
+    /// Whether any cell whose key starts with `<stream>/` is open now.
+    #[must_use]
+    pub fn any_open(&self, stream: &str) -> bool {
+        let prefix = format!("{stream}/");
+        self.lock()
+            .iter()
+            .any(|(k, c)| k.starts_with(&prefix) && c.is_open())
+    }
+
+    /// The deadlines of every cell, by key (for tests and the API).
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = self
+            .lock()
+            .iter()
+            .map(|(k, c)| (k.clone(), c.until()))
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64 as Clock;
+
+    static NOW: Clock = Clock::new(1000);
+    fn now() -> u64 {
+        NOW.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_gate_is_a_deadline() {
+        assert!(SendGate::open().is_open());
+        assert!(!SendGate::open().is_gated());
+        let gates = Gates::new(now);
+        let g = gates.gate(&Gates::key("tv", "mc"));
+        assert!(g.is_gated());
+        assert!(!g.is_open(), "a new cell is closed");
+        gates.update(|k| (k == "tv/mc").then_some(1500));
+        assert!(g.is_open());
+        assert!(gates.any_open("tv") && !gates.any_open("t"));
+        NOW.store(1500, Ordering::SeqCst);
+        assert!(!g.is_open(), "closes by itself at the deadline");
+        gates.update(|_| Some(OPEN));
+        assert!(g.is_open());
+        gates.update(|_| None);
+        assert!(!g.is_open());
+        assert_eq!(gates.snapshot(), [("tv/mc".to_owned(), CLOSED)]);
+    }
+}

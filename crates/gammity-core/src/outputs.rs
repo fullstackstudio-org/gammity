@@ -195,6 +195,7 @@ impl OutputRunner {
                 status: self.status.clone(),
                 cancel: self.cancel.child_token(),
                 stats: Arc::clone(&self.stats),
+                gate: self.spec.gate.clone(),
             };
             let factory = Arc::clone(&self.spec.factory);
             let started = Instant::now();

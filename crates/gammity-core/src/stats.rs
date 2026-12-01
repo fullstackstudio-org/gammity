@@ -217,6 +217,8 @@ pub struct OutputStats {
     pub starts: Counter,
     /// Times the output task ended with an error or a panic.
     pub failures: Counter,
+    /// Chunks dropped because the output's send gate was closed (a cluster fence).
+    pub gated_chunks: Counter,
 }
 
 /// Plain copy of [`OutputStats`].

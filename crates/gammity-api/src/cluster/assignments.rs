@@ -32,26 +32,38 @@
 //! reaches it over `/cluster/v1/drain`): it is in the node's status, so a new controller sees
 //! it too, and it is kept in `<data_dir>/cluster/drain.json` across restarts.
 //!
-//! # What stage derivation (tasks 15.7, 15.12) must do with this
+//! # What stage derivation (task 15.7) does with this
 //!
-//! - Report from the set of jobs actually running, not from the table: [`Placement::report`]
-//!   reads the table until 15.7 replaces it with the running set (a job that is still
-//!   stopping must still be reported, or the controller places it elsewhere too early).
-//! - Gate exclusive outputs on the fence at every flush, like the hot-standby `ActiveGate`:
-//!   [`Placement::fenced_in`] with the cluster clock, never a cached answer.
-//! - Arm a timer on [`Placement::fence_until`] so an exclusive output stops within
-//!   [`scheduler::FENCE_STOP_LATENCY_MS`] of the fence's end even when no packet flows.
+//! - **Reports the running set.** [`Placement::report`] reports the jobs the data plane runs
+//!   (the jobs of the effective config the runtime applied last, [`Placement::set_running`]),
+//!   plus the jobs of the table that have not started yet; a job that is still stopping is
+//!   reported until the runtime stopped it, so the controller never places it elsewhere too
+//!   early.
+//! - **Gates exclusive outputs at every flush.** Every push output of a placed stream sends
+//!   through a [`gammity_core::gate::SendGate`] whose cell this placement sets, under its
+//!   lock, whenever the table, the fence or the rules change ([`Placement::set_gate_rules`]):
+//!   open until the fence's end while this node runs the job by its table, else closed. The
+//!   cell is a deadline on the cluster clock, so a lapsed fence closes it at the next flush by
+//!   itself, without a timer, a packet or a running task; a closed gate drops what the
+//!   output would send. An exclusive job whose push outputs are its only exclusivity is
+//!   reported `fenced` as soon as all its gates are closed.
+//! - **Timer on the fence.** The stage loop of the cluster derives again when the fence
+//!   lapses ([`Placement::fence_until`]), so an exclusive job that is exclusive for more than
+//!   its push outputs (a tuner, Simulcrypt) stops then; it is reported until it stopped.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use gammity_core::gate::{self, Gates};
 use gammity_core::{StreamEvent, StreamEventKind, StreamId};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use super::capacity::{self, Health, JobState};
 use super::clock;
+use super::derive::GateRule;
 use super::jobs::{self, Job, JobKind};
 use super::scheduler::{self, Output, Requests, Settings};
 use super::table::{self, Table};
@@ -99,6 +111,21 @@ pub enum StepError {
     Adopting,
 }
 
+/// A job the data plane of this node runs: from the effective config the runtime applied
+/// last ([`Placement::set_running`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunningJob {
+    /// The table generation the job had when it was last in this node's table.
+    pub generation: u64,
+    /// Whether the job is exclusive (by the table when it was in it).
+    pub exclusive: bool,
+    /// Whether the job's exclusivity is only in its push outputs, which are gated: it is not
+    /// producing anything exclusive once all its gates are closed.
+    pub gated_only: bool,
+    /// The streams that carry it out here (whose gates count).
+    pub streams: Vec<String>,
+}
+
 /// What this node reports of its table: the jobs and the table they come from, taken from
 /// one snapshot.
 #[derive(Debug, Clone, Default)]
@@ -135,17 +162,64 @@ struct State {
     /// generation of the provider resolver, task 15.4). Never goes back, unlike a table
     /// generation after a term change.
     moved: u64,
+    /// This node's id (set with the gate rules).
+    own: String,
+    /// The rule of every gate, by gate key (task 15.7).
+    gate_rules: std::collections::BTreeMap<String, GateRule>,
+    /// The jobs the data plane runs (`None` until the runtime applied a config).
+    running: Option<std::collections::BTreeMap<String, RunningJob>>,
+    /// The stage each stream runs as here, from the config the runtime applied last.
+    stages: Arc<std::collections::BTreeMap<String, String>>,
+    /// Jobs this node cannot run, with why (task 15.7).
+    failed: std::collections::BTreeMap<String, String>,
 }
 
 /// Placement on this node. Cheap to clone; clones share state.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Placement {
     state: Arc<Mutex<State>>,
+    /// The send gates of the push outputs of placed streams (task 15.7).
+    gates: Arc<Gates>,
+    /// Moves when the table changed or the node became fenced in: the stage loop derives
+    /// again.
+    changes: Arc<watch::Sender<u64>>,
     /// `<data_dir>/cluster/drain.json` (none in tests).
     drain_file: Option<PathBuf>,
     /// Serialises changes of the drain flag with their write to `drain.json`, so the file
     /// always ends with the last change.
     drain_lock: Arc<Mutex<()>>,
+}
+
+impl Placement {
+    /// Placement whose gates read `clock` instead of the cluster clock (the simulation).
+    #[cfg(test)]
+    pub(crate) fn with_clock(clock: gate::GateClock) -> Self {
+        Self {
+            gates: Arc::new(Gates::new(clock)),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the table and the fence as `fetch` and `follow` would (the simulation).
+    #[cfg(test)]
+    pub(crate) fn set_for_test(&self, table: Table, fence_until: Option<u64>) {
+        let mut st = self.lock();
+        st.table = Arc::new(table);
+        st.fence_until = fence_until;
+        self.sync_gates(&st);
+    }
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            gates: Arc::new(Gates::new(clock::now_ms)),
+            changes: Arc::new(watch::channel(0).0),
+            drain_file: None,
+            drain_lock: Arc::default(),
+        }
+    }
 }
 
 /// The content of `drain.json`.
@@ -177,9 +251,8 @@ impl Placement {
             tracing::info!("this node drains (kept from before the restart)");
         }
         let p = Self {
-            state: Arc::default(),
             drain_file: Some(path),
-            drain_lock: Arc::default(),
+            ..Self::default()
         };
         p.lock().draining = draining;
         p
@@ -193,6 +266,113 @@ impl Placement {
     #[must_use]
     pub fn table(&self) -> Arc<Table> {
         Arc::clone(&self.lock().table)
+    }
+
+    /// The send gates of the push outputs of placed streams: the wiring of outputs takes its
+    /// cells from here.
+    #[must_use]
+    pub fn gates(&self) -> Arc<Gates> {
+        Arc::clone(&self.gates)
+    }
+
+    /// A counter that moves when the table changed or this node became fenced in.
+    #[must_use]
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// The table and whether this node is fenced in at `now_ms`, from one snapshot: the
+    /// input of stage derivation.
+    #[must_use]
+    pub fn stage_input(&self, now_ms: u64) -> (Arc<Table>, bool) {
+        let st = self.lock();
+        (
+            Arc::clone(&st.table),
+            st.fence_until.is_some_and(|u| now_ms < u),
+        )
+    }
+
+    /// Sets the rules of the gates (from the stage derivation of the file config) and this
+    /// node's id, and the gates from them.
+    pub fn set_gate_rules(&self, own: &str, rules: std::collections::BTreeMap<String, GateRule>) {
+        let mut st = self.lock();
+        if st.own != own || st.gate_rules != rules {
+            st.own = own.to_owned();
+            st.gate_rules = rules;
+        }
+        self.sync_gates(&st);
+    }
+
+    /// Sets every gate cell from the rules, the table and the fence. Called under the lock
+    /// whenever one of them changes, so a cell never lags the table: a table that takes a job
+    /// away closes its gates before the fence can be extended on it.
+    fn sync_gates(&self, st: &State) {
+        let fence = st.fence_until.unwrap_or(gate::CLOSED);
+        self.gates.update(|key| match st.gate_rules.get(key)? {
+            GateRule::Open => Some(gate::OPEN),
+            GateRule::Job(job) => st
+                .table
+                .entries
+                .get(job)
+                .filter(|e| e.node == st.own)
+                .map(|_| fence),
+        });
+    }
+
+    /// Sets the gates again (after the runtime created new cells).
+    pub fn refresh_gates(&self) {
+        let st = self.lock();
+        self.sync_gates(&st);
+    }
+
+    /// The runtime applied a config in which the data plane runs `running` (task 15.7), with
+    /// `stages` the stage of every stream that runs as a stage here. Generations and
+    /// exclusivity come from the table (else from what was known before).
+    pub fn set_running(
+        &self,
+        running: std::collections::BTreeMap<String, RunningJob>,
+        stages: std::collections::BTreeMap<String, String>,
+    ) {
+        let mut st = self.lock();
+        let before = st.running.take().unwrap_or_default();
+        let merged = running
+            .into_iter()
+            .map(|(id, mut job)| {
+                match st.table.entries.get(&id) {
+                    Some(e) => {
+                        job.generation = e.generation;
+                        job.exclusive = e.exclusive;
+                    }
+                    None => {
+                        if let Some(old) = before.get(&id) {
+                            job.generation = old.generation;
+                            job.exclusive = job.exclusive || old.exclusive;
+                        }
+                    }
+                }
+                (id, job)
+            })
+            .collect();
+        st.running = Some(merged);
+        st.stages = Arc::new(stages);
+        self.sync_gates(&st);
+    }
+
+    /// Sets the jobs this node cannot run (an adapter they need has no device), with why:
+    /// they are reported `failed` while the table gives them to this node.
+    pub fn set_failed(&self, failed: std::collections::BTreeMap<String, String>) {
+        self.lock().failed = failed;
+    }
+
+    /// The stage each stream runs as here (for the catalogue), from the config the runtime
+    /// applied last.
+    #[must_use]
+    pub fn stages(&self) -> Arc<std::collections::BTreeMap<String, String>> {
+        Arc::clone(&self.lock().stages)
+    }
+
+    fn notify(&self) {
+        self.changes.send_modify(|n| *n += 1);
     }
 
     /// Whether this node drains.
@@ -240,7 +420,12 @@ impl Placement {
     pub fn fence_as_controller(&self, term: u64, now_ms: u64, lease_ms: u64) {
         let mut st = self.lock();
         if st.table.term == term {
+            let was = st.fence_until.is_some_and(|u| now_ms < u);
             st.fence_until = Some(now_ms + lease_ms);
+            self.sync_gates(&st);
+            if !was {
+                self.notify();
+            }
         }
     }
 
@@ -284,35 +469,88 @@ impl Placement {
     }
 
     /// The jobs this node reports in its status and the table they come from, from one
-    /// snapshot: those of its table, with their state from the stream rows (`running` on
-    /// air, else `starting`) or `fenced`. `now_ms` is the cluster clock.
+    /// snapshot (task 15.7): the jobs the data plane runs ([`Placement::set_running`]) and
+    /// the jobs of its table that have not started yet. A job the table took away is still
+    /// reported while it runs. States: `fenced` for an exclusive job that produces nothing
+    /// exclusive (not running, or running with every gate closed when its push outputs are
+    /// its only exclusivity), else `running` on air and `starting` otherwise. `now_ms` is the
+    /// cluster clock.
     #[must_use]
     pub fn report(&self, own_id: &str, rows: &[StreamRow], now_ms: u64) -> Report {
+        self.report_with(own_id, now_ms, |stream| {
+            rows.iter()
+                .find(|r| r.id == stream && r.status == StreamState::Onair)
+                .map(|r| r.input_bitrate_bps)
+        })
+    }
+
+    /// [`Placement::report`] with `on_air` telling whether a stream is on air (and its input
+    /// bitrate, bit/s).
+    #[must_use]
+    pub fn report_with(
+        &self,
+        own_id: &str,
+        now_ms: u64,
+        on_air: impl Fn(&str) -> Option<u64>,
+    ) -> Report {
         let st = self.lock();
         let fenced_in = st.fence_until.is_some_and(|u| now_ms < u);
-        let jobs = st
+        let empty = std::collections::BTreeMap::new();
+        let running = st.running.as_ref().unwrap_or(&empty);
+        let mine: std::collections::BTreeMap<&str, (&table::Entry, bool)> = st
             .table
             .jobs_of(own_id)
-            .map(|(id, e, handover)| {
-                let row = stream_of(id).and_then(|s| rows.iter().find(|r| r.id == s));
-                let on_air = row.is_some_and(|r| r.status == StreamState::Onair);
-                let state = if e.exclusive && !fenced_in {
-                    JobState::Fenced
-                } else if on_air && !id.starts_with("transcode:") {
+            .map(|(id, e, handover)| (id, (e, handover)))
+            .collect();
+        // Jobs this node cannot run are reported even when the table gives them elsewhere
+        // (generation 0): the scheduler does not place them back here.
+        let ids: BTreeSet<&str> = mine
+            .keys()
+            .copied()
+            .chain(running.keys().map(String::as_str))
+            .chain(st.failed.keys().map(String::as_str))
+            .collect();
+        let jobs = ids
+            .into_iter()
+            .map(|id| {
+                let entry = mine.get(id);
+                let run = running.get(id);
+                let exclusive =
+                    entry.map_or_else(|| run.is_some_and(|r| r.exclusive), |(e, _)| e.exclusive);
+                let generation =
+                    entry.map_or_else(|| run.map_or(0, |r| r.generation), |(e, _)| e.generation);
+                let handover = entry.is_some_and(|(_, h)| *h);
+                let input_bps = stream_of(id).and_then(&on_air).filter(|_| run.is_some());
+                let on_air = input_bps.is_some();
+                let failed = st.failed.get(id);
+                let state = match run {
+                    _ if failed.is_some() => Some(JobState::Failed),
+                    _ if !exclusive => None,
+                    None if fenced_in && entry.is_some() => None,
+                    None => Some(JobState::Fenced),
+                    Some(r)
+                        if r.gated_only && !r.streams.iter().any(|s| self.gates.any_open(s)) =>
+                    {
+                        Some(JobState::Fenced)
+                    }
+                    Some(_) => None,
+                }
+                .unwrap_or(if on_air && !id.starts_with("transcode:") {
                     JobState::Running
                 } else {
                     JobState::Starting
-                };
+                });
                 #[allow(clippy::cast_precision_loss)]
-                let mbps = row
-                    .filter(|_| on_air && id.starts_with("ingest:"))
-                    .map(|r| (r.input_bitrate_bps as f64 / 1000.0).round() / 1000.0);
+                let mbps = input_bps
+                    .filter(|_| id.starts_with("ingest:"))
+                    .map(|bps| (bps as f64 / 1000.0).round() / 1000.0);
                 JobReport {
                     id: id.to_owned(),
-                    generation: e.generation,
+                    generation,
                     state: state.as_str().to_owned(),
                     handover,
                     mbps,
+                    reason: failed.cloned(),
                 }
             })
             .collect();
@@ -435,6 +673,8 @@ impl Placement {
             }
             Self::announce(&mut st, svc, &previous, &out.table);
             st.table = Arc::new(out.table.clone());
+            self.sync_gates(&st);
+            self.notify();
         }
         st.jobs = Arc::new(jobs);
         drop(st);
@@ -557,7 +797,13 @@ impl Placement {
             let until = fence_until(sent, *seen, lease);
             let mut st = self.lock();
             if st.table.version() >= wanted && st.fence_until.is_none_or(|u| u < until) {
+                let now = clock::now_ms();
+                let was = st.fence_until.is_some_and(|u| now < u);
                 st.fence_until = Some(until);
+                self.sync_gates(&st);
+                if !was && now < until {
+                    self.notify();
+                }
             }
         }
     }
@@ -585,6 +831,8 @@ impl Placement {
                     let old = Arc::clone(&st.table);
                     Self::announce(&mut st, svc, &old, &table);
                     st.table = Arc::new(table);
+                    self.sync_gates(&st);
+                    self.notify();
                 }
             }
             Err(e) => {
@@ -747,6 +995,121 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
     }
 }
 
+/// `GET /api/v1/cluster/streams/{id}` (task 15.7): where each stage of a placed stream runs
+/// as this node sees it: the node per stage, its state and bitrate from the node's catalogue,
+/// and the hops between nodes. `None` when the stream does not exist or is not placed.
+#[must_use]
+pub fn stream_view(
+    svc: &ClusterService,
+    config: &gammity_config::Config,
+    id: &str,
+) -> Option<serde_json::Value> {
+    let stream = config.stream(id)?;
+    let placement = stream.placement.as_ref()?;
+    let cluster = svc.current();
+    let table = svc.placement().table();
+    let view = svc.view();
+    let own = svc.own_catalogue();
+    let entry_of = |node: &str| -> Option<crate::dto::CatalogueEntry> {
+        if node == cluster.id {
+            return own.streams.iter().find(|e| e.id == id).cloned();
+        }
+        let peer = view.peer(node)?;
+        let catalogue = peer.catalogue.as_ref()?;
+        let at = *peer.catalogue_index.get(id)?;
+        catalogue.streams.get(at).cloned()
+    };
+    let node_state = |node: &str| {
+        if node == cluster.id {
+            "up".to_owned()
+        } else {
+            view.peer(node)
+                .map_or("down", |p| p.state.as_str())
+                .to_owned()
+        }
+    };
+    let node_json = |node: &str| {
+        let e = entry_of(node);
+        serde_json::json!({
+            "node": node,
+            "node_state": node_state(node),
+            "stage": e.as_ref().map(|e| e.stage.clone()),
+            "state": e.as_ref().map_or_else(|| "absent".to_owned(), |e| e.state.clone()),
+            "on_air": e.as_ref().is_some_and(|e| e.on_air),
+            "bitrate_bps": e.as_ref().map_or(0, |e| e.bitrate_bps),
+        })
+    };
+    let job_json = |job: &str| {
+        let e = table.entries.get(job);
+        serde_json::json!({
+            "job": job,
+            "node": e.map(|e| e.node.clone()),
+            "handover_from": e.and_then(|e| e.handover_from.clone()),
+            "generation": e.map(|e| e.generation),
+            "pending": table.pending.get(job).map(|p| serde_json::json!({
+                "code": p.code.as_str(), "message": p.message
+            })),
+        })
+    };
+    let ingest_job = format!("ingest:{id}");
+    let ingest_node = table.entries.get(&ingest_job).map(|e| e.node.clone());
+    let dvr_jobs: Vec<String> = table
+        .entries
+        .keys()
+        .filter(|j| {
+            j.strip_prefix("dvr:")
+                .and_then(|r| r.split_once('#'))
+                .is_some_and(|(s, _)| s == id)
+        })
+        .cloned()
+        .collect();
+    let deliver: BTreeSet<String> = cluster
+        .groups
+        .iter()
+        .filter(|g| placement.deliver.contains(&g.id))
+        .flat_map(|g| g.nodes.iter().cloned())
+        .collect();
+    let transcoders: Vec<serde_json::Value> = config
+        .transcoders
+        .iter()
+        .filter(|t| t.source == id && t.placement.is_some())
+        .map(|t| job_json(&format!("transcode:{}", t.id)))
+        .collect();
+    let mut nodes: BTreeSet<String> = deliver.clone();
+    nodes.extend(ingest_node.clone());
+    for j in &dvr_jobs {
+        if let Some(e) = table.entries.get(j) {
+            nodes.insert(e.node.clone());
+        }
+    }
+    let hops: Vec<serde_json::Value> = nodes
+        .iter()
+        .filter(|n| Some(*n) != ingest_node.as_ref())
+        .filter_map(|n| {
+            let e = entry_of(n)?;
+            Some(serde_json::json!({
+                "from": ingest_node,
+                "to": n,
+                "stage": e.stage,
+                "on_air": e.on_air,
+                "bitrate_bps": e.bitrate_bps,
+            }))
+        })
+        .collect();
+    Some(serde_json::json!({
+        "id": id,
+        "placement": placement,
+        "ingest": job_json(&ingest_job),
+        "dvr": dvr_jobs.iter().map(|j| job_json(j)).collect::<Vec<_>>(),
+        "transcoders": transcoders,
+        "deliver": deliver,
+        "nodes": nodes.iter().map(|n| node_json(n)).collect::<Vec<_>>(),
+        "hops": hops,
+        "term": table.term,
+        "generation": table.generation,
+    }))
+}
+
 /// The API form of the moves of a round.
 #[must_use]
 pub fn moves_view(out: &Output, preview: bool) -> ClusterMoves {
@@ -858,6 +1221,142 @@ mod tests {
         assert_eq!(states(&p)[0].1, "starting");
         assert_eq!(p.runnable("a", now).len(), 2);
         assert!(!p.fenced_in(now + 3000));
+    }
+
+    fn entry(node: &str, exclusive: bool) -> super::super::table::Entry {
+        super::super::table::Entry {
+            node: node.to_owned(),
+            generation: 2,
+            handover_from: None,
+            exclusive,
+            since_ms: 0,
+            fenced_since_ms: None,
+        }
+    }
+
+    fn running(jobs: &[(&str, bool)]) -> std::collections::BTreeMap<String, RunningJob> {
+        jobs.iter()
+            .map(|(id, gated_only)| {
+                (
+                    (*id).to_owned(),
+                    RunningJob {
+                        gated_only: *gated_only,
+                        streams: vec![stream_of(id).unwrap().to_owned()],
+                        ..RunningJob::default()
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Task 15.7: the report follows the data plane, and the gates follow table and fence.
+    #[test]
+    fn the_report_and_the_gates_follow_the_running_set() {
+        let p = Placement::default();
+        let gates = p.gates();
+        let mc = gates.gate("tv/mc");
+        let other = gates.gate("radio/mc");
+        let rules = [
+            ("tv/mc".to_owned(), GateRule::Job("ingest:tv".to_owned())),
+            ("radio/mc".to_owned(), GateRule::Open),
+        ]
+        .into_iter()
+        .collect();
+        p.set_gate_rules("a", rules);
+        assert!(!mc.is_open() && other.is_open(), "no table: closed");
+        let now = clock::now_ms();
+        let mut table = Table {
+            term: 1,
+            generation: 2,
+            ..Table::default()
+        };
+        table
+            .entries
+            .insert("ingest:tv".to_owned(), entry("a", true));
+        table
+            .entries
+            .insert("ingest:dvb".to_owned(), entry("a", true));
+        p.lock().table = Arc::new(table.clone());
+        p.lock().fence_until = Some(now + 60_000);
+        p.refresh_gates();
+        assert!(mc.is_open(), "assigned and fenced in");
+        let state = |p: &Placement, id: &str| {
+            p.report("a", &[], clock::now_ms())
+                .jobs
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| r.state)
+        };
+        // Assigned, not running yet: starting.
+        assert_eq!(state(&p, "ingest:tv").as_deref(), Some("starting"));
+        p.set_running(
+            running(&[("ingest:tv", true), ("ingest:dvb", false)]),
+            [("tv".to_owned(), "ingest".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(p.stages().get("tv").map(String::as_str), Some("ingest"));
+        // The table takes both away; the streams still run (stopping).
+        table.entries.clear();
+        table.generation = 3;
+        p.lock().table = Arc::new(table);
+        p.refresh_gates();
+        assert!(!mc.is_open(), "the gate closes with the table");
+        // Gated only: nothing exclusive leaves the node, so `fenced`.
+        assert_eq!(state(&p, "ingest:tv").as_deref(), Some("fenced"));
+        // A tuner job is still reported while its stream runs: the controller waits.
+        assert_eq!(state(&p, "ingest:dvb").as_deref(), Some("starting"));
+        let r = p.report("a", &[], clock::now_ms());
+        assert_eq!(
+            r.jobs
+                .iter()
+                .find(|j| j.id == "ingest:dvb")
+                .map(|j| j.generation),
+            Some(2),
+            "the generation it ran with"
+        );
+        // The runtime stopped them: no longer reported.
+        p.set_running(running(&[]), std::collections::BTreeMap::new());
+        assert!(p.report("a", &[], clock::now_ms()).jobs.is_empty());
+        // A job it cannot run is reported, also when it is not assigned here.
+        p.set_failed(
+            [(
+                "ingest:tv".to_owned(),
+                "adapter sat1 is no_device".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let r = p.report("a", &[], clock::now_ms());
+        assert_eq!(r.jobs[0].state, "failed");
+        assert_eq!(r.jobs[0].generation, 0);
+        assert!(r.jobs[0].reason.as_deref().unwrap().contains("sat1"));
+    }
+
+    #[test]
+    fn a_lapsed_fence_closes_the_gate_by_itself() {
+        let p = Placement::default();
+        let mc = p.gates().gate("tv/mc");
+        p.set_gate_rules(
+            "a",
+            [("tv/mc".to_owned(), GateRule::Job("ingest:tv".to_owned()))]
+                .into_iter()
+                .collect(),
+        );
+        let mut table = Table {
+            term: 1,
+            generation: 2,
+            ..Table::default()
+        };
+        table
+            .entries
+            .insert("ingest:tv".to_owned(), entry("a", true));
+        p.lock().table = Arc::new(table);
+        p.lock().fence_until = Some(clock::now_ms() + 150);
+        p.refresh_gates();
+        assert!(mc.is_open());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!mc.is_open(), "no timer, no event: the deadline passed");
     }
 
     #[test]

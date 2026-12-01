@@ -9,6 +9,24 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
+  config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
+  push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from
+  the node that ingests it (one `gammity` input from the ingest group, so a move switches provider without a
+  restart); DVR replicas pull and record; a transcoder with `placement` runs with its rendition streams on its node.
+  One node holding every role runs one local stream without a hop. The new `outputs[].stage` (`ingest` or
+  `deliver`; default `ingest` for push outputs and previews) moves an output to the other stage. Placed streams and
+  transcoders never run by default (also not before the first table): only what the table gives a node runs there.
+  Exclusive jobs are safe on the wire: every push output of a placed stream sends through a gate that follows the
+  node's fence and table at every flush and closes by itself when the fence ends (no timer or packet needed); a
+  tuner or Simulcrypt job stops while its node is not fenced in. Nodes now report the jobs their data plane
+  actually runs (a stopping job until it stopped), `fenced` only once nothing exclusive leaves the node, and
+  `failed` (with a reason) for a job whose adapter has no device, which the scheduler then places elsewhere. A
+  stream that waits to come back after a controller change keeps running with its gates closed, so viewers do not
+  notice the change. `GET /api/v1/cluster/streams/{id}` shows the node per stage, state and bitrate per hop; the
+  catalogue says the stage a node runs a stream as (`ingest`, `transcode`, `dvr`, `deliver`). See "Stage
+  derivation" in [docs/cluster.md](docs/cluster.md#stage-derivation).
+
 - SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
   over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
   on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the

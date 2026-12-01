@@ -240,6 +240,9 @@ pub fn adopt(nodes: &[NodeFacts], jobs: &[Job], term: u64, now_ms: u64) -> Table
     let mut fenced: BTreeMap<String, (u64, String)> = BTreeMap::new();
     for node in &ordered {
         for (job, r) in node.jobs.iter().filter(|(_, r)| !r.handover) {
+            if r.unheld_failure() {
+                continue;
+            }
             if !r.active() && exclusive.contains(job.as_str()) {
                 if fenced.get(job).is_none_or(|(g, _)| r.generation > *g) {
                     fenced.insert(job.clone(), (r.generation, node.id.clone()));
@@ -486,6 +489,19 @@ impl<'a> Round<'a> {
             }
             return Keep::Place(Some(node.id.clone()), MoveCause::Invalid);
         }
+        // The node cannot run it (task 15.7: an adapter without its device): elsewhere, and
+        // not back there in this round.
+        if node
+            .jobs
+            .get(&job.id)
+            .is_some_and(|r| r.state == JobState::Failed)
+        {
+            if job.is_exclusive() && self.may_run(node) {
+                self.leaving.insert(job.id.clone(), node.id.clone());
+            }
+            self.avoid.insert(job.id.clone(), node.id.clone());
+            return Keep::Place(Some(node.id.clone()), MoveCause::Invalid);
+        }
         let fence = self.input.settings.fence_ms;
         if job.is_exclusive()
             && let Some(old) = prev.handover_from.as_ref()
@@ -607,6 +623,12 @@ impl<'a> Round<'a> {
                 .is_some_and(|k| self.spread.contains(&(k.clone(), id.clone())))
             {
                 reasons.insert(format!("{id}: has another replica"));
+            } else if node
+                .jobs
+                .get(&job.id)
+                .is_some_and(|r| r.state == JobState::Failed)
+            {
+                reasons.insert(format!("{id}: cannot run it"));
             } else {
                 eligible.push(node);
             }

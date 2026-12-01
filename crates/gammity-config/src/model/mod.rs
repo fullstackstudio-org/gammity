@@ -87,10 +87,10 @@ pub use net::{Cidr, IpRule, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
-    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
-    PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput, SubtitleConfig,
-    SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
-    TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
+    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, OutputStage, PreviewMode,
+    PreviewOutput, PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput,
+    SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,
+    Subtitles, TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};

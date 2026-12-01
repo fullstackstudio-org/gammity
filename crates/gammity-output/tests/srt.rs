@@ -73,6 +73,7 @@ async fn start(cfg: &SrtOutput, name: &str) -> Running {
         id: OutputId::new("srt1"),
         fingerprint: 1,
         factory: Arc::new(factory),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let source = MockSourceFactory::new(name);
     let registry = SourceRegistry::new(TaskTracker::new());
