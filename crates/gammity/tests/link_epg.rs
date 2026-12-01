@@ -388,10 +388,16 @@ fn run(tag: &str, a_generates_eit: bool, fast: bool, peer_filter: Option<Value>)
         "the present event is the one of the guide"
     );
     assert_eq!(eit.breaks, 0, "no continuity breaks in the EIT PID");
-    let schedule = eit
-        .sections
-        .keys()
-        .any(|(t, _, _)| (0x50..=0x5F).contains(t));
+    // Schedule segments repeat every 10 s (SCHEDULE_TODAY_INTERVAL), so a 5 s capture can miss
+    // them: shortly after midnight only the current segment's parts exist. Look once more over
+    // a window longer than the interval before deciding.
+    let has_schedule = |e: &Eit| e.sections.keys().any(|(t, _, _)| (0x50..=0x5F).contains(t));
+    let schedule = has_schedule(&eit)
+        || has_schedule(&analyze(&capture(
+            b.api(),
+            "/play/ch1",
+            Duration::from_secs(12),
+        )));
     if eit_reaches_b {
         assert!(
             !schedule,
@@ -470,10 +476,16 @@ fn edge_eit(b: &LinkNode) -> (bool, bool) {
         .filter(|((t, _, _), _)| *t == 0x4E)
         .collect();
     let one_sequence = !pf.is_empty() && pf.iter().all(|(_, v)| v.len() == 1);
-    let schedule = eit
-        .sections
-        .keys()
-        .any(|(t, _, _)| (0x50..=0x5F).contains(t));
+    // Schedule segments repeat every 10 s (SCHEDULE_TODAY_INTERVAL), so a 5 s capture can miss
+    // them: shortly after midnight only the current segment's parts exist. Look once more over
+    // a window longer than the interval before deciding.
+    let has_schedule = |e: &Eit| e.sections.keys().any(|(t, _, _)| (0x50..=0x5F).contains(t));
+    let schedule = has_schedule(&eit)
+        || has_schedule(&analyze(&capture(
+            b.api(),
+            "/play/ch1",
+            Duration::from_secs(12),
+        )));
     (schedule, one_sequence)
 }
 
