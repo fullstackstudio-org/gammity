@@ -11,6 +11,8 @@
 //!   preview output (task 15L.7); [`preview_relay`] is the subscriber's side of it.
 //! - [`serve_dvr`]: `GET /link/v1/streams/{id}/dvr/<file>`, catch-up through the playback
 //!   code in its peer mode (task 15L.8); [`dvr_proxy`] is the subscriber's side of it.
+//! - [`serve_extents`]: `GET /link/v1/streams/{id}/dvr/extents...`, the raw archive for the
+//!   `dvr_mirror` share (task 15L.9); [`dvr_mirror`] is the subscriber's side of it.
 //! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
 //!   rule of the HTTP-TS output, counted as demand for on-demand streams.
 //! - [`sessions`]: the peer sessions, apart from the viewer sessions.
@@ -36,6 +38,7 @@ pub mod catalogue;
 pub mod client;
 pub mod derive;
 pub mod descriptor;
+pub mod dvr_mirror;
 pub mod dvr_proxy;
 pub mod facts;
 pub mod generation;
@@ -46,6 +49,7 @@ pub mod preview_relay;
 pub mod resolver;
 pub mod serve_dvr;
 pub mod serve_epg;
+pub mod serve_extents;
 pub mod serve_preview;
 pub mod serve_ts;
 pub mod sessions;
@@ -94,6 +98,7 @@ pub const FEATURES: &[&str] = &[
     "epg",
     "preview",
     "dvr",
+    "dvr_extents",
 ];
 
 /// Reason of a session closed by an operator.
@@ -246,6 +251,10 @@ struct Inner {
     preview_relay: Arc<preview_relay::PreviewRelay>,
     /// The catch-up relay of streams with `dvr.sync.mode: "proxy"` (task 15L.8).
     dvr_proxy: Arc<dvr_proxy::DvrProxy>,
+    /// The archive copies of streams with `dvr.sync.mode: "mirror"` (task 15L.9).
+    dvr_mirrors: dvr_mirror::DvrMirrors,
+    /// The per-peer limits of the raw archive routes.
+    extent_slots: serve_extents::ExtentSlots,
     /// The play routes, whose archive code answers the peers' catch-up requests.
     play: OnceLock<crate::PlayState>,
     /// The cluster this node is a member of, with the endpoint that answers the other nodes.
@@ -372,13 +381,20 @@ impl LinkPublisher {
         let instance = Arc::new(InstanceCell::new(store.clone()));
         let state = state::LinkState::new(store.clone(), Arc::clone(&instance));
         let timings = mirror_epg::GuideTimings::from_env();
+        let dvr_proxy = Arc::new(dvr_proxy::DvrProxy::new(state.clone(), store.clone()));
         Self {
             inner: Arc::new(Inner {
                 preview_relay: Arc::new(preview_relay::PreviewRelay::new(
                     state.clone(),
                     store.clone(),
                 )),
-                dvr_proxy: Arc::new(dvr_proxy::DvrProxy::new(state.clone(), store.clone())),
+                dvr_mirrors: dvr_mirror::DvrMirrors::new(
+                    state.clone(),
+                    store.clone(),
+                    Arc::clone(&dvr_proxy),
+                ),
+                dvr_proxy,
+                extent_slots: serve_extents::ExtentSlots::default(),
                 play: OnceLock::new(),
                 cluster: OnceLock::new(),
                 state: state.clone(),
@@ -421,6 +437,25 @@ impl LinkPublisher {
     #[must_use]
     pub fn dvr_proxy(&self) -> Arc<dvr_proxy::DvrProxy> {
         Arc::clone(&self.inner.dvr_proxy)
+    }
+
+    /// The per-peer limits of the raw archive routes.
+    pub(crate) fn extent_slots(&self) -> &serve_extents::ExtentSlots {
+        &self.inner.extent_slots
+    }
+
+    /// The archive copies of the streams whose `dvr.sync.mode` is `mirror`.
+    #[must_use]
+    pub fn dvr_mirrors(&self) -> &dvr_mirror::DvrMirrors {
+        &self.inner.dvr_mirrors
+    }
+
+    /// Runs the archive copies of the mirrored streams until `cancel`, writing through the
+    /// DVR manager behind `dvr`.
+    pub fn spawn_dvr_mirrors(&self, dvr: gammity_dvr::DvrHandle, cancel: CancellationToken) {
+        self.inner
+            .dvr_mirrors
+            .spawn(dvr, self.inner.runtime.clone(), cancel);
     }
 
     /// The play routes whose archive code answers catch-up requests of peers. Without it

@@ -1335,10 +1335,22 @@ export interface DvrStatus {
 
 /** Catch-up of a stream from link upstreams (`streams[].dvr.sync`). */
 export interface DvrSyncInfo {
+  /** For `mirror`: bytes still to copy. */
+  bytes_behind?: number | null;
+  /** For `mirror`: sealed byte-identical copies whose checksum differs from the
+   * upstream's (kept, never rewritten; should stay 0). */
+  diverged?: number | null;
+  /** For `mirror`: the last problem of the copy. */
+  error?: string | null;
+  /** For `mirror`: how far the copy is behind the upstream's newest data, in seconds. */
+  lag_s?: number | null;
   /** `proxy`, `mirror` or `repair`. */
   mode: string;
   /** The upstream catch-up comes from now, when one offers it. */
   provider?: string | null;
+  /** For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,
+   * `unavailable` or `error`). */
+  state?: string | null;
 }
 
 /** One set of catch-up URLs (paths relative to a play listener). */

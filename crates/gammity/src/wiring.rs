@@ -621,8 +621,10 @@ pub fn build_stream(
         }
     }
 
-    // The recorder of the archive is an output of its own with the reserved id `dvr`.
-    if let Some(dvr) = stream.dvr.as_ref().filter(|d| d.enabled) {
+    // The recorder of the archive is an output of its own with the reserved id `dvr`. A
+    // mirrored archive (`dvr.sync.mode: "mirror"`) has no recorder: the link's mirror copies
+    // it from the upstream.
+    if let Some(dvr) = stream.dvr.as_ref().filter(|d| d.records()) {
         match ctx.dvr {
             Some(handle) => outputs.push(OutputSpec {
                 id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),

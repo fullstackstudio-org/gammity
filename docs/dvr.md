@@ -41,7 +41,7 @@ request. While a stream records, `retention_h` or `max_size_gb` must be set, unl
 archives (validation refuses an archive without any limit). The output id `dvr` is reserved for the recorder: no other
 output of the stream may use it. A stream with `on_demand` records only while it runs (a warning says so).
 
-`settings.dvr` (read when gammity starts; a change is listed in `restart_required` and takes effect after a restart, except `flussonic_urls` and `max_exports`):
+`settings.dvr` (read when gammity starts; a change is listed in `restart_required` and takes effect after a restart, except `flussonic_urls`, `max_exports` and `sync_mbps`):
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -52,6 +52,7 @@ output of the stream may use it. A stream with `on_demand` records only while it
 | `on_full` | `delete_oldest` | What happens when the disk is full and nothing is old enough to delete: `delete_oldest` or `pause`. |
 | `flussonic_urls` | `true` | Also answer the catch-up file names at `/{stream}/<file>` (Flussonic layout). Read on every request: a change needs no restart. |
 | `max_exports` | `4` | Most clip exports (`archive-{from}-{duration}.ts`) running at the same time over all streams, 1 to 64; one more is answered with 429. Read on every request. |
+| `sync_mbps` | none | Bandwidth cap in Mbit/s for copying archives from link upstreams (`dvr.sync.mode: "mirror"`), all mirrors together, 1 to 100000. At most 2 transfers run against one upstream either way. Takes effect at once. |
 
 Put `dir` on a disk of its own. A recorder that fills the disk of the config file and the logs takes more with it than
 the archive.
@@ -244,6 +245,19 @@ lacks (a time before it started recording, a hole). A stream with a `gammity` in
 automatically when its upstream shares catch-up and it has no `dvr` section of its own. `sync.mode: "proxy"` cannot be
 combined with `encryption`. The details are in [link.md](link.md#catch-up-the-archive-of-a-linked-stream).
 
+With `sync.mode: "mirror"` the stream keeps a **byte-identical copy** of the upstream's archive instead (it needs the
+upstream's `dvr_mirror` share):
+
+```json
+"dvr": { "retention_h": 168, "sync": { "mode": "mirror" } }
+```
+
+No recorder runs for it; the mirror copies the upstream's extents (sealed ones whole, verified against their
+checksum, the open one record by record in the recorder's write order) into this archive, which then serves every
+catch-up URL of this page from local disk, encryption and thumbnails included, also while the upstream is down.
+Recovery, retention and the readers treat it exactly like a recorded archive. `settings.dvr.sync_mbps` caps the
+bandwidth of all mirrors. See [link.md](link.md#mirror-a-copy-of-the-upstreams-archive).
+
 ### Access
 
 Every request (playlist, segment, key, status) is decided by the access gate with output id `dvr` and protocol `hls`, and the TS forms with protocol `http_ts`:
@@ -362,7 +376,7 @@ All under `/api/v1`, see [api.md](api.md).
 
 | Route | Role | Purpose |
 |---|---|---|
-| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`) and `remote_ranges` (the upstreams' ranges, already merged into `ranges`). 404 `dvr_not_found` when the stream has no archive. |
+| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`; for `mirror` also `state`, `lag_s`, `bytes_behind`, `error`, `diverged`) and `remote_ranges` (the upstreams' ranges, already merged into `ranges`). 404 `dvr_not_found` when the stream has no archive. |
 | `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
 | `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive (see [access](#access)). |
 | `GET /streams/{id}/dvr/programmes` | observer | The programmes of the stream's guide channel with what is recorded of each and the URLs to play it (see [catch-up by programme](#catch-up-by-programme)). Query: `from`, `to`. 404 `dvr_not_found`, 404 `epg_not_found`, 400 for a bad window. |
@@ -382,6 +396,8 @@ On `/metrics`, labelled with `stream` (the archive name, which is the stream id,
 | `gammity_dvr_dropped_segments_total` | counter | Segments lost since gammity started. |
 | `gammity_dvr_state` | gauge | `1` for the current `state` label, `0` for the other states. |
 | `gammity_dvr_disk_free_bytes` | gauge | Free space of the archive disk. |
+| `gammity_dvr_sync_lag_seconds` | gauge | Of a mirrored archive (`sync.mode: "mirror"`): how far its newest data are behind the upstream's. |
+| `gammity_dvr_sync_bytes_total` | counter | Of a mirrored archive: bytes copied from the upstream since the mirror started. |
 
 ## Dashboard
 

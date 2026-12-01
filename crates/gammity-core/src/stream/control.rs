@@ -92,6 +92,9 @@ pub enum StreamEventKind {
     /// A softcam input is served by an earlier softcam again (`input` is the stream's input,
     /// `from` the softcam that was in charge).
     SoftcamRecovered,
+    /// The mirrored archive of the stream fell more than 60 s behind its upstream (`input`
+    /// names the upstream, `reason` the lag).
+    DvrSyncLag,
 }
 
 impl StreamEventKind {
@@ -128,6 +131,7 @@ impl StreamEventKind {
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
             Self::SoftcamFailover => "softcam_failover",
             Self::SoftcamRecovered => "softcam_recovered",
+            Self::DvrSyncLag => "dvr_sync_lag",
         }
     }
 

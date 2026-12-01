@@ -283,6 +283,10 @@ pub enum WebhookEvent {
     /// charge had failed. `input` names the stream's input, `from` the softcam that was in
     /// charge, `reason` the softcam that took over again.
     SoftcamRecovered,
+    /// The mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind
+    /// its upstream; at most once per minute and stream. `input` names the upstream, `reason`
+    /// the lag.
+    DvrSyncLag,
 }
 
 impl WebhookEvent {
@@ -323,6 +327,7 @@ impl WebhookEvent {
             Self::BufferUnderrun => "buffer_underrun",
             Self::SoftcamFailover => "softcam_failover",
             Self::SoftcamRecovered => "softcam_recovered",
+            Self::DvrSyncLag => "dvr_sync_lag",
         }
     }
 
@@ -343,7 +348,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -377,6 +382,7 @@ impl WebhookEvent {
         Self::BufferUnderrun,
         Self::SoftcamFailover,
         Self::SoftcamRecovered,
+        Self::DvrSyncLag,
     ];
 }
 

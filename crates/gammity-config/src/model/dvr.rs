@@ -92,8 +92,9 @@ pub struct DvrSync {
     #[schemars(transform = d::default_schema::<DvrSyncFrom>)]
     pub from: DvrSyncFrom,
     /// `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
-    /// of the upstream's archive; `repair`: record locally and fill holes from the upstream.
-    /// Only `proxy` is available in this version.
+    /// of the upstream's archive and serve catch-up from it (needs `enabled: true` and the
+    /// upstream's `dvr_mirror` share; this server does not record the stream itself);
+    /// `repair`: record locally and fill holes from the upstream (not available yet).
     pub mode: DvrSyncMode,
 }
 
@@ -160,6 +161,22 @@ impl StreamDvr {
         self.sync
             .as_ref()
             .is_some_and(|s| s.mode == DvrSyncMode::Proxy)
+    }
+
+    /// Whether the archive is a copy of an upstream's (`sync.mode: "mirror"`): kept by the
+    /// mirror instead of a recorder.
+    #[must_use]
+    pub fn mirrors(&self) -> bool {
+        self.sync
+            .as_ref()
+            .is_some_and(|s| s.mode == DvrSyncMode::Mirror)
+    }
+
+    /// Whether this server records the stream into the archive itself: enabled and not a
+    /// mirror.
+    #[must_use]
+    pub fn records(&self) -> bool {
+        self.enabled && !self.mirrors()
     }
 
     /// Whether the stream offers catch-up at all: it records, or it relays.
@@ -241,6 +258,13 @@ pub struct DvrSettings {
     #[schemars(transform = d::dvr_max_exports::schema)]
     #[schemars(range(min = 1, max = 64))]
     pub max_exports: u32,
+    /// Bandwidth cap in Mbit/s for copying archives from link upstreams
+    /// (`streams[].dvr.sync.mode: "mirror"`), over all mirrored streams together. Default: no
+    /// cap. At most 2 transfers run against one upstream at a time either way. Takes effect at
+    /// once (no restart).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100_000))]
+    pub sync_mbps: Option<u32>,
 }
 
 impl Default for DvrSettings {
@@ -253,6 +277,7 @@ impl Default for DvrSettings {
             on_full: DvrOnFull::default(),
             flussonic_urls: true,
             max_exports: d::dvr_max_exports::get(),
+            sync_mbps: None,
         }
     }
 }

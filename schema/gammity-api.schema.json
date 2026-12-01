@@ -4251,12 +4251,52 @@
     "DvrSyncInfo": {
       "description": "Catch-up of a stream from link upstreams (`streams[].dvr.sync`).",
       "properties": {
+        "bytes_behind": {
+          "description": "For `mirror`: bytes still to copy.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diverged": {
+          "description": "For `mirror`: sealed byte-identical copies whose checksum differs from the\nupstream's (kept, never rewritten; should stay 0).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "For `mirror`: the last problem of the copy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lag_s": {
+          "description": "For `mirror`: how far the copy is behind the upstream's newest data, in seconds.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "mode": {
           "description": "`proxy`, `mirror` or `repair`.",
           "type": "string"
         },
         "provider": {
           "description": "The upstream catch-up comes from now, when one offers it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,\n`unavailable` or `error`).",
           "type": [
             "string",
             "null"

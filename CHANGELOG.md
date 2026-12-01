@@ -53,6 +53,28 @@ All notable changes to gammity are documented in this file. The format is based 
   event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
   listed in `GET /streams/{id}/ecm`.
 
+- DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
+  crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
+  thumbnails and the programme list included), also while the upstream is down; no recorder runs for such a stream.
+  The publisher offers the raw archive to peers with the `dvr_mirror` share: `GET /link/v1/streams/{id}/dvr/extents`
+  (extent list with committed lengths, record counts and the SHA-256 of sealed extents) and ranged reads of
+  `.../extents/{day}/{name}.idx|.ts` (committed bytes only, digits-only names, a 2 s long poll for index growth),
+  read beside the recorder and signed like a stream. The mirror downloads missing sealed extents within the local
+  retention into resumable part files, verifies them (checksum, record CRCs, lengths) and places them atomically,
+  and follows the open extent as a live tail in the recorder's write order; it never rewrites a sealed local extent,
+  takes over the next extent when the upstream rolls, switches provider on failure and reports `not_shared` (without
+  relaying instead) when the share is missing. `settings.dvr.sync_mbps` caps the bandwidth (live), at most 2
+  transfers run per upstream. `GET /streams/{id}/dvr` shows `sync.state`, `lag_s`, `bytes_behind` and the provider;
+  metrics `gammity_dvr_sync_lag_seconds` and `gammity_dvr_sync_bytes_total`; the event `dvr_sync_lag` fires when a
+  copy is more than 60 s behind. `mirror.dvr: "mirror"` on a `gammity` input derives the section. The extents API
+  lives in `gammity-dvr` (`sync`), free of HTTP behind the `ExtentSource` trait. `GAMMITY_DVR_EXTENT_S` (with
+  `GAMMITY_TEST=1`) is a test knob that shortens extents. A failed session resumes the open tail instead of
+  wedging; refused downloads back off per extent (1 min doubling to 1 h); the publisher allows 4 reads and 4 long
+  polls per peer (`429` beyond, waited out by the mirror); list checksums are cached and lists say when they are
+  truncated; the mirror honours pause, disk pressure, removal and rename of its archive (state `paused`); a
+  `DELETE ?before=` on a mirror sets a floor the backfill respects; an upstream of another recording is refused
+  (`provider_incompatible`) instead of retried; part files are synced chunk by chunk; sealed identical copies are
+  checked against the upstream checksum (`sync.diverged`); shutdown waits for the mirrors to seal their tails.
 - DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
   guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs
   to play it; `programme-{unix}.m3u8` and `.ts` below `/dvr/{stream}/` (and the Flussonic alias) redirect (302, query
