@@ -1,0 +1,2036 @@
+{
+  "schema_version": 1,
+  "status": "measured",
+  "status_note": "Measured on a virtual machine with loopback networking by bench/bench.py in the gammity repository. Not a lab: see limits in the accompanying markdown file. Astra and Flussonic were not run.",
+  "updated": "2026-12-01",
+  "methodology_url": "/benchmarks#methodology",
+  "tools": [
+    {
+      "id": "gammity",
+      "name": "gammity"
+    },
+    {
+      "id": "ffmpeg",
+      "name": "ffmpeg"
+    },
+    {
+      "id": "tsduck",
+      "name": "TSDuck"
+    },
+    {
+      "id": "direct",
+      "name": "No tool (feeder straight to the receiver)",
+      "baseline": true
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "udp-passthrough",
+      "title": "UDP in, UDP out",
+      "description": "N constant-bitrate H.264+AAC MPEG-TS channels (about 4.9 Mbit/s each) received on UDP and sent on unchanged (remux, no transcode). A separate receiver counts what arrives. Unicast over loopback.",
+      "tools": [
+        "gammity",
+        "ffmpeg",
+        "tsduck"
+      ],
+      "metrics": [
+        {
+          "id": "cpu",
+          "label": "CPU use",
+          "unit": "% of one core",
+          "better": "lower"
+        },
+        {
+          "id": "rss",
+          "label": "Resident memory (sum of RSS over the tool's processes)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "pss",
+          "label": "Proportional memory (shared pages counted once)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "cc_errors",
+          "label": "Continuity errors at the receiver",
+          "unit": "errors per hour",
+          "better": "lower"
+        },
+        {
+          "id": "pcr_jitter",
+          "label": "PCR jitter at the receiver (median over streams of the 99th percentile)",
+          "unit": "ns",
+          "better": "lower"
+        },
+        {
+          "id": "rx_vs_source",
+          "label": "Bitrate at the receiver relative to the source",
+          "unit": "%",
+          "better": "closer to 100"
+        },
+        {
+          "id": "max_gap",
+          "label": "Longest gap between two datagrams (worst stream)",
+          "unit": "ms",
+          "better": "lower"
+        }
+      ]
+    },
+    {
+      "id": "http-fanout",
+      "title": "HTTP-TS fan-out",
+      "description": "One channel (about 4.9 Mbit/s) served over HTTP as MPEG-TS to M clients that read as fast as data arrives. Per-client rate shows whether every client keeps up.",
+      "tools": [
+        "gammity",
+        "ffmpeg",
+        "tsduck"
+      ],
+      "metrics": [
+        {
+          "id": "cpu",
+          "label": "CPU use",
+          "unit": "% of one core",
+          "better": "lower"
+        },
+        {
+          "id": "rss",
+          "label": "Resident memory (sum of RSS over the tool's processes)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "pss",
+          "label": "Proportional memory (shared pages counted once)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "clients_receiving",
+          "label": "Clients receiving data",
+          "unit": "clients",
+          "better": "higher"
+        },
+        {
+          "id": "client_rate_median",
+          "label": "Median per-client rate",
+          "unit": "Mbit/s",
+          "better": "equal to the source rate"
+        },
+        {
+          "id": "client_rate_min",
+          "label": "Slowest client",
+          "unit": "Mbit/s",
+          "better": "equal to the source rate"
+        }
+      ]
+    },
+    {
+      "id": "hls-segmenting",
+      "title": "HLS packaging from UDP",
+      "description": "N channels received on UDP and packaged as HLS (4 s target segments, window of 5, remux). The playlist of every stream is polled every 0.2 s to time when each segment appears.",
+      "tools": [
+        "gammity",
+        "ffmpeg",
+        "tsduck"
+      ],
+      "metrics": [
+        {
+          "id": "cpu",
+          "label": "CPU use",
+          "unit": "% of one core",
+          "better": "lower"
+        },
+        {
+          "id": "rss",
+          "label": "Resident memory (sum of RSS over the tool's processes)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "pss",
+          "label": "Proportional memory (shared pages counted once)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "first_segment",
+          "label": "Time from process start to the first segment in the playlist (median over streams)",
+          "unit": "s",
+          "better": "lower"
+        },
+        {
+          "id": "segment_interval_stdev",
+          "label": "Standard deviation of the time between new segments",
+          "unit": "s",
+          "better": "lower"
+        },
+        {
+          "id": "segment_interval_max_dev",
+          "label": "Largest deviation of that interval from 4 s",
+          "unit": "s",
+          "better": "lower"
+        },
+        {
+          "id": "segment_duration_mean",
+          "label": "Mean EXTINF duration",
+          "unit": "s",
+          "better": "closer to 4"
+        }
+      ]
+    },
+    {
+      "id": "startup",
+      "title": "Start-up time",
+      "description": "Time from starting the process until the first packet arrives at the receiver, with the source already running.",
+      "tools": [
+        "gammity",
+        "ffmpeg",
+        "tsduck"
+      ],
+      "metrics": [
+        {
+          "id": "first_packet",
+          "label": "Time to the first output packet",
+          "unit": "s",
+          "better": "lower"
+        },
+        {
+          "id": "all_streams",
+          "label": "Time until every one of N streams has produced a packet",
+          "unit": "s",
+          "better": "lower"
+        }
+      ]
+    }
+  ],
+  "hardware": {
+    "description": "Linux VM (Lima, Apple Virtualization framework) on an Apple Silicon Mac; loopback networking only",
+    "cpu": "Apple M5 Max host (18 cores, 48 GiB), Lima VM (vz): 14 vCPU, 28 GiB",
+    "vcpus": 14,
+    "memory": "Mem:           27996        1025        6036          77       21352       26970",
+    "kernel": "Linux 7.0.0-38-generic aarch64",
+    "os": "Ubuntu 26.04.1 LTS",
+    "virtualization": "apple"
+  },
+  "tool_versions": {
+    "gammity": "gammity 0.4.0 (8b4735e), release build",
+    "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+    "tsduck": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798"
+  },
+  "results": [
+    {
+      "id": "udp-passthrough/gammity/1",
+      "scenario": "udp-passthrough",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:58:32Z",
+      "command": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
+      "metrics": {
+        "cpu": 1.8,
+        "rss": 92.1,
+        "pss": 91.2,
+        "cc_errors": 0.0,
+        "pcr_jitter": 3888706.469,
+        "rx_vs_source": 100.12,
+        "max_gap": 6.778
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 65289,
+        "window_s": 20.003,
+        "streams_with_data": 1,
+        "pcr_p99_abs_ns_worst_stream": 3888706.469,
+        "pcr_drift_ppm_median": 8.402,
+        "processes": 1,
+        "threads": 17,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 0.9,
+        "sink_cpu_pct": 0.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "1.00",
+          "2.55",
+          "4.51"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/ffmpeg/1",
+      "scenario": "udp-passthrough",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:59:06Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream)",
+      "metrics": {
+        "cpu": 1.0,
+        "rss": 67.0,
+        "pss": 69.3,
+        "cc_errors": 0.0,
+        "pcr_jitter": 70538315.846,
+        "rx_vs_source": 99.59,
+        "max_gap": 161.708
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 64942,
+        "window_s": 20.002,
+        "streams_with_data": 1,
+        "pcr_p99_abs_ns_worst_stream": 70538315.846,
+        "pcr_drift_ppm_median": 2.434,
+        "processes": 1,
+        "threads": 4,
+        "ready_s": 2.1,
+        "feeder_cpu_pct": 0.9,
+        "sink_cpu_pct": 0.0,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.66",
+          "2.29",
+          "4.35"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/tsduck/1",
+      "scenario": "udp-passthrough",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:59:38Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000  (one process per stream)",
+      "metrics": {
+        "cpu": 2.3,
+        "rss": 43.4,
+        "pss": 45.5,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1170986.104,
+        "rx_vs_source": 100.04,
+        "max_gap": 6.793
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 65233,
+        "window_s": 20.002,
+        "streams_with_data": 1,
+        "pcr_p99_abs_ns_worst_stream": 1170986.104,
+        "pcr_drift_ppm_median": -4.16,
+        "processes": 1,
+        "threads": 5,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 1.5,
+        "sink_cpu_pct": 0.4,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.37",
+          "2.04",
+          "4.18"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/gammity/10",
+      "scenario": "udp-passthrough",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:38:41Z",
+      "command": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
+      "metrics": {
+        "cpu": 11.3,
+        "rss": 124.4,
+        "pss": 123.1,
+        "cc_errors": 0.0,
+        "pcr_jitter": 3987002.999,
+        "rx_vs_source": 100.11,
+        "max_gap": 6.397
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 652834,
+        "window_s": 20.002,
+        "streams_with_data": 10,
+        "pcr_p99_abs_ns_worst_stream": 5008636.674,
+        "pcr_drift_ppm_median": 47.116,
+        "processes": 1,
+        "threads": 17,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 4.0,
+        "sink_cpu_pct": 1.2,
+        "other_cores": 0.08,
+        "loadavg_before": [
+          "4.15",
+          "8.56",
+          "6.10"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/ffmpeg/10",
+      "scenario": "udp-passthrough",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:39:15Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream)",
+      "metrics": {
+        "cpu": 10.8,
+        "rss": 668.7,
+        "pss": 394.9,
+        "cc_errors": 0.0,
+        "pcr_jitter": 70595816.27,
+        "rx_vs_source": 99.57,
+        "max_gap": 161.914
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 649420,
+        "window_s": 20.006,
+        "streams_with_data": 10,
+        "pcr_p99_abs_ns_worst_stream": 70658711.501,
+        "pcr_drift_ppm_median": 0.514,
+        "processes": 10,
+        "threads": 40,
+        "ready_s": 2.1,
+        "feeder_cpu_pct": 4.5,
+        "sink_cpu_pct": 0.5,
+        "other_cores": 0.17,
+        "loadavg_before": [
+          "2.76",
+          "7.73",
+          "5.91"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/tsduck/10",
+      "scenario": "udp-passthrough",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:39:47Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000  (one process per stream)",
+      "metrics": {
+        "cpu": 16.7,
+        "rss": 439.9,
+        "pss": 313.3,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1260759.483,
+        "rx_vs_source": 100.02,
+        "max_gap": 6.903
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 652316,
+        "window_s": 20.004,
+        "streams_with_data": 10,
+        "pcr_p99_abs_ns_worst_stream": 1426671.985,
+        "pcr_drift_ppm_median": -3.212,
+        "processes": 10,
+        "threads": 50,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 4.7,
+        "sink_cpu_pct": 2.3,
+        "other_cores": 0.21,
+        "loadavg_before": [
+          "1.85",
+          "7.03",
+          "5.73"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/gammity/50",
+      "scenario": "udp-passthrough",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:40:18Z",
+      "command": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
+      "metrics": {
+        "cpu": 42.2,
+        "rss": 188.1,
+        "pss": 190.3,
+        "cc_errors": 0.0,
+        "pcr_jitter": 4167861.882,
+        "rx_vs_source": 100.13,
+        "max_gap": 6.74
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 3264598,
+        "window_s": 20.002,
+        "streams_with_data": 50,
+        "pcr_p99_abs_ns_worst_stream": 4595513.396,
+        "pcr_drift_ppm_median": 20.928,
+        "processes": 1,
+        "threads": 17,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 13.3,
+        "sink_cpu_pct": 8.5,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "1.81",
+          "6.45",
+          "5.58"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/ffmpeg/50",
+      "scenario": "udp-passthrough",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:40:52Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream)",
+      "metrics": {
+        "cpu": 80.1,
+        "rss": 3340.4,
+        "pss": 1824.5,
+        "cc_errors": 0.0,
+        "pcr_jitter": 70836818.422,
+        "rx_vs_source": 99.93,
+        "max_gap": 176.116
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 3261337,
+        "window_s": 20.022,
+        "streams_with_data": 50,
+        "pcr_p99_abs_ns_worst_stream": 72512354.834,
+        "pcr_drift_ppm_median": 27.033,
+        "processes": 50,
+        "threads": 200,
+        "ready_s": 2.3,
+        "feeder_cpu_pct": 34.2,
+        "sink_cpu_pct": 3.0,
+        "other_cores": 0.13,
+        "loadavg_before": [
+          "2.73",
+          "6.20",
+          "5.53"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/tsduck/50",
+      "scenario": "udp-passthrough",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:41:24Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000  (one process per stream)",
+      "metrics": {
+        "cpu": 124.5,
+        "rss": 2210.9,
+        "pss": 1494.2,
+        "cc_errors": 0.0,
+        "pcr_jitter": 7165093.117,
+        "rx_vs_source": 100.05,
+        "max_gap": 47.145
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 3266501,
+        "window_s": 20.029,
+        "streams_with_data": 50,
+        "pcr_p99_abs_ns_worst_stream": 12696623.065,
+        "pcr_drift_ppm_median": 65.736,
+        "processes": 50,
+        "threads": 250,
+        "ready_s": 0.4,
+        "feeder_cpu_pct": 33.3,
+        "sink_cpu_pct": 14.5,
+        "other_cores": 0.11,
+        "loadavg_before": [
+          "3.19",
+          "5.94",
+          "5.47"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/gammity/100",
+      "scenario": "udp-passthrough",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 100,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:41:56Z",
+      "command": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
+      "metrics": {
+        "cpu": 83.8,
+        "rss": 227.2,
+        "pss": 232.5,
+        "cc_errors": 0.0,
+        "pcr_jitter": 4787012.918,
+        "rx_vs_source": 100.12,
+        "max_gap": 27.966
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 6528407,
+        "window_s": 20.002,
+        "streams_with_data": 100,
+        "pcr_p99_abs_ns_worst_stream": 7784095.393,
+        "pcr_drift_ppm_median": 49.076,
+        "processes": 1,
+        "threads": 17,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 15.8,
+        "sink_cpu_pct": 16.0,
+        "other_cores": 0.27,
+        "loadavg_before": [
+          "3.28",
+          "5.70",
+          "5.40"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/ffmpeg/100",
+      "scenario": "udp-passthrough",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 100,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:42:40Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream)",
+      "metrics": {
+        "cpu": 181.4,
+        "rss": 6692.8,
+        "pss": 3643.9,
+        "cc_errors": 0.0,
+        "pcr_jitter": 70764881.398,
+        "rx_vs_source": 100.04,
+        "max_gap": 204.625
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 6573000,
+        "window_s": 20.154,
+        "streams_with_data": 100,
+        "pcr_p99_abs_ns_worst_stream": 71763057.015,
+        "pcr_drift_ppm_median": 130.248,
+        "processes": 100,
+        "threads": 400,
+        "ready_s": 2.4,
+        "feeder_cpu_pct": 59.1,
+        "sink_cpu_pct": 6.2,
+        "other_cores": 0.04,
+        "loadavg_before": [
+          "3.65",
+          "5.56",
+          "5.37"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/tsduck/100",
+      "scenario": "udp-passthrough",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 100,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:43:14Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000  (one process per stream)",
+      "metrics": {
+        "cpu": 295.4,
+        "rss": 4452.9,
+        "pss": 2981.4,
+        "cc_errors": 0.0,
+        "pcr_jitter": 1254842.49,
+        "rx_vs_source": 100.04,
+        "max_gap": 5.027
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 6532463,
+        "window_s": 20.03,
+        "streams_with_data": 100,
+        "pcr_p99_abs_ns_worst_stream": 1431016.333,
+        "pcr_drift_ppm_median": -2.394,
+        "processes": 100,
+        "threads": 500,
+        "ready_s": 2.4,
+        "feeder_cpu_pct": 65.0,
+        "sink_cpu_pct": 30.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "21.04",
+          "9.28",
+          "6.60"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/gammity/200",
+      "scenario": "udp-passthrough",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 200,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:43:46Z",
+      "command": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
+      "metrics": {
+        "cpu": 153.8,
+        "rss": 286.7,
+        "pss": 282.4,
+        "cc_errors": 0.0,
+        "pcr_jitter": 4129791.659,
+        "rx_vs_source": 100.11,
+        "max_gap": 7.325
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 13056036,
+        "window_s": 20.002,
+        "streams_with_data": 200,
+        "pcr_p99_abs_ns_worst_stream": 4864082.968,
+        "pcr_drift_ppm_median": -1.259,
+        "processes": 1,
+        "threads": 17,
+        "ready_s": 0.3,
+        "feeder_cpu_pct": 23.8,
+        "sink_cpu_pct": 29.4,
+        "other_cores": 0.49,
+        "loadavg_before": [
+          "16.17",
+          "9.19",
+          "6.66"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/ffmpeg/200",
+      "scenario": "udp-passthrough",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 200,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:44:20Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream)",
+      "metrics": {
+        "cpu": 342.7,
+        "rss": 13380.3,
+        "pss": 7219.7,
+        "cc_errors": 0.0,
+        "pcr_jitter": 71137601.471,
+        "rx_vs_source": 100.39,
+        "max_gap": 162.939
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 13145063,
+        "window_s": 20.083,
+        "streams_with_data": 200,
+        "pcr_p99_abs_ns_worst_stream": 71533866.262,
+        "pcr_drift_ppm_median": -80.484,
+        "processes": 200,
+        "threads": 800,
+        "ready_s": 2.4,
+        "feeder_cpu_pct": 127.2,
+        "sink_cpu_pct": 10.5,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "13.10",
+          "9.20",
+          "6.75"
+        ]
+      }
+    },
+    {
+      "id": "udp-passthrough/tsduck/200",
+      "scenario": "udp-passthrough",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 200,
+        "source_mbit_s_per_stream": 4.903,
+        "transport": "UDP unicast over loopback",
+        "warmup_s": 6,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:44:52Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000  (one process per stream)",
+      "metrics": {
+        "cpu": 489.7,
+        "rss": 8849.7,
+        "pss": 5913.7,
+        "cc_errors": 0.0,
+        "pcr_jitter": 36190890.178,
+        "rx_vs_source": 100.04,
+        "max_gap": 127.808
+      },
+      "raw": {
+        "cc_errors_count": 0,
+        "cc_checked": 13068580,
+        "window_s": 20.035,
+        "streams_with_data": 200,
+        "pcr_p99_abs_ns_worst_stream": 51693444.227,
+        "pcr_drift_ppm_median": 380.02,
+        "processes": 200,
+        "threads": 1000,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 108.7,
+        "sink_cpu_pct": 52.1,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "11.88",
+          "9.29",
+          "6.86"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/gammity/1",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:45:21Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "metrics": {
+        "cpu": 3.2,
+        "rss": 85.7,
+        "pss": 84.0,
+        "clients_receiving": 1,
+        "client_rate_median": 4.935,
+        "client_rate_min": 4.935
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 20.003,
+          "total_mbps": 4.94,
+          "min_mbps": 4.935,
+          "p5_mbps": 4.935,
+          "median_mbps": 4.935,
+          "max_mbps": 4.935
+        },
+        "aggregate_vs_expected_pct": 100.7,
+        "threads": 17,
+        "client_process_cpu_pct": 0.6,
+        "feeder_cpu_pct": 1.6,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "14.70",
+          "10.34",
+          "7.29"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/gammity/10",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:45:49Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "metrics": {
+        "cpu": 14.5,
+        "rss": 90.8,
+        "pss": 89.1,
+        "clients_receiving": 10,
+        "client_rate_median": 4.935,
+        "client_rate_min": 4.935
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 10,
+          "http_200": 10,
+          "receiving": 10,
+          "starved": 0,
+          "elapsed_s": 20.001,
+          "total_mbps": 49.35,
+          "min_mbps": 4.935,
+          "p5_mbps": 4.935,
+          "median_mbps": 4.935,
+          "max_mbps": 4.935
+        },
+        "aggregate_vs_expected_pct": 100.6,
+        "threads": 17,
+        "client_process_cpu_pct": 5.6,
+        "feeder_cpu_pct": 1.4,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "9.07",
+          "9.38",
+          "7.07"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/gammity/100",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "clients": 100,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:46:18Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "metrics": {
+        "cpu": 74.0,
+        "rss": 127.1,
+        "pss": 134.5,
+        "clients_receiving": 100,
+        "client_rate_median": 4.935,
+        "client_rate_min": 4.935
+      },
+      "raw": {
+        "clients": {
+          "clients": 100,
+          "connected": 100,
+          "http_200": 100,
+          "receiving": 100,
+          "starved": 0,
+          "elapsed_s": 20.001,
+          "total_mbps": 493.5,
+          "min_mbps": 4.935,
+          "p5_mbps": 4.935,
+          "median_mbps": 4.935,
+          "max_mbps": 4.936
+        },
+        "aggregate_vs_expected_pct": 100.6,
+        "threads": 17,
+        "client_process_cpu_pct": 37.2,
+        "feeder_cpu_pct": 1.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "5.49",
+          "8.48",
+          "6.85"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/gammity/500",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "clients": 500,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:46:47Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "metrics": {
+        "cpu": 264.7,
+        "rss": 179.9,
+        "pss": 194.0,
+        "clients_receiving": 500,
+        "client_rate_median": 4.934,
+        "client_rate_min": 4.933
+      },
+      "raw": {
+        "clients": {
+          "clients": 500,
+          "connected": 500,
+          "http_200": 500,
+          "receiving": 500,
+          "starved": 0,
+          "elapsed_s": 20.003,
+          "total_mbps": 2466.9,
+          "min_mbps": 4.933,
+          "p5_mbps": 4.934,
+          "median_mbps": 4.934,
+          "max_mbps": 4.934
+        },
+        "aggregate_vs_expected_pct": 100.6,
+        "threads": 17,
+        "client_process_cpu_pct": 151.0,
+        "feeder_cpu_pct": 1.2,
+        "other_cores": 0.27,
+        "loadavg_before": [
+          "7.09",
+          "8.45",
+          "6.88"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/gammity/1000",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "clients": 1000,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 20
+      },
+      "date": "2026-12-01T02:47:18Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "metrics": {
+        "cpu": 438.1,
+        "rss": 215.3,
+        "pss": 236.9,
+        "clients_receiving": 1000,
+        "client_rate_median": 4.936,
+        "client_rate_min": 4.936
+      },
+      "raw": {
+        "clients": {
+          "clients": 1000,
+          "connected": 1000,
+          "http_200": 1000,
+          "receiving": 1000,
+          "starved": 0,
+          "elapsed_s": 20.002,
+          "total_mbps": 4935.83,
+          "min_mbps": 4.936,
+          "p5_mbps": 4.936,
+          "median_mbps": 4.936,
+          "max_mbps": 4.937
+        },
+        "aggregate_vs_expected_pct": 100.7,
+        "threads": 17,
+        "client_process_cpu_pct": 257.8,
+        "feeder_cpu_pct": 1.5,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "16.26",
+          "10.49",
+          "7.61"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/ffmpeg/1",
+      "scenario": "http-fanout",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-01T02:47:41Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts -listen 1 http://127.0.0.1:27100/live",
+      "metrics": {
+        "cpu": 1.4,
+        "rss": 62.6,
+        "pss": 61.6,
+        "clients_receiving": 1,
+        "client_rate_median": 4.904,
+        "client_rate_min": 4.904
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.006,
+          "total_mbps": 4.9,
+          "min_mbps": 4.904,
+          "p5_mbps": 4.904,
+          "median_mbps": 4.904,
+          "max_mbps": 4.904
+        },
+        "aggregate_vs_expected_pct": 99.9,
+        "threads": 4,
+        "client_process_cpu_pct": 0.0,
+        "feeder_cpu_pct": 1.4,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "13.63",
+          "10.50",
+          "7.71"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/ffmpeg/10",
+      "scenario": "http-fanout",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-01T02:48:04Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts -listen 1 http://127.0.0.1:27100/live",
+      "metrics": {
+        "cpu": 1.2,
+        "rss": 62.6,
+        "pss": 61.6,
+        "clients_receiving": 1,
+        "client_rate_median": 0.0,
+        "client_rate_min": 0.0
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.01,
+          "total_mbps": 4.9,
+          "min_mbps": 0.0,
+          "p5_mbps": 0.0,
+          "median_mbps": 0.0,
+          "max_mbps": 4.903
+        },
+        "aggregate_vs_expected_pct": 10.0,
+        "threads": 4,
+        "client_process_cpu_pct": 0.0,
+        "feeder_cpu_pct": 1.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "9.76",
+          "9.82",
+          "7.54"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/tsduck/1",
+      "scenario": "http-fanout",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-01T02:48:27Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O http --server 27200",
+      "metrics": {
+        "cpu": 2.1,
+        "rss": 44.3,
+        "pss": 44.5,
+        "clients_receiving": 1,
+        "client_rate_median": 4.91,
+        "client_rate_min": 4.91
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.01,
+          "total_mbps": 4.91,
+          "min_mbps": 4.91,
+          "p5_mbps": 4.91,
+          "median_mbps": 4.91,
+          "max_mbps": 4.91
+        },
+        "aggregate_vs_expected_pct": 100.1,
+        "threads": 5,
+        "client_process_cpu_pct": 0.4,
+        "feeder_cpu_pct": 1.4,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "6.49",
+          "9.04",
+          "7.34"
+        ]
+      }
+    },
+    {
+      "id": "http-fanout/tsduck/10",
+      "scenario": "http-fanout",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": 4.903,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-01T02:48:50Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O http --server 27200",
+      "metrics": {
+        "cpu": 1.1,
+        "rss": 44.0,
+        "pss": 44.8,
+        "clients_receiving": 1,
+        "client_rate_median": 0.0,
+        "client_rate_min": 0.0
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.002,
+          "total_mbps": 4.91,
+          "min_mbps": 0.0,
+          "p5_mbps": 0.0,
+          "median_mbps": 0.0,
+          "max_mbps": 4.905
+        },
+        "aggregate_vs_expected_pct": 10.0,
+        "threads": 5,
+        "client_process_cpu_pct": 0.3,
+        "feeder_cpu_pct": 0.7,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "4.27",
+          "8.32",
+          "7.15"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/gammity/1",
+      "scenario": "hls-segmenting",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:49:39Z",
+      "command": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
+      "metrics": {
+        "cpu": 1.6,
+        "rss": 106.6,
+        "pss": 107.3,
+        "first_segment": 10.02,
+        "segment_interval_stdev": 0.0988,
+        "segment_interval_max_dev": 0.128,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 10.02,
+          "max": 10.02,
+          "streams_with_segment": 1
+        },
+        "segment_interval_s": {
+          "n": 8,
+          "mean": 4.0202,
+          "min": 3.8723,
+          "max": 4.1112,
+          "stdev": 0.0988,
+          "p99": 4.1112
+        },
+        "segment_extinf_s": {
+          "n": 9,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 2,
+        "threads": 17,
+        "feeder_cpu_pct": 1.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "2.59",
+          "7.52",
+          "6.92"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/ffmpeg/1",
+      "scenario": "hls-segmenting",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:50:25Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f hls -hls_time 4 -hls_list_size 5 -hls_flags delete_segments+omit_endlist -hls_segment_filename /dev/shm/gammity-bench-hls/s0/seg%d.ts /dev/shm/gammity-bench-hls/s0/index.m3u8  (one process per stream)",
+      "metrics": {
+        "cpu": 1.6,
+        "rss": 72.4,
+        "pss": 76.6,
+        "first_segment": 6.35,
+        "segment_interval_stdev": 0.1003,
+        "segment_interval_max_dev": 0.115,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 6.35,
+          "max": 6.35,
+          "streams_with_segment": 1
+        },
+        "segment_interval_s": {
+          "n": 8,
+          "mean": 3.9949,
+          "min": 3.8868,
+          "max": 4.1149,
+          "stdev": 0.1003,
+          "p99": 4.1149
+        },
+        "segment_extinf_s": {
+          "n": 8,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 1,
+        "threads": 4,
+        "feeder_cpu_pct": 1.6,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "1.33",
+          "6.50",
+          "6.60"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/tsduck/1",
+      "scenario": "hls-segmenting",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 1,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:51:11Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O hls --duration 4 --live 5 --intra-close --align-first-segment --playlist /dev/shm/gammity-bench-hls/s0/index.m3u8 /dev/shm/gammity-bench-hls/s0/seg.ts  (one process per stream)",
+      "metrics": {
+        "cpu": 1.6,
+        "rss": 49.8,
+        "pss": 48.9,
+        "first_segment": 6.17,
+        "segment_interval_stdev": 0.1024,
+        "segment_interval_max_dev": 0.115,
+        "segment_duration_mean": 4.0495
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 6.17,
+          "max": 6.17,
+          "streams_with_segment": 1
+        },
+        "segment_interval_s": {
+          "n": 8,
+          "mean": 3.9931,
+          "min": 3.8851,
+          "max": 4.1114,
+          "stdev": 0.1024,
+          "p99": 4.1114
+        },
+        "segment_extinf_s": {
+          "n": 8,
+          "mean": 4.0495,
+          "min": 4.046,
+          "max": 4.055,
+          "stdev": 0.0032,
+          "p99": 4.055
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 1,
+        "threads": 5,
+        "feeder_cpu_pct": 1.2,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.70",
+          "5.52",
+          "6.26"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/gammity/10",
+      "scenario": "hls-segmenting",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:52:00Z",
+      "command": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
+      "metrics": {
+        "cpu": 13.7,
+        "rss": 306.7,
+        "pss": 340.1,
+        "first_segment": 10.04,
+        "segment_interval_stdev": 0.101,
+        "segment_interval_max_dev": 0.167,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 10.04,
+          "max": 10.21,
+          "streams_with_segment": 10
+        },
+        "segment_interval_s": {
+          "n": 83,
+          "mean": 3.9978,
+          "min": 3.8326,
+          "max": 4.1357,
+          "stdev": 0.101,
+          "p99": 4.1319
+        },
+        "segment_extinf_s": {
+          "n": 93,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 2.0,
+        "threads": 17,
+        "feeder_cpu_pct": 9.6,
+        "other_cores": 0.0,
+        "loadavg_before": [
+          "0.59",
+          "4.81",
+          "5.99"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/ffmpeg/10",
+      "scenario": "hls-segmenting",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:52:46Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f hls -hls_time 4 -hls_list_size 5 -hls_flags delete_segments+omit_endlist -hls_segment_filename /dev/shm/gammity-bench-hls/s0/seg%d.ts /dev/shm/gammity-bench-hls/s0/index.m3u8  (one process per stream)",
+      "metrics": {
+        "cpu": 10.7,
+        "rss": 728.0,
+        "pss": 480.2,
+        "first_segment": 6.41,
+        "segment_interval_stdev": 0.0557,
+        "segment_interval_max_dev": 0.196,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 6.41,
+          "max": 6.42,
+          "streams_with_segment": 10
+        },
+        "segment_interval_s": {
+          "n": 80,
+          "mean": 3.991,
+          "min": 3.8041,
+          "max": 4.0368,
+          "stdev": 0.0557,
+          "p99": 4.0302
+        },
+        "segment_extinf_s": {
+          "n": 80,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 1.0,
+        "threads": 40,
+        "feeder_cpu_pct": 4.9,
+        "other_cores": 0.14,
+        "loadavg_before": [
+          "0.51",
+          "4.14",
+          "5.70"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/tsduck/10",
+      "scenario": "hls-segmenting",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 10,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:53:32Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O hls --duration 4 --live 5 --intra-close --align-first-segment --playlist /dev/shm/gammity-bench-hls/s0/index.m3u8 /dev/shm/gammity-bench-hls/s0/seg.ts  (one process per stream)",
+      "metrics": {
+        "cpu": 15.4,
+        "rss": 503.1,
+        "pss": 338.8,
+        "first_segment": 6.11,
+        "segment_interval_stdev": 0.0443,
+        "segment_interval_max_dev": 0.195,
+        "segment_duration_mean": 4.0495
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 6.11,
+          "max": 6.11,
+          "streams_with_segment": 10
+        },
+        "segment_interval_s": {
+          "n": 80,
+          "mean": 4.0024,
+          "min": 3.8048,
+          "max": 4.0399,
+          "stdev": 0.0443,
+          "p99": 4.0398
+        },
+        "segment_extinf_s": {
+          "n": 80,
+          "mean": 4.0495,
+          "min": 4.046,
+          "max": 4.055,
+          "stdev": 0.0032,
+          "p99": 4.055
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 1.0,
+        "threads": 50,
+        "feeder_cpu_pct": 5.1,
+        "other_cores": 0.16,
+        "loadavg_before": [
+          "1.15",
+          "3.77",
+          "5.49"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/gammity/50",
+      "scenario": "hls-segmenting",
+      "tool": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:54:21Z",
+      "command": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
+      "metrics": {
+        "cpu": 22.1,
+        "rss": 1198.6,
+        "pss": 1349.1,
+        "first_segment": 10.06,
+        "segment_interval_stdev": 0.0634,
+        "segment_interval_max_dev": 0.183,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 10.06,
+          "max": 10.11,
+          "streams_with_segment": 50
+        },
+        "segment_interval_s": {
+          "n": 421,
+          "mean": 4.0085,
+          "min": 3.8174,
+          "max": 4.0905,
+          "stdev": 0.0634,
+          "p99": 4.087
+        },
+        "segment_extinf_s": {
+          "n": 471,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 2.0,
+        "threads": 17,
+        "feeder_cpu_pct": 12.2,
+        "other_cores": 0.02,
+        "loadavg_before": [
+          "0.78",
+          "3.28",
+          "5.23"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/ffmpeg/50",
+      "scenario": "hls-segmenting",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:55:07Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f hls -hls_time 4 -hls_list_size 5 -hls_flags delete_segments+omit_endlist -hls_segment_filename /dev/shm/gammity-bench-hls/s0/seg%d.ts /dev/shm/gammity-bench-hls/s0/index.m3u8  (one process per stream)",
+      "metrics": {
+        "cpu": 61.2,
+        "rss": 3641.8,
+        "pss": 2255.4,
+        "first_segment": 6.32,
+        "segment_interval_stdev": 0.1499,
+        "segment_interval_max_dev": 0.203,
+        "segment_duration_mean": 4.0
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 6.32,
+          "max": 6.32,
+          "streams_with_segment": 50
+        },
+        "segment_interval_s": {
+          "n": 400,
+          "mean": 3.9894,
+          "min": 3.8016,
+          "max": 4.2032,
+          "stdev": 0.1499,
+          "p99": 4.2032
+        },
+        "segment_extinf_s": {
+          "n": 400,
+          "mean": 4.0,
+          "min": 4.0,
+          "max": 4.0,
+          "stdev": 0.0,
+          "p99": 4.0
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 1.0,
+        "threads": 200,
+        "feeder_cpu_pct": 30.7,
+        "other_cores": 0.22,
+        "loadavg_before": [
+          "1.53",
+          "3.12",
+          "5.08"
+        ]
+      }
+    },
+    {
+      "id": "hls-segmenting/tsduck/50",
+      "scenario": "hls-segmenting",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 50,
+        "source_mbit_s_per_stream": 4.903,
+        "segment_target_s": 4,
+        "playlist_window": 5,
+        "poll_interval_s": 0.2,
+        "warmup_s": 6,
+        "window_s": 28
+      },
+      "date": "2026-12-01T02:55:53Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O hls --duration 4 --live 5 --intra-close --align-first-segment --playlist /dev/shm/gammity-bench-hls/s0/index.m3u8 /dev/shm/gammity-bench-hls/s0/seg.ts  (one process per stream)",
+      "metrics": {
+        "cpu": 94.4,
+        "rss": 2504.2,
+        "pss": 1615.9,
+        "first_segment": 6.06,
+        "segment_interval_stdev": 0.0024,
+        "segment_interval_max_dev": 0.012,
+        "segment_duration_mean": 4.0495
+      },
+      "raw": {
+        "first_segment_s": {
+          "median": 6.06,
+          "max": 6.06,
+          "streams_with_segment": 50
+        },
+        "segment_interval_s": {
+          "n": 400,
+          "mean": 4.0041,
+          "min": 3.9993,
+          "max": 4.0116,
+          "stdev": 0.0024,
+          "p99": 4.0116
+        },
+        "segment_extinf_s": {
+          "n": 400,
+          "mean": 4.0495,
+          "min": 4.046,
+          "max": 4.055,
+          "stdev": 0.0032,
+          "p99": 4.055
+        },
+        "intervals_skipped_missed_sequence": 0,
+        "segments_in_first_playlist_median": 1.0,
+        "threads": 250,
+        "feeder_cpu_pct": 30.4,
+        "other_cores": 0.18,
+        "loadavg_before": [
+          "3.48",
+          "3.41",
+          "5.09"
+        ]
+      }
+    },
+    {
+      "id": "startup/gammity/1",
+      "scenario": "startup",
+      "tool": "gammity",
+      "variant": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 1,
+        "repetitions": 5
+      },
+      "date": "2026-12-01T02:56:08Z",
+      "command": "gammity run -c bench.json (config as in scenario 1)",
+      "metrics": {
+        "first_packet": 0.106,
+        "all_streams": 0.106
+      },
+      "raw": {
+        "first_packet_s": [
+          0.072,
+          0.106,
+          0.085,
+          0.114,
+          0.112
+        ],
+        "all_streams_s": [
+          0.072,
+          0.106,
+          0.085,
+          0.114,
+          0.112
+        ]
+      }
+    },
+    {
+      "id": "startup/ffmpeg/1",
+      "scenario": "startup",
+      "tool": "ffmpeg",
+      "variant": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 1,
+        "repetitions": 5
+      },
+      "date": "2026-12-01T02:56:31Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316",
+      "metrics": {
+        "first_packet": 2.153,
+        "all_streams": 2.153
+      },
+      "raw": {
+        "first_packet_s": [
+          1.078,
+          1.716,
+          2.153,
+          2.213,
+          2.243
+        ],
+        "all_streams_s": [
+          1.078,
+          1.716,
+          2.153,
+          2.213,
+          2.243
+        ]
+      }
+    },
+    {
+      "id": "startup/ffmpeg-default/1",
+      "scenario": "startup",
+      "tool": "ffmpeg",
+      "variant": "ffmpeg-default",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 1,
+        "repetitions": 5
+      },
+      "date": "2026-12-01T02:57:13Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316",
+      "metrics": {
+        "first_packet": 5.234,
+        "all_streams": 5.234
+      },
+      "raw": {
+        "first_packet_s": [
+          5.196,
+          5.234,
+          5.208,
+          5.296,
+          5.251
+        ],
+        "all_streams_s": [
+          5.196,
+          5.234,
+          5.208,
+          5.296,
+          5.251
+        ]
+      }
+    },
+    {
+      "id": "startup/tsduck/1",
+      "scenario": "startup",
+      "tool": "tsduck",
+      "variant": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 1,
+        "repetitions": 5
+      },
+      "date": "2026-12-01T02:57:26Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000",
+      "metrics": {
+        "first_packet": 0.024,
+        "all_streams": 0.024
+      },
+      "raw": {
+        "first_packet_s": [
+          0.014,
+          0.025,
+          0.012,
+          0.024,
+          0.024
+        ],
+        "all_streams_s": [
+          0.014,
+          0.025,
+          0.012,
+          0.024,
+          0.024
+        ]
+      }
+    },
+    {
+      "id": "startup/gammity/50",
+      "scenario": "startup",
+      "tool": "gammity",
+      "variant": "gammity",
+      "tool_version": "gammity 0.4.0 (8b4735e), release build",
+      "params": {
+        "streams": 50,
+        "repetitions": 2
+      },
+      "date": "2026-12-01T02:57:33Z",
+      "command": "gammity run -c bench.json (config as in scenario 1)",
+      "metrics": {
+        "first_packet": 0.081,
+        "all_streams": 0.119
+      },
+      "raw": {
+        "first_packet_s": [
+          0.07,
+          0.092
+        ],
+        "all_streams_s": [
+          0.108,
+          0.13
+        ]
+      }
+    },
+    {
+      "id": "startup/ffmpeg/50",
+      "scenario": "startup",
+      "tool": "ffmpeg",
+      "variant": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 50,
+        "repetitions": 2
+      },
+      "date": "2026-12-01T02:57:44Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316",
+      "metrics": {
+        "first_packet": 1.407,
+        "all_streams": 1.444
+      },
+      "raw": {
+        "first_packet_s": [
+          1.073,
+          1.74
+        ],
+        "all_streams_s": [
+          1.111,
+          1.778
+        ]
+      }
+    },
+    {
+      "id": "startup/tsduck/50",
+      "scenario": "startup",
+      "tool": "tsduck",
+      "variant": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 50,
+        "repetitions": 2
+      },
+      "date": "2026-12-01T02:57:52Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000",
+      "metrics": {
+        "first_packet": 0.013,
+        "all_streams": 0.064
+      },
+      "raw": {
+        "first_packet_s": [
+          0.013,
+          0.013
+        ],
+        "all_streams_s": [
+          0.063,
+          0.065
+        ]
+      }
+    }
+  ]
+}
