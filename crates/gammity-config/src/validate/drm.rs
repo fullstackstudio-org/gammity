@@ -66,6 +66,7 @@ impl Validator {
                 DrmProvider::Playready(p) => self.playready_provider(&base, p),
             }
         }
+        self.content_id_clashes(c);
         if let Some(ck) = &c.settings.clearkey_licence {
             let open = ck.allow.iter().any(|n| {
                 let ip = n.addr();
@@ -152,6 +153,55 @@ impl Validator {
             self.error(path, "must not be empty");
         } else if rest.contains(['{', '}']) {
             self.error(path, "knows only the placeholders {stream} and {output}");
+        } else if !template.contains("{stream}") {
+            self.warn(
+                path,
+                "has no {stream}: every stream that uses this provider asks for the same keys \
+                 unless the content ids differ otherwise",
+            );
+        }
+    }
+
+    /// Two outputs of different streams whose content ids (at one key provider) are the
+    /// same would get the same keys: an error (one licence would open both streams).
+    fn content_id_clashes(&mut self, c: &Config) {
+        let mut seen: HashMap<(&str, String), (usize, String)> = HashMap::new();
+        for (si, stream) in c.streams.iter().enumerate() {
+            for (oi, output) in stream.outputs.iter().enumerate() {
+                let drm = match output {
+                    Output::Hls(o) => o.drm.as_ref(),
+                    Output::Dash(o) => o.drm.as_ref(),
+                    _ => None,
+                };
+                let Some(drm) = drm else {
+                    continue;
+                };
+                let template = match c.drm.providers.iter().find(|p| p.id() == drm.provider) {
+                    Some(DrmProvider::Cpix(p)) => &p.content_id,
+                    Some(DrmProvider::Widevine(p)) => &p.content_id,
+                    Some(DrmProvider::Playready(p)) => &p.content_id,
+                    _ => continue,
+                };
+                let resolved = template
+                    .replace("{stream}", &stream.id)
+                    .replace("{output}", output.id());
+                let path = format!("streams[{si}].outputs[{oi}].drm");
+                match seen.get(&(drm.provider.as_str(), resolved.clone())) {
+                    Some((other, other_path)) if *other != si => {
+                        let msg = format!(
+                            "the content id {resolved:?} at the key provider {:?} is also the one \
+                             of {other_path} (another stream): both streams would get the same \
+                             keys; put {{stream}} in the provider's content_id",
+                            drm.provider
+                        );
+                        self.error(&path, msg);
+                    }
+                    Some(_) => {}
+                    None => {
+                        seen.insert((drm.provider.as_str(), resolved), (si, path));
+                    }
+                }
+            }
         }
     }
 
@@ -659,5 +709,43 @@ mod tests {
             .find(|(p, _, _)| p == "streams[0].outputs[0].drm.systems[1]")
             .unwrap();
         assert!(ck.2.contains("only static keys"), "{ck:?}");
+    }
+
+    #[test]
+    fn content_ids_shared_by_two_streams_are_an_error() {
+        let out = |id: &str| {
+            serde_json::json!({ "type": "dash", "id": id, "path": format!("/dash/{id}"),
+                "drm": { "provider": "kms", "systems": ["widevine"] } })
+        };
+        let mut cfg = providers(
+            serde_json::json!([
+                { "id": "kms", "type": "cpix", "url": "https://kms.example/", "content_id": "channel" }
+            ]),
+            serde_json::json!([out("a"), out("b")]),
+        );
+        let mut second = cfg["streams"][0].clone();
+        second["id"] = "s2".into();
+        second["outputs"] = serde_json::json!([out("c")]);
+        second["inputs"][0]["address"] = "239.1.1.2".into();
+        cfg["streams"].as_array_mut().unwrap().push(second);
+        let list = issues(cfg.clone());
+        let e = errors(&list);
+        // Two outputs of one stream may share a content id; another stream may not.
+        assert!(!e.contains(&"streams[0].outputs[1].drm"), "{list:?}");
+        assert!(e.contains(&"streams[1].outputs[0].drm"), "{list:?}");
+        assert!(
+            list.iter()
+                .any(|(p, s, _)| p == "drm.providers[0].content_id" && *s == Severity::Warning),
+            "{list:?}"
+        );
+        // With {stream} in the template: no clash, no warning.
+        cfg["drm"]["providers"][0]["content_id"] = "tv-{stream}".into();
+        let list = issues(cfg);
+        assert!(
+            !list.iter().any(
+                |(p, _, _)| p.starts_with("drm.providers[0].content_id") || p.ends_with(".drm")
+            ),
+            "{list:?}"
+        );
     }
 }

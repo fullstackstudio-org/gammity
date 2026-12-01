@@ -296,7 +296,8 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
     };
     // Keys of a key provider rotate on the wall clock (AD-67): the manifest names no key of
     // them (each fragment carries its own `pssh`), so no period key is looked at.
-    let signalled = (!(enc.rotates() && enc.has_source())).then(|| enc.key_period(period.start_90k));
+    let signalled =
+        (!(enc.rotates() && enc.has_source())).then(|| enc.key_period(period.start_90k));
     let key_period = signalled.unwrap_or(0);
     // With rotating keys the manifest names no key: the key of each fragment is in its `seig`
     // group and `pssh` (players that read key ids from the manifest would not follow).
@@ -842,14 +843,21 @@ mod tests {
         let enc = source_encryptor(
             Scheme::Cenc,
             60,
-            vec![DrmSystem::Widevine, DrmSystem::PlayReady, DrmSystem::FairPlay],
+            vec![
+                DrmSystem::Widevine,
+                DrmSystem::PlayReady,
+                DrmSystem::FairPlay,
+            ],
             MapSource::new(Vec::new()),
             [0; 16],
         );
         let p = audio_period(Some(enc));
         let xml = render(&[segment(&p)], &opts(None));
         well_formed(&xml);
-        assert!(xml.contains("mp4protection:2011\" value=\"cenc\"/>"), "{xml}");
+        assert!(
+            xml.contains("mp4protection:2011\" value=\"cenc\"/>"),
+            "{xml}"
+        );
         assert!(xml.contains("value=\"Widevine\">"), "{xml}");
         assert!(xml.contains("value=\"MSPR 2.0\">"), "{xml}");
         assert!(

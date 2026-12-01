@@ -483,7 +483,15 @@ fn missing(path: &str) -> Issue {
 fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &mut Vec<Issue>) {
     match incoming {
         Value::Object(map) => {
-            let current = current.and_then(Value::as_object);
+            let mut current = current.and_then(Value::as_object);
+            // A DRM key provider whose key server moved to another host gets none of the
+            // stored credentials: the client sends them again for the new address.
+            if let (Some(new), Some(old)) =
+                (key_server_origin(map), current.and_then(key_server_origin))
+                && new != old
+            {
+                current = None;
+            }
             let slack = is_slack_exporter(map);
             for (key, v) in map.iter_mut() {
                 let here = join(path, key);
@@ -529,6 +537,25 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
         }
         _ => {}
     }
+}
+
+/// The scheme, host and port of the key server of a DRM key provider object (`type`
+/// `cpix` or `widevine`; a BuyDRM `cpix` provider without `url` uses the KeyOS address).
+fn key_server_origin(map: &Map<String, Value>) -> Option<String> {
+    let url = match map.get("type").and_then(Value::as_str)? {
+        "cpix" => map.get("url").and_then(Value::as_str).or_else(|| {
+            (map.get("preset").and_then(Value::as_str) == Some("buydrm"))
+                .then_some("https://cpix.keyos.com/")
+        })?,
+        "widevine" => map.get("url").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    let start = url.find("://")? + 3;
+    let rest = &url[start..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    Some(format!("{}{}", &url[..start], host.to_ascii_lowercase()))
 }
 
 /// The stored list entry that corresponds to `item`: the one with the same `id`, or, for an
@@ -1125,5 +1152,37 @@ mod tests {
         let issues = restore(&mut v, &original, "");
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(v, original);
+    }
+
+    /// The credentials of a DRM key provider are not put back when its key server moved to
+    /// another host: the placeholders are errors and the client sends the credentials again.
+    #[test]
+    fn drm_credentials_do_not_move_to_another_key_server() {
+        let original = json!({ "drm": { "providers": [
+            { "id": "kms", "type": "cpix", "url": "https://kms.example/speke", "token": "t0ken",
+              "headers": { "X-Api-Key": "k3y" } },
+            { "id": "buydrm", "type": "cpix", "preset": "buydrm", "token": "jwt" }
+        ] } });
+        let mut v = original.clone();
+        redact(&mut v);
+        // Same host, another path: restored.
+        v["drm"]["providers"][0]["url"] = "https://kms.example/speke/v2".into();
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v["drm"]["providers"][0]["token"], "t0ken");
+        // Another host: not restored.
+        let mut v = original.clone();
+        redact(&mut v);
+        v["drm"]["providers"][0]["url"] = "https://evil.example/speke".into();
+        v["drm"]["providers"][1]["url"] = "https://evil.example/cpix".into();
+        let issues = restore(&mut v, &original, "");
+        let paths: Vec<&str> = issues.iter().map(|i| i.path.as_str()).collect();
+        assert!(paths.contains(&"drm.providers[0].token"), "{issues:?}");
+        assert!(
+            paths.contains(&"drm.providers[0].headers.X-Api-Key"),
+            "{issues:?}"
+        );
+        assert!(paths.contains(&"drm.providers[1].token"), "{issues:?}");
+        assert!(!v.to_string().contains("t0ken") && !v.to_string().contains("jwt"));
     }
 }

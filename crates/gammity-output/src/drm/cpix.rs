@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 
 use gammity_segment::cmaf::boxes::parse_pssh;
 use gammity_segment::cmaf::encrypt::{
-    ContentKey, DrmSystem, PeriodKey, Scheme, base64_decode, uuid,
+    ContentKey, DrmSystem, MAX_KEY_URI, PeriodKey, Scheme, base64_decode, is_safe_key_uri, uuid,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -48,19 +48,26 @@ fn escape_attr(text: &str) -> String {
     quick_xml::escape::escape(text).into_owned()
 }
 
-/// The CPIX request document for `req`.
+/// The CPIX request document for `req`. The content id goes into `contentId`; `with_id`
+/// also puts it into the document `id` (BuyDRM's packager example identifies the content
+/// that way).
 #[must_use]
-pub fn build_request(req: &KeyRequest) -> String {
+pub fn build_request(req: &KeyRequest, with_id: bool) -> String {
     let scheme = match req.scheme {
         Scheme::Cenc => "cenc",
         Scheme::Cbcs => "cbcs",
     };
     let id = escape_attr(&req.content_id);
+    let doc_id = if with_id {
+        format!(" id=\"{id}\"")
+    } else {
+        String::new()
+    };
     let mut x = String::with_capacity(1024);
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let _ = writeln!(
         x,
-        "<cpix:CPIX xmlns:cpix=\"{CPIX_NS}\" xmlns:pskc=\"{PSKC_NS}\" id=\"{id}\" \
+        "<cpix:CPIX xmlns:cpix=\"{CPIX_NS}\" xmlns:pskc=\"{PSKC_NS}\"{doc_id} \
          contentId=\"{id}\" version=\"2.3\">"
     );
     x.push_str("  <cpix:ContentKeyList>\n");
@@ -147,6 +154,15 @@ pub struct CpixKey {
     pub encrypted: bool,
     /// `explicitIV`.
     pub explicit_iv: Option<[u8; 16]>,
+}
+
+impl Drop for CpixKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        if let Some(k) = self.key.as_mut() {
+            k.zeroize();
+        }
+    }
 }
 
 impl std::fmt::Debug for CpixKey {
@@ -477,6 +493,12 @@ pub fn period_keys(req: &KeyRequest, doc: &CpixDocument) -> Result<Vec<(u64, Per
                         .ok_or_else(|| {
                             format!("the answer has no FairPlay key URI for {}", uuid(kid))
                         })?;
+                    if !is_safe_key_uri(&uri, *system) {
+                        return Err(format!(
+                            "the FairPlay key URI of the answer is not an skd:// URI of at most \
+                             {MAX_KEY_URI} printable characters"
+                        ));
+                    }
                     uris.push((*system, uri));
                 }
                 _ => {
@@ -501,6 +523,13 @@ pub fn period_keys(req: &KeyRequest, doc: &CpixDocument) -> Result<Vec<(u64, Per
                     }
                     pssh.push((*system, b));
                     if let Some(uri) = d.and_then(|d| d.uri.clone()) {
+                        if !is_safe_key_uri(&uri, *system) {
+                            return Err(format!(
+                                "the {} key URI of the answer is not at most {MAX_KEY_URI} \
+                                 printable characters without quotes",
+                                system.as_str()
+                            ));
+                        }
                         uris.push((*system, uri));
                     }
                 }
@@ -520,11 +549,11 @@ pub fn period_keys(req: &KeyRequest, doc: &CpixDocument) -> Result<Vec<(u64, Per
 }
 
 /// A CPIX key server.
-#[derive(Debug)]
 pub struct CpixFetcher {
     url: Url,
     headers: HeaderMap,
     client: KeyClient,
+    with_id: bool,
 }
 
 impl CpixFetcher {
@@ -584,15 +613,27 @@ impl CpixFetcher {
             url,
             headers,
             client,
+            with_id: dialect == Dialect::Buydrm,
         })
+    }
+}
+
+impl std::fmt::Debug for CpixFetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The query may hold the BuyDRM token, header values may hold credentials.
+        f.debug_struct("CpixFetcher")
+            .field("url", &super::http::shown(&self.url))
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
     }
 }
 
 #[async_trait::async_trait]
 impl KeyFetcher for CpixFetcher {
     async fn fetch(&self, req: &KeyRequest) -> Result<Vec<(u64, PeriodKey)>, FetchError> {
-        let body = build_request(req).into_bytes();
+        let body = build_request(req, self.with_id).into_bytes();
         let answer = self.client.post(&self.url, &self.headers, body).await?;
+        // The answer holds content keys: parsed, then wiped (`Answer` zeroises its body).
         let doc = parse_document(&answer.body).map_err(FetchError::fatal)?;
         period_keys(req, &doc).map_err(FetchError::fatal)
     }

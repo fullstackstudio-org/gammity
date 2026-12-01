@@ -81,6 +81,7 @@ impl TlsMaterial {
             m.ca = read_certs(path, "tls.ca")?;
         }
         if let (Some(cert), Some(key)) = (&tls.cert, &tls.key) {
+            warn_if_readable(key);
             let chain = read_certs(cert, "tls.cert")?;
             let key = PrivateKeyDer::from_pem_file(key)
                 .map_err(|e| format!("tls.key: cannot read a private key from {key:?}: {e}"))?;
@@ -88,6 +89,24 @@ impl TlsMaterial {
         }
         Ok(m)
     }
+}
+
+/// Logs a warning when the private key file can be read by the group or by everyone.
+fn warn_if_readable(path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.permissions().mode() & 0o044 != 0
+        {
+            tracing::warn!(
+                file = %path,
+                "the DRM key provider's TLS private key can be read by other users; chmod 600 it"
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn read_certs(path: &str, what: &str) -> Result<Vec<CertificateDer<'static>>, String> {
@@ -137,12 +156,27 @@ pub struct KeyClient {
 }
 
 /// What a key server answered: status and body (at most [`MAX_ANSWER`] bytes).
-#[derive(Debug)]
 pub struct Answer {
     /// The HTTP status.
     pub status: StatusCode,
-    /// The body.
+    /// The body (it may hold content keys: wiped when dropped, never in `Debug`).
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Answer")
+            .field("status", &self.status)
+            .field("bytes", &self.body.len())
+            .finish()
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.body.zeroize();
+    }
 }
 
 impl KeyClient {
@@ -277,11 +311,12 @@ async fn read_bounded(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
         return Err(format!("answer larger than {MAX_ANSWER} bytes"));
     }
     let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("answer broken off: {}", crate::push::error_chain(&e)))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        format!(
+            "answer broken off: {}",
+            crate::push::error_chain(&e.without_url())
+        )
+    })? {
         if out.len() + chunk.len() > MAX_ANSWER {
             return Err(format!("answer larger than {MAX_ANSWER} bytes"));
         }

@@ -146,7 +146,7 @@ pub fn parse_answer(
 ) -> Result<Vec<(u64, PeriodKey)>, String> {
     let outer: Value =
         serde_json::from_slice(body).map_err(|_| "the answer is not JSON".to_owned())?;
-    let inner = b64_field(&outer, "response")?;
+    let inner = Zeroizing::new(b64_field(&outer, "response")?);
     let inner: Value =
         serde_json::from_slice(&inner).map_err(|_| "the response field is not JSON".to_owned())?;
     let status = inner.get("status").and_then(Value::as_str).unwrap_or("");
@@ -198,7 +198,6 @@ pub fn parse_answer(
 }
 
 /// The Widevine key API.
-#[derive(Debug)]
 pub struct WidevineFetcher {
     url: Url,
     signer: Signer,
@@ -231,6 +230,16 @@ impl WidevineFetcher {
             policy: policy.to_owned(),
             client,
         })
+    }
+}
+
+impl std::fmt::Debug for WidevineFetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WidevineFetcher")
+            .field("url", &super::http::shown(&self.url))
+            .field("signer", &self.signer)
+            .field("track_type", &self.track_type)
+            .finish_non_exhaustive()
     }
 }
 

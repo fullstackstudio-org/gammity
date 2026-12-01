@@ -192,6 +192,20 @@ impl DrmSystem {
     }
 }
 
+/// Longest HLS key URI accepted from a key provider.
+pub const MAX_KEY_URI: usize = 1024;
+
+/// Whether a key URI from a key provider may go into an `EXT-X-KEY` line: 1 to
+/// [`MAX_KEY_URI`] bytes of printable ASCII without `"` (no line breaks, nothing that ends
+/// the quoted attribute), and for FairPlay an `skd://` URI.
+#[must_use]
+pub fn is_safe_key_uri(uri: &str, system: DrmSystem) -> bool {
+    !uri.is_empty()
+        && uri.len() <= MAX_KEY_URI
+        && uri.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b'"')
+        && (system != DrmSystem::FairPlay || uri.starts_with("skd://"))
+}
+
 /// A key id as a UUID (`8-4-4-4-12` lowercase hex), as `cenc:default_KID` writes it.
 #[must_use]
 pub fn uuid(id: &[u8; 16]) -> String {
@@ -441,6 +455,32 @@ impl fmt::Debug for PeriodKey {
     }
 }
 
+/// Why a key period has no key (AD-67): nothing is published for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMissing {
+    /// For people (the output status).
+    pub reason: String,
+    /// The provider has not answered yet and has not failed either (the output is still
+    /// starting); otherwise the provider failed (the output is failed).
+    pub pending: bool,
+}
+
+impl KeyMissing {
+    /// A failure.
+    pub fn failed(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            pending: false,
+        }
+    }
+}
+
+impl fmt::Display for KeyMissing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
 /// Where the keys of an encryptor with changing keys come from (a key provider of AD-67: a
 /// CPIX/SPEKE key server, Widevine, PlayReady key seed). Called on the packager's thread:
 /// [`KeySource::key`] must not block on the network; the source fetches ahead of time and
@@ -453,7 +493,7 @@ pub trait KeySource: Send + Sync + fmt::Debug {
     ///
     /// No key is available for the period (the provider failed and the last key is older
     /// than its stale limit, or it never answered).
-    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, String>;
+    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, KeyMissing>;
 }
 
 /// Most key periods an encryptor with a [`KeySource`] remembers (the playlists and the
@@ -681,7 +721,7 @@ impl Encryptor {
     /// # Errors
     ///
     /// The key provider has no key for the period: nothing may be published for it.
-    pub fn prepare(&self, period: u64) -> Result<(), String> {
+    pub fn prepare(&self, period: u64) -> Result<(), KeyMissing> {
         let Keys::Source { source, pinned } = &self.keys else {
             return Ok(());
         };
@@ -1251,7 +1291,7 @@ impl MapSource {
 
 #[cfg(any(test, feature = "test-util"))]
 impl KeySource for MapSource {
-    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, String> {
+    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, KeyMissing> {
         self.asked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1261,7 +1301,7 @@ impl KeySource for MapSource {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&period)
             .cloned()
-            .ok_or_else(|| format!("no key for key period {period}"))
+            .ok_or_else(|| KeyMissing::failed(format!("no key for key period {period}")))
     }
 }
 

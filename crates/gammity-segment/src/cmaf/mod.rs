@@ -266,7 +266,7 @@ pub enum Packaged {
     Pending,
     /// The DRM key of the segment's key period is not available (AD-67): nothing is
     /// published for it (fail closed); the reason is for the output status.
-    KeyUnavailable(String),
+    KeyUnavailable(encrypt::KeyMissing),
 }
 
 /// One CMAF chunk (`moof` + `mdat`) of a track: its samples in one part (LL-HLS, AD-28).
@@ -334,7 +334,7 @@ pub enum PartOutcome {
     Pending,
     /// The DRM key of the segment's key period is not available (AD-67): the segment is not
     /// started and nothing is published (fail closed); the reason.
-    KeyUnavailable(String),
+    KeyUnavailable(encrypt::KeyMissing),
 }
 
 /// The result of [`Packager::push_part`].
@@ -907,10 +907,17 @@ impl Packager {
         }
         let ast = self
             .availability_start
-            .or_else(|| self.anchor.as_ref().and_then(TimelineAnchor::availability_start))
+            .or_else(|| {
+                self.anchor
+                    .as_ref()
+                    .and_then(TimelineAnchor::availability_start)
+            })
             .unwrap_or_else(|| {
                 let end = Duration::from_micros(
-                    start_90k.saturating_add(duration_90k).saturating_mul(1_000_000) / PTS_HZ,
+                    start_90k
+                        .saturating_add(duration_90k)
+                        .saturating_mul(1_000_000)
+                        / PTS_HZ,
                 );
                 now.checked_sub(end).unwrap_or(now)
             });
@@ -1400,7 +1407,7 @@ impl Packager {
 
     /// Makes sure the key of `drm_period` is known (with keys from a key provider: pinned)
     /// before anything of a segment is encrypted or published.
-    fn prepare_key(&self, drm_period: Option<u64>) -> Result<(), String> {
+    fn prepare_key(&self, drm_period: Option<u64>) -> Result<(), encrypt::KeyMissing> {
         match (&self.drm, drm_period) {
             (Some(enc), Some(period)) => enc.prepare(period),
             _ => Ok(()),

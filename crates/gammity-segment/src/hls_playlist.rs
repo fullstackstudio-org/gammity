@@ -656,7 +656,10 @@ pub fn drm_key_tags(
         let given = enc.key_uri(*system, period);
         let uri = match (system, given) {
             (DrmSystem::ClearKey, _) => format!("{}{uri_suffix}", clearkey_uri(&kid)),
-            (_, Some(uri)) => uri,
+            // A provider URI that could break the line is never written (checked when the
+            // answer is read as well).
+            (_, Some(uri)) if crate::cmaf::encrypt::is_safe_key_uri(&uri, *system) => uri,
+            (_, Some(_)) => continue,
             (DrmSystem::Widevine, None) => match enc.pssh(*system, period) {
                 Some(pssh) => format!("data:text/plain;base64,{}", base64(&pssh)),
                 None => continue,
@@ -674,7 +677,7 @@ pub fn drm_key_tags(
         let _ = writeln!(
             out,
             "#{tag}:METHOD={method},URI=\"{}\"{iv},KEYID=0x{},KEYFORMAT=\"{}\",KEYFORMATVERSIONS=\"1\"",
-            uri.replace('"', "%22"),
+            uri,
             hex(&kid),
             system.hls_keyformat()
         );
@@ -1863,5 +1866,37 @@ mod tests {
         // A key period whose key is unknown has no key tags at all (never a wrong key).
         let enc = p.drm.as_ref().unwrap();
         assert_eq!(drm_key_tags(enc, 7, "EXT-X-KEY", ""), "");
+    }
+
+    /// A provider key URI that could break the line is never written, even if it got this far.
+    #[test]
+    fn unsafe_provider_key_uris_are_not_written() {
+        use crate::cmaf::encrypt::{
+            ContentKey, DrmSystem, MapSource, PeriodKey, Scheme, is_safe_key_uri, source_encryptor,
+        };
+        assert!(is_safe_key_uri("skd://a/b", DrmSystem::FairPlay));
+        assert!(!is_safe_key_uri("https://a/b", DrmSystem::FairPlay));
+        assert!(!is_safe_key_uri(
+            "skd://a\r\n#EXT-X-ENDLIST",
+            DrmSystem::FairPlay
+        ));
+        assert!(!is_safe_key_uri("a\"b", DrmSystem::Widevine));
+        assert!(!is_safe_key_uri("", DrmSystem::Widevine));
+        assert!(!is_safe_key_uri(&"a".repeat(1025), DrmSystem::Widevine));
+        let key = PeriodKey::new(
+            ContentKey::new([1; 16], [2; 16]),
+            Vec::new(),
+            vec![(DrmSystem::FairPlay, "skd://k\n#EXT-X-ENDLIST".into())],
+            None,
+        );
+        let enc = source_encryptor(
+            Scheme::Cbcs,
+            0,
+            vec![DrmSystem::FairPlay],
+            MapSource::new(vec![(0, key)]),
+            [0; 16],
+        );
+        enc.prepare(0).unwrap();
+        assert_eq!(drm_key_tags(&enc, 0, "EXT-X-KEY", ""), "");
     }
 }

@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use gammity_segment::cmaf::encrypt::{DrmSystem, KeySource, PeriodKey, Scheme};
+use gammity_segment::cmaf::encrypt::{DrmSystem, KeyMissing, KeySource, PeriodKey, Scheme};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
@@ -205,13 +205,18 @@ impl ProviderSource {
             content_id: self.cfg.content_id.clone(),
             periods: periods
                 .iter()
-                .map(|&p| (p, derive_kid(
-                        &self.cfg.provider,
-                        &self.cfg.content_id,
-                        self.cfg.scheme,
-                        self.cfg.rotate_s,
+                .map(|&p| {
+                    (
                         p,
-                    )))
+                        derive_kid(
+                            &self.cfg.provider,
+                            &self.cfg.content_id,
+                            self.cfg.scheme,
+                            self.cfg.rotate_s,
+                            p,
+                        ),
+                    )
+                })
                 .collect(),
             rotating: self.cfg.rotate_s > 0,
             scheme: self.cfg.scheme,
@@ -278,7 +283,7 @@ impl ProviderSource {
 }
 
 impl KeySource for ProviderSource {
-    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, String> {
+    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, KeyMissing> {
         let mut s = self.lock();
         if s.wanted.is_none_or(|w| period > w) || !s.keys.contains_key(&period) {
             s.wanted = Some(period);
@@ -303,6 +308,7 @@ impl KeySource for ProviderSource {
             );
             return Ok(key);
         }
+        let pending = s.last_error.is_none();
         let reason = match (&s.last_error, &s.newest) {
             (Some(e), Some(_)) => format!(
                 "DRM key provider {:?} gave no key for {} s (max_stale_s): {e}",
@@ -315,7 +321,7 @@ impl KeySource for ProviderSource {
                 self.cfg.provider
             ),
         };
-        Err(reason)
+        Err(KeyMissing { reason, pending })
     }
 }
 

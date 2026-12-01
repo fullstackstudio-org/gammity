@@ -36,13 +36,16 @@ fn req(periods: &[(u64, &str)], rotating: bool, systems: Vec<DrmSystem>) -> KeyR
 /// The request document, byte for byte (SPEKE v2 / CPIX 2.3 request shape).
 #[test]
 fn request_golden_single_key() {
-    let doc = build_request(&req(
-        &[(0, KID1)],
+    let doc = build_request(
+        &req(
+            &[(0, KID1)],
+            false,
+            vec![DrmSystem::Widevine, DrmSystem::ClearKey],
+        ),
         false,
-        vec![DrmSystem::Widevine, DrmSystem::ClearKey],
-    ));
+    );
     let expected = r#"<?xml version="1.0" encoding="UTF-8"?>
-<cpix:CPIX xmlns:cpix="urn:dashif:org:cpix" xmlns:pskc="urn:ietf:params:xml:ns:keyprov:pskc" id="tv1 &amp; co" contentId="tv1 &amp; co" version="2.3">
+<cpix:CPIX xmlns:cpix="urn:dashif:org:cpix" xmlns:pskc="urn:ietf:params:xml:ns:keyprov:pskc" contentId="tv1 &amp; co" version="2.3">
   <cpix:ContentKeyList>
     <cpix:ContentKey kid="6c5f5206-7d98-4808-84d8-94f132c1e9be" commonEncryptionScheme="cbcs"/>
   </cpix:ContentKeyList>
@@ -62,11 +65,11 @@ fn request_golden_single_key() {
 
 #[test]
 fn request_golden_rotation_with_fairplay() {
-    let doc = build_request(&req(
-        &[(7, KID1), (8, KID2)],
+    // BuyDRM: the content id also as the document id.
+    let doc = build_request(
+        &req(&[(7, KID1), (8, KID2)], true, vec![DrmSystem::FairPlay]),
         true,
-        vec![DrmSystem::FairPlay],
-    ));
+    );
     let expected = r#"<?xml version="1.0" encoding="UTF-8"?>
 <cpix:CPIX xmlns:cpix="urn:dashif:org:cpix" xmlns:pskc="urn:ietf:params:xml:ns:keyprov:pskc" id="tv1 &amp; co" contentId="tv1 &amp; co" version="2.3">
   <cpix:ContentKeyList>
@@ -576,7 +579,10 @@ async fn a_failing_provider_goes_stale_then_fails_closed_then_recovers() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let k = src.key(base).unwrap();
-    assert_eq!(k.kid(), &crate::drm::source::derive_kid("kms", "tv1", Scheme::Cbcs, 1000, base));
+    assert_eq!(
+        k.kid(),
+        &crate::drm::source::derive_kid("kms", "tv1", Scheme::Cbcs, 1000, base)
+    );
     fail.store(500, Ordering::Relaxed);
     // Known periods keep their keys whatever happens.
     assert_eq!(src.key(base).unwrap().kid(), k.kid());
@@ -587,7 +593,10 @@ async fn a_failing_provider_goes_stale_then_fails_closed_then_recovers() {
     // Past the stale limit: fail closed.
     tokio::time::sleep(Duration::from_millis(900)).await;
     let e = src.key(base + 9).unwrap_err();
-    assert!(e.contains("kms") && e.contains("500"), "{e}");
+    assert!(
+        e.reason.contains("kms") && e.reason.contains("500") && !e.pending,
+        "{e}"
+    );
     assert_eq!(status.snapshot().state, ProviderState::Error);
     assert!(status.snapshot().last_error.unwrap().contains("500"));
     // Recovery.
@@ -613,7 +622,7 @@ async fn a_provider_that_never_answered_gives_no_key() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let e = src.key(0).unwrap_err();
-    assert!(e.contains("refused"), "{e}");
+    assert!(e.reason.contains("refused") && !e.pending, "{e}");
 }
 
 /// The source stops its task when the last user is gone.
@@ -698,11 +707,23 @@ async fn a_configured_buydrm_provider_feeds_encryptors_and_reports_status() {
     assert_ne!(c.kid(0), a.kid(0));
     assert_eq!(
         c.kid(0),
-        Some(crate::drm::source::derive_kid("buydrm", "tv1", Scheme::Cenc, 0, 0))
+        Some(crate::drm::source::derive_kid(
+            "buydrm",
+            "tv1",
+            Scheme::Cenc,
+            0,
+            0
+        ))
     );
     assert_eq!(
         a.kid(0),
-        Some(crate::drm::source::derive_kid("buydrm", "tv1", Scheme::Cbcs, 0, 0))
+        Some(crate::drm::source::derive_kid(
+            "buydrm",
+            "tv1",
+            Scheme::Cbcs,
+            0,
+            0
+        ))
     );
     assert!(
         a.key_uri(DrmSystem::FairPlay, 0)
@@ -748,4 +769,256 @@ async fn a_configured_buydrm_provider_feeds_encryptors_and_reports_status() {
     // Nothing in the status or the test result carries the token or a key.
     let shown = format!("{:?} {:?}", reg.providers(), t);
     assert!(!shown.contains("jwt-from-keyos"), "{shown}");
+    // The whole Debug chain (registry, provider spec, remote provider, fetcher, encryptor,
+    // source) shows neither the token nor a key.
+    let whole = format!("{reg:?} {a:?} {c:?}");
+    assert!(whole.contains("CpixFetcher"), "{whole}");
+    assert!(
+        !whole.contains("jwt-from-keyos") && !whole.contains("auth-token"),
+        "{whole}"
+    );
+
+    // A renewed CA (or client certificate) is a new provider: its outputs restart.
+    let generation = reg.generation("buydrm");
+    reg.configure(&config);
+    assert_eq!(reg.generation("buydrm"), generation, "unchanged files");
+    let mut pem = std::fs::read(&kms.ca).unwrap();
+    pem.extend_from_slice(b"\n");
+    std::fs::write(&kms.ca, pem).unwrap();
+    reg.configure(&config);
+    assert_eq!(reg.generation("buydrm"), generation + 1, "renewed CA file");
+}
+
+/// Key URIs from a key server end up inside a quoted `EXT-X-KEY` attribute: a URI with a
+/// line break (or a quote, or too long) could inject playlist lines, so the whole answer is
+/// refused; a FairPlay URI must be `skd://`.
+#[test]
+fn key_uris_that_could_break_a_playlist_are_refused() {
+    let doc_with = |system: &str, uri: &str| {
+        let xml = format!(
+            r#"<CPIX xmlns="urn:dashif:org:cpix" xmlns:pskc="urn:ietf:params:xml:ns:keyprov:pskc">
+<ContentKeyList><ContentKey kid="{KID1}"><Data><pskc:Secret><pskc:PlainValue>{}</pskc:PlainValue></pskc:Secret></Data></ContentKey></ContentKeyList>
+<DRMSystemList><DRMSystem kid="{KID1}" systemId="{system}"><PSSH>{}</PSSH><URIExtXKey>{}</URIExtXKey></DRMSystem></DRMSystemList></CPIX>"#,
+            base64(&[1; 16]),
+            base64(&pssh_box(&parse_hex16(system).unwrap(), &[], b"x")),
+            base64(uri.as_bytes())
+        );
+        parse_document(xml.as_bytes()).unwrap()
+    };
+    let fp = "94ce86fb-07ff-4f43-adb8-93d2fa968ca2";
+    let wv = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
+    let fairplay = req(&[(0, KID1)], false, vec![DrmSystem::FairPlay]);
+    let widevine = req(&[(0, KID1)], false, vec![DrmSystem::Widevine]);
+    assert!(period_keys(&fairplay, &doc_with(fp, "skd://fps.example/k1")).is_ok());
+    for bad in [
+        "skd://fps.example/k1\r\n#EXT-X-ENDLIST",
+        "skd://fps.example/k1\n#EXTINF:1,\nevil.m4s",
+        "skd://a\",URI=\"https://evil",
+        "https://fps.example/k1",
+        &format!("skd://{}", "a".repeat(1100)),
+    ] {
+        let e = period_keys(&fairplay, &doc_with(fp, bad)).unwrap_err();
+        assert!(e.contains("FairPlay key URI"), "{bad:?}: {e}");
+    }
+    assert!(period_keys(&widevine, &doc_with(wv, "https://wv.example/licence")).is_ok());
+    let e = period_keys(
+        &widevine,
+        &doc_with(wv, "https://wv.example/\r\n#EXT-X-ENDLIST"),
+    )
+    .unwrap_err();
+    assert!(e.contains("widevine key URI"), "{e}");
+}
+
+/// The Widevine key API, faked on loopback over HTTPS: it checks the request signature
+/// (SHA-1, AES-CBC with the signing key) and answers one SD key per crypto period of the
+/// requested range; `mode` switches to `SIGNATURE_FAILED` or HTTP 503.
+mod widevine_fake {
+    use super::*;
+    use crate::drm::widevine::{Signer, WidevineFetcher};
+    use cbc::cipher::block_padding::Pkcs7;
+    use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
+    use serde_json::{Value, json};
+
+    const KEY: &str = "1ae8ccd0e7985cc0b6203a55855a1034afc252980e970ca90e5202689f947ab9";
+    const IV: &str = "d58ce954203b7c9a9a9d467f59839249";
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn answer(body: &[u8], mode: u16) -> Response {
+        use gammity_segment::cmaf::encrypt::base64_decode;
+        if mode == 503 {
+            return Response::status(503);
+        }
+        let outer: Value = serde_json::from_slice(body).unwrap();
+        let inner = base64_decode(outer["request"].as_str().unwrap()).unwrap();
+        let sig = base64_decode(outer["signature"].as_str().unwrap()).unwrap();
+        let mut buf = sig;
+        let plain = cbc::Decryptor::<aes::Aes256>::new_from_slices(&unhex(KEY), &unhex(IV))
+            .unwrap()
+            .decrypt_padded::<Pkcs7>(&mut buf)
+            .unwrap()
+            .to_vec();
+        let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &inner);
+        let status = if mode == 1 || plain != digest.as_ref() || outer["signer"] != "studio" {
+            "SIGNATURE_FAILED"
+        } else {
+            "OK"
+        };
+        let req: Value = serde_json::from_slice(&inner).unwrap();
+        let first = req["first_crypto_period_index"].as_u64();
+        let count = req["crypto_period_count"].as_u64().unwrap_or(1);
+        let tracks: Vec<Value> = (0..count)
+            .map(|i| {
+                let index = first.map(|f| f + i);
+                let n = index.unwrap_or(0) as u8;
+                let mut t = json!({
+                    "type": "SD",
+                    "key_id": base64(&[n; 16]),
+                    "key": base64(&[n.wrapping_add(0x40); 16]),
+                    "pssh": [{ "drm_type": "WIDEVINE", "data": base64(&[0x08, n]) }]
+                });
+                if let Some(index) = index {
+                    t["crypto_period_index"] = json!(index);
+                }
+                t
+            })
+            .collect();
+        let inner_answer = json!({ "status": status, "tracks": tracks }).to_string();
+        Response::ok(json!({ "response": base64(inner_answer.as_bytes()) }).to_string())
+    }
+
+    async fn setup(mode: Arc<AtomicU16>) -> (FakeKms, WidevineFetcher) {
+        let kms = FakeKms::start(false, move |r| {
+            answer(&r.body, mode.load(Ordering::Relaxed))
+        })
+        .await;
+        let f = WidevineFetcher::new(
+            &format!("{}/cenc/getcontentkey/studio", kms.base),
+            Signer::new("studio", KEY, IV).unwrap(),
+            "SD",
+            "",
+            client(&kms, Duration::from_secs(2), 1, false),
+        )
+        .unwrap();
+        (kms, f)
+    }
+
+    fn wreq(periods: &[u64], rotating: bool) -> KeyRequest {
+        KeyRequest {
+            content_id: "tv1".into(),
+            periods: periods.iter().map(|p| (*p, [0; 16])).collect(),
+            rotating,
+            scheme: Scheme::Cenc,
+            systems: vec![DrmSystem::Widevine],
+        }
+    }
+
+    /// Periods with a gap: the whole range is asked for (Widevine numbers crypto periods
+    /// contiguously) and only the requested ones are kept.
+    #[tokio::test]
+    async fn a_rotation_range_is_requested_and_filtered() {
+        let (kms, f) = setup(Arc::new(AtomicU16::new(0))).await;
+        let keys = f.fetch(&wreq(&[7, 9], true)).await.unwrap();
+        let periods: Vec<u64> = keys.iter().map(|(p, _)| *p).collect();
+        assert_eq!(periods, vec![7, 9]);
+        assert_eq!(keys[1].1.kid(), &[9; 16]);
+        assert_eq!(keys[1].1.key(), &[0x49; 16]);
+        let seen = kms.seen();
+        let outer: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        let inner: Value = serde_json::from_slice(
+            &gammity_segment::cmaf::encrypt::base64_decode(outer["request"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inner["first_crypto_period_index"], 7);
+        assert_eq!(inner["crypto_period_count"], 3);
+        assert_eq!(seen[0].target, "/cenc/getcontentkey/studio");
+        assert!(seen[0].headers["content-type"].starts_with("application/json"));
+        // Without rotation: one key, period 0.
+        let keys = f.fetch(&wreq(&[0], false)).await.unwrap();
+        assert_eq!(keys[0].0, 0);
+    }
+
+    #[tokio::test]
+    async fn signature_failures_and_server_errors_are_errors() {
+        let mode = Arc::new(AtomicU16::new(1));
+        let (kms, f) = setup(Arc::clone(&mode)).await;
+        let e = f.fetch(&wreq(&[0], false)).await.unwrap_err();
+        assert!(
+            e.message.contains("SIGNATURE_FAILED") && !e.retryable,
+            "{e:?}"
+        );
+        mode.store(503, Ordering::Relaxed);
+        let before = kms.seen().len();
+        let e = f.fetch(&wreq(&[0], false)).await.unwrap_err();
+        assert!(e.retryable && e.message.contains("503"), "{e:?}");
+        assert_eq!(kms.seen().len(), before + 2, "one retry");
+    }
+
+    /// Through a source: keys ahead, the stale limit, fail closed.
+    #[tokio::test]
+    async fn a_failing_widevine_api_goes_stale_then_fails_closed() {
+        let mode = Arc::new(AtomicU16::new(0));
+        let (_kms, f) = setup(Arc::clone(&mode)).await;
+        let status = Arc::new(ProviderStatus::default());
+        let src = ProviderSource::new(
+            SourceConfig {
+                provider: "wv".into(),
+                content_id: "tv1".into(),
+                rotate_s: 1000,
+                scheme: Scheme::Cenc,
+                systems: vec![DrmSystem::Widevine],
+                max_stale: Duration::from_millis(500),
+                ahead: 2,
+                max_backoff: Duration::from_millis(100),
+            },
+            Arc::new(f),
+            Arc::clone(&status),
+        );
+        src.start().unwrap();
+        let base = crate::drm::source::wall_period(1000);
+        for _ in 0..200 {
+            if status.snapshot().keys >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let k = src.key(base).unwrap();
+        assert_eq!(
+            k.kid(),
+            &[base as u8; 16],
+            "Widevine's key id for the period"
+        );
+        mode.store(503, Ordering::Relaxed);
+        let newest = src.key(base + 2).unwrap();
+        assert_eq!(
+            src.key(base + 4).unwrap().kid(),
+            newest.kid(),
+            "stale stand-in"
+        );
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let e = src.key(base + 8).unwrap_err();
+        assert!(!e.pending && e.reason.contains("503"), "{e}");
+    }
+}
+
+/// Before the provider's first answer, with no failure yet, a missing key is "pending" (the
+/// output is starting), not a failure.
+#[tokio::test]
+async fn before_the_first_answer_a_missing_key_is_pending() {
+    let kms = FakeKms::start(false, |r| {
+        let mut resp = Response::ok(fake_cpix_answer(&r.body, 0));
+        resp.delay = Duration::from_millis(1500);
+        resp
+    })
+    .await;
+    let (src, _) = source(&kms, 0, Duration::from_secs(60), vec![DrmSystem::Widevine]);
+    let e = src.key(0).unwrap_err();
+    assert!(e.pending, "{e}");
+    assert!(e.reason.contains("waiting"), "{e}");
 }

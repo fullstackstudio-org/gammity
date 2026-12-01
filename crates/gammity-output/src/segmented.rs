@@ -860,7 +860,12 @@ impl CmafPipeline {
     /// No DRM key for the segment's key period (AD-67): fail closed. The output stops
     /// serving (its segments are dropped, playlists and manifests answer the reason) and its
     /// status is `failed` until the key provider answers again.
-    fn set_key_unavailable(&self, reason: String, status: &watch::Sender<OutputStatus>) {
+    fn set_key_unavailable(
+        &self,
+        missing: gammity_segment::cmaf::encrypt::KeyMissing,
+        status: &watch::Sender<OutputStatus>,
+    ) {
+        let reason = missing.reason;
         let mut current = self
             .unsupported
             .write()
@@ -868,11 +873,17 @@ impl CmafPipeline {
         if current.as_deref() == Some(reason.as_str()) {
             return;
         }
-        tracing::error!(reason = %reason, "output stops publishing: no DRM key (fail closed)");
         self.store.clear();
-        status.send_replace(OutputStatus::Failed {
-            reason: reason.clone(),
-        });
+        if missing.pending {
+            // The key provider has not answered yet: still starting, nothing published.
+            tracing::info!(reason = %reason, "output waits for its first DRM key");
+            status.send_replace(OutputStatus::Starting);
+        } else {
+            tracing::error!(reason = %reason, "output stops publishing: no DRM key (fail closed)");
+            status.send_replace(OutputStatus::Failed {
+                reason: reason.clone(),
+            });
+        }
         *current = Some(reason);
     }
 

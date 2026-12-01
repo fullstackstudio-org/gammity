@@ -1,5 +1,6 @@
 //! DRM key providers (AD-67): `GET /drm/providers` (status, last error, counters) and
-//! `POST /drm/providers/{id}/test` (one key request; the key never leaves the server). The
+//! `POST /drm/providers/{id}/test` (one key request; the key never leaves the server; the rate
+//! limit of the test endpoints applies). The
 //! providers are configured through `PUT /config` (`drm.providers`).
 
 use axum::extract::{Path, State};
@@ -67,6 +68,11 @@ pub(crate) async fn test(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
+    // The shared rate limit and concurrency cap of the test and probe endpoints.
+    let _permit = match api.probes().admit() {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let req: DrmProviderTestRequest = if body.iter().all(u8::is_ascii_whitespace) {
         DrmProviderTestRequest::default()
     } else {

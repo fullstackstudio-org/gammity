@@ -104,7 +104,7 @@ impl ProviderKeys {
 }
 
 /// A provider that is asked for keys (over the network, or derived from a key seed).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RemoteProvider {
     /// `cpix`, `widevine` or `playready`.
     pub type_name: &'static str,
@@ -118,6 +118,19 @@ pub struct RemoteProvider {
     pub systems: Vec<CfgSystem>,
     /// Changes when anything about the provider changes (its config and resolved secrets).
     pub fingerprint: u64,
+}
+
+impl std::fmt::Debug for RemoteProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // No fingerprint: it is a hash over the credentials.
+        f.debug_struct("RemoteProvider")
+            .field("type_name", &self.type_name)
+            .field("fetcher", &self.fetcher)
+            .field("content_id", &self.content_id)
+            .field("max_stale", &self.max_stale)
+            .field("systems", &self.systems)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A provider as the registry keeps it.
@@ -267,6 +280,13 @@ pub fn remote_provider(p: &DrmProvider) -> Result<RemoteProvider, String> {
             }
             for (_, v) in &headers {
                 secret(v);
+            }
+            // The contents of the TLS files count: a renewed certificate, key or CA makes a
+            // new provider (the outputs that use it restart with it).
+            for path in [&c.tls.ca, &c.tls.cert, &c.tls.key].into_iter().flatten() {
+                if let Ok(bytes) = std::fs::read(path) {
+                    secret(&String::from_utf8_lossy(&bytes));
+                }
             }
             let tls = http::TlsMaterial::load(&c.tls)?;
             let client = http::KeyClient::new(

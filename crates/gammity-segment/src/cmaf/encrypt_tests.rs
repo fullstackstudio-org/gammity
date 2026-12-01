@@ -458,7 +458,7 @@ fn source_keys_are_prepared_pinned_and_fail_closed() {
     assert_eq!(s, vec![vec![1u8; 64]], "nothing encrypted without a key");
     assert!(enc.init_protection(SampleCodec::Audio, 4).is_none());
     let e = enc.prepare(6).unwrap_err();
-    assert!(e.contains('6'), "{e}");
+    assert!(e.reason.contains('6') && !e.pending, "{e}");
     enc.prepare(4).unwrap();
     enc.prepare(5).unwrap();
     // The source changes its mind: the pinned key stays.

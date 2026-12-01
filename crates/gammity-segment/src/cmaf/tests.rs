@@ -143,7 +143,15 @@ fn run_encrypted(
     outage: Option<(u64, f64)>,
     drm: Option<Arc<encrypt::Encryptor>>,
 ) -> Vec<Packaged> {
-    run_encrypted_at(looper, passes, target_s, pass_secs, outage, drm, 1_800_000_000)
+    run_encrypted_at(
+        looper,
+        passes,
+        target_s,
+        pass_secs,
+        outage,
+        drm,
+        1_800_000_000,
+    )
 }
 
 /// [`run_encrypted`] starting at wall-clock time `wall_s` (UTC seconds).
@@ -1494,7 +1502,7 @@ fn segments_without_a_provider_key_are_not_published() {
     );
     let missing = results
         .iter()
-        .filter(|r| matches!(r, Packaged::KeyUnavailable(m) if m.contains("no key")))
+        .filter(|r| matches!(r, Packaged::KeyUnavailable(m) if m.reason.contains("no key")))
         .count();
     assert!(missing > 0, "some periods have no key");
     let enc_segs = segments(results);
@@ -1531,9 +1539,18 @@ fn segments_without_a_provider_key_are_not_published() {
 #[test]
 fn provider_key_periods_follow_the_wall_clock_across_restarts() {
     let key = |p: u64| {
-        let kid = if p.is_multiple_of(2) { [0xa1; 16] } else { [0xb2; 16] };
+        let kid = if p.is_multiple_of(2) {
+            [0xa1; 16]
+        } else {
+            [0xb2; 16]
+        };
         let k = if p.is_multiple_of(2) { KEY_A } else { KEY_B };
-        encrypt::PeriodKey::new(encrypt::ContentKey::new(kid, k), Vec::new(), Vec::new(), None)
+        encrypt::PeriodKey::new(
+            encrypt::ContentKey::new(kid, k),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
     };
     let run = |wall_s: u64| {
         let base = wall_s / 2;
