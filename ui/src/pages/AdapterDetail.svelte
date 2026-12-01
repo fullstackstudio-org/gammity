@@ -25,7 +25,7 @@
   import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { followLabel } from '../lib/descramble';
-  import { setPrefill } from '../lib/prefill';
+  import { openNewStream, setPrefill } from '../lib/prefill';
   import { adapterHref, adapterScanHref, adapterTabs, newAdapterHref, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
@@ -157,17 +157,13 @@
     return candidate;
   }
 
-  // TODO(P4): once `openNewStream({ sources })` exists in lib/prefill.ts, hand the chosen services to
-  // the new-stream wizard with it (one stream per service) instead of this one-service prefill.
+  /** Opens the new-stream wizard with this service as its source. */
   function createStream(s: AdapterService) {
-    const name = s.name ?? `Service ${s.pnr}`;
-    setPrefill('stream', {
+    openNewStream({
+      sources: [{ type: 'dvb', id: 'dvb', adapter: id, pnr: s.pnr }],
+      name: s.name ?? `Service ${s.pnr}`,
       id: uniqueStreamId(slug(s.name ?? '') || `${id}-${s.pnr}`),
-      name,
-      inputs: [{ type: 'dvb', id: 'dvb', adapter: id, pnr: s.pnr }],
-      outputs: [],
     });
-    window.location.hash = newStreamHref();
   }
 
   const streamsOfPnr = (pnr: number) => uses.filter((u) => u.pnr === pnr);
