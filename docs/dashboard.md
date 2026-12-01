@@ -30,6 +30,8 @@ A narrow light icon rail on the left holds the sections; it is as wide on every 
 it to show the labels; the choice is remembered in the browser. On a narrow screen the rail is a drawer that the
 hamburger of the page header opens. Settings, Help and the signed-in user (change password and, when the server
 supports it, two-factor authentication; sign out) are at the bottom of the rail.
+An account that must replace its initial password (the default `admin` / `gammity`) sees a "Set a new password"
+page first; one that must set up two-factor authentication (`auth.require_2fa`) the setup page.
 
 | Rail item | What it holds |
 | --- | --- |

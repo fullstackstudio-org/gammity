@@ -2,30 +2,75 @@
 # API v1 and dashboard
 
 The API lives under `/api/v1` (role `api` of a listener), the dashboard on the same listener (role `ui`).
-As long as there are no users in the config, both roles only accept connections from localhost
-(`/api/v1/health` is always open), the localhost client is an anonymous administrator, every request must carry a
-loopback `Host` (against DNS rebinding), and gammity warns in the log when such a listener is bound to another
-address. With users, the API is reachable from the network but needs a login (see Authentication).
-Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
+Every API request needs a login or an API token (see Authentication); there is no anonymous access, not even from
+localhost. A config without users gets the account `admin` / `gammity` at the first start (see
+[operations.md](operations.md#first-start)). While a config has no users at all (a read-only config, see there),
+both roles moreover only accept connections from localhost (`/api/v1/health` is always open), every request must
+carry a loopback `Host` (against DNS rebinding), and gammity warns in the log when such a listener is bound to
+another address. Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
 
 ## Authentication
 
-- `POST /api/v1/auth/login` with `{ "user", "password" }` sets the `gammity_session` cookie (`HttpOnly`,
+- `POST /api/v1/auth/login` with `{ "user", "password", "code"? }` sets the `gammity_session` cookie (`HttpOnly`,
   `SameSite=Strict`, `Path=/`, `Secure` when a trusted proxy reports `X-Forwarded-Proto: https`) and returns
-  `MeInfo` (`user`, `role`, `csrf_token`, `auth_enabled`). `POST /auth/logout` ends the session, `GET /auth/me`
-  says who you are (401 when nobody). Sessions live in memory, their lifetime (`auth.session_ttl_s`) slides with
+  `MeInfo` (`user`, `role`, `csrf_token`, `auth_enabled`, `must_change_password`, `two_factor_setup_required`,
+  `two_factor_enabled`, `default_password`). `POST /auth/logout` ends the session, `GET /auth/me` says who you
+  are (401 when nobody). Sessions live in memory, their lifetime (`auth.session_ttl_s`) slides with
   every request, and they end at the next request once the user is removed, disabled or no longer allowed from the
   client address (after a config reload).
 - Wrong logins: after `auth.login_rate_limit` (5) failures within a minute, one client address gets 429 (with
-  `Retry-After`) for 60 seconds. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
+  `Retry-After`) for 60 seconds; IPv6 addresses count per /64. The password checks inside a session (`POST
+  /auth/password`, `POST /auth/2fa/disable`) have the same limit per user and address. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
   of failed logins are logged.
+- Initial passwords: a user with `must_change_password: true` (the default `admin` account, and a password set by
+  an admin or by `gammity user reset-password` as temporary) logs in normally, but the session may only call
+  `GET /auth/me`, `POST /auth/password` and `POST /auth/logout`; everything else answers 403
+  `password_change_required` (the WebSocket too) until the password is changed, and play routes treat the session
+  as not logged in. The dashboard shows a "Set a new password" page. A password a user chooses for themselves
+  must have at least 12 characters (a passphrase of a few words qualifies), must differ from the current one and
+  must not be `gammity`, `admin` or the user name, case-insensitive (400 `weak_password` / `same_password`).
+  `MeInfo.default_password` is true while an account still has the password `gammity` (shown to admins, and to
+  that account itself); the dashboard shows a banner and the log warns at every start. The default password is
+  only accepted from local networks (loopback, 10/8, 172.16/12, 192.168/16, link-local, IPv6 ULA `fc00::/7`); from
+  any other address it is answered like a wrong password and logged as a warning. API tokens are never
+  restricted.
+- Sessions end when the credentials of their user change: a session remembers a fingerprint of the password
+  hash, the TOTP secret and `must_change_password` from its login, and once any of them changed (the user, an
+  admin, `gammity user reset-password`/`reset-2fa`, an edit of the file, a restore) it answers 401. The session
+  that changed its own password or second factor stays logged in, with a new cookie value and CSRF token (read
+  the new token from `GET /auth/me`); every other session of the user ends. (So a second login with the default
+  password cannot wait until the owner set a new one.)
+- Two-factor authentication (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, one step of clock drift either
+  way), optional per user: `POST /auth/2fa/setup` (dashboard session) answers `TwoFactorSetupInfo` (`secret` in
+  base32, `otpauth_uri`, `qr_svg`, the QR code rendered by the server as SVG); nothing is stored until
+  `POST /auth/2fa/confirm` `{ "code" }` proves it, which writes `users[].totp` (the secret and the SHA-256 of ten
+  recovery codes) and answers the recovery codes once (`TwoFactorConfirmed`). `POST /auth/2fa/disable`
+  `{ "password", "code" }` (a current code or a recovery code) turns it off; an admin turns it off for another user with `POST /users/{name}/2fa/reset`
+  (revision required), locally `gammity user reset-2fa <name>`. With 2FA, a login without `code` answers 401
+  `two_factor_required` once the password is right (the usual two-step pattern: only somebody who knows the
+  password learns that it is right), a wrong or used code 401 `invalid_code`. `code` is the 6-digit code of the
+  app or a recovery code (`xxxx-xxxx-xxxx-xxxx`, any case, dashes optional), which is removed from the config when
+  used (403 `config_read_only` while the config is read-only). A code is refused for the rest of its window once it
+  was used (the last step per user is kept in memory, so right after a restart a code of the last minute could be
+  used once more). Wrong codes count towards the login rate limit like wrong passwords; a missing code does not. After 10
+  wrong codes in a row for one account (from any addresses) its codes are refused for 5 minutes: a login
+  then answers like a wrong password (401 `invalid_credentials`, counted towards the rate limit, so the lock
+  does not reveal that the password was right), turning 2FA off answers `invalid_code`, and the lock is
+  recorded (`auth.2fa_locked` in the audit log, a warning in the log). A restore of an older config
+  version keeps the current `password_hash`, `must_change_password` and `totp` of existing users (no old
+  password or used recovery code comes back); a restored user that no longer exists must change its password at
+  the next login and has no second factor.
+  `auth.require_2fa` (`false`, `"admins"` or `"all"`; the stream role has no dashboard and is never concerned)
+  makes it mandatory: a session of a concerned user without 2FA may only set it up (403
+  `two_factor_setup_required` otherwise) and cannot turn it off (409 `two_factor_required`). The secret and the
+  recovery code hashes are shown as `***` in every config view, like other secrets.
 - API tokens for scripts: `gammity token create --name ci --role operator` prints the token once and the
   `api_tokens` entry (SHA-256 only) to add. Send it as `Authorization: Bearer <token>`; an invalid token is 401
   `invalid_token`.
 - CSRF: cookie-authenticated mutating requests need the session's `csrf_token` in `X-CSRF-Token` (403
   `csrf_failed`) on top of the `Origin` check and `SameSite=Strict`. Bearer requests need neither cookie nor CSRF
   token.
-- The client address (rate limit, user `allow` lists, loopback rule) honours `http.trusted_proxies` like the play
+- The client address (rate limit, user `allow` lists, loopback-only rule) honours `http.trusted_proxies` like the play
   routes do.
 
 Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need `observer`, unknown mutations
@@ -34,7 +79,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | Route | admin | operator | observer | stream |
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
-| `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
+| `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable` (own account, dashboard sessions only) | yes | yes | yes | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
 | `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
@@ -57,8 +102,8 @@ only possible for origins listed in `http.cors_origins` (exact `scheme://host[:p
   check, with `Access-Control-Allow-Origin: <origin>`, the methods `GET, POST, PUT, PATCH, DELETE` and the headers
   `authorization, content-type, if-match, if-none-match`; responses carry `Access-Control-Allow-Origin` and
   `Vary: Origin`. `Access-Control-Allow-Credentials` is never sent;
-- a cross-origin request must authenticate with an API token (`Authorization: Bearer`). A session cookie or the
-  anonymous localhost administrator is never accepted from another origin (401), even from a listed one; the
+- a cross-origin request must authenticate with an API token (`Authorization: Bearer`). A session cookie is never
+  accepted from another origin (401), even from a listed one; the
   page's own origin may be listed too and stays same-origin;
 - mutations and the WebSocket from a listed origin pass the `Origin` check; from any other foreign origin they
   stay 403 `forbidden_origin`, and reads get no CORS header, so the browser hides the answer;
@@ -129,12 +174,14 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /multiplexes/{id}/psi`, `/pids` | PSI/SI tree and PID table of the outgoing stream |
 | `GET /multiplexes/{id}/sessions` | the clients of one multiplex |
 | `POST /multiplexes/{id}/restart` | restart the multiplexer task (bus, outputs, sessions and continuity counters stay; writes nothing) |
-| `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow` |
-| `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"? }`; the password is hashed server-side (argon2id) |
-| `PUT /users/{name}` | change `role`, `enabled`, `allow` and/or `password` (all optional) |
-| `DELETE /users/{name}` | remove a user |
-| `POST /users/{name}/password` | `{ "password" }`: set a user's password |
-| `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
+| `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow`, `must_change_password`, `two_factor` |
+| `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"?, "must_change_password"? }`; the password is hashed server-side (argon2id) |
+| `PUT /users/{name}` | change `role`, `enabled`, `allow`, `password` and/or `must_change_password` (all optional) |
+| `DELETE /users/{name}` | remove a user (not the last enabled admin) |
+| `POST /users/{name}/password` | `{ "password", "must_change_password"? }`: set a user's password (temporary with `must_change_password: true`) |
+| `POST /users/{name}/2fa/reset` | turn off the two-factor authentication of a user (admin) |
+| `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional; clears `must_change_password`; the rules of [Authentication](#authentication)) |
+| `POST /auth/2fa/setup`, `/confirm`, `/disable` | two-factor authentication of your own account (dashboard session; revision optional), see [Authentication](#authentication) |
 | `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls); an output that pushes over HTTP adds `push` with the counters and the last error, see [push.md](push.md#status)), analyzer numbers, PID table, PAT/PMT model, sessions |
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
@@ -193,7 +240,7 @@ Outside `/api/v1`:
 
 | Path | Purpose |
 |---|---|
-| `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token; localhost while no users exist). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
+| `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
 | `/link/v1/...` | the gammity link, on listeners with the `link` role only: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty; routes `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`, `catalogue`, `watch`. See [link.md](link.md) |
 | `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
 
@@ -234,7 +281,7 @@ Every change from the API is written back to the config file (AD-11); the file s
   `streams[2].outputs[0].port` (stream routes use the full path too; a stream keeps its index, a new one is
   appended). Request errors have their own codes: `stream_not_found`, `stream_exists`, `multiplex_not_found`, `multiplex_exists`, `multiplex_disabled` (409, restart of
   a disabled multiplex), `id_mismatch`,
-  `user_not_found`, `user_exists`, `last_admin` (409: when users remain, at least one enabled admin must stay),
+  `user_not_found`, `user_exists`, `last_admin` (409: at least one enabled admin must stay),
   `wrong_password`, `bad_json`, `bad_request`.
 - **Read-only.** With `settings.config_writable: false` or `gammity run --read-only-config` every config mutation
   (including enable/disable and user changes) answers 403 `config_read_only`; runtime actions (restart, input

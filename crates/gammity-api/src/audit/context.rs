@@ -149,6 +149,9 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("DELETE", "/users/{name}", "user.delete"),
     ("POST", "/users/{name}/password", "user.password"),
     ("POST", "/auth/password", "user.password"),
+    ("POST", "/auth/2fa/confirm", "user.2fa_enable"),
+    ("POST", "/auth/2fa/disable", "user.2fa_disable"),
+    ("POST", "/users/{name}/2fa/reset", "user.2fa_reset"),
     ("DELETE", "/sessions/{id}", "session.close"),
     ("DELETE", "/rtmp/publishers/{id}", "rtmp.disconnect"),
     ("DELETE", "/streams/{id}/dvr", "dvr.delete"),
@@ -164,7 +167,7 @@ fn is_exempt(template: &str) -> bool {
     template.ends_with("/plan")
         || matches!(
             template,
-            "/config/validate" | "/import/{platform}" | "/auth/login"
+            "/config/validate" | "/import/{platform}" | "/auth/login" | "/auth/2fa/setup"
         )
 }
 

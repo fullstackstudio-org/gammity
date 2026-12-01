@@ -167,19 +167,28 @@
   let pwFor = $state<UserInfo | null>(null);
   let pwOpen = $state(false);
   let pwValue = $state('');
+  let pwMustChange = $state(true);
   let pwError = $state<string | null>(null);
 
   function openPassword(u: UserInfo) {
     pwFor = u;
     pwValue = '';
+    pwMustChange = pwFor.name !== auth.user;
     pwError = null;
     pwOpen = true;
+  }
+
+  async function resetTwoFactor(u: UserInfo) {
+    if (await change('POST', `/users/${encodeURIComponent(u.name)}/2fa/reset`)) {
+      toasts.show('ok', `Two-factor authentication of ${u.name} is off.`);
+    }
   }
 
   async function submitPassword() {
     if (!pwFor) return;
     if (pwValue === '') return void (pwError = 'Enter the new password.');
-    if (await change('POST', `/users/${encodeURIComponent(pwFor.name)}/password`, { password: pwValue })) {
+    const body = { password: pwValue, must_change_password: pwMustChange };
+    if (await change('POST', `/users/${encodeURIComponent(pwFor.name)}/password`, body)) {
       pwOpen = false;
       toasts.show('ok', `Password of ${pwFor.name} changed.`);
     }
@@ -205,8 +214,8 @@
       <div class="panel empty">
         <h2>No users yet</h2>
         <p>
-          Without users the dashboard only accepts connections from this computer. Add an administrator to turn on sign-in
-          for the network. Keep the password somewhere safe: you will be asked to sign in right after.
+          Without users nobody can sign in to the dashboard; at the next start gammity creates the account admin with the
+          password gammity. Add an administrator now and keep the password somewhere safe.
         </p>
         {#if editable}<button type="button" class="btn primary" onclick={openAdd}>Add the first administrator</button>{/if}
       </div>
@@ -231,6 +240,8 @@
                 <td>
                   <strong>{u.name}</strong>
                   {#if u.name === auth.user}<span class="tag">you</span>{/if}
+                  {#if u.two_factor}<span class="tag" title="Two-factor authentication is on">2FA</span>{/if}
+                  {#if u.must_change_password}<span class="tag" title="Must choose a new password at the next sign-in">new password due</span>{/if}
                 </td>
                 <td>{roleLabel(u.role)}</td>
                 <td>
@@ -250,6 +261,15 @@
                   {#if editable}
                     <button type="button" class="btn small" onclick={() => openEdit(u)}><Icon name="edit" size={14} /> Edit</button>
                     <button type="button" class="btn small" onclick={() => openPassword(u)}><Icon name="key" size={14} /> Password</button>
+                    {#if u.two_factor}
+                      <ConfirmButton
+                        small
+                        label="Reset 2FA"
+                        confirmText="Turn off two-factor authentication of {u.name}?"
+                        busy={busy}
+                        onconfirm={() => void resetTwoFactor(u)}
+                      />
+                    {/if}
                     <ConfirmButton
                       small
                       danger
@@ -327,6 +347,10 @@
     <label class="lbl">
       <span>New password</span>
       <input class="field" type="password" autocomplete="new-password" bind:value={pwValue} />
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={pwMustChange} />
+      Must choose a new password at the next sign-in
     </label>
     {#if pwError}<p class="error" role="alert">{pwError}</p>{/if}
   </form>

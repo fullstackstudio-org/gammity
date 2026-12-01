@@ -252,7 +252,7 @@ async fn serve_once(
     access.user = state
         .auth
         .as_ref()
-        .and_then(|auth| auth.identify(headers, ip).ok().flatten())
+        .and_then(|auth| auth.identify_for_play(headers, ip))
         .and_then(|p| p.user);
     let decision = state.registry.sessions().access().decide(&access).await;
     if !decision.allow {

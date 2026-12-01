@@ -146,6 +146,10 @@ impl LinkNode {
         });
         config["streams"] = streams;
         merge(&mut config, extra);
+        // No anonymous access: the test token for the API, and a user so the first start
+        // does not write the default account.
+        super::test_auth::add_token(&mut config);
+        super::test_auth::add_user(&mut config);
         let mut node = Self {
             name: name.to_owned(),
             ports,
@@ -216,7 +220,11 @@ impl LinkNode {
 
     /// A `GET` on the API.
     pub fn get(&self, path: &str) -> Option<Reply> {
-        get(self.api(), path, &[])
+        get(
+            self.api(),
+            path,
+            &[("authorization", super::test_auth::BEARER)],
+        )
     }
 
     /// The `data` of a `GET` on the API.

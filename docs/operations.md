@@ -60,7 +60,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 |---|---|---|
 | `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
 | `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
-| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit` | `live` | `meta` |
+| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit`, `auth.require_2fa` | `live` | `meta` |
 | `auth.play`, `auth.publish`, `auth.backends` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
@@ -183,6 +183,46 @@ net.core.wmem_max = 16777216
 EOF
 sysctl --system
 ```
+
+## First start
+
+There is no anonymous access to the API or the dashboard, not even from localhost. `gammity service install` and
+`gammity init` write a config with the user `admin` and a generated password. When `gammity run` starts with a
+config that has **no users at all**, it writes the account `admin` with the password `gammity` (argon2id) and
+`"must_change_password": true` into the config file itself, so the file stays the one place where users live:
+
+1. open the dashboard and sign in as `admin` / `gammity`;
+2. the dashboard asks for a new password before anything else (the API refuses every other call of that session
+   with 403 `password_change_required`); it needs at least 12 characters (a few words make a good one) and must
+   not be `gammity`, `admin` or the user name;
+3. optionally set up two-factor authentication under the user menu, "Change password" (any authenticator app;
+   keep the ten recovery codes). `auth.require_2fa: "admins"` or `"all"` makes it mandatory.
+
+While an account still has the password `gammity`, every start logs a warning and the dashboard shows a banner.
+The default password is only accepted from local networks (loopback, private IPv4 such as 10.x, 172.16-31.x and
+192.168.x, link-local and IPv6 unique local addresses); from anywhere else the login fails like a wrong password
+and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0.1`, for the first time. Behind a
+reverse proxy on the same host every client looks local (the proxy connects from `127.0.0.1`) unless the proxy is
+listed in `http.trusted_proxies`: then gammity takes the client address from `X-Forwarded-For`. gammity warns
+once in the log when a request with `X-Forwarded-For` arrives from an untrusted loopback peer while an account
+still has its initial password. Anybody
+on that network who reaches the dashboard before you can use it too, so change it right after the first start.
+A password change ends every other session of the account.
+
+A read-only config (`--read-only-config` or `settings.config_writable: false`) gets no default account: the new
+password could never be stored there. gammity logs a warning; add a user to the file yourself (`gammity
+hash-password` makes the hash). Until a user exists only API tokens work, and only from localhost.
+
+Locked out? On the server, as a user that may write the config file:
+
+```sh
+sudo -u gammity gammity user reset-password admin -c /etc/gammity/gammity.json   # prints a new temporary password
+sudo -u gammity gammity user reset-2fa admin -c /etc/gammity/gammity.json        # turns two-factor authentication off
+```
+
+Both edit the config file like the API does (validated, written atomically, a new config version); the running
+server reloads it and ends the sessions of that user. The temporary password must be changed at the next sign-in. With
+`settings.config_writable: false` they refuse; edit the file by hand there.
 
 ## Updating
 
@@ -324,8 +364,7 @@ To take the possibility away again, set `settings.update.api: false` or run
 `/metrics` serves the text exposition format (0.0.4). Who may read it:
 
 - On a listener with the `api` role: like the API itself. Any dashboard role (admin, operator, observer) or an
-  API token works (`Authorization: Bearer ...`); the `stream` role does not. While no users are configured only
-  localhost may read it.
+  API token works (`Authorization: Bearer ...`); the `stream` role does not.
 - On a listener with only the `play` role: not at all, unless `http.metrics_public` is `true` (default
   `false`). Then it is served **without authentication**; use it only on a listener that is not reachable from
   the internet.
@@ -719,7 +758,8 @@ failed logins. It answers "who disabled that stream last night".
   current month is never touched. `0` keeps everything. `enabled: false` stops recording (existing files stay).
   Both apply live.
 - A record: `time` (UTC), `actor` (`user` for a dashboard session, `token` for an API token, `loopback` for the
-  anonymous localhost administrator of the no-users mode, `file` for an edit of the config file, `system`),
+  anonymous localhost administrator of older versions (there is no anonymous access any more), `file` for an
+  edit of the config file, `system`),
   `actor_name`, `role`, `ip` (the client address after trusted-proxy handling), `action`, `target`,
   `revision_before` and `revision_after` (the config revision), `changes`, `detail` and `result`.
 - Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,

@@ -486,6 +486,59 @@ impl Validator {
                     "not a valid argon2id hash, create one with `gammity hash-password`",
                 );
             }
+            if let Some(totp) = &u.totp {
+                match totp.secret.kind() {
+                    crate::SecretKind::Literal => {
+                        if crate::base32::decode(totp.secret.raw())
+                            .is_none_or(|key| key.len() < crate::base32::MIN_TOTP_KEY)
+                        {
+                            self.error(
+                                &format!("{base}.totp.secret"),
+                                "must be base32 (RFC 4648) of at least 16 bytes",
+                            );
+                        }
+                    }
+                    crate::SecretKind::Env(_) => {}
+                    crate::SecretKind::Invalid => self.error(
+                        &format!("{base}.totp.secret"),
+                        crate::SecretError::InvalidReference.to_string(),
+                    ),
+                }
+                for (j, code) in totp.recovery_codes.iter().enumerate() {
+                    if code.len() != 64 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        self.error(
+                            &format!("{base}.totp.recovery_codes[{j}]"),
+                            "must be a SHA-256 of 64 hexadecimal characters",
+                        );
+                    }
+                }
+            }
+        }
+
+        // Users who must set up 2FA store it in the config: impossible while it is read-only.
+        if !c.settings.config_writable {
+            let missing: Vec<&str> = c
+                .users
+                .iter()
+                .filter(|u| {
+                    u.enabled
+                        && u.totp.is_none()
+                        && u.role != crate::model::Role::Stream
+                        && a.require_2fa.applies_to(u.role)
+                })
+                .map(|u| u.name.as_str())
+                .collect();
+            if !missing.is_empty() {
+                self.warn(
+                    "auth.require_2fa",
+                    format!(
+                        "the configuration is read-only (settings.config_writable: false), so \
+                         these users cannot set up the two-factor authentication they need and \
+                         can only log in to set it up: {}",
+                        missing.join(", ")
+                    ),
+                );
+            }
         }
 
         let mut seen: HashMap<&str, usize> = HashMap::new();

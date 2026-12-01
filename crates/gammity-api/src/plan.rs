@@ -10,7 +10,7 @@
 //! | Change | Severity |
 //! |---|---|
 //! | nothing | `none` |
-//! | stream `update_meta`, multiplex `update_meta` or SI-only `update_live`, adapter `live` (name, `max_filters`), `settings` live fields, `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s` / `auth.login_rate_limit` | `meta` |
+//! | stream `update_meta`, multiplex `update_meta` or SI-only `update_live`, adapter `live` (name, `max_filters`), `settings` live fields, `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s` / `auth.login_rate_limit` / `auth.require_2fa` | `meta` |
 //! | stream `add` / `reconcile_outputs` / `restart` / `remove`, multiplex `added` / `reconcile_outputs` / `update_live` with service changes, service items, adapter `added` or `retune` / `restart` / `removed` without streams on it, softcam or CA system changes nobody uses | `local` |
 //! | a stream `restart` / `remove` that multiplexes or `stream` inputs depend on, adapter `retune` / `restart` / `removed` with streams on it, adapter `descramble` or `ci` changes that streams use, multiplex `restart` / `removed` with services or consumers, the NIT refresh of a multiplex that did not change itself, softcam or CA system reconnects with users | `wide` |
 //! | `settings.flush_ms` (`restart_streams`), `http` (`rebind_listeners`), `auth.play` / `auth.publish` / `auth.backends` / `auth.token_deny` | `global` |

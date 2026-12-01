@@ -1,8 +1,20 @@
 <script lang="ts">
-  // Messages that must not be missed: the connection to the server is gone, or the config file
-  // on disk was rejected.
+  // Messages that must not be missed: the connection to the server is gone, the config file
+  // on disk was rejected, or an account still has the default password of the first start.
   import { live } from '../live.svelte';
   import { shortRevision } from '../format';
+  import { api } from '../api';
+  import type { MeInfo } from '../api-types';
+
+  let defaultPassword = $state(false);
+  $effect(() => {
+    // Asked again whenever the config changed (a password change is a config change).
+    void live.configChange.seq;
+    api
+      .get<MeInfo>('/auth/me')
+      .then((me) => (defaultPassword = me.default_password ?? false))
+      .catch(() => undefined);
+  });
 </script>
 
 {#if live.conn !== 'open'}
@@ -23,6 +35,14 @@
     <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
     <strong>The server stopped sending data.</strong>
     <span>The numbers on screen may be out of date.</span>
+  </div>
+{/if}
+
+{#if defaultPassword}
+  <div class="banner caution" role="status">
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
+    <strong>The default password is still in use.</strong>
+    <span>An account (normally admin) can still sign in with the password gammity. Sign in with it and choose a new password, or delete the account under Settings, Users.</span>
   </div>
 {/if}
 

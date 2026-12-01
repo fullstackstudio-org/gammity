@@ -8,6 +8,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_auth;
+
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -68,7 +70,7 @@ fn guide() -> String {
 const TOKEN: &str = "export-test-token";
 
 fn config_text(dir: &Path, id_map: &str) -> String {
-    format!(
+    test_auth::with_token(&format!(
         r#"{{
   "version": 1,
   "auth": {{ "backends": [{{ "type": "static", "id": "list", "tokens": [{{ "token": "{TOKEN}" }}] }}],
@@ -84,7 +86,7 @@ fn config_text(dir: &Path, id_map: &str) -> String {
 "#,
         xml = dir.join("guide.xml").display(),
         file = dir.join("out").join("pub.xml").display(),
-    )
+    ))
 }
 
 struct Harness {
@@ -160,6 +162,9 @@ impl Harness {
         let mut builder = Request::builder().method(method).uri(uri);
         for (k, v) in headers {
             builder = builder.header(*k, *v);
+        }
+        if test_auth::wants_token(uri, headers) {
+            builder = builder.header("authorization", test_auth::BEARER);
         }
         let mut request = builder.body(Body::empty()).unwrap();
         let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();

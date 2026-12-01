@@ -61,6 +61,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Any logged-in dashboard user changes their own password (the handler refuses
     // everything but a session).
     (On::Post, "/auth/password", Level::Read),
+    // Two-factor authentication of the own account (sessions only, checked by the handlers).
+    (On::Post, "/auth/2fa/setup", Level::Read),
+    (On::Post, "/auth/2fa/confirm", Level::Read),
+    (On::Post, "/auth/2fa/disable", Level::Read),
     // Stream actions. Enable/disable write `enabled` back to the file but count as stream
     // actions, like restart.
     (On::Post, "/streams/*/restart", Level::Operate),

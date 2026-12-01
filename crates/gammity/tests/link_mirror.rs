@@ -42,6 +42,12 @@ fn request(
     for (n, v) in headers {
         head.push_str(&format!("{n}: {v}\r\n"));
     }
+    if path.starts_with("/api/") && !support::test_auth::has_credentials(headers) {
+        head.push_str(&format!(
+            "Authorization: {}\r\n",
+            support::test_auth::BEARER
+        ));
+    }
     head.push_str("\r\n");
     head.push_str(body);
     stream.write_all(head.as_bytes()).unwrap();

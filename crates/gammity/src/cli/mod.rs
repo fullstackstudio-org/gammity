@@ -13,6 +13,7 @@ pub mod service;
 pub mod token;
 pub mod update;
 pub mod update_helper;
+pub mod user;
 
 /// Print findings to stderr, errors first-class and warnings marked as such.
 pub fn print_issues(issues: &[Issue]) {

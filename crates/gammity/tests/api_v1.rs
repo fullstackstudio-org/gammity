@@ -3,6 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_auth;
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -55,6 +57,10 @@ fn config_text(streams: &[String]) -> String {
     )
 }
 
+/// Headers that count as credentials for the harness (so it adds no token) but are none: an
+/// unrelated cookie.
+const NO_CREDENTIALS: [(&str, &str); 1] = [("cookie", "unrelated=1")];
+
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("gammity-api-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -79,7 +85,7 @@ impl Harness {
     async fn start(tag: &str, text: &str) -> Self {
         let dir = temp_dir(tag);
         let path = dir.join("gammity.json");
-        std::fs::write(&path, text).expect("write config");
+        std::fs::write(&path, test_auth::with_token(text)).expect("write config");
         let store = ConfigStore::open(&path).expect("open config");
         let mut engine = Engine::new(store.boot_settings(), TaskTracker::new());
         let mut events = store.subscribe();
@@ -151,6 +157,9 @@ impl Harness {
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
+        if test_auth::wants_token(uri, headers) {
+            builder = builder.header("authorization", test_auth::BEARER);
+        }
         let mut request = builder.body(Body::empty()).unwrap();
         if let Some(peer) = peer {
             let peer: SocketAddr = if peer.contains(':') {
@@ -189,7 +198,7 @@ impl Harness {
     }
 
     fn write_config(&self, text: &str) {
-        std::fs::write(&self.path, text).expect("write config");
+        std::fs::write(&self.path, test_auth::with_token(text)).expect("write config");
     }
 }
 
@@ -434,6 +443,20 @@ async fn without_users_only_loopback_may_use_the_api() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = h.call(Method::GET, "/api/v1/streams", "::1").await;
     assert_eq!(status, StatusCode::OK);
+    // There is no anonymous administrator any more: localhost needs credentials too.
+    let (status, body) = h
+        .call_with(Method::GET, "/api/v1/streams", Some("::1"), &NO_CREDENTIALS)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = h
+        .call_with(
+            Method::GET,
+            "/api/v1/auth/me",
+            Some("127.0.0.1"),
+            &NO_CREDENTIALS,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     // A request without a known peer is denied, not let through.
     let (status, body) = h.call_with(Method::GET, "/api/v1/streams", None, &[]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -457,7 +480,9 @@ async fn with_users_the_api_needs_a_login_from_any_address() {
     assert!(!h.store.config().users.is_empty());
     for peer in ["192.0.2.10", "127.0.0.1"] {
         for uri in ["/api/v1/streams", "/api/v1/config", "/api/v1/logs"] {
-            let (status, body) = h.call(Method::GET, uri, peer).await;
+            let (status, body) = h
+                .call_with(Method::GET, uri, Some(peer), &NO_CREDENTIALS)
+                .await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{peer} {uri}: {body}");
             assert_eq!(body["error"]["code"], "unauthorized", "{uri}");
         }
@@ -466,7 +491,12 @@ async fn with_users_the_api_needs_a_login_from_any_address() {
     let (status, _) = h.call(Method::GET, "/", "192.0.2.10").await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = h
-        .call(Method::POST, "/api/v1/config/reload", "192.0.2.10")
+        .call_with(
+            Method::POST,
+            "/api/v1/config/reload",
+            Some("192.0.2.10"),
+            &NO_CREDENTIALS,
+        )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -537,6 +567,9 @@ async fn foreign_host_is_refused_against_dns_rebinding() {
         "host",
         format!("localhost:{}", h.addr.port()).parse().unwrap(),
     );
+    request
+        .headers_mut()
+        .insert("authorization", test_auth::BEARER.parse().unwrap());
     let (mut client, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     assert!(matches!(
         next_message(&mut client).await,
@@ -566,6 +599,7 @@ impl Harness {
             .method(Method::POST)
             .uri(uri)
             .header("content-type", "application/json")
+            .header("authorization", test_auth::BEARER)
             .body(Body::from(body.to_string()))
             .unwrap();
         request.extensions_mut().insert(ConnectInfo(
@@ -689,7 +723,13 @@ type Client =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect(addr: SocketAddr) -> Client {
-    let (client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/v1/ws"))
+    let mut request = format!("ws://{addr}/api/v1/ws")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", test_auth::BEARER.parse().unwrap());
+    let (client, _) = tokio_tungstenite::connect_async(request)
         .await
         .expect("connect");
     client
@@ -940,6 +980,9 @@ async fn websocket_checks_the_origin() {
         request
             .headers_mut()
             .insert("origin", origin.parse().unwrap());
+        request
+            .headers_mut()
+            .insert("authorization", test_auth::BEARER.parse().unwrap());
         tokio_tungstenite::connect_async(request).await
     };
     assert!(attempt("https://evil.example").await.is_err());

@@ -1,5 +1,9 @@
 <script lang="ts">
   import { auth } from './lib/auth.svelte';
+  import { api } from './lib/api';
+  import type { MeInfo } from './lib/api-types';
+  import PasswordDialog from './lib/components/PasswordDialog.svelte';
+  import TwoFactorSetup from './lib/components/TwoFactorSetup.svelte';
   import { live } from './lib/live.svelte';
   import { mosaic } from './lib/mosaic.svelte';
   import { router } from './lib/router.svelte';
@@ -20,15 +24,38 @@
   import SettingsShell from './pages/SettingsShell.svelte';
   import Transcoders from './pages/Transcoders.svelte';
 
-  // The live socket runs only while someone is logged in.
+  // A session may first have to set a new password or set up two-factor authentication
+  // (the server refuses everything else until then): the dashboard waits for that.
+  let account = $state<MeInfo | null>(null);
+  async function loadAccount() {
+    try {
+      account = await api.get<MeInfo>('/auth/me');
+    } catch {
+      // Try again shortly; the dashboard stays hidden meanwhile.
+      account = null;
+      setTimeout(() => {
+        if (auth.status === 'ready' && account === null) void loadAccount();
+      }, 3000);
+    }
+  }
   $effect(() => {
-    if (auth.status === 'ready') live.start();
+    if (auth.status === 'ready') void loadAccount();
+    else account = null;
+  });
+  const pending = $derived(
+    account?.must_change_password ? 'password' : account?.two_factor_setup_required ? '2fa' : null,
+  );
+  const usable = $derived(auth.status === 'ready' && account !== null && pending === null);
+
+  // The live socket runs only while someone is logged in (and may use the dashboard).
+  $effect(() => {
+    if (usable) live.start();
     else if (auth.status === 'login') live.stop();
   });
 
   // The other servers of `ui.servers` (the switcher may reopen the one of the last visit).
   $effect(() => {
-    if (auth.status === 'ready' && !servers.loaded) void servers.load();
+    if (usable && !servers.loaded) void servers.load();
   });
 
   /** Kiosk mode of the mosaic: nothing but the wall. */
@@ -37,8 +64,19 @@
 
 {#if auth.status === 'login'}
   <Login />
-{:else if auth.status === 'checking'}
+{:else if auth.status === 'checking' || (auth.status === 'ready' && account === null)}
   <div class="checking" aria-busy="true"></div>
+{:else if pending === 'password'}
+  <PasswordDialog forced onchanged={() => void loadAccount()} />
+{:else if pending === '2fa'}
+  <div class="forced">
+    <div class="panel forced-card">
+      <h1>Set up two-factor authentication</h1>
+      <p>This server asks every account like yours for a code from an authenticator app at sign-in.</p>
+      <TwoFactorSetup ondone={() => void loadAccount()} />
+      <button type="button" class="btn" onclick={() => void auth.logout()}>Sign out</button>
+    </div>
+  </div>
 {:else}
 
 <div class="shell">
@@ -154,6 +192,32 @@
   .checking {
     min-height: 100vh;
     background: var(--paper);
+  }
+  .forced {
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    padding: 24px 16px;
+    box-sizing: border-box;
+    background: var(--paper);
+  }
+  .forced-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+    width: 100%;
+    max-width: 440px;
+    padding: 28px 24px 24px;
+    box-sizing: border-box;
+  }
+  .forced-card h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .forced-card p {
+    margin: 0;
   }
   .loading {
     padding: 24px 28px;
