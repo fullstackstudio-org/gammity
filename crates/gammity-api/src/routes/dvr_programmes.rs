@@ -40,7 +40,7 @@ pub(crate) async fn recorded_ranges(
         Some(reader) => reader.ranges_async().await?,
         None => Vec::new(),
     };
-    if dvr.proxies() {
+    if dvr.falls_back() {
         ranges.extend(
             api.link()
                 .dvr_proxy()

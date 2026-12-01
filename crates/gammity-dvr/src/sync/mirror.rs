@@ -132,6 +132,11 @@ impl MirrorWriter {
     /// was dropped without [`MirrorWriter::close`]) is repaired and sealed first, as recovery
     /// would.
     pub fn new(archive: MirrorArchive) -> io::Result<Self> {
+        if !archive.exclusive() {
+            return Err(io::Error::other(
+                "a mirror needs the archive to itself (open_mirror)",
+            ));
+        }
         let shared = Arc::clone(archive.shared());
         let leftover = write(&shared.index).active.take();
         if let Some(a) = leftover {
@@ -570,96 +575,11 @@ impl MirrorWriter {
         expected: &Expected,
         digest: &[u8],
     ) -> io::Result<ExtentInfo> {
-        let (header, first, seal) = verify_parts(parts, expected)?;
-        let name = expected.name;
-        // Under the directory lock: a removal or rename waits for the placement.
-        let shared = Arc::clone(self.shared());
-        let dir_guard = read(&shared.dir);
-        self.writable()?;
-        let dir = dir_guard.clone();
-        let paths = extent_paths(&dir, name);
-        {
-            let idx = read(&self.shared().index);
-            // Data or a checksum without an index (a placement that crashed before its index
-            // was in place, which recovery has not seen yet) are no extent: removed.
-            if !paths.idx.exists() && !idx.all().any(|e| e.name_secs == name) {
-                for p in [&paths.ts, &paths.sum] {
-                    match fs::remove_file(p) {
-                        Ok(()) => {
-                            info!(file = %p.display(), "DVR mirror removed a file without an index")
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            if idx.all().any(|e| e.name_secs == name) || paths.idx.exists() || paths.ts.exists() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("an extent named {name} exists already"),
-                ));
-            }
-            let end = seal.start_unix_ms.max(first.end_unix_ms());
-            if let Some(e) = idx
-                .all()
-                .find(|e| conflicts(e, first.start_unix_ms, end, first.sequence, seal.sequence))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "extent {name} overlaps the local extent {} in time",
-                        e.name_secs
-                    ),
-                ));
-            }
-        }
-        // Durable parts first, then data, checksum and index (the index makes it an extent).
-        for p in [&parts.ts, &parts.idx] {
-            sync_file(&File::open(p)?, true)?;
-        }
-        // Never recursively: the archive directory itself must exist (not be re-created).
-        let new_day = match std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&paths.day_dir)
-        {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(e) => return Err(e),
-        };
-        if new_day {
-            sync_dir(&dir)?;
-        }
-        self.step(1)?;
-        fs::rename(&parts.ts, &paths.ts)?;
-        self.step(2)?;
-        write_sum(&paths, digest)?;
-        self.step(3)?;
-        fs::rename(&parts.idx, &paths.idx)?;
-        sync_dir(&paths.day_dir)?;
-        self.step(4)?;
-        let info = ExtentInfo::from_seal(name, &header, &first, &seal);
-        {
-            let mut idx = write(&self.shared().index);
-            idx.sealed.push(info);
-            idx.sealed.sort_by_key(|e| e.name_secs);
-        }
-        drop(dir_guard);
-        self.archive.count_written(u64::from(info.records));
-        Ok(info)
-    }
-
-    #[cfg(test)]
-    fn step(&self, n: usize) -> io::Result<()> {
-        if self.place_stop.is_some_and(|s| n > s) {
-            return Err(io::Error::other("simulated crash"));
-        }
-        Ok(())
-    }
-
-    #[cfg(not(test))]
-    #[allow(clippy::unused_self)]
-    fn step(&self, _n: usize) -> io::Result<()> {
-        Ok(())
+        #[cfg(test)]
+        let stop = self.place_stop;
+        #[cfg(not(test))]
+        let stop = None;
+        place_parts(&self.archive, parts, expected, digest, stop)
     }
 
     /// A free local extent name at or after `start_ms` (in seconds), after the newest local
@@ -680,6 +600,121 @@ impl MirrorWriter {
         }
         name
     }
+}
+
+/// Verifies the part files of a sealed extent against `expected` and moves them into place
+/// in `archive` (see the module docs): `digest` is the SHA-256 of the part's data. Shared by
+/// the mirror and the gap repair ([`super::repair`]); nothing in place is ever replaced, and a
+/// name or a time range that is taken refuses the placement ([`io::ErrorKind::AlreadyExists`]).
+/// `stop` is a test hook: the placement fails after that many steps (a simulated crash).
+pub(crate) fn place_parts(
+    archive: &MirrorArchive,
+    parts: &PartPaths,
+    expected: &Expected,
+    digest: &[u8],
+    stop: Option<usize>,
+) -> io::Result<ExtentInfo> {
+    let step = |n: usize| {
+        if stop.is_some_and(|s| n > s) {
+            Err(io::Error::other("simulated crash"))
+        } else {
+            Ok(())
+        }
+    };
+    let (header, first, seal) = verify_parts(parts, expected)?;
+    let name = expected.name;
+    // Under the directory lock: a removal or rename waits for the placement.
+    let shared = Arc::clone(archive.shared());
+    let dir_guard = read(&shared.dir);
+    if !archive.may_write() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "the archive takes no writes now (paused, disk pressure, disabled or removed)",
+        ));
+    }
+    let dir = dir_guard.clone();
+    // Checked here, under the lock, not only when the work was planned: a `DELETE ?before=`
+    // meanwhile must not be undone.
+    if let Some(floor) = read_floor(&dir)
+        && first.start_unix_ms < floor
+    {
+        return Err(invalid(format!(
+            "extent {name} starts before the copy floor (a range deleted here)"
+        )));
+    }
+    let paths = extent_paths(&dir, name);
+    {
+        let idx = read(&shared.index);
+        // Data or a checksum without an index (a placement that crashed before its index
+        // was in place, which recovery has not seen yet) are no extent: removed.
+        if !paths.idx.exists() && !idx.all().any(|e| e.name_secs == name) {
+            for p in [&paths.ts, &paths.sum] {
+                match fs::remove_file(p) {
+                    Ok(()) => {
+                        info!(file = %p.display(), "DVR removed a file without an index before a placement");
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if idx.all().any(|e| e.name_secs == name) || paths.idx.exists() || paths.ts.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("an extent named {name} exists already"),
+            ));
+        }
+        let end = seal.start_unix_ms.max(first.end_unix_ms());
+        if let Some(e) = idx
+            .all()
+            .find(|e| conflicts(e, first.start_unix_ms, end, first.sequence, seal.sequence))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "extent {name} overlaps the local extent {} in time",
+                    e.name_secs
+                ),
+            ));
+        }
+    }
+    // Durable parts first, then data, checksum and index (the index makes it an extent).
+    for p in [&parts.ts, &parts.idx] {
+        sync_file(&File::open(p)?, true)?;
+    }
+    // Never recursively: the archive directory itself must exist (not be re-created).
+    let new_day = match std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&paths.day_dir)
+    {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e),
+    };
+    if new_day {
+        sync_dir(&dir)?;
+    }
+    step(1)?;
+    fs::rename(&parts.ts, &paths.ts)?;
+    step(2)?;
+    write_sum(&paths, digest)?;
+    step(3)?;
+    fs::rename(&parts.idx, &paths.idx)?;
+    // From here on the extent is on disk: it goes into the table even when the directory
+    // sync fails, so nothing is ever placed beside it (it would overlap after the next
+    // start, when recovery finds both).
+    let synced = sync_dir(&paths.day_dir);
+    let info = ExtentInfo::from_seal(name, &header, &first, &seal);
+    {
+        let mut idx = write(&shared.index);
+        idx.sealed.push(info);
+        idx.sealed.sort_by_key(|e| e.name_secs);
+    }
+    drop(dir_guard);
+    archive.count_written(u64::from(info.records));
+    synced?;
+    step(4)?;
+    Ok(info)
 }
 
 /// The SHA-256 of the data part of a download, after checking the upstream's checksum

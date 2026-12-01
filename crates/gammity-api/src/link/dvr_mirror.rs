@@ -1,7 +1,9 @@
-//! The subscriber's side of archive mirroring over the link (AD-53 `mirror`, task 15L.9): for
-//! every stream with `dvr.sync.mode: "mirror"`, a [`MirrorWorker`] keeps a byte-identical
-//! copy of the upstream's archive in the local DVR, from which catch-up is then served like
-//! from a recorded archive (encryption, thumbnails and the programme list included).
+//! The subscriber's side of archive replication over the link (AD-53): for every stream with
+//! `dvr.sync.mode: "mirror"` (task 15L.9), a [`MirrorWorker`] keeps a byte-identical copy of
+//! the upstream's archive in the local DVR, from which catch-up is then served like from a
+//! recorded archive (encryption, thumbnails and the programme list included); for every
+//! stream with `dvr.sync.mode: "repair"` (task 15L.10), a [`RepairWorker`] fills the holes of
+//! the archive the stream records itself from the upstream's archive.
 //!
 //! - [`LinkExtentSource`]: the [`ExtentSource`] of one upstream, over the signed
 //!   `/link/v1/streams/{id}/dvr/extents...` routes of [`super::serve_extents`].
@@ -10,10 +12,12 @@
 //!   inputs (the provider each pulls from now first), a list names upstreams. One whose
 //!   descriptor offers catch-up but not the raw archive (`dvr.mirror: false`) makes the state
 //!   `not_shared`; the mirror never relays instead.
-//! - [`DvrMirrors`]: starts and stops the workers as the effective config changes (every
-//!   second), applies `settings.dvr.sync_mbps` to the shared [`Throttle`], keeps their status
-//!   for `GET /streams/{id}/dvr` and the metrics, and sends the event `dvr_sync_lag` when a
-//!   copy falls more than 60 s behind (at most once a minute per stream).
+//! - [`DvrMirrors`]: starts and stops the workers (mirrors and repairs) as the effective
+//!   config changes (every second), applies `settings.dvr.sync_mbps` to the shared
+//!   [`Throttle`] (mirrors and repairs share the cap and the two transfers per upstream),
+//!   keeps their status for `GET /streams/{id}/dvr` and the metrics, and sends the event
+//!   `dvr_sync_lag` when a copy falls more than 60 s behind (at most once a minute per
+//!   stream). A repair opens the archive beside the recorder ([`DvrManager::open_importer`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,10 +30,11 @@ use gammity_config::model::{Config, StreamDvr};
 use gammity_core::{RuntimeRegistry, StreamEvent, StreamEventKind, StreamId};
 use gammity_dvr::sync::protocol::{ExtentList, MAX_READ, extent_path};
 use gammity_dvr::sync::{
-    ExtentFile, ExtentSource, MirrorOptions, MirrorState, MirrorStatus, MirrorWorker, MirrorWriter,
-    ProviderSource, Providers, RemoteExtent, SourceError, Throttle,
+    ExtentFile, ExtentSource, Importer, MirrorOptions, MirrorState, MirrorStatus, MirrorWorker,
+    MirrorWriter, ProviderSource, Providers, RemoteExtent, RepairOptions, RepairState,
+    RepairStatus, RepairWorker, SourceError, Throttle,
 };
-use gammity_dvr::{DvrError, DvrHandle, RetentionConfig, SystemClock};
+use gammity_dvr::{DvrError, DvrHandle, DvrManager, RetentionConfig, SystemClock};
 use tokio_util::sync::CancellationToken;
 
 use super::client::UpstreamApi;
@@ -102,21 +107,43 @@ impl ExtentSource for LinkExtentSource {
         from_ms: Option<i64>,
         to_ms: Option<i64>,
     ) -> Result<Vec<RemoteExtent>, SourceError> {
-        let (status, body) = self
-            .api
-            .dvr_extents(
-                &self.at,
-                from_ms.map(|m| m.div_euclid(1000)),
-                to_ms.map(|m| (m + 999).div_euclid(1000)),
-            )
-            .await
-            .map_err(|e| source_error(&e))?;
-        if status != 200 {
-            return Err(status_error(status));
+        // A truncated answer holds the newest extents of the window: older ones are asked
+        // for page by page (`to` = the start of the oldest one so far), at most
+        // `MAX_PAGES` pages.
+        const MAX_PAGES: usize = 16;
+        let mut out: Vec<RemoteExtent> = Vec::new();
+        let mut to = to_ms;
+        for _ in 0..MAX_PAGES {
+            let (status, body) = self
+                .api
+                .dvr_extents(
+                    &self.at,
+                    from_ms.map(|m| m.div_euclid(1000)),
+                    to.map(|m| (m + 999).div_euclid(1000)),
+                )
+                .await
+                .map_err(|e| source_error(&e))?;
+            if status != 200 {
+                return Err(status_error(status));
+            }
+            let page = serde_json::from_slice::<ExtentList>(&body)
+                .map_err(|e| SourceError::Unavailable(format!("invalid extent list: {e}")))?;
+            let oldest = out.first().map(|e| e.start_ms);
+            let mut older: Vec<RemoteExtent> = page
+                .extents
+                .into_iter()
+                .filter(|e| oldest.is_none_or(|o| e.start_ms < o))
+                .collect();
+            let next_to = older.first().map(|e| e.start_ms);
+            let more = page.truncated && !older.is_empty();
+            older.append(&mut out);
+            out = older;
+            if !more {
+                break;
+            }
+            to = next_to;
         }
-        serde_json::from_slice::<ExtentList>(&body)
-            .map(|l| l.extents)
-            .map_err(|e| SourceError::Unavailable(format!("invalid extent list: {e}")))
+        Ok(out)
     }
 
     async fn read(
@@ -212,10 +239,33 @@ fn retention_of(dvr: &StreamDvr) -> RetentionConfig {
     }
 }
 
-/// One running mirror.
+/// The status of a running worker.
+#[derive(Clone)]
+enum Status {
+    Mirror(Arc<Mutex<MirrorStatus>>),
+    Repair(Arc<Mutex<RepairStatus>>),
+}
+
+impl Status {
+    fn mirror(&self) -> Option<MirrorStatus> {
+        match self {
+            Self::Mirror(s) => Some(s.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            Self::Repair(_) => None,
+        }
+    }
+
+    fn repair(&self) -> Option<RepairStatus> {
+        match self {
+            Self::Repair(s) => Some(s.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            Self::Mirror(_) => None,
+        }
+    }
+}
+
+/// One running worker (a mirror or a repair).
 struct Running {
     cancel: CancellationToken,
-    status: Arc<Mutex<MirrorStatus>>,
+    status: Status,
     /// The worker task is done (its archive is released).
     done: Arc<std::sync::atomic::AtomicBool>,
     /// When `dvr_sync_lag` was sent last, while the copy is behind.
@@ -267,12 +317,13 @@ impl DvrMirrors {
     /// The status of the mirror of `stream`, while it runs.
     #[must_use]
     pub fn status(&self, stream: &str) -> Option<MirrorStatus> {
-        self.running().get(stream).map(|r| {
-            r.status
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-        })
+        self.running().get(stream).and_then(|r| r.status.mirror())
+    }
+
+    /// The status of the repair of `stream`, while it runs.
+    #[must_use]
+    pub fn repair_status(&self, stream: &str) -> Option<RepairStatus> {
+        self.running().get(stream).and_then(|r| r.status.repair())
     }
 
     /// The status of every running mirror, by stream.
@@ -281,15 +332,19 @@ impl DvrMirrors {
         let mut v: Vec<_> = self
             .running()
             .iter()
-            .map(|(id, r)| {
-                (
-                    id.clone(),
-                    r.status
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone(),
-                )
-            })
+            .filter_map(|(id, r)| r.status.mirror().map(|s| (id.clone(), s)))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    /// The status of every running repair, by stream.
+    #[must_use]
+    pub fn repairs(&self) -> Vec<(String, RepairStatus)> {
+        let mut v: Vec<_> = self
+            .running()
+            .iter()
+            .filter_map(|(id, r)| r.status.repair().map(|s| (id.clone(), s)))
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
@@ -334,7 +389,7 @@ impl DvrMirrors {
         }
     }
 
-    /// Starts the mirrors `config` asks for and stops the others.
+    /// Starts the mirrors and repairs `config` asks for and stops the others.
     fn reconcile(&self, config: &Arc<Config>, dvr: &DvrHandle, cancel: &CancellationToken) {
         self.throttle.set_mbps(config.settings.dvr.sync_mbps);
         let wanted: HashMap<&str, &StreamDvr> = config
@@ -344,18 +399,27 @@ impl DvrMirrors {
             .filter_map(|s| {
                 s.dvr
                     .as_ref()
-                    .filter(|d| d.enabled && d.mirrors())
+                    .filter(|d| d.enabled && (d.mirrors() || d.repairs()))
                     .map(|d| (s.id.as_str(), d))
             })
             .collect();
         let mut running = self.running();
         running.retain(|id, r| {
-            let keep = wanted.contains_key(id.as_str())
-                && !r.done.load(std::sync::atomic::Ordering::Acquire);
-            if !keep {
+            // A worker of the other kind (the mode changed) is stopped and started again.
+            let same_kind = wanted.get(id.as_str()).is_some_and(|d| {
+                matches!(
+                    (&r.status, d.mirrors()),
+                    (Status::Mirror(_), true) | (Status::Repair(_), false)
+                )
+            });
+            let done = r.done.load(std::sync::atomic::Ordering::Acquire);
+            if !same_kind || done {
                 r.cancel.cancel();
             }
-            keep
+            // After a switch between mirror and repair the old worker stays in the table until
+            // it is done, so the other kind never starts beside it on the same archive.
+            let switching = !same_kind && wanted.contains_key(id.as_str());
+            if same_kind { !done } else { switching && !done }
         });
         let Some(manager) = dvr.get() else {
             return;
@@ -364,18 +428,8 @@ impl DvrMirrors {
             if running.contains_key(id) {
                 continue;
             }
-            let status = Arc::new(Mutex::new(MirrorStatus::default()));
             let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let token = cancel.child_token();
-            running.insert(
-                id.to_owned(),
-                Running {
-                    cancel: token.clone(),
-                    status: Arc::clone(&status),
-                    done: Arc::clone(&done),
-                    lag_since: None,
-                },
-            );
             let providers = Arc::new(LinkProviders {
                 stream: id.to_owned(),
                 state: self.state.clone(),
@@ -384,14 +438,41 @@ impl DvrMirrors {
             });
             let throttle = Arc::clone(&self.throttle);
             let manager = Arc::clone(&manager);
-            let (id, retention) = (id.to_owned(), retention_of(d));
-            tokio::spawn(async move {
-                run_one(
-                    &manager, &id, retention, providers, throttle, &status, token,
-                )
-                .await;
-                done.store(true, std::sync::atomic::Ordering::Release);
-            });
+            let retention = retention_of(d);
+            let (task_id, task_done, task_token) =
+                (id.to_owned(), Arc::clone(&done), token.clone());
+            let status = if d.mirrors() {
+                let status = Arc::new(Mutex::new(MirrorStatus::default()));
+                let s = Arc::clone(&status);
+                tokio::spawn(async move {
+                    run_one(
+                        &manager, &task_id, retention, providers, throttle, &s, task_token,
+                    )
+                    .await;
+                    task_done.store(true, std::sync::atomic::Ordering::Release);
+                });
+                Status::Mirror(status)
+            } else {
+                let status = Arc::new(Mutex::new(RepairStatus::default()));
+                let s = Arc::clone(&status);
+                tokio::spawn(async move {
+                    run_repair(
+                        &manager, &task_id, retention, providers, throttle, &s, task_token,
+                    )
+                    .await;
+                    task_done.store(true, std::sync::atomic::Ordering::Release);
+                });
+                Status::Repair(status)
+            };
+            running.insert(
+                id.to_owned(),
+                Running {
+                    cancel: token,
+                    status,
+                    done,
+                    lag_since: None,
+                },
+            );
         }
     }
 
@@ -399,11 +480,9 @@ impl DvrMirrors {
     fn lag_events(&self, runtime: &RuntimeRegistry) {
         let mut running = self.running();
         for (id, r) in running.iter_mut() {
-            let s = r
-                .status
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
+            let Some(s) = r.status.mirror() else {
+                continue;
+            };
             let behind = matches!(s.state, MirrorState::Syncing | MirrorState::Live)
                 && s.lag_ms.is_some_and(|l| l > LAG_EVENT_MS);
             if !behind {
@@ -480,6 +559,55 @@ async fn run_one(
     .run(cancel)
     .await;
     tracing::info!(stream = id, "DVR mirror stopped");
+}
+
+/// Opens the archive of `id` beside its recorder and runs the repair until `cancel`.
+async fn run_repair(
+    manager: &Arc<DvrManager>,
+    id: &str,
+    retention: RetentionConfig,
+    providers: Arc<LinkProviders>,
+    throttle: Arc<Throttle>,
+    status: &Arc<Mutex<RepairStatus>>,
+    cancel: CancellationToken,
+) {
+    let archive = loop {
+        match manager.open_importer_async(id, retention).await {
+            Ok(a) => break a,
+            Err(DvrError::ShuttingDown) => return,
+            Err(e) => {
+                let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
+                s.state = RepairState::Error;
+                s.last_error = Some(format!("the archive cannot be opened: {e}"));
+            }
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+    };
+    let importer = match tokio::task::spawn_blocking(move || Importer::new(archive)).await {
+        Ok(Ok(i)) => i,
+        Ok(Err(e)) => {
+            let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
+            s.state = RepairState::Error;
+            s.last_error = Some(format!("the archive cannot be written: {e}"));
+            return;
+        }
+        Err(_) => return,
+    };
+    tracing::info!(stream = id, "DVR repair started");
+    RepairWorker::new(
+        importer,
+        providers,
+        throttle,
+        Arc::clone(status),
+        Arc::new(SystemClock),
+        RepairOptions::default(),
+    )
+    .run(cancel)
+    .await;
+    tracing::info!(stream = id, "DVR repair stopped");
 }
 
 #[cfg(test)]

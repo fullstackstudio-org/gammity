@@ -259,7 +259,7 @@ impl Run {
             Ok(a) => {
                 self.archive = Some(a);
                 // A previous recorder may have left the archive paused (stream off air).
-                let _ = manager.set_paused(&self.cfg.archive, false);
+                let _ = manager.set_idle(&self.cfg.archive, false);
                 self.paused_idle = false;
                 Ok(true)
             }
@@ -308,7 +308,7 @@ impl Run {
     fn resume(&mut self) {
         if self.paused_idle
             && let Some(manager) = self.handle.get()
-            && manager.set_paused(&self.cfg.archive, false).is_ok()
+            && manager.set_idle(&self.cfg.archive, false).is_ok()
         {
             self.paused_idle = false;
         }
@@ -320,7 +320,7 @@ impl Run {
         let Some(archive) = &self.archive else { return };
         if idle != self.paused_idle
             && let Some(manager) = self.handle.get()
-            && manager.set_paused(&self.cfg.archive, idle).is_ok()
+            && manager.set_idle(&self.cfg.archive, idle).is_ok()
         {
             self.paused_idle = idle;
         }

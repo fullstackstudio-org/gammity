@@ -131,9 +131,9 @@ impl Validator {
 }
 
 impl Validator {
-    /// `streams[].dvr.sync` (AD-72 point 7): `proxy` and `mirror` exist (`repair` not yet);
-    /// both need an upstream; a proxy cannot serve encrypted catch-up; a mirror keeps an
-    /// archive, so it must be enabled.
+    /// `streams[].dvr.sync` (AD-72 point 7): `proxy`, `mirror` and `repair` all need an
+    /// upstream; a proxy cannot serve encrypted catch-up; a mirror keeps an archive and a
+    /// repair records one, so both must be enabled.
     fn dvr_sync(&mut self, base: &str, stream: &Stream, dvr: &StreamDvr) {
         let Some(sync) = &dvr.sync else { return };
         let path = format!("{base}.sync");
@@ -148,10 +148,15 @@ impl Validator {
                     );
                 }
             }
-            DvrSyncMode::Repair => self.error(
-                &format!("{path}.mode"),
-                "\"repair\" is not available yet: use \"proxy\" or \"mirror\"",
-            ),
+            DvrSyncMode::Repair => {
+                if !dvr.enabled {
+                    self.error(
+                        &format!("{base}.enabled"),
+                        "a repair fills the holes of the archive this server records: set \
+                         enabled to true (or use sync.mode \"proxy\" to keep no archive)",
+                    );
+                }
+            }
         }
         if sync.mode == DvrSyncMode::Proxy && dvr.encryption.is_some() {
             self.error(

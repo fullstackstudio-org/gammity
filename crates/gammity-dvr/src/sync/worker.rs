@@ -181,7 +181,7 @@ async fn on_writer<T: Send + 'static>(
 }
 
 /// Runs `f` on the blocking pool.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     tokio::task::spawn_blocking(f)
@@ -913,7 +913,14 @@ impl MirrorWorker {
                 NO_TAIL => None,
                 t => Some(t),
             };
-            let all_jobs = plan(&self.reader.extents(), &list, keep, tail);
+            // An extent that starts below the floor would bring part of the deleted range
+            // back: the placement refuses it, so it is not planned.
+            let listed: Vec<RemoteExtent> = list
+                .iter()
+                .filter(|e| floor.is_none_or(|f| e.start_ms >= f))
+                .cloned()
+                .collect();
+            let all_jobs = plan(&self.reader.extents(), &listed, keep, tail);
             let behind: u64 = all_jobs.iter().map(Job::bytes).sum();
             self.remove_stale_parts(&all_jobs).await;
             let jobs: Vec<Job> = {
@@ -1179,7 +1186,7 @@ enum Started {
 }
 
 /// Removes the files in `dir` whose name `remove` picks.
-fn remove_parts(dir: &Path, remove: impl Fn(&str) -> bool) {
+pub(super) fn remove_parts(dir: &Path, remove: impl Fn(&str) -> bool) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1199,7 +1206,7 @@ fn job_name(job: &Job) -> i64 {
 }
 
 /// Opens (or creates) a part file of `want` bytes; one that is longer is started over.
-fn open_part(path: &Path, want: u64) -> io::Result<File> {
+pub(super) fn open_part(path: &Path, want: u64) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .write(true)

@@ -165,6 +165,10 @@ fn time_holes_are_flagged_as_gaps() {
     assert_eq!(b.flags & flags::GAP_BEFORE, 0, "within the 2 s tolerance");
     assert_ne!(c.flags & flags::GAP_BEFORE, 0);
     assert!(extents(&shared)[0].has_gaps());
+    // A hole while the writer stays open reserves its seconds of numbers, as a restart does:
+    // b ended at T0 + 13.5 s, c starts 6.5 s later.
+    assert_eq!(b.sequence, a.sequence + 1);
+    assert_eq!(c.sequence, b.sequence + 1 + 6);
 }
 
 #[test]

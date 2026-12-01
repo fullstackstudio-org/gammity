@@ -2492,7 +2492,7 @@
         },
         "mode": {
           "$ref": "#/$defs/DvrSyncMode",
-          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive and serve catch-up from it (needs `enabled: true` and the\nupstream's `dvr_mirror` share; this server does not record the stream itself);\n`repair`: record locally and fill holes from the upstream (not available yet)."
+          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive and serve catch-up from it (needs `enabled: true` and the\nupstream's `dvr_mirror` share; this server does not record the stream itself);\n`repair`: record locally and fill the holes of the archive (outages of this server)\nfrom the upstream's archive, at the start and then every minute (needs\n`enabled: true` and the upstream's `dvr_mirror` share; until a hole is filled, catch-up\nof it is relayed from the upstream when it shares `dvr`)."
         }
       },
       "required": [
@@ -2541,7 +2541,7 @@
         },
         {
           "const": "repair",
-          "description": "Record locally and fill holes from the upstream.",
+          "description": "Record locally and fill the holes of the archive from the upstream's.",
           "type": "string"
         }
       ]
