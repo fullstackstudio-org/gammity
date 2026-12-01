@@ -11,7 +11,7 @@ const step = (page: import('@playwright/test').Page) => wizard(page).locator('.s
 test('the wizard creates a file stream with HTTP-TS and HLS, and the review dialog shows the diff first', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
-  await page.getByRole('link', { name: 'Add stream' }).click();
+  await page.getByRole('link', { name: 'New stream' }).click();
   await expect(wizard(page)).toBeVisible();
   await expect(wizard(page).getByRole('listitem').filter({ hasText: /^1\s*Source/ })).toHaveAttribute('aria-current', 'step');
 
