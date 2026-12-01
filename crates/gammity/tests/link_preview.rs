@@ -55,6 +55,13 @@ fn fetch(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Reply {
     for (n, v) in headers {
         head.push_str(&format!("{n}: {v}\r\n"));
     }
+    // The API needs the test token; play routes ignore it.
+    if path.starts_with("/api/") {
+        head.push_str(&format!(
+            "Authorization: {}\r\n",
+            support::test_auth::BEARER
+        ));
+    }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).unwrap();
     let mut raw = Vec::new();

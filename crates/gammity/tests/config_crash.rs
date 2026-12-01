@@ -6,6 +6,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[cfg(target_os = "linux")]
+#[path = "test_auth/mod.rs"]
+mod test_auth;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -42,6 +46,7 @@ mod linux {
         if let Some(rev) = if_match {
             head.push_str(&format!("If-Match: {rev}\r\n"));
         }
+        head.push_str(&format!("Authorization: {}\r\n", super::test_auth::BEARER));
         head.push_str("\r\n");
         stream.write_all(head.as_bytes()).ok()?;
         stream.write_all(body.as_bytes()).ok()?;
@@ -75,12 +80,14 @@ mod linux {
                 })
             })
             .collect();
-        serde_json::to_string_pretty(&json!({
+        let mut config = json!({
             "version": 1,
             "http": { "listeners": [{ "bind": format!("127.0.0.1:{port}") }] },
             "streams": streams,
-        }))
-        .unwrap()
+        });
+        super::test_auth::add_token(&mut config);
+        super::test_auth::add_user(&mut config);
+        serde_json::to_string_pretty(&config).unwrap()
     }
 
     fn pseudo_random(n: u64) -> u64 {
