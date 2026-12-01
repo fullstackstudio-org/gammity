@@ -640,3 +640,103 @@ async fn real_ffmpeg_reports_garbage_as_a_failure_and_a_missing_binary_as_a_spaw
         "{err:?}"
     );
 }
+
+// ---- source: link -----------------------------------------------------------------------
+
+/// A relay that answers from a script and counts its calls.
+#[derive(Debug)]
+struct ScriptedRelay {
+    answers: Mutex<Vec<RelayAnswer>>,
+    calls: AtomicUsize,
+}
+
+impl ScriptedRelay {
+    fn new(answers: Vec<RelayAnswer>) -> Arc<Self> {
+        Arc::new(Self {
+            answers: Mutex::new(answers),
+            calls: AtomicUsize::new(0),
+        })
+    }
+}
+
+#[async_trait]
+impl PreviewRelay for ScriptedRelay {
+    async fn fetch(&self, stream: &StreamId) -> RelayAnswer {
+        assert_eq!(stream.as_str(), "relayed");
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut answers = self.answers.lock().unwrap();
+        if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relayed_preview_asks_the_relay_and_never_needs_ffmpeg() {
+    // No decoder at all: a decoded preview would be unavailable.
+    let registry = PreviewRegistry::with_runtime(PreviewRuntime::empty());
+    assert!(!registry.runtime().available());
+    let first = Arc::new(PreviewImage::from_jpeg(tiny_jpeg(100, 1)));
+    let second = Arc::new(PreviewImage::from_jpeg(tiny_jpeg(100, 2)));
+    let relay = ScriptedRelay::new(vec![
+        RelayAnswer::Image {
+            image: Arc::clone(&first),
+            stale: false,
+        },
+        RelayAnswer::Image {
+            image: Arc::clone(&first),
+            stale: true,
+        },
+        RelayAnswer::Image {
+            image: Arc::clone(&second),
+            stale: false,
+        },
+        RelayAnswer::Unavailable("the upstream is down".into()),
+        RelayAnswer::Disabled,
+    ]);
+    // Not set yet: a clear failure, not a hang.
+    let out = Running::start(
+        "relayed",
+        serde_json::json!({ "source": "link", "mode": "disabled" }),
+        &registry,
+    )
+    .await;
+    let endpoint = out.endpoint();
+    assert!(matches!(
+        endpoint.fetch().await,
+        PreviewReply::Unreachable(_)
+    ));
+    registry.set_relay(Arc::clone(&relay) as Arc<dyn PreviewRelay>);
+
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    assert_eq!(endpoint.state(), PreviewState::Waiting);
+    // Whatever `mode` says, a request asks the relay; nothing is buffered.
+    let mut events = registry.subscribe();
+    let reply = endpoint.fetch().await;
+    assert!(Arc::ptr_eq(image_of(&reply).0, &first) && !image_of(&reply).1);
+    assert_eq!(endpoint.state(), PreviewState::Ready);
+    assert_eq!(events.recv().await.unwrap().etag, first.etag);
+    // The same picture again (stale) is no new picture: no event.
+    let reply = endpoint.fetch().await;
+    assert!(image_of(&reply).1);
+    assert!(events.try_recv().is_err());
+    // A new picture is announced like a decoded one.
+    let reply = endpoint.fetch().await;
+    assert!(Arc::ptr_eq(image_of(&reply).0, &second));
+    assert_eq!(events.recv().await.unwrap().etag, second.etag);
+    assert_eq!(endpoint.latest().unwrap().etag, second.etag);
+    // The relay cannot get one: the failure is reported; then the upstream says there is
+    // none.
+    assert!(matches!(
+        endpoint.fetch().await,
+        PreviewReply::Unreachable(why) if why.contains("down")
+    ));
+    assert!(matches!(endpoint.fetch().await, PreviewReply::Disabled));
+    assert_eq!(endpoint.state(), PreviewState::Disabled);
+    assert!(endpoint.latest().is_none());
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 5);
+    assert_eq!(endpoint.buffered_bytes(), 0, "no stream data is kept");
+    out.stop().await;
+}

@@ -703,6 +703,13 @@ when `stream.preview` or the row names a new `etag`.
 The picture is made from a small buffer of the stream: PAT/PMT and the video PID from the latest keyframe, four
 pictures long (at most 4 MiB), however long the GOP is. Audio is not buffered.
 
+`source: "link"` makes no picture: the output relays the picture of the stream's gammity upstream (the stream needs a
+`gammity` input; the output is added by itself when the upstream has a preview, see the
+[link](link.md#the-preview-the-picture-of-a-linked-stream)). It needs no `ffmpeg`, ignores `mode`, `width` and
+`quality` and is fetched when a request asks, like `on_demand` (the rows show `on_demand`). An upstream that cannot be
+reached gives the last picture with `X-Preview-Stale: 1` for up to five intervals, then `503 preview_unavailable`
+with the reason; an upstream without a preview gives `404 preview_disabled`.
+
 ## Quality monitoring
 
 Streams with quality monitoring (`streams[].quality`, `settings.quality`, see [quality.md](quality.md)) carry a

@@ -2335,6 +2335,10 @@ export type Output = {
   path?: string | null;
   /** JPEG quality as an ffmpeg `-q:v` value (1 best, 31 worst). */
   quality?: number;
+  /** Where the picture comes from: decoded here (`decode`) or relayed from the gammity
+   * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
+   * viewer asks for it). */
+  source?: PreviewSource;
   type: "preview";
   /** Image width in pixels. */
   width?: number;
@@ -2553,6 +2557,9 @@ export type Position = "top_left" | "top" | "top_right" | "left" | "center" | "r
 
 /** When preview images are produced. */
 export type PreviewMode = "disabled" | "on_demand" | "enabled";
+
+/** Where the picture of a preview output comes from. */
+export type PreviewSource = "decode" | "link";
 
 /** Processing of the transport stream. */
 export interface Processing {

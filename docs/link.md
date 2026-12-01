@@ -5,10 +5,12 @@ The gammity link is a signed, read-only server-to-server protocol under `/link/v
 edge, a backup site, or handing channels to another operator.
 
 This version ships the **publisher side** (peers, grants, `hello`, the transport stream over HTTP, the stream
-descriptor, the catalogue, the watch and the guide) and the **subscriber side** as a plain transport stream source: the
+descriptor, the catalogue, the watch, the guide and the preview picture) and the **subscriber side** as a plain
+transport stream source: the
 `link.upstreams` and the `gammity` input, with failover between upstreams and loop detection (see
 [Pulling a stream](#pulling-a-stream-the-gammity-input)). The guide follows the stream by itself (see
-[The guide](#the-guide-the-epg-of-a-linked-stream)); preview and catch-up, and SRT as a transport, follow in later
+[The guide](#the-guide-the-epg-of-a-linked-stream)), and so does the preview picture (see
+[The preview](#the-preview-the-picture-of-a-linked-stream)); catch-up and SRT as a transport follow in later
 versions. Any client that speaks
 the signing scheme below can pull and follow as well.
 
@@ -104,7 +106,8 @@ removing the output restarts nothing. `transports` and `srt_latency_ms` describe
 is served in this version.
 
 What a peer may read of a stream is its own `share` ∩ the output's `share` (when set) ∩ what the stream has
-(`epg` needs an `epg` section, `preview` an enabled preview output, `dvr` and `dvr_mirror` an enabled `dvr`). It never exceeds the peer's own `share`.
+(`epg` needs an `epg` section, `preview` an enabled preview output that makes pictures, `dvr` and `dvr_mirror` an
+enabled `dvr`). It never exceeds the peer's own `share`.
 
 ## Component filters
 
@@ -388,7 +391,7 @@ changed entry restarts the task of that upstream and the streams that pull from 
 | `stream` | the stream's own id | The id of the stream at the upstream. |
 | `timeout_s` | what the upstream suggests, else 10 | Seconds without data before the provider counts as failed. A hint from an upstream (`hints.timeout_s`) is never applied below `hints.start_s` + 5, which gives an on-demand stream time to start. |
 | `transport` | `auto` | As for upstreams. |
-| `mirror` | all on, `dvr: "proxy"` | Which facilities of the stream to take over (meta, guide, preview, catch-up). Accepted now; they take effect with later versions. Changing it never restarts the stream. |
+| `mirror` | all on, `dvr: "proxy"` | Which facilities of the stream to take over (meta, guide, preview, catch-up). `meta`, `epg` and `preview` act in this version; `dvr` is accepted and takes effect with later versions. Changing it never restarts the stream. |
 | `pnr`, `priority`, `enabled` | | As for every input. |
 
 The inline `key` is a secret like every other key: `GET /config`, the history and the audit log show `***`.
@@ -447,9 +450,9 @@ Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew
 
 ### Limits of this version
 
-The input pulls the transport stream over HTTP only; the preview and catch-up of the stream and the SRT transport
-follow. Of the `mirror` setting only `meta` and `epg` act in this version; `preview` and `dvr` are accepted and act
-with the packages that bring those facilities. `latency_ms` only means something for SRT.
+The input pulls the transport stream over HTTP only; the catch-up of the stream and the SRT transport follow. Of
+the `mirror` setting `meta`, `epg` and `preview` act in this version; `dvr` is accepted and acts with the package that
+brings catch-up. `latency_ms` only means something for SRT.
 
 ## The effective config: derived streams and parts
 
@@ -471,7 +474,8 @@ Two kinds of derived things:
 - **Parts of a configured stream**: the metadata of the upstream for a stream with a `gammity` input and
   `mirror.meta` (default on): `name`, `description`, `category`, `tags`, `tvg_id`, `logo` (only an absolute
   `http(s)` URL travels) fill the fields your stream leaves unset; and the guide (`mirror.epg`, below). An explicit
-  local value always wins. Preview and catch-up arrive the same way with later versions.
+  local value always wins. The preview (`mirror.preview`, below) is derived the same way: an output. Catch-up
+  arrives the same way with a later version.
 - **EPG sources**: the guide of an upstream is a derived source `_link_<upstream>`. Ids that start with `_` cannot
   be configured (and neither can `link` on a source), so a derived source never clashes with one of yours.
 
@@ -550,6 +554,55 @@ for tests and for operators with a guide that changes all the time.
 
 A stream of a mirror rule gets its guide the same way. `mirror: { "epg": false }` on the input (or the rule) turns it
 off.
+
+## The preview: the picture of a linked stream
+
+When the upstream makes a preview picture of a stream, the subscriber shows it **without ffmpeg** and without
+configuring anything.
+
+**The publisher** offers `GET /link/v1/streams/{id}/preview.jpg` to peers with the `preview` share: the picture of the
+stream's first enabled preview output (an output with `mode: "disabled"` makes none, so it offers none). In mode
+`enabled` it is the cached picture; in mode `on_demand` a request makes a picture exactly as a viewer's request does,
+within the process's `settings.preview_concurrency`. An output that itself relays (`source: "link"`) passes on the
+picture of its own upstream, so a stream can be handed on from server to server. The answer is a JPEG of at most 2 MiB
+(a larger one is refused, not cut), signed over its body, with an `ETag` and `304` for `If-None-Match`, and
+`Cache-Control: no-store`. The descriptor's `preview` block says how often it changes (`interval_s`: the interval of
+mode `enabled`, the cache time of mode `on_demand`) and how wide it is.
+
+**The subscriber** shows it through a preview output with `source: "link"`:
+
+```json
+{ "type": "preview", "id": "preview", "source": "link" }
+```
+
+You do not have to write that output. For every stream with an enabled `gammity` input (and every stream of a mirror
+rule) whose `mirror.preview` is on (the default), whose upstream descriptor has a `preview` block and that has **no
+preview output of its own** (enabled or not: a local one wins), the effective config gets exactly this output. When
+the upstream switches its preview off the output goes away again; neither case restarts the stream or its input. The
+picture stays behind the local play policy exactly like a decoded one (`/preview/{id}.jpg`, the API route and the
+dashboard tiles work unchanged).
+
+How the relay works:
+
+- **Only on request.** It never fetches without a viewer or a dashboard asking, there is no polling. A request older
+  than the cache time (the upstream's `interval_s`, at least 2 s) makes one conditional request (`If-None-Match`) to the
+  upstream, and a `304` makes the cached picture current again.
+- **Which upstream.** The one the stream is pulled from now; else the first `gammity` input whose descriptor has a
+  `preview` block. The picture is cached per upstream and stream id at the upstream, so one stream's picture is never
+  served for another.
+- **One request for everybody.** However many viewers ask at once, the upstream is asked once (also while it fails: a
+  failed request is not repeated within a second).
+- **Stale on error.** While the upstream cannot be reached the last picture is served, marked stale
+  (`X-Preview-Stale: 1`), for up to five intervals after it was last current; after that the answer is
+  `preview_unavailable` with the reason. When the upstream says it has no preview any more the answer is
+  `preview_disabled`.
+- **Only JPEGs.** A body that is not a complete JPEG (or is larger than 2 MiB) is refused before it is cached, and
+  the previous picture stays.
+- **No ffmpeg.** Nothing is decoded or buffered here: `settings.ffmpeg_path` may point nowhere. `mode`, `width` and
+  `quality` of such an output are ignored (a validation warning when set). A `source: "link"` output needs a
+  `gammity` input in its stream (validation error otherwise).
+
+`mirror: { "preview": false }` on the input (or the rule) turns the derived output off.
 
 ## Mirror rules: whole servers without per-stream config
 

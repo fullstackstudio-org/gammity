@@ -1079,7 +1079,19 @@ pub enum PreviewMode {
     Enabled,
 }
 
-/// JPEG preview output (requires ffmpeg).
+/// Where the picture of a preview output comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewSource {
+    /// Decoded here from the stream with ffmpeg.
+    #[default]
+    Decode,
+    /// Relayed from the gammity upstream the stream is pulled from (a `gammity` input over the
+    /// link): no ffmpeg runs, and `mode`, `width` and `quality` do not apply.
+    Link,
+}
+
+/// JPEG preview output (requires ffmpeg, except with `source: "link"`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewOutput {
@@ -1094,6 +1106,12 @@ pub struct PreviewOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// Where the picture comes from: decoded here (`decode`) or relayed from the gammity
+    /// upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
+    /// viewer asks for it).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<PreviewSource>)]
+    pub source: PreviewSource,
     /// When images are produced.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PreviewMode>)]

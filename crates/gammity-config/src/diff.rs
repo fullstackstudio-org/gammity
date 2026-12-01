@@ -1028,6 +1028,37 @@ mod tests {
     }
 
     #[test]
+    fn a_relayed_preview_output_only_reconciles_outputs() {
+        let up = upstream("https://hq.example.net:8443");
+        let without = config(&pulled("p", ""), &up);
+        let relayed = config(
+            r#"{ "id": "p", "inputs": [{ "type": "gammity", "id": "g", "from": ["hq"] }],
+                 "outputs": [{ "type": "preview", "id": "preview", "source": "link" }] }"#,
+            &up,
+        );
+        // Adding or removing it touches no input: the stream keeps running.
+        assert_eq!(
+            changes(&diff(&without, &relayed)),
+            vec![("p", StreamChange::ReconcileOutputs)]
+        );
+        assert_eq!(
+            changes(&diff(&relayed, &without)),
+            vec![("p", StreamChange::ReconcileOutputs)]
+        );
+        // Switching an existing preview between decoding and relaying restarts that output
+        // only.
+        let decoded = config(
+            r#"{ "id": "p", "inputs": [{ "type": "gammity", "id": "g", "from": ["hq"] }],
+                 "outputs": [{ "type": "preview", "id": "preview" }] }"#,
+            &up,
+        );
+        assert_eq!(
+            changes(&diff(&decoded, &relayed)),
+            vec![("p", StreamChange::ReconcileOutputs)]
+        );
+    }
+
+    #[test]
     fn identical_configs_have_an_empty_diff() {
         let a = config(&stream("a", OUT_UDP), "");
         let d = diff(&a, &a.clone());

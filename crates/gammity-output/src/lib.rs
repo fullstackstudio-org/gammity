@@ -85,7 +85,8 @@ pub use icecast::{
 pub use modulator::ModulatorFactory;
 pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
-    PreviewImage, PreviewParams, PreviewRegistry, PreviewReply, PreviewRuntime, PreviewState,
+    PreviewImage, PreviewParams, PreviewRegistry, PreviewRelay, PreviewReply, PreviewRuntime,
+    PreviewState, RelayAnswer,
 };
 pub use push::{PushRegistry, PushStats, PushStatus};
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};

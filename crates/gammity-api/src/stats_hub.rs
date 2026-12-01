@@ -1196,6 +1196,8 @@ fn preview_info(
         _ => None,
     })?;
     let mode = match output.mode {
+        // A relayed picture is fetched when somebody asks, whatever `mode` says.
+        _ if output.source == gammity_config::model::PreviewSource::Link => PreviewMode::OnDemand,
         gammity_config::model::PreviewMode::Disabled => PreviewMode::Disabled,
         gammity_config::model::PreviewMode::OnDemand => PreviewMode::OnDemand,
         gammity_config::model::PreviewMode::Enabled => PreviewMode::Enabled,

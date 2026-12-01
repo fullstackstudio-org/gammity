@@ -49,6 +49,19 @@ All notable changes to gammity are documented in this file. The format is based 
   moved and at `refresh_s`. An `epg` section with `present_following` and `schedule` both `false` now generates no EIT
   and leaves the EIT of the input alone (it used to drop it), which is what a stream gets when its upstream already
   carries EIT: the EIT is never generated twice. See `docs/link.md` (The guide) and `docs/epg.md`.
+- Mirrored preview over the gammity link (task 15L.7, AD-72 point 7): the picture of a linked stream is available on
+  the subscriber without ffmpeg and without configuring anything. The publisher serves
+  `GET /link/v1/streams/{id}/preview.jpg` (the picture of the stream's first enabled preview output, in `on_demand`
+  mode made as for a viewer; a JPEG of at most 2 MiB signed over its body, `ETag`/`304`, `Cache-Control: no-store`,
+  `preview` share) and the descriptor's `preview` block says how often it changes. A preview output has a new
+  `source`: `decode` (default, ffmpeg) or `link`, which relays the picture of the stream's `gammity` upstream when a
+  viewer or the dashboard asks (conditional request after the upstream's `interval_s`, at least 2 s; one request for any
+  number of viewers; the last picture is served stale for up to five intervals while the upstream fails, then
+  `preview_unavailable`; a body that is not a JPEG is refused; no polling and no ffmpeg; `mode`, `width` and `quality`
+  are ignored, with a validation warning when set; a `gammity` input is required). For every stream with a `gammity`
+  input (or from a mirror rule) whose upstream has a preview, `mirror.preview` on and no preview output of its own, the
+  effective config gets `{ "type": "preview", "id": "preview", "source": "link" }`, and loses it again when the upstream
+  switches its preview off; nothing restarts. See `docs/link.md` (The preview) and `docs/api.md` (Previews).
 - Ids in the dashboard forms: a new entry of a list (softcams, CA systems, EPG sources, streams, multiplexes,
   adapters, ...) starts with a unique id (`newcamd-1`, `stream-1`) that follows the slug of its name until the id is
   edited by hand. Ids stay editable after creation: renaming one rewrites every reference to it in the same reviewed

@@ -7841,6 +7841,11 @@
               "minimum": 1,
               "type": "integer"
             },
+            "source": {
+              "$ref": "#/$defs/PreviewSource",
+              "default": "decode",
+              "description": "Where the picture comes from: decoded here (`decode`) or relayed from the gammity\nupstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a\nviewer asks for it)."
+            },
             "type": {
               "const": "preview",
               "type": "string"
@@ -8607,6 +8612,21 @@
         {
           "const": "enabled",
           "description": "Generate every `interval_s` seconds in the background; requests get the cached image.",
+          "type": "string"
+        }
+      ]
+    },
+    "PreviewSource": {
+      "description": "Where the picture of a preview output comes from.",
+      "oneOf": [
+        {
+          "const": "decode",
+          "description": "Decoded here from the stream with ffmpeg.",
+          "type": "string"
+        },
+        {
+          "const": "link",
+          "description": "Relayed from the gammity upstream the stream is pulled from (a `gammity` input over the\nlink): no ffmpeg runs, and `mode`, `width` and `quality` do not apply.",
           "type": "string"
         }
       ]
