@@ -40,6 +40,7 @@ pub(crate) mod ad_markers;
 pub mod connect_test;
 pub mod dash;
 pub mod drm;
+mod fanout;
 pub mod filter;
 pub mod hls;
 pub mod http_push;
