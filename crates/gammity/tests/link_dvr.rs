@@ -147,9 +147,10 @@ fn segment_uris(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The stream types `ffprobe` finds in `file`.
-fn probe(file: &Path) -> String {
-    let out = std::process::Command::new("ffprobe")
+/// The stream types `ffprobe` finds in `file`, or `None` without `ffprobe` (a failure when
+/// `E2E_REQUIRE` names `ffmpeg` or `all`).
+fn probe(file: &Path) -> Option<String> {
+    let run = std::process::Command::new("ffprobe")
         .args([
             "-v",
             "error",
@@ -159,14 +160,28 @@ fn probe(file: &Path) -> String {
             "csv=p=0",
         ])
         .arg(file)
-        .output()
-        .expect("ffprobe runs (install ffmpeg)");
+        .output();
+    let out = match run {
+        Ok(out) => out,
+        Err(e) => {
+            let required = std::env::var("E2E_REQUIRE").unwrap_or_default();
+            assert!(
+                !required
+                    .split(',')
+                    .map(str::trim)
+                    .any(|r| r == "all" || r == "ffmpeg"),
+                "required tool \"ffprobe\" is not available ({e}, E2E_REQUIRE={required})"
+            );
+            eprintln!("SKIPPED: the ffprobe check (ffprobe is not available: {e})");
+            return None;
+        }
+    };
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[test]
@@ -286,11 +301,12 @@ fn an_edge_without_an_archive_plays_the_catch_up_of_the_origin() {
     }
     let file = rig.root().join("vod.ts");
     std::fs::write(&file, &ts).unwrap();
-    let streams = probe(&file);
-    assert!(
-        streams.contains("video") && streams.contains("audio"),
-        "{streams}"
-    );
+    if let Some(streams) = probe(&file) {
+        assert!(
+            streams.contains("video") && streams.contains("audio"),
+            "{streams}"
+        );
+    }
 
     // The paced timeshift stream: the first bytes arrive at once.
     let shift = fetch_limited(b.api(), "/dvr/edge/timeshift_rel-60.ts", 188 * 100);
