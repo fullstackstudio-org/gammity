@@ -103,7 +103,13 @@
           <page.default />
         {/await}
       {:else if router.path === '/streams'}
-        {#if router.creating}
+        {#if router.bulk}
+          {#await import('./pages/BulkStreams.svelte')}
+            <div class="loading" aria-busy="true">Loading the bulk editor.</div>
+          {:then page}
+            <page.default />
+          {/await}
+        {:else if router.creating}
           {#key `new:${router.creating.from ?? ''}`}
             <StreamDetail id={null} from={router.creating.from} tab={router.tab} />
           {/key}

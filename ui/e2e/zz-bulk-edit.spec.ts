@@ -1,7 +1,7 @@
 // Named zz- so it runs after the other specs: the streams are added through the API first and
 // removed at the end, so the other tests keep their two streams.
-// The bulk editor of the streams list: "mixed" values, only touched fields are written, the
-// review shows one collapsed diff per stream, and saving is one request.
+// The bulk editor page of the streams (#/streams/+bulk): "mixed" values, only touched fields are
+// written, the review shows one collapsed diff per stream, and saving is one request.
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -69,15 +69,23 @@ test.afterAll(async ({ playwright }) => {
 
 const tick = (page: Page, name: string) => page.getByRole('checkbox', { name: `Select ${name}` });
 const bar = (page: Page) => page.getByRole('region', { name: 'Actions for the selection' });
+const editor = (page: Page) => page.locator('.editor');
 
-test('bulk edit: mixed values, an output setting and descrambling on two streams, one reviewed save', async ({ page }) => {
-  await login(page);
+/** Ticks the two streams on the list and opens the bulk editor page from the selection bar. */
+async function openEditor(page: Page) {
   await page.goto('/#/streams');
   await tick(page, 'Edit A').check();
   await tick(page, 'Edit B').check();
-  await bar(page).getByRole('button', { name: 'Edit…' }).click();
+  await bar(page).getByRole('link', { name: 'Edit 2 streams…' }).click();
+  await expect(page).toHaveURL(/#\/streams\/\+bulk\?ids=be-a,be-b$/);
+  await expect(page.getByRole('region', { name: 'Selected streams' })).toContainText('Edit A');
+}
 
-  const drawer = page.getByRole('dialog', { name: /Edit 2 streams/ });
+test('bulk edit: mixed values, an output setting and descrambling on two streams, one reviewed save', async ({ page }) => {
+  await login(page);
+  await openEditor(page);
+
+  const drawer = editor(page);
   await expect(drawer).toBeVisible();
   // The fields show what the streams hold: the two rates differ, so "mixed".
   const cbrRow = drawer.locator('.row', { has: page.getByLabel('Constant bit rate (kbit/s)', { exact: true }) });
@@ -110,21 +118,22 @@ test('bulk edit: mixed values, an output setting and descrambling on two streams
   await expect(second.getByRole('group', { name: 'Changes of be-b' })).not.toContainText('descramble');
 
   await review.getByRole('button', { name: /^Save/ }).click();
-  await expect(page.getByText('2 streams changed.')).toBeVisible();
+  await expect(page.getByText('2 streams changed.').first()).toBeVisible();
   expect(writes).toEqual(['POST /api/v1/bulk/streams']);
   await expect.poll(() => [fileStream('be-a')?.outputs[0].cbr_kbps, fileStream('be-b')?.outputs[0].cbr_kbps]).toEqual([6000, 6000]);
   expect(fileStream('be-a')?.inputs[0].descramble).toBeUndefined();
-  // The selection is gone after the change.
-  await expect(bar(page)).toHaveCount(0);
+  // The page says what happened and links back to the list with the same two streams ticked.
+  const done = page.locator('.done').filter({ hasText: '2 streams changed.' });
+  await expect(done).toBeVisible();
+  await done.getByRole('link', { name: /Back to the streams/ }).click();
+  await expect(bar(page)).toContainText('2 streams selected');
+  await expect(tick(page, 'Edit A')).toBeChecked();
 });
 
 test('bulk edit: "no descrambling" and a metadata text with a per-stream placeholder', async ({ page }) => {
   await login(page);
-  await page.goto('/#/streams');
-  await tick(page, 'Edit A').check();
-  await tick(page, 'Edit B').check();
-  await bar(page).getByRole('button', { name: 'Edit…' }).click();
-  const drawer = page.getByRole('dialog', { name: /Edit 2 streams/ });
+  await openEditor(page);
+  const drawer = editor(page);
 
   await drawer.getByLabel('Descrambling', { exact: true }).selectOption('none');
   await drawer.locator('summary', { hasText: 'Metadata' }).click();
@@ -136,7 +145,7 @@ test('bulk edit: "no descrambling" and a metadata text with a per-stream placeho
   await review.locator('details.stream', { hasText: 'be-b' }).locator('summary').click();
   await expect(review.getByRole('group', { name: 'Changes of be-b' })).toContainText('Channel be-b, number 1');
   await review.getByRole('button', { name: /^Save/ }).click();
-  await expect(page.getByText('2 streams changed.')).toBeVisible();
+  await expect(page.getByText('2 streams changed.').first()).toBeVisible();
 
   await expect.poll(() => fileStream('be-a')?.description).toBe('Channel be-a, number 0');
   expect(fileStream('be-b')?.description).toBe('Channel be-b, number 1');
@@ -146,11 +155,8 @@ test('bulk edit: "no descrambling" and a metadata text with a per-stream placeho
 
 test('bulk edit: an output that would clash is refused in the review', async ({ page }) => {
   await login(page);
-  await page.goto('/#/streams');
-  await tick(page, 'Edit A').check();
-  await tick(page, 'Edit B').check();
-  await bar(page).getByRole('button', { name: 'Edit…' }).click();
-  const drawer = page.getByRole('dialog', { name: /Edit 2 streams/ });
+  await openEditor(page);
+  const drawer = editor(page);
 
   await drawer.getByLabel('Add an output to every stream').selectOption('add');
   await drawer.getByLabel('Output id', { exact: true }).fill('mc');
@@ -165,4 +171,22 @@ test('bulk edit: an output that would clash is refused in the review', async ({ 
   await expect(review.getByRole('button', { name: /^Save/ })).toBeDisabled();
   await review.getByRole('button', { name: 'Back to editing' }).click();
   expect(fileStream('be-a')?.outputs.map((o) => o.id)).toEqual(['u']);
+});
+
+test('bulk edit: "Find a setting" narrows the fields, and a stream can be taken out of the selection', async ({ page }) => {
+  await login(page);
+  await openEditor(page);
+  const drawer = editor(page);
+
+  await drawer.getByLabel('Find a setting').fill('retention');
+  await expect(drawer.getByLabel('Keep recordings (hours)', { exact: true })).toBeVisible();
+  await expect(drawer.getByLabel('Constant bit rate (kbit/s)', { exact: true })).toHaveCount(0);
+  await drawer.getByLabel('Find a setting').fill('zzzz');
+  await expect(drawer.getByText('No setting matches')).toBeVisible();
+  await drawer.getByLabel('Find a setting').fill('');
+
+  await page.getByRole('button', { name: 'Remove Edit B from the selection' }).click();
+  await expect(page).toHaveURL(/#\/streams\/\+bulk\?ids=be-a$/);
+  await expect(page.getByRole('region', { name: 'Selected streams' })).not.toContainText('Edit B');
+  await expect(page.getByRole('region', { name: 'Selected streams' })).toContainText('1 stream');
 });

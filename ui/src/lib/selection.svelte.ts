@@ -62,3 +62,10 @@ export class Selection {
     return order.filter((id) => this.ids.has(id));
   }
 }
+
+/**
+ * The ticked streams, shared by the Streams page and the bulk editor page: "Edit n streams" and
+ * "Back to the streams" keep the same selection, and a selection too long for an address lives
+ * here only.
+ */
+export const streamSelection = new Selection();

@@ -10,7 +10,7 @@
   import { bitrate, capital, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { prefs, type TileSize } from '../lib/prefs.svelte';
-  import { newStreamHref, streamHref } from '../lib/router.svelte';
+  import { bulkStreamsHref, newStreamHref, streamHref } from '../lib/router.svelte';
   import { inputWords } from '../lib/streaminput';
   import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
@@ -19,13 +19,11 @@
   import { refOptions } from '../lib/form/refs';
   import SearchableSelect from '../lib/form/SearchableSelect.svelte';
   import TagList from '../lib/form/TagList.svelte';
-  import { Selection } from '../lib/selection.svelte';
+  import { streamSelection as sel } from '../lib/selection.svelte';
   import { stateSince, trackStates } from '../lib/statesince';
   import { ATTENTION_RANK, degradedReasons, markOf, statusOf, STATUS_WORD, type StatusKey } from '../lib/status';
   import BulkBar from '../lib/components/BulkBar.svelte';
   import BulkChange from '../lib/components/BulkChange.svelte';
-  import BulkEditDrawer from '../lib/components/BulkEditDrawer.svelte';
-  import type { BulkOp } from '../lib/bulkedit';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -180,7 +178,7 @@
 
   // ---- bulk actions --------------------------------------------------------------------------
 
-  const sel = new Selection();
+  // The ticked streams are shared with the bulk editor page, so coming back keeps them.
   const runner = new Runner();
   /** The listed streams: what "select all" ticks (the filters decide). */
   const order = $derived(visible.map((s) => s.id));
@@ -207,13 +205,6 @@
       `Turn ${on ? 'on' : 'off'} ${n}`,
       `${n} turned ${on ? 'on' : 'off'}.`,
     );
-  }
-
-  // The bulk editor: its operations go through the same review as every other change.
-  let editOpen = $state(false);
-  function reviewEdit(operations: BulkOp[], onMissing: 'skip' | 'error') {
-    const n = countOf(ids.length, 'stream');
-    review({ action: 'edit', ids, operations, on_missing: onMissing }, `Edit ${n}`, `${n} changed.`);
   }
 
   function deleteStreams() {
@@ -524,7 +515,11 @@
         onconfirm={restartSelected}
       />
       <button type="button" class="btn small" onclick={() => (inputOpen = true)}>Input…</button>
-      <button type="button" class="btn small" disabled={!canConfig || !auth.canAdmin} title={canConfig && auth.canAdmin ? 'Change outputs, descrambling, processing and more of all selected streams' : 'Only administrators change the config'} onclick={() => (editOpen = true)}>Edit…</button>
+      {#if canConfig && auth.canAdmin}
+        <a class="btn small" href={bulkStreamsHref(ids)} title="Change outputs, previews, descrambling, processing and more of all selected streams, on a page of its own">Edit {countOf(ids.length, 'stream')}…</a>
+      {:else}
+        <button type="button" class="btn small" disabled title="Only administrators change the config">Edit…</button>
+      {/if}
       <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (tagsOpen = true)}>Tags…</button>
       <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (categoryOpen = true)}>Category…</button>
       <button type="button" class="btn small" onclick={exportSelected}>Export JSON</button>
@@ -711,8 +706,6 @@
 {#if change}
   <BulkChange bind:open={reviewing} entity="streams" noun="stream" body={change.body} title={change.title} done={change.done} onsaved={() => sel.clear()} />
 {/if}
-
-<BulkEditDrawer bind:open={editOpen} {ids} onreview={reviewEdit} />
 
 <Modal title="Tags of {countOf(ids.length, 'stream')}" bind:open={tagsOpen}>
   <div class="dlg">

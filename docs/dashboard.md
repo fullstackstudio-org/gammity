@@ -122,26 +122,51 @@ a small stack.
 ![The streams list](images/dashboard/streams-list.png)
 
 Ticking rows opens the bulk bar: **Enable**, **Disable**, **Restart**, **Input...** (switch the active input),
-**Edit...**, **Tags...**, **Category...**, **Export JSON** and **Delete...**. Changes to the config go through the review dialog.
+**Edit n streams...** (opens the bulk editor page), **Tags...**, **Category...**, **Export JSON** and **Delete...**. Changes to the config go through the review dialog.
 
 ### Editing many streams at once
 
-**Edit...** in the bulk bar (administrators) opens the bulk editor for the ticked streams, with the sections Outputs,
-Inputs & CAS, Processing, EPG, Access, DVR and Metadata. Every setting shows what the streams hold now: the common
-value ("all 6000"), or "mixed (2 values: default, 5000)", and says how many streams have no such output or input.
-Everything starts at **Leave unchanged**; only the settings you touch (to a value, or back to the default) become
-operations. Descrambling can be set to a softcam, the CI module or no descrambling, and **Follow global setting**
-removes the input's own setting, for all inputs or only the inputs of one type. An output can be added to every
-stream (a UDP output with "each stream gets its own port": the port you give, then one more for every next stream) or
-removed by kind; a component filter can be set on the outputs of a kind. Text values may use `{stream.id}`,
-`{stream.name}` and `{n}` (the position of the stream, from 0).
+**Edit n streams...** in the bulk bar (administrators) opens the bulk editor, a page of its own:
+`#/streams/+bulk?ids=a,b,c`. The address holds the selection, so the page can be bookmarked or sent to a colleague; a
+selection too long for an address is kept in the dashboard and the address has no `ids`. The same ticked streams are
+there when you come back to the list.
 
-**Review** shows the server's plan and one collapsed diff per stream with the number of changed lines; operations that
-had nothing to change for a stream (no output of that kind, the output exists already) are listed as "Nothing to change
-here". An edit the server refuses (two outputs to the same UDP destination, a value that is invalid for one stream) is
-shown in the review and cannot be saved; nothing is written before you confirm, and then it is one change with one
-revision. Secrets are never copied between streams: a setting you do not touch keeps its stored value on every stream.
-Streams derived by the gammity link cannot be edited in bulk.
+- **Left: the streams.** A compact list of the selected streams with a button to take one out. **Add streams** opens
+  the search and the filters of the list (state, category, tag). A stream derived by the gammity link is listed and
+  left out of the change, with the reason.
+- **Right, top: Common changes.** One button per everyday job. It opens a small form with only what that change needs,
+  and **Review** goes to the same review as every other change:
+    - **Turn previews on** adds a preview output (picture every few seconds or only on demand, width) to every stream
+      that has none; a stream that has one is left out and listed. **Turn previews off** removes them.
+    - **Add an HLS output**, **Add an HTTP-TS output** and the matching **Remove ... outputs**.
+    - **Add a UDP multicast output**: the port, or the last number of the address, counts up per stream. The form lists
+      where every stream would send to and shows a clash (with another stream of the change or with an existing
+      output) before you review; the review and the server refuse a clash too.
+    - **Turn DVR recording on** (retention, size limit) and **off** (streams that do not record are left out).
+    - **Set descrambling**: a softcam, the CI module, nothing, or follow the global setting, on the DVB inputs or on all
+      inputs.
+    - **Set the EPG source** (source and channel; `{stream.id}` and `{stream.name}` work), **Set the category**,
+      **Change the tags**, and **Turn streams on** / **off**.
+- **Right, below: all settings.** The full editor with the sections Outputs, Inputs & CAS, Processing, EPG, Access,
+  DVR and Metadata. Every setting shows what the streams hold now: the common value ("all 6000"), or "mixed (2 values:
+  default, 5000)", and says how many streams have no such output or input. Everything starts at **Leave unchanged**;
+  only the settings you touch (to a value, or back to the default) become operations. **Find a setting** narrows the
+  fields by name. Descrambling can be set to a softcam, the CI module or no descrambling, and **Follow global
+  setting** removes the input's own setting, for all inputs or only the inputs of one type. An output can be added to
+  every stream (a UDP output with "each stream gets its own port": the port you give, then one more for every next
+  stream) or removed by kind; a component filter can be set on the outputs of a kind. Text values may use
+  `{stream.id}`, `{stream.name}` and `{n}` (the position of the stream, from 0).
+
+The common changes are presets of the same operations: nothing is written by a recipe on its own.
+
+**Review** shows the server's plan and one collapsed diff per stream with the number of changed lines; the streams
+that were left out (derived streams, a stream that has a preview already) with their reason; and operations that had
+nothing to change for a stream (no output of that kind, the output exists already) as "Nothing to change here". An edit
+the server refuses (two outputs to the same UDP destination, a value that is invalid for one stream) is shown in the
+review and cannot be saved; nothing is written before you confirm, and then it is one change with one revision. After
+saving, the page says how many streams changed and links back to the list with the same streams ticked. Secrets are
+never copied between streams: a setting you do not touch keeps its stored value on every stream. Operators and
+observers see the page read-only (only administrators change the config).
 
 ![The bulk editor](images/dashboard/bulk-edit.png)
 

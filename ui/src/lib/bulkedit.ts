@@ -6,7 +6,7 @@
 //
 // No Svelte imports: the Playwright tests load this file too.
 
-import { stableJson } from './streamedit';
+import { stableJson } from './streamedit.ts';
 
 type Obj = Record<string, unknown>;
 

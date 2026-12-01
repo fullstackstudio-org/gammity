@@ -125,6 +125,11 @@ const MUX_PREFIX = '/multiplexes/';
 const ADAPTER_PREFIX = '/adapters/';
 const TRANSCODER_PREFIX = '/transcoders/';
 
+/** Marks the bulk editor of streams (`#/streams/+bulk?ids=a,b`); `+` cannot appear in an id. */
+const BULK = '+bulk';
+/** A selection longer than this (as address text) is kept in the shared selection only. */
+const BULK_ADDRESS_LIMIT = 1500;
+
 /** A page in create mode: a new entity, optionally a copy of `from`. */
 export interface Creating {
   from: string | null;
@@ -138,6 +143,9 @@ interface Location {
   /** The view inside a tab (`?view=log` on Analysis). */
   streamView: string | null;
   creating: Creating | null;
+  /** The bulk editor of streams is open; `bulkIds` is the selection the address names (null: the shared selection). */
+  bulk: boolean;
+  bulkIds: string[] | null;
   /** Multiplex id on the multiplex page. */
   muxId: string | null;
   muxTab: MuxTab;
@@ -187,6 +195,8 @@ function current(): Location {
     tab: 'overview',
     streamView: null,
     creating: null,
+    bulk: false,
+    bulkIds: null,
     muxId: null,
     muxTab: 'overview',
     muxCreating: null,
@@ -225,6 +235,10 @@ function current(): Location {
     if (id === NEW) {
       const from = tab ? decodeURIComponent(tab) : null;
       return { ...base, path: '/streams', creating: { from } };
+    }
+    if (id === BULK) {
+      const ids = query.get('ids');
+      return { ...base, path: '/streams', bulk: true, bulkIds: ids ? ids.split(',').filter(Boolean) : null };
     }
     // The tabs that were folded into the six: their addresses open the new home.
     const moved = tab ? MOVED_STREAM_TABS[tab] : undefined;
@@ -267,6 +281,8 @@ class RouterState {
   tab = $state<StreamTab>('overview');
   streamView = $state<string | null>(null);
   creating = $state<Creating | null>(null);
+  bulk = $state(false);
+  bulkIds = $state.raw<string[] | null>(null);
   muxId = $state<string | null>(null);
   muxTab = $state<MuxTab>('overview');
   muxCreating = $state<Creating | null>(null);
@@ -304,6 +320,8 @@ class RouterState {
     this.tab = here.tab;
     this.streamView = here.streamView;
     this.creating = here.creating;
+    this.bulk = here.bulk;
+    this.bulkIds = here.bulkIds;
     this.muxId = here.muxId;
     this.muxTab = here.muxTab;
     this.muxCreating = here.muxCreating;
@@ -342,6 +360,21 @@ export function streamHref(id: string, tab?: StreamTab, view?: string): string {
 /** The page in create mode for a new stream, optionally starting from a copy of another one. */
 export function newStreamHref(from?: string): string {
   return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
+}
+
+/**
+ * The bulk editor of streams for these ids. The ids are in the address (so the page can be
+ * bookmarked and sent); a selection that would make the address too long is left out and the page
+ * reads the shared selection instead.
+ */
+export function bulkStreamsHref(ids: string[]): string {
+  const list = ids.map(encodeURIComponent).join(',');
+  return `#${STREAM_PREFIX}${BULK}${list.length > 0 && list.length <= BULK_ADDRESS_LIMIT ? `?ids=${list}` : ''}`;
+}
+
+/** The address of the bulk editor with its selection, without reacting to the change (a removed row). */
+export function replaceBulkIds(ids: string[]): void {
+  window.history.replaceState(null, '', bulkStreamsHref(ids));
 }
 
 /** Softcams and CA systems live in Settings > DVB & CAS now. */

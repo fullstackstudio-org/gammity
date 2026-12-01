@@ -19,6 +19,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Dashboard: the bulk editor of streams is a page of its own now (`#/streams/+bulk?ids=a,b,c`, so it can be
+  bookmarked and shared; a selection too long for an address is kept in the dashboard instead), opened with
+  **Edit n streams...** in the selection bar of the Streams list. On the left the selected streams, each with a
+  button to take it out and **Add streams** with the search and filters of the list; streams derived by the gammity
+  link are listed and left out with the reason. On the right **Common changes** for the everyday jobs, each a small
+  form and then the same review: turn previews on or off (a preview output is added to every stream that has none;
+  a stream that has one is left out and said so), add or remove HLS and HTTP-TS outputs, add a UDP multicast output
+  with the port or the last number of the address counting up per stream (the destinations are listed and a clash is
+  shown before the review), DVR recording on or off with retention and size, descrambling of the DVB inputs
+  (softcam, CI, none, follow the global setting), the EPG source and channel, the category and tags, and turning
+  streams on or off. Below that the full editor (Outputs, Inputs & CAS, Processing, EPG, Access, DVR, Metadata)
+  with "mixed (n values)" and **Leave unchanged**, and **Find a setting** to narrow the fields. After saving the page
+  says what changed and links back to the list with the same streams ticked. The drawer is gone; the API is
+  unchanged (the recipes only build `edit` operations, or the existing tag and on/off actions).
 - DVB scan wizard: a `This transponder` (`current`) scan now lists the announced transponders of the NIT (actual
   and other networks) with their delivery system tuning (`announced` in `GET /adapters/{id}/scan`), without
   interrupting the adapter. Each is marked "in use by <adapter>" or free, and a free one can be turned into a new

@@ -1,8 +1,9 @@
 <script lang="ts">
-  // The bulk editor of the ticked streams: every setting shows what the streams hold now (one
+  // The full editor of the bulk editor page: every setting shows what the streams hold now (one
   // common value, or "mixed") and stays "Leave unchanged" until you touch it. Only the touched
   // fields become operations (the `edit` action of POST /bulk/streams); "Review" then shows the
   // diff per stream and the server's plan, and nothing is written before that is confirmed.
+  // "Find a setting" narrows the fields by what they are called.
   import { countOf } from '../bulk.svelte';
   import {
     describeObserved,
@@ -18,15 +19,16 @@
   import { refOptions } from '../form/refs';
   import TagList from '../form/TagList.svelte';
   import { live } from '../live.svelte';
-  import Drawer from './Drawer.svelte';
 
   let {
-    open = $bindable(false),
     ids,
     onreview,
+    disabled = false,
   }: {
-    open: boolean;
+    /** The streams the change is for. */
     ids: string[];
+    /** No stream to change (all are left out): nothing can be reviewed. */
+    disabled?: boolean;
     /** The operations to review; `onMissing` is what a stream without a match does. */
     onreview: (ops: BulkOp[], onMissing: 'skip' | 'error') => void;
   } = $props();
@@ -125,7 +127,6 @@
   }
 
   function review() {
-    open = false;
     onreview(built.ops, strict ? 'error' : 'skip');
   }
 
@@ -139,9 +140,37 @@
     filter.mode = 'keep';
   }
 
+  // ---- find a setting ----------------------------------------------------------------------
+
+  let find = $state('');
+  const words = $derived(find.toLowerCase().split(/\s+/).filter(Boolean));
+  /** Whether a setting with this text (label, group, hint, name in the config) is shown. */
+  const shows = (...parts: (string | undefined)[]) => {
+    if (words.length === 0) return true;
+    const hay = parts.filter(Boolean).join(' ').toLowerCase();
+    return words.every((w) => hay.includes(w));
+  };
+  const fieldShows = (f: FieldDef) => shows(f.label, f.group, f.hint, f.path, f.unit, sectionLabel(f.section), f.reset);
+  const sectionLabel = (key: SectionKey) => SECTIONS.find((s) => s.key === key)?.label;
+
+  const OUTPUT_EXTRAS = { filter: ['component filter', 'components an output carries', 'teletext audio video drop keep'], add: ['add an output', 'every stream', 'udp hls http'], remove: ['remove outputs'] };
+  const showFilter = $derived(shows('Outputs', ...OUTPUT_EXTRAS.filter));
+  const showAdd = $derived(shows('Outputs', ...OUTPUT_EXTRAS.add));
+  const showRemove = $derived(shows('Outputs', ...OUTPUT_EXTRAS.remove));
+  const showDescr = $derived(shows('Inputs & CAS', 'descrambling', 'softcam', 'ci module', 'cam', 'scrambled'));
+  const showTot = $derived(shows('Processing', 'TOT', 'time offset table', 'TDT', 'time zone'));
+
+  /** How many settings of a section match the search (a section without any is hidden). */
+  const matching = (section: SectionKey) =>
+    FIELDS.filter((f) => f.section === section && fieldShows(f)).length +
+    (section === 'outputs' ? Number(showFilter) + Number(showAdd) + Number(showRemove) : 0) +
+    (section === 'inputs' ? Number(showDescr) : 0) +
+    (section === 'processing' ? Number(showTot) : 0);
+  const anyMatch = $derived(SECTIONS.some((s) => matching(s.key) > 0));
+
   const groups = (section: SectionKey) => {
     const out: { name?: string; fields: FieldDef[] }[] = [];
-    for (const f of FIELDS.filter((x) => x.section === section)) {
+    for (const f of FIELDS.filter((x) => x.section === section && fieldShows(x))) {
       const last = out[out.length - 1];
       if (last && last.name === f.group) last.fields.push(f);
       else out.push({ name: f.group, fields: [f] });
@@ -185,9 +214,15 @@
   </div>
 {/snippet}
 
-<Drawer title="Edit {countOf(ids.length, 'stream')}" subtitle="Only what you change is written. Nothing is saved before you have reviewed it." bind:open width={640}>
+<div class="editor">
+  <div class="find">
+    <label class="t-label" for="be-find">Find a setting</label>
+    <input id="be-find" class="field" type="search" placeholder="bit rate, TOT, retention, softcam" bind:value={find} />
+  </div>
+
   {#each SECTIONS as s (s.key)}
-    <details class="sect" open={s.key === 'outputs' || s.key === 'inputs'}>
+    {#if matching(s.key) > 0}
+    <details class="sect" open={words.length > 0 || s.key === 'outputs' || s.key === 'inputs'}>
       <summary>
         <span class="name">{s.label}</span>
         {#if touched(s.key) > 0}<span class="cnt num" aria-label="{touched(s.key)} changes">{touched(s.key)}</span>{/if}
@@ -200,6 +235,7 @@
       {/each}
 
       {#if s.key === 'outputs'}
+        {#if showFilter}
         <h3 class="t-label grp">Component filter</h3>
         <div class="row" class:on={filter.mode !== 'keep'}>
           <div class="what">
@@ -224,8 +260,10 @@
             {/if}
           </div>
         </div>
+        {/if}
 
-        <h3 class="t-label grp">Add or remove outputs</h3>
+        {#if showAdd || showRemove}<h3 class="t-label grp">Add or remove outputs</h3>{/if}
+        {#if showAdd}
         <div class="row" class:on={add.on}>
           <div class="what">
             <label class="t-label" for="be-add">Add an output to every stream</label>
@@ -260,6 +298,8 @@
             </div>
           {/if}
         </div>
+        {/if}
+        {#if showRemove}
         <div class="row" class:on={remove.on}>
           <div class="what">
             <label class="t-label" for="be-remove">Remove outputs</label>
@@ -272,9 +312,10 @@
             </select>
           </div>
         </div>
+        {/if}
       {/if}
 
-      {#if s.key === 'inputs'}
+      {#if s.key === 'inputs' && showDescr}
         <div class="row" class:on={dChoice !== 'keep'}>
           <div class="what">
             <label class="t-label" for="be-descr">Descrambling</label>
@@ -304,7 +345,7 @@
         </div>
       {/if}
 
-      {#if s.key === 'processing'}
+      {#if s.key === 'processing' && showTot}
         <div class="row" class:on={tot.mode !== 'keep'}>
           <div class="what">
             <label class="t-label" for="be-tot">TOT (time offset table)</label>
@@ -328,19 +369,22 @@
         </div>
       {/if}
     </details>
+    {/if}
   {/each}
+  {#if words.length > 0 && !anyMatch}
+    <p class="t-small none" role="status">No setting matches "{find.trim()}". Try another word, or clear the search.</p>
+  {/if}
 
   <label class="check strict"><input type="checkbox" bind:checked={strict} /> Refuse the whole change when a stream has nothing to change for an operation (default: skip it and say so)</label>
 
-  {#snippet footer()}
+  <div class="bar">
     {#if built.errors.length > 0}<p class="err t-small" role="alert">{built.errors[0]}</p>{/if}
     <button type="button" class="btn" onclick={reset}>Reset</button>
-    <button type="button" class="btn" onclick={() => (open = false)}>Cancel</button>
-    <button type="button" class="btn primary" disabled={built.ops.length === 0 || built.errors.length > 0} onclick={review}>
+    <button type="button" class="btn primary" disabled={disabled || built.ops.length === 0 || built.errors.length > 0} onclick={review}>
       Review {built.ops.length === 0 ? '' : countOf(built.ops.length, 'operation')}
     </button>
-  {/snippet}
-</Drawer>
+  </div>
+</div>
 
 <style>
   .sect {
@@ -399,7 +443,7 @@
     flex-wrap: wrap;
     gap: var(--s-2);
     justify-content: flex-end;
-    max-width: 280px;
+    max-width: 360px;
   }
   .sub {
     grid-column: 1 / -1;
@@ -419,6 +463,28 @@
   }
   .strict {
     margin: var(--s-3) 0 0;
+  }
+  .find {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+    max-width: 420px;
+    margin-bottom: var(--s-3);
+  }
+  .none {
+    color: var(--ink-3);
+  }
+  .bar {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    gap: var(--s-2);
+    align-items: center;
+    justify-content: flex-end;
+    margin-top: var(--s-3);
+    padding: var(--s-3) 0;
+    background: var(--paper);
+    border-top: 1px solid var(--line);
   }
   .err {
     margin: 0 auto 0 0;

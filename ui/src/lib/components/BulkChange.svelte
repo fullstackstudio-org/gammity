@@ -21,6 +21,7 @@
     title,
     done,
     onsaved,
+    leftOut = [],
   }: {
     open: boolean;
     entity: BulkEntity;
@@ -30,7 +31,9 @@
     title: string;
     /** What the toast says after saving (`3 streams turned off.`). */
     done: string;
-    onsaved: () => void;
+    onsaved: (result: BulkWrite) => void;
+    /** Streams the page left out before asking (derived streams, a recipe's skips), with the reason. */
+    leftOut?: { id: string; reason: string }[];
   } = $props();
 
   let revision = $state('');
@@ -101,10 +104,10 @@
     saving = true;
     problem = null;
     try {
-      await api.change<BulkWrite>('POST', `/bulk/${entity}`, revision, planBody());
+      const result = await api.change<BulkWrite>('POST', `/bulk/${entity}`, revision, planBody());
       toasts.show('ok', done);
       open = false;
-      onsaved();
+      onsaved(result.data);
     } catch (e) {
       if (e instanceof ApiFailure && e.code === 'revision_conflict') conflict = true;
       else if (e instanceof ApiFailure && e.details.length > 0) problem = `${e.message} ${e.details.map((d) => d.message).join(' ')}`;
@@ -133,6 +136,14 @@
     <div class="panel alert" role="alert">{refused}</div>
   {/if}
   <p class="t-small">This changes {countOf(body.ids.length, noun)} in one save.</p>
+  {#if leftOut.length > 0}
+    <div class="panel left" role="note">
+      <strong>{countOf(leftOut.length, noun)} left out</strong>
+      <ul>
+        {#each leftOut as l (l.id)}<li><span class="mono">{l.id}</span>: {l.reason}</li>{/each}
+      </ul>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet diffs()}
@@ -190,6 +201,15 @@
   .minus {
     color: var(--alarm);
     font-weight: 600;
+  }
+  .left {
+    padding: 8px 12px;
+    font-size: 13.5px;
+  }
+  .left ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    color: var(--muted);
   }
   .alert {
     padding: 8px 12px;
