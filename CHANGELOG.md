@@ -474,6 +474,12 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- A stream whose input stopped sending stayed "on air" in the dashboard and the API, with the last bit rate
+  frozen, when it was restarted (for example by a config change) while the input delivered nothing: the new
+  pipeline inherited the previous "on air" and its output analyzer never closed a window without packets. A
+  new pipeline now starts off air, and the output analyzer wakes the stream when its window is due, so a
+  silent input is shown off air.
+
 - Softcam ECM storm: a program with several ECM channels for the card's CAID (seen with Irdeto, where several ChIDs
   share one ECM PID) of which the card is subscribed to one made gammity send every repetition of the unsubscribed
   channels' ECMs to the softcam again (about 16 requests per second to an OSCam reader that production shares), and a

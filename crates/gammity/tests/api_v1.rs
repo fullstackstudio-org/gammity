@@ -1502,3 +1502,55 @@ async fn bulk_disconnect_closes_the_sessions_asked_for_and_reports_the_rest() {
     .await;
     drop(clients);
 }
+
+/// A stream whose only input stops sending altogether goes off air: the analyzer of the output
+/// closes its windows through the stage wakeup even though no packet passes any more (a
+/// regression: the last "on air" stayed when nothing arrived at all).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_whose_input_stops_sending_goes_off_air() {
+    let port = {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port()
+    };
+    let stream = format!(
+        r#"{{ "id": "u", "inputs": [{{ "type": "udp", "id": "in", "address": "127.0.0.1", "port": {port}, "timeout_s": 2 }}],
+             "outputs": [{{ "type": "http_ts", "id": "http" }}] }}"#
+    );
+    let h = Harness::start("stall", &config_text(&[stream])).await;
+
+    // Feed the fixture at roughly its rate until the stream is on air.
+    let data = std::fs::read(fixture("h264_aac_spts.ts")).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut i = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let end = (i + 1316).min(data.len());
+                let _ = sock.send_to(&data[i..end], ("127.0.0.1", port));
+                i = if end >= data.len() { 0 } else { end };
+                std::thread::sleep(std::time::Duration::from_micros(1500));
+            }
+        })
+    };
+    h.wait_until("the stream is on air", async |h| {
+        row(&h.rows().await, "u")["status"] == "onair"
+    })
+    .await;
+
+    // The input stops sending altogether: the stream must not stay on air.
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    sender.join().unwrap();
+    h.wait_until("the stream is off air", async |h| {
+        row(&h.rows().await, "u")["status"] == "error"
+    })
+    .await;
+
+    // A restart while the input sends nothing (as after a config change): the new pipeline
+    // never sees a packet and must not inherit the old "on air".
+    let (status, _) = h.post_json("/api/v1/streams/u/restart", &json!({})).await;
+    assert!(status.is_success(), "{status}");
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert_ne!(row(&h.rows().await, "u")["status"], "onair");
+}
