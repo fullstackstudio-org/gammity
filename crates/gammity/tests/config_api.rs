@@ -3013,3 +3013,163 @@ async fn bulk_edit_adds_an_output_without_an_id_per_stream() {
     assert_eq!(outputs_of("c"), ["u", "http", "http-2"]);
     assert_eq!(outputs_of("d"), ["u", "http"]);
 }
+
+/// A stream of the file as written.
+fn stream_in_file(h: &Harness, id: &str) -> Value {
+    h.file_json()["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn keys_of(v: &Value) -> Vec<String> {
+    v.as_object().unwrap().keys().cloned().collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn values_written_down_stay_written_through_every_change() {
+    let h = Harness::start("pinned", false).await;
+
+    // A save of the unchanged config writes nothing, not even to normalise the hand-written
+    // file.
+    let before = h.file();
+    let r = h.admin(Method::GET, "/api/v1/config", None).await;
+    let config = r.body["data"]["config"].clone();
+    let r = h
+        .admin(Method::PUT, "/api/v1/config", Some(config.clone()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["plan"]["severity"], "none", "{}", r.body);
+    assert_eq!(
+        h.file(),
+        before,
+        "a no-op save keeps the file byte for byte"
+    );
+
+    // PUT /config pins defaults: a bool, default_value! numbers, a changed default.
+    let mut pinned = config.clone();
+    pinned["settings"] = json!({ "flush_ms": 5, "udp_flush_ms": 4, "update": { "api": true } });
+    pinned["streams"][0]["enabled"] = json!(true);
+    let r = h.admin(Method::PUT, "/api/v1/config", Some(pinned)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(file["settings"]["flush_ms"], 5);
+    assert_eq!(file["settings"]["udp_flush_ms"], 4);
+    assert_eq!(file["streams"][0]["enabled"], true);
+    // The secrets kept their stored values.
+    assert_eq!(
+        file["auth"]["backends"][0]["tokens"][0]["token"],
+        TOKEN_SECRET
+    );
+    // GET /config and GET /streams/{id} show what is written down.
+    let r = h.admin(Method::GET, "/api/v1/config", None).await;
+    assert_eq!(r.body["data"]["config"]["settings"]["flush_ms"], 5);
+    let r = h.admin(Method::GET, "/api/v1/streams/a", None).await;
+    assert_eq!(r.body["data"]["enabled"], true, "{}", r.body);
+    // The finding for a changed default clears once the setting is written down.
+    let r = h
+        .admin(Method::GET, "/api/v1/config/changed-defaults", None)
+        .await;
+    let paths: Vec<String> = r.body["data"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["path"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        !paths.iter().any(|p| p == "settings.update.api"),
+        "{paths:?}"
+    );
+    let order = keys_of(&h.file_json());
+
+    // A PATCH of another stream keeps the pins and the key order.
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/b",
+            Some(json!({ "name": "Bee" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(keys_of(&file), order);
+    assert_eq!(file["settings"]["flush_ms"], 5);
+    assert_eq!(stream_in_file(&h, "a")["enabled"], true);
+    assert_eq!(stream_in_file(&h, "b")["name"], "Bee");
+    // A PATCH that writes a default writes it; null removes it.
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/b",
+            Some(json!({ "enabled": true })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(stream_in_file(&h, "b")["enabled"], true);
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/b",
+            Some(json!({ "enabled": null })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(stream_in_file(&h, "b").get("enabled").is_none());
+
+    // A bulk edit of stream b keeps the pin of stream a.
+    let admin = h.tokens.admin.clone();
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        edit(
+            &["b"],
+            json!([{ "op": "set", "path": "description", "value": "bulk" }]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(stream_in_file(&h, "a")["enabled"], true);
+    assert_eq!(stream_in_file(&h, "b")["description"], "bulk");
+
+    // A rename keeps what the renamed stream wrote down.
+    let pinned_rev = h.revision();
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/rename",
+            Some(json!({ "id": "news" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(stream_in_file(&h, "news")["enabled"], true);
+    assert_eq!(h.file_json()["settings"]["udp_flush_ms"], 4);
+
+    // Unpinning through PUT removes the key again ...
+    let r = h.admin(Method::GET, "/api/v1/config", None).await;
+    let mut config = r.body["data"]["config"].clone();
+    config["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("flush_ms");
+    let r = h.admin(Method::PUT, "/api/v1/config", Some(config)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(h.file_json()["settings"].get("flush_ms").is_none());
+    // ... and restoring a version brings the version's document back, pins included.
+    let r = h
+        .admin(
+            Method::POST,
+            &format!("/api/v1/config/history/{pinned_rev}/restore"),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(file["settings"]["flush_ms"], 5);
+    assert_eq!(stream_in_file(&h, "a")["enabled"], true);
+    assert_eq!(keys_of(&file), order);
+}

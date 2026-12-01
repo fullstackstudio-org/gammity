@@ -481,6 +481,100 @@ fn an_acknowledged_change_survives_the_loss_of_the_controller() {
     );
 }
 
+/// The config file of node `i` as JSON.
+fn file_of(c: &TestCluster, i: usize) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(c.nodes[i].config_path()).unwrap()).unwrap()
+}
+
+/// The stream `id` of node `i`'s config file.
+fn stream_in_file(c: &TestCluster, i: usize, id: &str) -> Value {
+    file_of(c, i)["streams"]
+        .as_array()
+        .and_then(|l| l.iter().find(|s| s["id"] == id).cloned())
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn applying_shared_config_keeps_what_each_node_wrote_down() {
+    // Every node has a local stream that writes a default down (`enabled: true`).
+    let local = json!({ "streams": [stream("mine", json!({ "tags": [], "enabled": true }))] });
+    let c = TestCluster::start(
+        "shared-pinned",
+        3,
+        &options(
+            json!({ "share": ["streams:tag=news"] }),
+            &[(0, local.clone()), (1, local.clone()), (2, local)],
+        ),
+    );
+    let all = [0, 1, 2];
+    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
+        agreed(c, &all).is_some()
+    });
+    let ctrl = agreed(&c, &all).unwrap();
+    wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
+    let order: Vec<Vec<String>> = all
+        .iter()
+        .map(|&i| {
+            file_of(&c, i)
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        })
+        .collect();
+
+    // A shared stream that pins a default on the controller.
+    let r = create_stream(
+        &c,
+        ctrl,
+        &stream("news1", json!({ "enabled": true, "name": "News" })),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(&c, "news1 everywhere", Duration::from_secs(5), |c| {
+        all.iter()
+            .all(|&i| stream_in_file(c, i, "news1")["name"] == "News")
+    });
+    assert_eq!(stream_in_file(&c, ctrl, "news1")["enabled"], true);
+    for &i in &all {
+        // The shared change reached each file as a patch: the local pin and the key order
+        // stay as they were.
+        assert_eq!(stream_in_file(&c, i, "mine")["enabled"], true, "node {i}");
+        let keys: Vec<String> = file_of(&c, i)
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(keys, order[i], "node {i}");
+    }
+
+    // A later shared change keeps the pin of the shared stream on the controller.
+    let rev = revision(&c, ctrl);
+    let r = send(
+        c.nodes[ctrl].api(),
+        "PATCH",
+        "/api/v1/streams/news1",
+        Some(&json!({ "description": "evening" })),
+        &[("If-Match", rev.as_str())],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(
+        &c,
+        "the description everywhere",
+        Duration::from_secs(5),
+        |c| {
+            all.iter()
+                .all(|&i| stream_in_file(c, i, "news1")["description"] == "evening")
+        },
+    );
+    assert_eq!(stream_in_file(&c, ctrl, "news1")["enabled"], true);
+    for &i in &all {
+        assert_eq!(stream_in_file(&c, i, "mine")["enabled"], true, "node {i}");
+    }
+}
+
 /// A signed `POST path` with a JSON body from `from` to node `to` on its cluster listener.
 fn signed_post(c: &TestCluster, from: &str, to: usize, path: &str, body: &Value) -> (u16, Value) {
     let body = serde_json::to_vec(body).unwrap();
