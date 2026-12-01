@@ -27,7 +27,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::model::Config;
 use gammity_config::{
-    ConfigHistory, ConfigProblem, MutationError, Version, VersionSource, load_str, parse_str,
+    ConfigHistory, ConfigProblem, Draft, MutationError, Version, VersionSource, load_str, parse_str,
 };
 use serde_json::{Value, json};
 
@@ -119,7 +119,8 @@ async fn stored(api: &ApiState, rev: &str) -> Result<Stored, Response> {
 /// otherwise) and, when it loads and validates, the config itself.
 struct Analysis {
     value: Value,
-    config: Result<Config, Vec<ConfigProblem>>,
+    /// The config of the version and its document (as written in the version).
+    config: Result<(Config, Value), Vec<ConfigProblem>>,
 }
 
 fn analyse(bytes: &[u8]) -> Analysis {
@@ -140,7 +141,16 @@ fn analyse(bytes: &[u8]) -> Analysis {
     match load_str(&text) {
         Ok(loaded) => Analysis {
             value: mutate::to_json(&loaded.config),
-            config: Ok(loaded.config),
+            config: serde_json::from_str::<Value>(&text)
+                .map(|document| (loaded.config, document))
+                .map_err(|e| {
+                    vec![ConfigProblem {
+                        path: String::new(),
+                        message: e.to_string(),
+                        line: None,
+                        column: None,
+                    }]
+                }),
         },
         Err(e) => Analysis {
             // Shown as canonical JSON when it still parses (it only fails validation), as it
@@ -285,11 +295,17 @@ pub(crate) async fn diff(
 /// whole cluster (the plan's `cluster` part says which).
 fn restoring(
     api: &ApiState,
-    loaded: Result<Config, Vec<ConfigProblem>>,
-) -> impl FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static {
+    loaded: Result<(Config, Value), Vec<ConfigProblem>>,
+) -> impl FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static {
     let cluster = api.cluster().cloned();
-    move |config| match loaded {
-        Ok(mut restored) => {
+    move |draft| match loaded {
+        Ok((_, document)) => {
+            // The version's document is restored as it was written (explicit values and key
+            // order included); the adjustments below are made on top of it.
+            let before = draft.config().clone();
+            draft.replace_document(document)?;
+            let config: &Config = &before;
+            let restored: &mut Config = draft;
             // Credentials are not rolled back: a restore must not bring back an old password,
             // recovery codes that were used or a replaced secret. Users of the running config
             // keep their current password hash, `must_change_password` and `totp`; a restored
@@ -308,9 +324,8 @@ fn restoring(
                     }
                 }
             }
-            let before = std::mem::replace(config, restored);
             if let Some(c) = &cluster {
-                crate::cluster::shared_config::SharedConfig::keep_shared(c, &before, config)?;
+                crate::cluster::shared_config::SharedConfig::keep_shared(c, &before, restored)?;
             }
             Ok(())
         }

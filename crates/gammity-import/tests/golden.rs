@@ -48,10 +48,12 @@ fn fixtures_match_their_golden_output() {
             .unwrap_or_else(|e| panic!("{}: the import does not load: {e}", fixture.display()));
         assert_eq!(loaded.config, result.config, "{}", fixture.display());
 
-        let actual = json!({
+        let mut actual = json!({
             "config": serde_json::from_str::<Value>(&text).unwrap(),
             "report": result.report,
         });
+        // Keys sorted, so the golden files do not depend on how JSON objects keep their order.
+        gammity_config::document::sort_keys(&mut actual);
         let path = expected_path(&fixture);
         let actual_text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
         if update {

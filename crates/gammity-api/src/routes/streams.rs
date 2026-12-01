@@ -209,8 +209,11 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
         }
         return mutate::error_response(&not_found(&id));
     };
-    let mut value = serde_json::to_value(stream).unwrap_or(Value::Null);
-    redact::redact(&mut value);
+    let value = mutate::entry_view(api.config(), "streams", &stream.id).unwrap_or_else(|| {
+        let mut value = serde_json::to_value(stream).unwrap_or(Value::Null);
+        redact::redact(&mut value);
+        value
+    });
     ok(&api, &value)
 }
 

@@ -1,0 +1,472 @@
+//! The config document as the operator wrote it, and how changes reach it.
+//!
+//! The file on disk is the source of truth. A parsed [`Config`] forgets which values were
+//! written down: a value equal to its default is not serialised, so writing the typed config
+//! back would drop a setting the operator pinned on purpose (and every key would move to the
+//! model's order). So the store keeps the parsed JSON document (key order preserved) next to
+//! the typed config and writes *that* back:
+//!
+//! - A change made on the document itself ([`Draft::edit_document`]: `PUT /config`, the entity
+//!   routes, bulk edit, renames, pinning defaults) is the new document as it is: what a request
+//!   writes stays written, also when it equals the default, and what it removes is gone.
+//! - A change made on the typed config (users, the cluster's shared config, the first start)
+//!   reaches the document as a structural patch ([`rebase`]): only the paths whose canonical
+//!   value changed are replaced, inserted or removed; everything else, including explicit
+//!   defaults and key order, stays as it was.
+//!
+//! The document always loads to exactly the typed config the change produced; the store checks
+//! that before it writes (see [`crate::store::ConfigStore::apply_mutation_as`]).
+
+use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
+
+use serde_json::{Map, Value};
+
+use crate::model::Config;
+use crate::rename::IdRename;
+use crate::store::{ConfigProblem, MutationError};
+
+/// Largest `before x after` size of a list without keys that is aligned element by element;
+/// longer lists are paired by position.
+const ALIGN_LIMIT: usize = 4_000_000;
+
+/// The canonical JSON of a config (the form [`Config::to_canonical_json`] writes).
+#[must_use]
+pub fn canonical(config: &Config) -> Value {
+    serde_json::to_value(config).unwrap_or(Value::Null)
+}
+
+/// The text of a document as the store writes it: two-space indent, trailing newline (the
+/// style of [`Config::to_canonical_json`]).
+#[must_use]
+pub fn to_text(document: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(document).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// Whether two documents are the same, key order included (`==` on JSON values ignores the
+/// order of object keys).
+#[must_use]
+pub fn same_order(a: &Value, b: &Value) -> bool {
+    a == b && serde_json::to_string(a).ok() == serde_json::to_string(b).ok()
+}
+
+/// Sorts the keys of every object in `value` (for generated files whose order must not depend
+/// on how the value was built).
+pub fn sort_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.sort_keys();
+            for v in map.values_mut() {
+                sort_keys(v);
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(sort_keys),
+        _ => {}
+    }
+}
+
+/// The document `raw` (which loads to the canonical JSON `before`) changed so that it loads to
+/// `after`: every subtree whose canonical value is unchanged keeps its raw form (explicit
+/// defaults, key order, Astra-style URLs), changed values are replaced, new keys are inserted
+/// next to the keys they follow in `after`, and keys that `after` lacks are removed. Entries of
+/// lists are matched by `id` (or `name`), else by value, so an insertion or removal in the
+/// middle of a list leaves the other entries as they are.
+pub fn rebase(raw: &mut Value, before: &Value, after: &Value) {
+    if before == after {
+        return;
+    }
+    match (&mut *raw, before, after) {
+        (Value::Object(r), Value::Object(b), Value::Object(a)) => {
+            rebase_object(r, b, a);
+            return;
+        }
+        (Value::Array(r), Value::Array(b), Value::Array(a)) if r.len() == b.len() => {
+            rebase_array(r, b, a);
+            return;
+        }
+        _ => {}
+    }
+    *raw = after.clone();
+}
+
+fn rebase_object(r: &mut Map<String, Value>, b: &Map<String, Value>, a: &Map<String, Value>) {
+    for key in b.keys() {
+        if !a.contains_key(key) {
+            r.shift_remove(key);
+        }
+    }
+    let keys: Vec<&String> = a.keys().collect();
+    for (p, key) in keys.iter().enumerate() {
+        let av = &a[key.as_str()];
+        match (b.get(key.as_str()), r.get_mut(key.as_str())) {
+            (Some(bv), Some(rv)) => rebase(rv, bv, av),
+            // Written down although it is the default (the canonical form leaves it out): the
+            // default was an object or a list, so the change is made inside it.
+            (None, Some(rv)) => match (&*rv, av) {
+                (Value::Object(_), Value::Object(_)) => rebase(rv, &Value::Object(Map::new()), av),
+                (Value::Array(list), Value::Array(_)) if list.is_empty() => {
+                    rebase(rv, &Value::Array(Vec::new()), av);
+                }
+                _ => *rv = av.clone(),
+            },
+            // Not written in this form (an expanded URL option): unchanged stays unwritten.
+            (Some(bv), None) if bv == av => {}
+            (_, None) => {
+                let at = insert_position(r, &keys, p);
+                r.shift_insert(at, (*key).clone(), av.clone());
+            }
+        }
+    }
+}
+
+/// Where a new key `keys[p]` goes in `r`: after the nearest key before it (in `after`'s
+/// order) that `r` has, else before the nearest one after it, else at the end.
+fn insert_position(r: &Map<String, Value>, keys: &[&String], p: usize) -> usize {
+    let index_of = |k: &str| r.keys().position(|x| x == k);
+    if let Some(i) = keys[..p].iter().rev().find_map(|k| index_of(k)) {
+        return i + 1;
+    }
+    keys[p + 1..]
+        .iter()
+        .find_map(|k| index_of(k))
+        .unwrap_or(r.len())
+}
+
+fn rebase_array(r: &mut Vec<Value>, b: &[Value], a: &[Value]) {
+    let pairs = match (keys_of(b), keys_of(a)) {
+        (Some(kb), Some(ka)) => pair_by_key(&kb, &ka),
+        _ => pair_by_value(b, a),
+    };
+    let next: Vec<Value> = a
+        .iter()
+        .zip(pairs)
+        .map(|(av, j)| match j {
+            Some(j) => {
+                let mut v = r[j].clone();
+                rebase(&mut v, &b[j], av);
+                v
+            }
+            None => av.clone(),
+        })
+        .collect();
+    *r = next;
+}
+
+/// The `id` (else `name`) of every entry, when all entries are objects with a unique one.
+fn keys_of(list: &[Value]) -> Option<Vec<&str>> {
+    let field = ["id", "name"].into_iter().find(|f| {
+        list.first()
+            .is_some_and(|e| e.get(f).is_some_and(Value::is_string))
+    })?;
+    let keys: Vec<&str> = list
+        .iter()
+        .map(|e| e.get(field).and_then(Value::as_str))
+        .collect::<Option<_>>()?;
+    let mut seen = std::collections::HashSet::new();
+    keys.iter().all(|k| seen.insert(*k)).then_some(keys)
+}
+
+/// For every entry of `a`, the entry of `b` with the same key. Entries left over on both sides
+/// in equal numbers are renames and are paired in order.
+fn pair_by_key(b: &[&str], a: &[&str]) -> Vec<Option<usize>> {
+    let index: HashMap<&str, usize> = b.iter().enumerate().map(|(j, k)| (*k, j)).collect();
+    let mut pairs: Vec<Option<usize>> = a.iter().map(|k| index.get(k).copied()).collect();
+    let used: std::collections::HashSet<usize> = pairs.iter().flatten().copied().collect();
+    let left_b: Vec<usize> = (0..b.len()).filter(|j| !used.contains(j)).collect();
+    let left_a: Vec<usize> = (0..a.len()).filter(|&i| pairs[i].is_none()).collect();
+    if !left_a.is_empty() && left_a.len() == left_b.len() {
+        for (i, j) in left_a.into_iter().zip(left_b) {
+            pairs[i] = Some(j);
+        }
+    }
+    pairs
+}
+
+/// For every entry of `a`, the entry of `b` it continues: equal entries along the longest
+/// common subsequence, and in the gaps between them the entries by position.
+fn pair_by_value(b: &[Value], a: &[Value]) -> Vec<Option<usize>> {
+    let (n, m) = (b.len(), a.len());
+    if n.saturating_mul(m) > ALIGN_LIMIT {
+        return (0..m).map(|i| (i < n).then_some(i)).collect();
+    }
+    // lcs[j][i]: length of the longest common subsequence of b[j..] and a[i..].
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for j in (0..n).rev() {
+        for i in (0..m).rev() {
+            lcs[j][i] = if b[j] == a[i] {
+                lcs[j + 1][i + 1] + 1
+            } else {
+                lcs[j + 1][i].max(lcs[j][i + 1])
+            };
+        }
+    }
+    let mut anchors = Vec::new();
+    let (mut j, mut i) = (0, 0);
+    while j < n && i < m {
+        if b[j] == a[i] {
+            anchors.push((j, i));
+            j += 1;
+            i += 1;
+        } else if lcs[j + 1][i] >= lcs[j][i + 1] {
+            j += 1;
+        } else {
+            i += 1;
+        }
+    }
+    anchors.push((n, m));
+    let mut pairs = vec![None; m];
+    let (mut pj, mut pi) = (0, 0);
+    for (aj, ai) in anchors {
+        for (k, slot) in pairs[pi..ai].iter_mut().enumerate() {
+            if pj + k < aj {
+                *slot = Some(pj + k);
+            }
+        }
+        if ai < m {
+            pairs[ai] = Some(aj);
+        }
+        pj = aj + 1;
+        pi = ai + 1;
+    }
+    pairs
+}
+
+/// A change in the making: the typed config and the document it came from, kept in step.
+///
+/// It dereferences to the [`Config`], so a change can be made on the typed config as before;
+/// such changes reach the document as a structural patch ([`rebase`]) when the document is
+/// needed next. [`Draft::edit_document`] changes the document itself.
+#[derive(Debug)]
+pub struct Draft {
+    config: Config,
+    document: Value,
+    /// The canonical JSON of the config the document loads to.
+    synced: Value,
+}
+
+impl Draft {
+    /// A draft of `config`, which `document` loads to.
+    #[must_use]
+    pub fn new(config: Config, document: Value) -> Self {
+        let synced = canonical(&config);
+        Self {
+            config,
+            document,
+            synced,
+        }
+    }
+
+    /// A draft of `config` without a document of its own (a new file): the canonical JSON.
+    #[must_use]
+    pub fn canonical(config: Config) -> Self {
+        let document = canonical(&config);
+        Self {
+            synced: document.clone(),
+            config,
+            document,
+        }
+    }
+
+    /// The typed config.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The document with every change made so far.
+    pub fn document(&mut self) -> &Value {
+        self.sync();
+        &self.document
+    }
+
+    /// Brings the document in step with changes made on the typed config.
+    fn sync(&mut self) {
+        let now = canonical(&self.config);
+        if now != self.synced {
+            rebase(&mut self.document, &self.synced, &now);
+            self.synced = now;
+        }
+    }
+
+    /// Changes the document: `edit` gets the document to change and the unchanged original.
+    /// Then secret placeholders ([`crate::redact::REDACTED`]) are restored from the original
+    /// (`renames` says which entries got new ids, see [`crate::redact::restore_renamed`]) and
+    /// the result is parsed into the typed config. Parse errors and placeholders without a
+    /// stored value are [`MutationError::Invalid`] with config paths; on any error nothing
+    /// changes.
+    pub fn edit_document<E>(&mut self, renames: &[IdRename], edit: E) -> Result<(), MutationError>
+    where
+        E: FnOnce(&mut Value, &Value) -> Result<(), MutationError>,
+    {
+        self.sync();
+        let mut next = self.document.clone();
+        edit(&mut next, &self.document)?;
+        // Secrets are looked up in the expanded form, so a secret that the file carries in an
+        // Astra-style URL is found at the path the API shows it.
+        let mut reference = self.document.clone();
+        let _ = crate::url_options::expand(&mut reference);
+        let issues = crate::redact::restore_renamed(&mut next, &reference, renames);
+        if !issues.is_empty() {
+            return Err(MutationError::Invalid(
+                issues.iter().map(ConfigProblem::from_issue).collect(),
+            ));
+        }
+        self.replace_document(next)
+    }
+
+    /// Replaces the document (a restored version): the typed config becomes what it loads
+    /// to. Secret placeholders are not restored; see [`Draft::edit_document`].
+    pub fn replace_document(&mut self, document: Value) -> Result<(), MutationError> {
+        let config = crate::load::parse_value(&document)
+            .map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
+        self.synced = canonical(&config);
+        self.config = config;
+        self.document = document;
+        Ok(())
+    }
+
+    /// The typed config and the document.
+    #[must_use]
+    pub fn into_parts(mut self) -> (Config, Value) {
+        self.sync();
+        (self.config, self.document)
+    }
+}
+
+impl Deref for Draft {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.config
+    }
+}
+
+impl DerefMut for Draft {
+    fn deref_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::needless_pass_by_value, clippy::unwrap_used)]
+
+    use super::*;
+    use serde_json::json;
+
+    fn rebased(raw: Value, before: Value, after: Value) -> Value {
+        let mut raw = raw;
+        rebase(&mut raw, &before, &after);
+        raw
+    }
+
+    fn keys(v: &Value) -> Vec<&str> {
+        v.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn unchanged_parts_keep_their_explicit_defaults_and_order() {
+        let raw = json!({ "z": 1, "flush_ms": 5, "a": { "x": true, "y": 2 } });
+        let before = json!({ "z": 1, "a": { "y": 2 } });
+        let after = json!({ "z": 1, "a": { "y": 3 } });
+        let out = rebased(raw, before, after);
+        assert_eq!(
+            out,
+            json!({ "z": 1, "flush_ms": 5, "a": { "x": true, "y": 3 } })
+        );
+        assert_eq!(keys(&out), ["z", "flush_ms", "a"]);
+    }
+
+    #[test]
+    fn a_new_key_goes_next_to_the_key_it_follows() {
+        let raw = json!({ "version": 1, "streams": [] });
+        let before = json!({ "version": 1 });
+        let after = json!({ "version": 1, "settings": { "a": 1 } });
+        let out = rebased(raw, before, after);
+        assert_eq!(keys(&out), ["version", "settings", "streams"]);
+    }
+
+    #[test]
+    fn a_removed_value_is_removed() {
+        let raw = json!({ "a": 1, "b": 2, "c": 3 });
+        let out = rebased(
+            raw,
+            json!({ "a": 1, "b": 2, "c": 3 }),
+            json!({ "a": 1, "c": 3 }),
+        );
+        assert_eq!(keys(&out), ["a", "c"]);
+    }
+
+    #[test]
+    fn a_change_inside_an_explicit_default_object_keeps_its_keys() {
+        let raw = json!({ "s": { "keep": 0 } });
+        let out = rebased(raw, json!({}), json!({ "s": { "x": 1 } }));
+        assert_eq!(out, json!({ "s": { "keep": 0, "x": 1 } }));
+    }
+
+    #[test]
+    fn an_expanded_option_that_did_not_change_stays_unwritten() {
+        let raw = json!({ "url": "udp://239.0.0.1:1#x=1" });
+        let before = json!({ "address": "239.0.0.1", "x": 1 });
+        let after = json!({ "address": "239.0.0.1", "x": 1, "name": "n" });
+        let out = rebased(raw, before, after);
+        assert_eq!(out, json!({ "url": "udp://239.0.0.1:1#x=1", "name": "n" }));
+    }
+
+    #[test]
+    fn list_entries_are_matched_by_id() {
+        let raw = json!([{ "id": "a", "p": 5 }, { "id": "b", "p": 5 }, { "id": "c", "p": 5 }]);
+        let before = json!([{ "id": "a" }, { "id": "b" }, { "id": "c" }]);
+        let after =
+            json!([{ "id": "a" }, { "id": "new" , "q": 1 }, { "id": "c", "q": 2 }, { "id": "d" }]);
+        // b removed, new and d added: unequal numbers, so no rename pairing.
+        let after_removed = json!([{ "id": "a" }, { "id": "c", "q": 2 }, { "id": "d" }]);
+        let out = rebased(raw.clone(), before.clone(), after_removed);
+        // b removed and d added: one left over on each side counts as a rename of b to d.
+        assert_eq!(
+            out,
+            json!([{ "id": "a", "p": 5 }, { "id": "c", "p": 5, "q": 2 }, { "id": "d", "p": 5 }])
+        );
+        let out = rebased(raw, before, after);
+        assert_eq!(out[0], json!({ "id": "a", "p": 5 }));
+        assert_eq!(out[2], json!({ "id": "c", "p": 5, "q": 2 }));
+    }
+
+    #[test]
+    fn a_renamed_entry_keeps_its_explicit_values() {
+        let raw = json!([{ "id": "a", "p": 5 }, { "id": "b", "p": 6 }]);
+        let before = json!([{ "id": "a" }, { "id": "b", "p": 6 }]);
+        let after = json!([{ "id": "x" }, { "id": "b", "p": 6 }]);
+        let out = rebased(raw, before, after);
+        assert_eq!(out, json!([{ "id": "x", "p": 5 }, { "id": "b", "p": 6 }]));
+    }
+
+    #[test]
+    fn entries_without_keys_are_aligned_by_value() {
+        let raw = json!([{ "t": "a", "e": 0 }, { "t": "b", "e": 0 }]);
+        let before = json!([{ "t": "a" }, { "t": "b" }]);
+        let after = json!([{ "t": "new" }, { "t": "a" }, { "t": "b", "f": 1 }]);
+        let out = rebased(raw, before, after);
+        assert_eq!(
+            out,
+            json!([{ "t": "new" }, { "t": "a", "e": 0 }, { "t": "b", "e": 0, "f": 1 }])
+        );
+    }
+
+    #[test]
+    fn a_list_that_does_not_match_its_canonical_form_is_replaced() {
+        let out = rebased(json!([1]), json!([1, 2]), json!([3]));
+        assert_eq!(out, json!([3]));
+    }
+
+    #[test]
+    fn same_order_sees_the_key_order() {
+        let a = json!({ "a": 1, "b": 2 });
+        let b: Value = serde_json::from_str(r#"{ "b": 2, "a": 1 }"#).unwrap();
+        assert_eq!(a, b);
+        assert!(!same_order(&a, &b));
+        assert!(same_order(&a, &a.clone()));
+    }
+}

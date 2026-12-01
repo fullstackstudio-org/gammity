@@ -838,7 +838,7 @@ mod tests {
         let paths: Vec<&str> = issues.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(
             paths,
-            ["streams[0].inputs[0].passphrase", "users[0].password_hash"],
+            ["users[0].password_hash", "streams[0].inputs[0].passphrase"],
             "{issues:?}"
         );
         // The URL of input `h` got its stored user info back.

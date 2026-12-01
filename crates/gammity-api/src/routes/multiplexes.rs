@@ -132,8 +132,11 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
     let Some(mux) = config.multiplex(&id) else {
         return not_found_response(&id);
     };
-    let mut value = serde_json::to_value(mux).unwrap_or(Value::Null);
-    redact::redact(&mut value);
+    let value = mutate::entry_view(api.config(), "multiplexes", &mux.id).unwrap_or_else(|| {
+        let mut value = serde_json::to_value(mux).unwrap_or(Value::Null);
+        redact::redact(&mut value);
+        value
+    });
     ok(&api, &value)
 }
 

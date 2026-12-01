@@ -376,12 +376,12 @@ mod tests {
         }
         assert_eq!(
             paths(&d),
-            ["streams[s].inputs[i].url", "users[x].password_hash"]
+            ["users[x].password_hash", "streams[s].inputs[i].url"]
         );
-        assert_eq!(d.changes[1].before, Some(json!("***")));
-        assert_eq!(d.changes[1].after, Some(json!("***")));
-        assert!(d.changes[1].changed);
-        assert!(d.changes[1].changed);
+        assert_eq!(d.changes[0].before, Some(json!("***")));
+        assert_eq!(d.changes[0].after, Some(json!("***")));
+        assert!(d.changes[0].changed);
+        assert!(d.changes[0].changed);
     }
 
     #[test]

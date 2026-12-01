@@ -3787,6 +3787,8 @@ pub fn api_schema() -> serde_json::Value {
     if let Some(obj) = value.as_object_mut() {
         obj.insert("title".to_owned(), "gammity API".into());
     }
+    // Keys in a fixed order, however the generator built the objects.
+    gammity_config::document::sort_keys(&mut value);
     value
 }
 

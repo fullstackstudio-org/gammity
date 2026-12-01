@@ -31,8 +31,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Config;
 use gammity_config::{
-    ConfigProblem, IdKind, IdRename, MutationError, MutationMeta, Revision, SharedTag,
-    VersionSource, redact,
+    ConfigProblem, Draft, IdKind, IdRename, MutationError, MutationMeta, Revision, SharedTag,
+    VersionSource,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -222,7 +222,7 @@ where
 /// Writes (with [`run`]) or plans (with [`plan`]) `mutate`, depending on `mode`.
 pub(crate) async fn execute<F, D, T>(api: &ApiState, mode: Mode, mutate: F, data: D) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
@@ -242,7 +242,7 @@ pub(crate) async fn execute_with<F, D, T>(
     rename: Rename,
 ) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
@@ -270,7 +270,7 @@ fn valid_with(warnings: &[gammity_config::Issue]) -> ValidationResult {
 /// ...) gets the same error a write would.
 pub(crate) async fn plan<F>(api: &ApiState, if_match: Option<String>, mutate: F) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
 {
     plan_with(api, if_match, mutate, None).await
 }
@@ -282,7 +282,7 @@ async fn plan_with<F>(
     rename: Rename,
 ) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
 {
     let snapshot = api.config().snapshot();
     if let Some(tag) = &if_match
@@ -296,9 +296,10 @@ where
     let base = snapshot.revision.clone();
     let store = api.config().clone();
     let cluster = api.cluster().cloned();
+    let mut draft = Draft::new((*before).clone(), (*snapshot.document).clone());
     let result = tokio::task::spawn_blocking(move || {
-        let mut next = (*before).clone();
-        mutate(&mut next)?;
+        mutate(&mut draft)?;
+        let (next, _) = draft.into_parts();
         let plan = match gammity_config::load::finish(next) {
             Ok(loaded) => {
                 let mut plan = crate::plan::build_renamed(
@@ -363,7 +364,7 @@ where
 /// success.
 pub(crate) async fn run<F, D, T>(api: &ApiState, if_match: String, mutate: F, data: D) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
@@ -378,7 +379,7 @@ async fn run_with<F, D, T>(
     rename: Rename,
 ) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
@@ -407,7 +408,7 @@ pub(crate) async fn run_as<F, D, T>(
     rename: Rename,
 ) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
@@ -428,11 +429,11 @@ where
         // In a cluster that shares config, a change of shared parts is refused on a node
         // that is not the controller, and on the controller stored on a majority of the
         // candidates before it is written here (task 15.3).
-        let mutate = move |config: &mut Config| -> Result<(), MutationError> {
+        let mutate = move |config: &mut Draft| -> Result<(), MutationError> {
             let Some(cluster) = gate_cluster else {
                 return mutate(config);
             };
-            let before = config.clone();
+            let before = config.config().clone();
             let prepared = cluster.shared().prepare(&cluster, config)?;
             mutate(config)?;
             if let Some(rev) = cluster.shared_gate(&before, config, gate_actor, &prepared)? {
@@ -442,12 +443,12 @@ where
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Committed {
                     rev,
                     before: Arc::new(before),
-                    after: Arc::new(config.clone()),
+                    after: Arc::new(config.config().clone()),
                 });
             }
             Ok(())
         };
-        let applied = store.apply_mutation_as(&meta, &if_match, mutate)?;
+        let applied = store.apply_draft_as(&meta, &if_match, mutate)?;
         let warnings = store.snapshot().warnings.clone();
         // What the change does at runtime: both sides with the derived overlay in use (the
         // file configs themselves when nothing is derived).
@@ -667,6 +668,34 @@ pub(crate) fn error_response(error: &MutationError) -> Response {
     }
 }
 
+/// The config document as the API shows it: what the file says (values written down stay
+/// visible, also when they equal the default), with Astra-style URL options expanded into
+/// the fields they stand for (the shape the forms edit) and secrets redacted.
+pub(crate) fn document_view(store: &gammity_config::ConfigStore) -> Value {
+    let mut value = (*store.document()).clone();
+    let _ = gammity_config::url_options::expand(&mut value);
+    gammity_config::redact::redact(&mut value);
+    value
+}
+
+/// The entry with `id` of the config list `list` in [`document_view`].
+pub(crate) fn entry_view(
+    store: &gammity_config::ConfigStore,
+    list: &str,
+    id: &str,
+) -> Option<Value> {
+    let mut value = (*store.document()).clone();
+    let _ = gammity_config::url_options::expand(&mut value);
+    let mut entry = value
+        .get_mut(list)?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+        .map(Value::take)?;
+    gammity_config::redact::redact(&mut entry);
+    Some(entry)
+}
+
 /// The running config as canonical JSON (defaults omitted).
 pub(crate) fn to_json(config: &Config) -> Value {
     serde_json::to_value(config).unwrap_or(Value::Null)
@@ -690,11 +719,13 @@ pub(crate) fn problems_from_issues(issues: &[gammity_config::Issue]) -> Vec<Conf
         .collect()
 }
 
-/// Changes the config as JSON: `edit` gets the canonical JSON of `config` to change (and the
-/// unchanged original); then secret placeholders are restored from the original and the
-/// result is parsed back into `config` (URL options expanded). Parse errors and placeholders
-/// without a stored value are [`MutationError::Invalid`] with config paths.
-pub(crate) fn edit_json<E>(config: &mut Config, edit: E) -> Result<(), MutationError>
+/// Changes the config as JSON: `edit` gets the config document to change (as the operator
+/// wrote it: explicit values kept, see [`gammity_config::document`]) and the unchanged
+/// original; then secret placeholders are restored from the original and the result is parsed
+/// back into the config (URL options expanded). What the edit writes stays written, also a value
+/// equal to its default; what it removes is removed. Parse errors and placeholders without a
+/// stored value are [`MutationError::Invalid`] with config paths.
+pub(crate) fn edit_json<E>(config: &mut Draft, edit: E) -> Result<(), MutationError>
 where
     E: FnOnce(&mut Value, &Value) -> Result<(), MutationError>,
 {
@@ -705,23 +736,14 @@ where
 /// placeholders of a renamed entry are restored from the entry it was (see
 /// [`redact::restore_renamed`]); without it they would have no stored counterpart.
 pub(crate) fn edit_json_renamed<E>(
-    config: &mut Config,
+    config: &mut Draft,
     renames: &[IdRename],
     edit: E,
 ) -> Result<(), MutationError>
 where
     E: FnOnce(&mut Value, &Value) -> Result<(), MutationError>,
 {
-    let original = to_json(config);
-    let mut next = original.clone();
-    edit(&mut next, &original)?;
-    let issues = redact::restore_renamed(&mut next, &original, renames);
-    if !issues.is_empty() {
-        return Err(MutationError::Invalid(problems_from_issues(&issues)));
-    }
-    *config =
-        gammity_config::parse_value(&next).map_err(|e| MutationError::Invalid(problems_of(&e)))?;
-    Ok(())
+    config.edit_document(renames, edit)
 }
 
 /// The renames of one entry: none when its id did not change.

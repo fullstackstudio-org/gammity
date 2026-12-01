@@ -88,8 +88,11 @@ fn read(text: &str, report: &mut Report) -> Result<Doc, ImportError> {
         return Err(ImportError::new("the file is empty", None));
     }
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        let value: Value = serde_json::from_str(text)
+        let mut value: Value = serde_json::from_str(text)
             .map_err(|e| ImportError::new(format!("invalid JSON: {e}"), Some(e.line())))?;
+        // Objects keyed by name (users, ...) are read in name order, whatever the order of the
+        // file, so the import does not depend on how the file was written.
+        gammity_config::document::sort_keys(&mut value);
         let Value::Object(root) = value else {
             return Err(ImportError::new(
                 "an Astra JSON config is an object with make_stream, dvb_tune, ...",

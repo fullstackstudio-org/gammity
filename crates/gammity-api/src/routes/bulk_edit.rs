@@ -26,7 +26,6 @@ use std::sync::{Mutex, OnceLock};
 use axum::http::StatusCode;
 use axum::response::Response;
 use gammity_config::MutationError;
-use gammity_config::model::Config;
 use serde_json::{Map, Value};
 
 use super::mutate;
@@ -764,7 +763,7 @@ fn label(error: MutationError, order: &[String]) -> MutationError {
 /// Makes the edit on the streams `ids` of `config`; the operations that did nothing for a
 /// stream are put in `skipped`.
 pub(crate) fn apply(
-    config: &mut Config,
+    config: &mut gammity_config::Draft,
     ids: &[String],
     edit: &Edit,
     skipped: &Mutex<Vec<BulkSkip>>,
