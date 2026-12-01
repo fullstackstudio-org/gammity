@@ -534,13 +534,40 @@ export interface BulkItemResult {
   ok: boolean;
 }
 
+/** What `edit` does for a stream where a targeted operation matches nothing. */
+export type BulkMissing = "skip" | "error";
+
+/** One operation of the `edit` action of `POST /bulk/streams`.
+ * 
+ * Without `target` the operation works on the stream (`path` such as `processing.psi.tot`);
+ * with `target` it works on every input or output that `match` selects (all of them without
+ * `match`), where `path` is relative to the item. String values may hold `{stream.id}`,
+ * `{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved
+ * per stream. */
+export interface BulkOp {
+  /** Selects items of `target`: every key must equal the item's value (`{ "type": "udp" }`,
+   * `{ "id": "mc" }`, `{ "type": "dvb" }`). */
+  match?: Record<string, unknown> | null;
+  /** `set`, `unset`, `add` or `remove`. */
+  op: BulkOpKind;
+  /** Dotted path of the setting (`set`, `unset`). Checked against the config schema. */
+  path?: string | null;
+  /** The list the operation works on; absent: the stream itself. */
+  target?: BulkTarget | null;
+  /** The value (`set`) or the item (`add`, with `type` and `id`). */
+  value?: unknown;
+}
+
+/** What an operation of `edit` does. */
+export type BulkOpKind = "set" | "unset" | "add" | "remove";
+
 /** Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.
  * 
  * The revision the change is based on goes in `If-Match` (or a `"revision"` field), as for
  * every config change; the actions on sessions need none. */
 export interface BulkRequest {
   /** What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-   * `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+   * `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
    * Users: `enable`, `disable`, `delete`. Sessions: `disconnect`. */
   action: string;
   /** The category of `set_category`; absent, `null` or empty clears it. */
@@ -549,6 +576,12 @@ export interface BulkRequest {
    * empty; an id that does not exist refuses the whole change, except for sessions, where
    * every id gets its own result. */
   ids: string[];
+  /** With `edit`: what to do for a stream where a targeted operation finds no input or
+   * output to change (`skip`, the default: reported in the plan; or `error`: refuse the
+   * whole change). */
+  on_missing?: BulkMissing;
+  /** The operations of `edit` (streams), applied to every id in one config change. */
+  operations?: BulkOp[];
   /** The tags of `set_tags`, `add_tags` and `remove_tags`. */
   tags?: string[];
 }
@@ -566,6 +599,19 @@ export interface BulkSessionsResult {
   results: BulkItemResult[];
 }
 
+/** An operation of a bulk `edit` that did nothing for one stream, with the reason. */
+export interface BulkSkip {
+  /** The stream. */
+  id: string;
+  /** Why nothing happened. */
+  message: string;
+  /** Index of the operation in `operations`. */
+  operation: number;
+}
+
+/** Which list of the stream a targeted operation works on. */
+export type BulkTarget = "inputs" | "outputs";
+
 /** Data of a successful bulk change of the config (streams, multiplexes, adapters, users). */
 export interface BulkWrite {
   /** The action that was applied. */
@@ -576,6 +622,8 @@ export interface BulkWrite {
   ids: string[];
   /** The new short revision. */
   revision: string;
+  /** With `edit`: operations that did nothing for a stream (nothing matched). */
+  skipped?: BulkSkip[];
 }
 
 /** Conditional access of a stream at a glance (`ca` in the stream rows). */
@@ -661,6 +709,8 @@ export interface ChangePlan {
   items: PlanItem[];
   /** The largest severity of the items (`none` without items). */
   severity: PlanSeverity;
+  /** Bulk `edit` only: operations that did nothing for a stream (nothing matched). */
+  skipped?: BulkSkip[];
   /** One plain English sentence for the confirm dialog. */
   summary: string;
   /** Validation of the changed config, like `POST /config/validate`. When it is not valid

@@ -24,6 +24,8 @@
   import { ATTENTION_RANK, degradedReasons, markOf, statusOf, STATUS_WORD, type StatusKey } from '../lib/status';
   import BulkBar from '../lib/components/BulkBar.svelte';
   import BulkChange from '../lib/components/BulkChange.svelte';
+  import BulkEditDrawer from '../lib/components/BulkEditDrawer.svelte';
+  import type { BulkOp } from '../lib/bulkedit';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -205,6 +207,13 @@
       `Turn ${on ? 'on' : 'off'} ${n}`,
       `${n} turned ${on ? 'on' : 'off'}.`,
     );
+  }
+
+  // The bulk editor: its operations go through the same review as every other change.
+  let editOpen = $state(false);
+  function reviewEdit(operations: BulkOp[], onMissing: 'skip' | 'error') {
+    const n = countOf(ids.length, 'stream');
+    review({ action: 'edit', ids, operations, on_missing: onMissing }, `Edit ${n}`, `${n} changed.`);
   }
 
   function deleteStreams() {
@@ -515,6 +524,7 @@
         onconfirm={restartSelected}
       />
       <button type="button" class="btn small" onclick={() => (inputOpen = true)}>Input…</button>
+      <button type="button" class="btn small" disabled={!canConfig || !auth.canAdmin} title={canConfig && auth.canAdmin ? 'Change outputs, descrambling, processing and more of all selected streams' : 'Only administrators change the config'} onclick={() => (editOpen = true)}>Edit…</button>
       <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (tagsOpen = true)}>Tags…</button>
       <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (categoryOpen = true)}>Category…</button>
       <button type="button" class="btn small" onclick={exportSelected}>Export JSON</button>
@@ -701,6 +711,8 @@
 {#if change}
   <BulkChange bind:open={reviewing} entity="streams" noun="stream" body={change.body} title={change.title} done={change.done} onsaved={() => sel.clear()} />
 {/if}
+
+<BulkEditDrawer bind:open={editOpen} {ids} onreview={reviewEdit} />
 
 <Modal title="Tags of {countOf(ids.length, 'stream')}" bind:open={tagsOpen}>
   <div class="dlg">
