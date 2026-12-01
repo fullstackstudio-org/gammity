@@ -797,6 +797,7 @@ async fn a_stream_is_captured_within_its_limits() {
     let first = tokio::spawn(async move {
         let mut request = axum::http::Request::builder()
             .uri("/api/v1/streams/a/capture?seconds=3")
+            .header("authorization", common::test_auth::BEARER)
             .body(axum::body::Body::empty())
             .unwrap();
         request.extensions_mut().insert(axum::extract::ConnectInfo(
@@ -824,6 +825,7 @@ async fn a_stream_is_captured_within_its_limits() {
 async fn capture_bytes(rig: &Rig, uri: &str) -> Vec<u8> {
     let mut request = axum::http::Request::builder()
         .uri(uri)
+        .header("authorization", common::test_auth::BEARER)
         .body(axum::body::Body::empty())
         .unwrap();
     request.extensions_mut().insert(axum::extract::ConnectInfo(
