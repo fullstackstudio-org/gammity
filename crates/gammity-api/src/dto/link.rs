@@ -38,6 +38,20 @@ pub struct LinkOverview {
     /// derived one, an id that cannot be used, ...).
     #[serde(default)]
     pub derived_warnings: Vec<String>,
+    /// The SRT listener of the link (`link.srt_port`); `None` while no port is configured.
+    #[serde(default)]
+    pub srt: Option<LinkSrtView>,
+}
+
+/// The SRT listener of the link publisher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSrtView {
+    /// The configured UDP port.
+    pub port: u16,
+    /// The listener is up.
+    pub listening: bool,
+    /// Why it is not up although it should be (the port could not be bound).
+    pub error: Option<String>,
 }
 
 /// One mirror rule as `GET /link` shows it.
@@ -94,6 +108,27 @@ pub struct LinkSessionView {
     pub bytes: u64,
     /// When the pull started, Unix milliseconds.
     pub since_ms: u64,
+    /// Link statistics (SRT only): round-trip time in microseconds, packets lost on the way
+    /// to the peer and packets sent again.
+    #[serde(default)]
+    pub srt: Option<LinkSrtStats>,
+}
+
+/// Link statistics of an SRT pull, from the side that shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSrtStats {
+    /// Smoothed round-trip time in microseconds (0: not measured yet).
+    pub rtt_us: u64,
+    /// Packets lost (detected by the receiver; from the sender's side: reported by it).
+    pub lost: u64,
+    /// Packets retransmitted (sender) or recovered by a retransmission (receiver).
+    pub retransmitted: u64,
+    /// Receiver: packets given up on because they could not be recovered within the latency.
+    /// Sender (publisher's session list): messages dropped because libsrt's send buffer was
+    /// full, as the session's own `dropped` counter counts them.
+    pub dropped: u64,
+    /// The latency the connection runs with, in milliseconds (receiver only).
+    pub latency_ms: Option<u32>,
 }
 
 /// Refused requests of one reason.
@@ -137,6 +172,10 @@ pub struct LinkUpstreamView {
     pub descriptor_fetches: u64,
     /// The streams the `gammity` inputs pull from this upstream, with what is known of them.
     pub streams: Vec<LinkUpstreamStream>,
+    /// The upstream is another node of this server's cluster (implicit, keys from the
+    /// cluster secret; task 15.4).
+    #[serde(default)]
+    pub cluster_node: bool,
 }
 
 /// One stream pulled from an upstream, as the cached descriptor shows it.
@@ -171,8 +210,11 @@ pub struct LinkInputView {
     pub reason: Option<String>,
     /// The upstream it pulls from now.
     pub provider: Option<String>,
-    /// How it pulls: `http`.
+    /// How it pulls: `http` or `srt`.
     pub transport: String,
+    /// Link statistics of the running pull, for `srt`.
+    #[serde(default)]
+    pub srt: Option<LinkSrtStats>,
     /// The generation of the descriptor of the stream at the provider when the pull started.
     pub generation: Option<u64>,
     /// The servers the stream passed through, the provider's own last.
@@ -181,6 +223,12 @@ pub struct LinkInputView {
     pub reconnects: u64,
     /// Bytes received.
     pub bytes: u64,
+    /// The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing).
+    #[serde(default)]
+    pub bitrate_bps: u64,
+    /// The provider is another node of this server's cluster (a stage hop; task 15.4).
+    #[serde(default)]
+    pub cluster_hop: bool,
     /// The providers in `from`, best first, with what each is worth now.
     pub providers: Vec<LinkProviderView>,
 }
@@ -207,4 +255,62 @@ pub struct LinkUpstreamCatalogue {
     pub streams: Vec<crate::dto::LinkCatalogueEntry>,
     /// The upstream has more streams than listed.
     pub truncated: bool,
+}
+
+/// `GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity
+/// servers, the other nodes of its cluster and its link upstreams together (task 15.4), for
+/// the new-stream wizard. Names streams and providers only: no URL, address or key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceCatalogue {
+    /// The kind of source (`gammity`).
+    pub kind: String,
+    /// The streams that match the search, by name.
+    pub sources: Vec<SourceEntry>,
+    /// Every provider with its health, whatever the search.
+    pub providers: Vec<SourceProvider>,
+    /// More streams matched than are listed.
+    pub truncated: bool,
+}
+
+/// One stream of another gammity server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceEntry {
+    /// The id of the stream at the provider (what a `gammity` input names as `stream`).
+    pub stream: String,
+    /// Display name, when the provider shares it.
+    pub name: Option<String>,
+    /// Category, when the provider shares it.
+    pub category: Option<String>,
+    /// The cluster node or link upstream that offers it (what `from` names).
+    pub provider: String,
+    /// `node` (another node of this cluster) or `upstream` (a link upstream).
+    pub provider_kind: String,
+    /// The health of the provider (`up`, `down`, `suspect`, `connecting`, ...).
+    pub provider_state: String,
+    /// On air at a provider that is up.
+    pub on_air: bool,
+    /// The stream's state at a cluster node (`onair`, `idle`, `error`, ...).
+    pub state: Option<String>,
+    /// The stage a cluster node runs it as (`local`, `ingest`, `transcode`).
+    pub stage: Option<String>,
+    /// Codecs of the video and audio tracks.
+    pub codecs: Vec<String>,
+    /// How it can be pulled: `cluster` (chosen automatically inside the cluster) or `http`
+    /// (HTTP-TS over the link).
+    pub transports: Vec<String>,
+}
+
+/// One provider of [`SourceCatalogue`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceProvider {
+    /// Node or upstream id.
+    pub id: String,
+    /// `node` or `upstream`.
+    pub kind: String,
+    /// Its health.
+    pub state: String,
+    /// Streams it offers this server.
+    pub streams: u32,
+    /// Why its streams are not listed (without addresses).
+    pub error: Option<String>,
 }

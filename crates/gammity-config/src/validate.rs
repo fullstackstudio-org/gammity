@@ -172,6 +172,25 @@ struct Validator {
     transcoders: Vec<(String, Vec<String>, bool)>,
     /// `(id, enabled)` of `link.upstreams`, for the `from` of `gammity` inputs.
     link_upstreams: Vec<(String, bool)>,
+    /// `link.srt_port`, for the `link` outputs that offer only SRT.
+    link_srt_port: Option<u16>,
+    /// The cluster names a `gammity` input may pull from (task 15.4): this node's id, the
+    /// other nodes and the groups. Empty without a `cluster` section.
+    cluster_names: ClusterNames,
+}
+
+/// The names of the cluster, for the `from` of `gammity` inputs.
+#[derive(Default)]
+struct ClusterNames {
+    own: Option<String>,
+    nodes: Vec<String>,
+    groups: Vec<String>,
+}
+
+impl ClusterNames {
+    fn is_node_or_group(&self, id: &str) -> bool {
+        self.nodes.iter().any(|n| n == id) || self.groups.iter().any(|g| g == id)
+    }
 }
 
 impl Validator {
@@ -1957,6 +1976,13 @@ impl Validator {
         let mut paths: HashMap<String, String> = HashMap::new();
         let mut udp_targets: HashMap<(std::net::IpAddr, u16), String> = HashMap::new();
         let mut srt_ports: HashMap<u16, String> = HashMap::new();
+        if let Some(port) = c
+            .link
+            .srt_port
+            .filter(|_| c.link.publishes() || c.cluster.is_some())
+        {
+            srt_ports.insert(port, "link.srt_port".to_owned());
+        }
 
         let streams = c
             .streams

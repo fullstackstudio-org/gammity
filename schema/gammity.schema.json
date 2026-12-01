@@ -2441,6 +2441,16 @@
         "on_full": {
           "$ref": "#/$defs/DvrOnFull",
           "description": "What happens when the disk is full and nothing is old enough to delete."
+        },
+        "sync_mbps": {
+          "description": "Bandwidth cap in Mbit/s for copying archives from link upstreams\n(`streams[].dvr.sync.mode: \"mirror\"`), over all mirrored streams together. Default: no\ncap. At most 2 transfers run against one upstream at a time either way. Takes effect at\nonce (no restart).",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -2456,7 +2466,7 @@
         },
         "mode": {
           "$ref": "#/$defs/DvrSyncMode",
-          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive; `repair`: record locally and fill holes from the upstream.\nOnly `proxy` is available in this version."
+          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive and serve catch-up from it (needs `enabled: true` and the\nupstream's `dvr_mirror` share; this server does not record the stream itself);\n`repair`: record locally and fill holes from the upstream (not available yet)."
         }
       },
       "required": [
@@ -5628,7 +5638,7 @@
               "description": "Inline form: the key of that peer entry."
             },
             "latency_ms": {
-              "description": "SRT latency in milliseconds (only for the SRT transport, which comes with a later\nversion). Default: what the upstream offers.",
+              "description": "SRT latency in milliseconds (only for the SRT transport); the pull uses the larger\nof this and what the upstream offers. Default: what the upstream offers.",
               "format": "uint32",
               "maximum": 10000,
               "minimum": 20,
@@ -5686,6 +5696,13 @@
                 "null"
               ]
             },
+            "stage": {
+              "description": "Inside a cluster, when `from` names nodes or groups: pull only from a node that runs\nthis stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own\nconfig), or from any node that has it (`any`, the default).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stream": {
               "description": "The id of the stream at the upstream. Default: the id of this stream.",
               "type": [
@@ -5705,7 +5722,7 @@
             "transport": {
               "$ref": "#/$defs/LinkPull",
               "default": "auto",
-              "description": "How the transport stream is pulled. Default: `auto`."
+              "description": "How the transport stream is pulled: `http` (HTTP-TS), `srt` (the publisher's\n`link.srt_port`), or `auto` (the upstream entry's `transport`, which is HTTP-TS unless\nit says otherwise). Default: `auto`."
             },
             "type": {
               "const": "gammity",
@@ -5830,7 +5847,7 @@
           "type": "array"
         },
         "srt_port": {
-          "description": "UDP port of the SRT listener of the link (one listener for every peer). Not used yet:\nthe SRT transport of the link comes with a later version.",
+          "description": "UDP port of the SRT listener of the link (one listener for every peer, on all IPv4\naddresses). Set it to offer the SRT transport: peers pull a stream over SRT when\ntheir `transport` says `srt`. Every caller is authorised during the SRT handshake\nwith its link key (a signed stream id, and a passphrase derived from the key); a\ncaller without a valid signature never receives a byte. Needs `peers` or a `cluster`;\nwithout either no listener is started. The other nodes of a cluster pull over it too. Default: none (HTTP-TS only).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -6011,7 +6028,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "HTTP-TS today; the best offered transport once more exist.",
+          "description": "HTTP-TS (SRT is only used when it is asked for).",
           "type": "string"
         },
         {
@@ -6021,7 +6038,7 @@
         },
         {
           "const": "srt",
-          "description": "SRT (comes with a later version; not accepted yet).",
+          "description": "SRT on the publisher's `link.srt_port`; the pull fails (and the next provider is\ntried) when the publisher does not offer it.",
           "type": "string"
         }
       ]
@@ -6127,7 +6144,7 @@
         },
         {
           "const": "srt",
-          "description": "SRT on `link.srt_port` (a later version).",
+          "description": "SRT on `link.srt_port`.",
           "type": "string"
         }
       ]
@@ -6182,10 +6199,20 @@
             "null"
           ]
         },
+        "srt_latency_ms": {
+          "description": "SRT latency in milliseconds for pulls from this upstream; the pull uses the largest\nof this, the input's `latency_ms` and what the upstream offers. Default: what the\nupstream offers.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "transport": {
           "$ref": "#/$defs/LinkPull",
           "default": "auto",
-          "description": "How the transport stream is pulled. Default: `auto`."
+          "description": "How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`\n(HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`."
         },
         "url": {
           "description": "Base URL of the other server's link listener: `https://host:port`, without user info,\npath or query. `http://` needs `allow_plaintext`.",
@@ -8395,7 +8422,7 @@
                 "http",
                 "srt"
               ],
-              "description": "Transports offered. Default: `http` and `srt` (SRT comes with a later version).",
+              "description": "Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set).",
               "items": {
                 "$ref": "#/$defs/LinkTransport"
               },
@@ -12775,6 +12802,11 @@
         {
           "const": "softcam_recovered",
           "description": "A softcam input is served by an earlier (preferred) softcam again after the softcam in\ncharge had failed. `input` names the stream's input, `from` the softcam that was in\ncharge, `reason` the softcam that took over again.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_sync_lag",
+          "description": "The mirrored archive of a stream (`dvr.sync.mode: \"mirror\"`) is more than 60 s behind\nits upstream; at most once per minute and stream. `input` names the upstream, `reason`\nthe lag.",
           "type": "string"
         }
       ]

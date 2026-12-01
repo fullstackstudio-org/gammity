@@ -116,7 +116,7 @@ pub(crate) async fn watch(
     let link = api.link();
     let config = api.config().config();
     link.ensure_current(&config);
-    if config.link.peer(&sender.0).is_none() {
+    if super::grants::peer(&config, &sender.0).is_none() {
         return not_found();
     }
     let Some(_wait) = link.inner.waits.acquire(&sender.0) else {

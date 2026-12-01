@@ -176,7 +176,7 @@ impl PreviewRelay {
             .filter_map(|i| match i {
                 Input::Gammity(g) if g.enabled => Some((
                     g.id.as_str(),
-                    g.providers(stream),
+                    g.providers_in(stream, &config),
                     g.upstream_stream(stream),
                 )),
                 _ => None,

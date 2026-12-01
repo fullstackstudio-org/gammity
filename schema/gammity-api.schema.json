@@ -4251,12 +4251,52 @@
     "DvrSyncInfo": {
       "description": "Catch-up of a stream from link upstreams (`streams[].dvr.sync`).",
       "properties": {
+        "bytes_behind": {
+          "description": "For `mirror`: bytes still to copy.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diverged": {
+          "description": "For `mirror`: sealed byte-identical copies whose checksum differs from the\nupstream's (kept, never rewritten; should stay 0).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "For `mirror`: the last problem of the copy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lag_s": {
+          "description": "For `mirror`: how far the copy is behind the upstream's newest data, in seconds.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "mode": {
           "description": "`proxy`, `mirror` or `repair`.",
           "type": "string"
         },
         "provider": {
           "description": "The upstream catch-up comes from now, when one offers it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,\n`unavailable` or `error`).",
           "type": [
             "string",
             "null"
@@ -6936,6 +6976,13 @@
             "null"
           ]
         },
+        "codecs": {
+          "description": "Codecs of the video and audio tracks (with the `ts` share; for stream pickers).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "dvr": {
           "default": false,
           "description": "The peer may read the archive.",
@@ -7375,11 +7422,23 @@
     "LinkInputView": {
       "description": "One `gammity` input of a stream.",
       "properties": {
+        "bitrate_bps": {
+          "default": 0,
+          "description": "The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "bytes": {
           "description": "Bytes received.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "cluster_hop": {
+          "default": false,
+          "description": "The provider is another node of this server's cluster (a stage hop; task 15.4).",
+          "type": "boolean"
         },
         "generation": {
           "description": "The generation of the descriptor of the stream at the provider when the pull started.",
@@ -7421,6 +7480,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Link statistics of the running pull, for `srt`."
+        },
         "state": {
           "description": "`idle`, `connecting`, `running` or `failed`.",
           "type": "string"
@@ -7430,7 +7501,7 @@
           "type": "string"
         },
         "transport": {
-          "description": "How it pulls: `http`.",
+          "description": "How it pulls: `http` or `srt`.",
           "type": "string"
         },
         "upstream_stream": {
@@ -7562,6 +7633,18 @@
             "$ref": "#/$defs/LinkSessionView"
           },
           "type": "array"
+        },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The SRT listener of the link (`link.srt_port`); `None` while no port is configured."
         },
         "upstreams": {
           "default": [],
@@ -7811,6 +7894,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Link statistics (SRT only): round-trip time in microseconds, packets lost on the way\nto the peer and packets sent again."
+        },
         "stream": {
           "description": "Stream id.",
           "type": "string"
@@ -7827,6 +7922,79 @@
         "transport",
         "bytes",
         "since_ms"
+      ],
+      "type": "object"
+    },
+    "LinkSrtStats": {
+      "description": "Link statistics of an SRT pull, from the side that shows them.",
+      "properties": {
+        "dropped": {
+          "description": "Receiver: packets given up on because they could not be recovered within the latency.\nSender (publisher's session list): messages dropped because libsrt's send buffer was\nfull, as the session's own `dropped` counter counts them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latency_ms": {
+          "description": "The latency the connection runs with, in milliseconds (receiver only).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lost": {
+          "description": "Packets lost (detected by the receiver; from the sender's side: reported by it).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Packets retransmitted (sender) or recovered by a retransmission (receiver).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Smoothed round-trip time in microseconds (0: not measured yet).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rtt_us",
+        "lost",
+        "retransmitted",
+        "dropped"
+      ],
+      "type": "object"
+    },
+    "LinkSrtView": {
+      "description": "The SRT listener of the link publisher.",
+      "properties": {
+        "error": {
+          "description": "Why it is not up although it should be (the port could not be bound).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listening": {
+          "description": "The listener is up.",
+          "type": "boolean"
+        },
+        "port": {
+          "description": "The configured UDP port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "listening"
       ],
       "type": "object"
     },
@@ -8094,6 +8262,11 @@
             "integer",
             "null"
           ]
+        },
+        "cluster_node": {
+          "default": false,
+          "description": "The upstream is another node of this server's cluster (implicit, keys from the\ncluster secret; task 15.4).",
+          "type": "boolean"
         },
         "descriptor_fetches": {
           "description": "Descriptor requests since the start.",
@@ -14458,6 +14631,154 @@
       ],
       "type": "object"
     },
+    "SourceCatalogue": {
+      "description": "`GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity\nservers, the other nodes of its cluster and its link upstreams together (task 15.4), for\nthe new-stream wizard. Names streams and providers only: no URL, address or key.",
+      "properties": {
+        "kind": {
+          "description": "The kind of source (`gammity`).",
+          "type": "string"
+        },
+        "providers": {
+          "description": "Every provider with its health, whatever the search.",
+          "items": {
+            "$ref": "#/$defs/SourceProvider"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "The streams that match the search, by name.",
+          "items": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More streams matched than are listed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "sources",
+        "providers",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "SourceEntry": {
+      "description": "One stream of another gammity server.",
+      "properties": {
+        "category": {
+          "description": "Category, when the provider shares it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codecs": {
+          "description": "Codecs of the video and audio tracks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Display name, when the provider shares it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_air": {
+          "description": "On air at a provider that is up.",
+          "type": "boolean"
+        },
+        "provider": {
+          "description": "The cluster node or link upstream that offers it (what `from` names).",
+          "type": "string"
+        },
+        "provider_kind": {
+          "description": "`node` (another node of this cluster) or `upstream` (a link upstream).",
+          "type": "string"
+        },
+        "provider_state": {
+          "description": "The health of the provider (`up`, `down`, `suspect`, `connecting`, ...).",
+          "type": "string"
+        },
+        "stage": {
+          "description": "The stage a cluster node runs it as (`local`, `ingest`, `transcode`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "The stream's state at a cluster node (`onair`, `idle`, `error`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "The id of the stream at the provider (what a `gammity` input names as `stream`).",
+          "type": "string"
+        },
+        "transports": {
+          "description": "How it can be pulled: `cluster` (chosen automatically inside the cluster) or `http`\n(HTTP-TS over the link).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream",
+        "provider",
+        "provider_kind",
+        "provider_state",
+        "on_air",
+        "codecs",
+        "transports"
+      ],
+      "type": "object"
+    },
+    "SourceProvider": {
+      "description": "One provider of [`SourceCatalogue`].",
+      "properties": {
+        "error": {
+          "description": "Why its streams are not listed (without addresses).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Node or upstream id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`node` or `upstream`.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Its health.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams it offers this server.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state",
+        "streams"
+      ],
+      "type": "object"
+    },
     "StableInfo": {
       "description": "The stable mode of an input: its delay buffer and, with redundant sources, the merge.",
       "properties": {
@@ -17520,6 +17841,9 @@
     "softcam": {
       "$ref": "#/$defs/SoftcamInfo"
     },
+    "source_catalogue": {
+      "$ref": "#/$defs/SourceCatalogue"
+    },
     "stream_dvr": {
       "$ref": "#/$defs/StreamDvrInfo"
     },
@@ -17683,7 +18007,8 @@
     "link_descriptor",
     "link_catalogue",
     "link_watch",
-    "link_upstream_catalogue"
+    "link_upstream_catalogue",
+    "source_catalogue"
   ],
   "title": "gammity API",
   "type": "object"

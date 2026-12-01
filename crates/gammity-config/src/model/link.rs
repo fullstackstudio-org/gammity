@@ -75,8 +75,12 @@ pub struct Link {
     /// input uses it, so its state shows in `GET /api/v1/link`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<LinkUpstream>,
-    /// UDP port of the SRT listener of the link (one listener for every peer). Not used yet:
-    /// the SRT transport of the link comes with a later version.
+    /// UDP port of the SRT listener of the link (one listener for every peer, on all IPv4
+    /// addresses). Set it to offer the SRT transport: peers pull a stream over SRT when
+    /// their `transport` says `srt`. Every caller is authorised during the SRT handshake
+    /// with its link key (a signed stream id, and a passphrase derived from the key); a
+    /// caller without a valid signature never receives a byte. Needs `peers` or a `cluster`;
+    /// without either no listener is started. The other nodes of a cluster pull over it too. Default: none (HTTP-TS only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srt_port: Option<u16>,
     /// Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams
@@ -155,9 +159,34 @@ pub struct LinkPeer {
     /// it through).
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// Set only on the implicit peer entry of another node of this server's cluster (task
+    /// 15.4), never from a config file: such a peer sees every stream with every share, and
+    /// the `link` output of a stream (meant for outside peers) does not narrow it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub cluster_node: bool,
 }
 
 impl LinkPeer {
+    /// The implicit peer entry of the cluster node `id` (task 15.4): every stream, every
+    /// share including `dvr_mirror`, no address list, no filter and no limit on concurrent
+    /// pulls. Its key is never used: the keys of cluster nodes come from the cluster secret.
+    #[must_use]
+    pub fn cluster_node(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            key: Secret::new(""),
+            previous_key: None,
+            streams: LinkStreams::Keyword(LinkStreamsKeyword::All),
+            share: LinkShare::ALL.to_vec(),
+            allow: Vec::new(),
+            max_streams: u32::MAX,
+            enabled: true,
+            filter: super::ComponentFilter::default(),
+            cluster_node: true,
+        }
+    }
+
     /// Whether the peer's own share names `share`.
     #[must_use]
     pub fn shares(&self, share: LinkShare) -> bool {
@@ -169,12 +198,13 @@ impl LinkPeer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkPull {
-    /// HTTP-TS today; the best offered transport once more exist.
+    /// HTTP-TS (SRT is only used when it is asked for).
     #[default]
     Auto,
     /// HTTP-TS under `/link/v1/streams/{id}/ts`.
     Http,
-    /// SRT (comes with a later version; not accepted yet).
+    /// SRT on the publisher's `link.srt_port`; the pull fails (and the next provider is
+    /// tried) when the publisher does not offer it.
     Srt,
 }
 
@@ -214,10 +244,17 @@ pub struct LinkUpstream {
     /// Default: the upstream's own `id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<String>,
-    /// How the transport stream is pulled. Default: `auto`.
+    /// How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`
+    /// (HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<LinkPull>)]
     pub transport: LinkPull,
+    /// SRT latency in milliseconds for pulls from this upstream; the pull uses the largest
+    /// of this, the input's `latency_ms` and what the upstream offers. Default: what the
+    /// upstream offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 20, max = 10_000))]
+    pub srt_latency_ms: Option<u32>,
     /// Allow an `http://` URL. Requests and answers are signed either way, but over plain
     /// HTTP anyone on the path can read the streams.
     #[serde(default, skip_serializing_if = "d::is_false")]
@@ -437,7 +474,7 @@ impl LinkSelector {
 pub enum LinkTransport {
     /// HTTP-TS under `/link/v1/streams/{id}/ts`.
     Http,
-    /// SRT on `link.srt_port` (a later version).
+    /// SRT on `link.srt_port`.
     Srt,
 }
 
@@ -464,7 +501,7 @@ pub struct LinkOutput {
     /// grant covers it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<String>,
-    /// Transports offered. Default: `http` and `srt` (SRT comes with a later version).
+    /// Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set).
     #[serde(default = "transports::get", skip_serializing_if = "transports::is")]
     #[schemars(transform = transports::schema)]
     pub transports: Vec<LinkTransport>,

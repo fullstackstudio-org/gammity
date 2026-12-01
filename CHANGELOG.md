@@ -9,6 +9,34 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
+  over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
+  on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the
+  next one, or a backup input, takes over). Every SRT caller is authorised in the handshake with the link key,
+  before a byte moves: a signed stream id (peer, stream, time, nonce, HMAC; replays, expired ids, other keys,
+  address and grant checked like HTTP, refused with an SRT reject code) and an AES-256 passphrase derived from the
+  peer's key. The latency is the largest of the input's `latency_ms`, the new `link.upstreams[].srt_latency_ms` and
+  what the publisher offers (200 ms by default); the descriptor offers `srt` only while the listener is
+  configured; AES-256 is mandatory (a caller without the passphrase or with another key length is refused or closed before any data), and the nodes of a cluster pull over the same listener (`link.srt_port` on a node, `transport: "srt"` on a `gammity` input that names nodes). `GET /api/v1/link` shows the listener, and the round-trip time, loss and retransmissions of every
+  SRT pull on both sides. See "SRT as a transport" and its threat model in docs/link.md.
+
+- Cluster on the link (task 15.4): inside a cluster every node pulls any stream from the node that runs it over the
+  gammity link, with no `link` section. Every other node is an implicit link peer (every stream, every share, keys
+  derived from the cluster secret, both secrets during a rotation) answered on `cluster` listeners only, and an
+  implicit upstream (`cluster.nodes[].url`, the cluster's TLS) whose descriptors are fetched when their generation in
+  the node's catalogue moved (no watch loop between nodes). A `gammity` input may name nodes and groups in `from` and a
+  `stage`; the cluster resolver ranks the nodes that are up and have the stream (stage filter, overloaded nodes last,
+  sticky, least loaded first). Guide, preview and catch-up of the node follow through the existing derivation. The
+  descriptor fills `state.stage`; `GET /api/v1/link` shows node upstreams (`cluster_node`) and per input
+  `bitrate_bps` and `cluster_hop`. Validation refuses a name that is both an upstream and a node or group, this node
+  in `from`, a `link.peers` entry with a node id and a cluster group with the id of a node. Nodes are not rate
+  limited, share one grant, and follow a moved assignment generation of the cluster. A subscriber pauses and repeats
+  a request the publisher refused as rate limited (signed `429` or `503 busy`) instead of reconnecting.
+- `GET /api/v1/sources?kind=gammity&q=`: one searchable catalogue of the streams of the other cluster nodes and the
+  link upstreams, with provider health, codecs and stage, without URLs or keys. The "Other gammity servers" tab of
+  the new-stream wizard uses it (search, node or upstream, status, codecs; the transport of an upstream can be set to
+  HTTP-TS, inside the cluster it is automatic). Cluster and link catalogue entries carry `codecs`.
+
 - Fallback picture and video through the transcoder (task 13.12). A slate (`image` input) or a looping `file` as the
   last input of a transcoder's source stream now goes through the transcoder without changing the renditions: the
   feeder maps whatever the source carries onto a fixed track layout (the main input's PAT/PMT) by role (video by
@@ -36,6 +64,28 @@ All notable changes to gammity are documented in this file. The format is based 
   event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
   listed in `GET /streams/{id}/ecm`.
 
+- DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
+  crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
+  thumbnails and the programme list included), also while the upstream is down; no recorder runs for such a stream.
+  The publisher offers the raw archive to peers with the `dvr_mirror` share: `GET /link/v1/streams/{id}/dvr/extents`
+  (extent list with committed lengths, record counts and the SHA-256 of sealed extents) and ranged reads of
+  `.../extents/{day}/{name}.idx|.ts` (committed bytes only, digits-only names, a 2 s long poll for index growth),
+  read beside the recorder and signed like a stream. The mirror downloads missing sealed extents within the local
+  retention into resumable part files, verifies them (checksum, record CRCs, lengths) and places them atomically,
+  and follows the open extent as a live tail in the recorder's write order; it never rewrites a sealed local extent,
+  takes over the next extent when the upstream rolls, switches provider on failure and reports `not_shared` (without
+  relaying instead) when the share is missing. `settings.dvr.sync_mbps` caps the bandwidth (live), at most 2
+  transfers run per upstream. `GET /streams/{id}/dvr` shows `sync.state`, `lag_s`, `bytes_behind` and the provider;
+  metrics `gammity_dvr_sync_lag_seconds` and `gammity_dvr_sync_bytes_total`; the event `dvr_sync_lag` fires when a
+  copy is more than 60 s behind. `mirror.dvr: "mirror"` on a `gammity` input derives the section. The extents API
+  lives in `gammity-dvr` (`sync`), free of HTTP behind the `ExtentSource` trait. `GAMMITY_DVR_EXTENT_S` (with
+  `GAMMITY_TEST=1`) is a test knob that shortens extents. A failed session resumes the open tail instead of
+  wedging; refused downloads back off per extent (1 min doubling to 1 h); the publisher allows 4 reads and 4 long
+  polls per peer (`429` beyond, waited out by the mirror); list checksums are cached and lists say when they are
+  truncated; the mirror honours pause, disk pressure, removal and rename of its archive (state `paused`); a
+  `DELETE ?before=` on a mirror sets a floor the backfill respects; an upstream of another recording is refused
+  (`provider_incompatible`) instead of retried; part files are synced chunk by chunk; sealed identical copies are
+  checked against the upstream checksum (`sync.diverged`); shutdown waits for the mirrors to seal their tails.
 - DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
   guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs
   to play it; `programme-{unix}.m3u8` and `.ts` below `/dvr/{stream}/` (and the Flussonic alias) redirect (302, query

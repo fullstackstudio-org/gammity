@@ -719,6 +719,11 @@ export interface DvrSettings {
   min_free_gb?: number;
   /** What happens when the disk is full and nothing is old enough to delete. */
   on_full?: DvrOnFull;
+  /** Bandwidth cap in Mbit/s for copying archives from link upstreams
+   * (`streams[].dvr.sync.mode: "mirror"`), over all mirrored streams together. Default: no
+   * cap. At most 2 transfers run against one upstream at a time either way. Takes effect at
+   * once (no restart). */
+  sync_mbps?: number | null;
 }
 
 /** `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how. */
@@ -727,8 +732,9 @@ export interface DvrSync {
    * (`link.upstreams[]`), best first. Default: `"input"`. */
   from?: DvrSyncFrom;
   /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
-   * of the upstream's archive; `repair`: record locally and fill holes from the upstream.
-   * Only `proxy` is available in this version. */
+   * of the upstream's archive and serve catch-up from it (needs `enabled: true` and the
+   * upstream's `dvr_mirror` share; this server does not record the stream itself);
+   * `repair`: record locally and fill holes from the upstream (not available yet). */
   mode: DvrSyncMode;
 }
 
@@ -1647,8 +1653,8 @@ export type Input = {
   id: string;
   /** Inline form: the key of that peer entry. */
   key?: Secret | null;
-  /** SRT latency in milliseconds (only for the SRT transport, which comes with a later
-   * version). Default: what the upstream offers. */
+  /** SRT latency in milliseconds (only for the SRT transport); the pull uses the larger
+   * of this and what the upstream offers. Default: what the upstream offers. */
   latency_ms?: number | null;
   /** Which facilities of the stream to take over. */
   mirror?: GammityMirror;
@@ -1662,12 +1668,18 @@ export type Input = {
   priority?: number | null;
   /** Inline form: the link id of the other server. Default: `inline`. */
   publisher?: string | null;
+  /** Inside a cluster, when `from` names nodes or groups: pull only from a node that runs
+   * this stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own
+   * config), or from any node that has it (`any`, the default). */
+  stage?: string | null;
   /** The id of the stream at the upstream. Default: the id of this stream. */
   stream?: string | null;
   /** Seconds without data before the provider counts as failed and the next one is used.
    * Default: what the upstream suggests (its `hints`), else 10. */
   timeout_s?: number | null;
-  /** How the transport stream is pulled. Default: `auto`. */
+  /** How the transport stream is pulled: `http` (HTTP-TS), `srt` (the publisher's
+   * `link.srt_port`), or `auto` (the upstream entry's `transport`, which is HTTP-TS unless
+   * it says otherwise). Default: `auto`. */
   transport?: LinkPull;
   type: "gammity";
   /** Inline form: base URL of the other server's link listener, instead of `from`. */
@@ -1710,8 +1722,12 @@ export interface Link {
   /** The peers that may read streams of this server (default closed: without peers,
    * `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role. */
   peers?: LinkPeer[];
-  /** UDP port of the SRT listener of the link (one listener for every peer). Not used yet:
-   * the SRT transport of the link comes with a later version. */
+  /** UDP port of the SRT listener of the link (one listener for every peer, on all IPv4
+   * addresses). Set it to offer the SRT transport: peers pull a stream over SRT when
+   * their `transport` says `srt`. Every caller is authorised during the SRT handshake
+   * with its link key (a signed stream id, and a passphrase derived from the key); a
+   * caller without a valid signature never receives a byte. Needs `peers` or a `cluster`;
+   * without either no listener is started. The other nodes of a cluster pull over it too. Default: none (HTTP-TS only). */
   srt_port?: number | null;
   /** The servers this one pulls streams from (`gammity` inputs name them in `from`). Every
    * enabled upstream is contacted (`hello`, then one long-poll for changes) even while no
@@ -1838,7 +1854,12 @@ export interface LinkUpstream {
   /** The link id of the other server (its `link.id`): what every request is signed to.
    * Default: the upstream's own `id`. */
   publisher?: string | null;
-  /** How the transport stream is pulled. Default: `auto`. */
+  /** SRT latency in milliseconds for pulls from this upstream; the pull uses the largest
+   * of this, the input's `latency_ms` and what the upstream offers. Default: what the
+   * upstream offers. */
+  srt_latency_ms?: number | null;
+  /** How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`
+   * (HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`. */
   transport?: LinkPull;
   /** Base URL of the other server's link listener: `https://host:port`, without user info,
    * path or query. `http://` needs `allow_plaintext`. */
@@ -2550,7 +2571,7 @@ export type Output = {
   share?: LinkShare[] | null;
   /** SRT latency offered to subscribers, in milliseconds. Default: 200. */
   srt_latency_ms?: number;
-  /** Transports offered. Default: `http` and `srt` (SRT comes with a later version). */
+  /** Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set). */
   transports?: LinkTransport[];
   type: "link";
 };
@@ -3797,7 +3818,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

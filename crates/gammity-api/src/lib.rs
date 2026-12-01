@@ -417,7 +417,13 @@ impl ApiState {
     /// Makes this node a cluster member: the `/cluster/v1/` routes, `GET /cluster*` and the
     /// cluster metrics use `service`. Only the first call has an effect.
     pub fn set_cluster(&self, service: cluster::ClusterService) {
-        let _ = self.inner.cluster.set(service);
+        if self.inner.cluster.set(service).is_ok()
+            && let Some(service) = self.inner.cluster.get()
+        {
+            // The cluster on the link (task 15.4): the other nodes are link peers and
+            // upstreams of this one.
+            self.inner.link.set_cluster(service);
+        }
     }
 
     /// The cluster membership, when the config has a `cluster` section.
@@ -598,6 +604,7 @@ impl ApiState {
         }
         self.inner.scte35.spawn(self.inner.cancel.clone());
         self.inner.link.spawn(self.inner.cancel.clone());
+        self.inner.link.spawn_srt(self.inner.cancel.clone());
         self.inner.link.state().spawn(self.inner.cancel.clone());
         self.inner.link.deriver().spawn(self.inner.cancel.clone());
         self.inner

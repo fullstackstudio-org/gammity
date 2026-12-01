@@ -26,11 +26,12 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use gammity_config::model::{GammityInput, LinkUpstream};
+use gammity_config::model::{GammityInput, LinkPull, LinkUpstream};
 use gammity_core::stats::Counter;
 use gammity_core::{
     ProviderChoice, ProviderResolver, ProviderState, Source, SourceCtx, SourceError, SourceFactory,
@@ -40,10 +41,10 @@ use gammity_input::{AlignStats, TsBodyReader};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::client::TsFeed;
+use super::client::{NetStats, SrtPull, TsFeed};
 use super::resolver::StandaloneResolver;
 use super::state::{LinkState, provider_name};
-use crate::dto::LinkDescriptor;
+use crate::dto::{LinkDescriptor, LinkSrtStats};
 use crate::peer::client::FetchError;
 
 /// Seconds without data before a provider counts as failed, when neither the input nor the
@@ -62,8 +63,10 @@ pub struct GammityInfo {
     pub reason: Option<String>,
     /// The upstream it pulls from now.
     pub provider: Option<String>,
-    /// How it pulls.
+    /// How it pulls: `http` or `srt`.
     pub transport: &'static str,
+    /// Link statistics of the running SRT pull.
+    pub srt: Option<LinkSrtStats>,
     /// The generation of the provider's descriptor when the pull started.
     pub generation: Option<u64>,
     /// The servers the stream passed through before this one, the provider's own last.
@@ -80,6 +83,65 @@ pub struct GammityStats {
     /// TS alignment counters.
     pub align: AlignStats,
     info: Mutex<GammityInfo>,
+    /// The bitrate of the pull, measured without a lock on the packet path.
+    rate: RateMeter,
+}
+
+/// A bitrate over windows of about a second, with atomics only.
+#[derive(Debug)]
+struct RateMeter {
+    base: std::time::Instant,
+    /// Milliseconds after `base` when the current window started.
+    window_ms: AtomicU64,
+    /// Bytes of the current window.
+    bytes: AtomicU64,
+    /// The bitrate of the last finished window, bit/s.
+    last_bps: AtomicU64,
+}
+
+impl RateMeter {
+    fn new() -> Self {
+        Self {
+            base: std::time::Instant::now(),
+            window_ms: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            last_bps: AtomicU64::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.base.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn add(&self, n: u64) {
+        self.bytes.fetch_add(n, Ordering::Relaxed);
+        let now = self.now_ms();
+        let start = self.window_ms.load(Ordering::Relaxed);
+        let elapsed = now.saturating_sub(start);
+        // One caller closes the window; the others go on counting into the next one.
+        if elapsed >= 1000
+            && self
+                .window_ms
+                .compare_exchange(start, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let bytes = self.bytes.swap(0, Ordering::Relaxed);
+            self.last_bps
+                .store(bytes.saturating_mul(8000) / elapsed, Ordering::Relaxed);
+        }
+    }
+
+    fn bps(&self) -> u64 {
+        if self
+            .now_ms()
+            .saturating_sub(self.window_ms.load(Ordering::Relaxed))
+            > 3000
+        {
+            0
+        } else {
+            self.last_bps.load(Ordering::Relaxed)
+        }
+    }
 }
 
 impl Default for GammityStats {
@@ -88,11 +150,13 @@ impl Default for GammityStats {
             bytes: Counter::default(),
             reconnects: Counter::default(),
             align: AlignStats::default(),
+            rate: RateMeter::new(),
             info: Mutex::new(GammityInfo {
                 state: "idle",
                 reason: None,
                 provider: None,
                 transport: "http",
+                srt: None,
                 generation: None,
                 via: Vec::new(),
             }),
@@ -109,6 +173,18 @@ impl GammityStats {
     #[must_use]
     pub fn info(&self) -> GammityInfo {
         self.guard().clone()
+    }
+
+    /// Counts `n` bytes received for the bitrate.
+    fn count(&self, n: usize) {
+        self.bytes.add(n as u64);
+        self.rate.add(n as u64);
+    }
+
+    /// The bitrate over the last measuring window, bit/s; 0 when nothing arrived for 3 s.
+    #[must_use]
+    pub fn bitrate_bps(&self) -> u64 {
+        self.rate.bps()
     }
 
     fn set_state(&self, state: &'static str, reason: Option<String>) {
@@ -129,6 +205,30 @@ impl GammityStats {
         i.provider = None;
         i.generation = None;
         i.via.clear();
+        i.srt = None;
+    }
+
+    /// The transport of the pull that is starting (`latency_ms` is the SRT latency asked for).
+    fn set_transport(&self, transport: &'static str, latency_ms: Option<u32>) {
+        let mut i = self.guard();
+        i.transport = transport;
+        i.srt = latency_ms.map(|latency_ms| LinkSrtStats {
+            rtt_us: 0,
+            lost: 0,
+            retransmitted: 0,
+            dropped: 0,
+            latency_ms: Some(latency_ms),
+        });
+    }
+
+    /// The statistics of the running SRT connection.
+    fn set_net(&self, net: NetStats) {
+        if let Some(srt) = self.guard().srt.as_mut() {
+            srt.rtt_us = net.rtt_us;
+            srt.lost = net.lost;
+            srt.retransmitted = net.retransmitted;
+            srt.dropped = net.dropped;
+        }
     }
 }
 
@@ -145,6 +245,9 @@ pub struct GammityFactory {
     stream: String,
     providers: Vec<String>,
     timeout_s: Option<u32>,
+    /// The input's own transport and SRT latency.
+    transport: LinkPull,
+    latency_ms: Option<u32>,
     key: SourceKey,
     state: LinkState,
     resolver: Arc<dyn ProviderResolver>,
@@ -190,6 +293,7 @@ impl GammityFactory {
                     u.key.raw().hash(&mut hasher);
                     u.previous_key.as_ref().map(|k| k.raw()).hash(&mut hasher);
                     u.transport.as_str().hash(&mut hasher);
+                    u.srt_latency_ms.hash(&mut hasher);
                     u.allow_plaintext.hash(&mut hasher);
                     u.ca.hash(&mut hasher);
                     u.enabled.hash(&mut hasher);
@@ -199,6 +303,8 @@ impl GammityFactory {
         }
         input.timeout_s.hash(&mut hasher);
         input.transport.as_str().hash(&mut hasher);
+        input.latency_ms.hash(&mut hasher);
+        input.stage.hash(&mut hasher);
         // Two inputs with different filters are different sources.
         let filter = gammity_output::filter::component_filter(&input.filter);
         filter.as_ref().map(|f| f.fingerprint()).hash(&mut hasher);
@@ -211,14 +317,38 @@ impl GammityFactory {
             shown.join(","),
             hasher.finish()
         ));
-        let stats = state.input_stats(own_stream, &input.id, &stream, &providers);
+        let config = state.config();
+        // The input shows its providers with the cluster groups replaced by their nodes.
+        let shown_providers = input.providers_in(own_stream, &config);
+        // A `from` that names cluster nodes or groups is ranked from the cluster view (task
+        // 15.4); everything else by the standalone resolver.
+        let resolver: Arc<dyn ProviderResolver> = match state.cluster() {
+            Some(cluster) if input.names_cluster(&config) => {
+                Arc::new(crate::cluster::resolver::ClusterResolver::new(
+                    cluster.clone(),
+                    state.clone(),
+                    input.stage.clone(),
+                ))
+            }
+            _ => Arc::new(StandaloneResolver::new(state.clone())),
+        };
+        let stats = state.input_stats(
+            own_stream,
+            &input.id,
+            &stream,
+            &shown_providers,
+            &providers,
+            Some(Arc::downgrade(&resolver)),
+        );
         Self {
             stream,
             providers,
             timeout_s: input.timeout_s,
+            transport: input.transport,
+            latency_ms: input.latency_ms,
             key,
             state: state.clone(),
-            resolver: Arc::new(StandaloneResolver::new(state.clone())),
+            resolver,
             stats,
             filter,
         }
@@ -248,6 +378,8 @@ impl SourceFactory for GammityFactory {
             stream: self.stream.clone(),
             providers: self.providers.clone(),
             timeout_s: self.timeout_s,
+            transport: self.transport,
+            latency_ms: self.latency_ms,
             state: self.state.clone(),
             resolver: Arc::clone(&self.resolver),
             stats: Arc::clone(&self.stats),
@@ -255,6 +387,44 @@ impl SourceFactory for GammityFactory {
             fails: HashMap::new(),
         }))
     }
+}
+
+/// Which transport a pull uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pull {
+    Http,
+    Srt,
+}
+
+/// SRT latency in milliseconds when nothing asks for one.
+const DEFAULT_SRT_LATENCY_MS: u32 = 200;
+
+/// The transport of a pull: the input's own choice, else the upstream entry's, else HTTP-TS
+/// (`auto` never picks SRT by itself).
+fn choose_transport(input: LinkPull, upstream: LinkPull) -> Pull {
+    match (input, upstream) {
+        (LinkPull::Srt, _) | (LinkPull::Auto, LinkPull::Srt) => Pull::Srt,
+        _ => Pull::Http,
+    }
+}
+
+/// The SRT latency of a pull: the largest of what the input, the upstream entry and the
+/// publisher's offer ask for (200 ms when none does), within what SRT accepts.
+fn srt_latency_ms(input: Option<u32>, upstream: Option<u32>, offered: Option<u32>) -> u32 {
+    [input, upstream, offered]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(DEFAULT_SRT_LATENCY_MS)
+        .clamp(20, 10_000)
+}
+
+/// The SRT offer of a descriptor: the publisher's port and the latency it suggests (its
+/// offer, else its hint).
+fn srt_offer(descriptor: &LinkDescriptor) -> Option<(u16, Option<u32>)> {
+    let offer = descriptor.transports.iter().find(|t| t.kind == "srt")?;
+    let hint = descriptor.hints.as_ref().map(|h| h.srt_latency_ms);
+    Some((offer.port?, offer.latency_ms.or(hint)))
 }
 
 /// A provider that failed: when it may be tried again.
@@ -286,6 +456,8 @@ struct GammitySource {
     stream: String,
     providers: Vec<String>,
     timeout_s: Option<u32>,
+    transport: LinkPull,
+    latency_ms: Option<u32>,
     state: LinkState,
     resolver: Arc<dyn ProviderResolver>,
     stats: Arc<GammityStats>,
@@ -369,6 +541,12 @@ impl GammitySource {
         let Some(current) = ranked.iter().find(|c| c.provider == provider) else {
             return true;
         };
+        if self
+            .resolver
+            .should_move(&self.stream, &self.providers, provider)
+        {
+            return true;
+        }
         match current.state {
             ProviderState::Missing | ProviderState::Loop => true,
             ProviderState::Standby => {
@@ -401,10 +579,41 @@ impl GammitySource {
         let (idle, head) = self.timeouts(descriptor.as_deref());
         self.stats.set_provider(provider, descriptor.as_deref());
         self.set_status(ctx, SourceStatus::Connecting);
-        let opened = tokio::select! {
-            biased;
-            () = ctx.cancel.cancelled() => return Pulled::Cancelled,
-            r = api.open_ts(&self.stream, head, idle + Duration::from_secs(5)) => r,
+        let pull = choose_transport(self.transport, upstream.spec().transport);
+        let opened = match pull {
+            Pull::Http => {
+                self.stats.set_transport("http", None);
+                tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Pulled::Cancelled,
+                    r = api.open_ts(&self.stream, head, idle + Duration::from_secs(5)) => r,
+                }
+            }
+            Pull::Srt => {
+                // An explicit `srt` never silently becomes HTTP: the provider fails, and the
+                // next one (or a backup input) takes over.
+                self.stats.set_transport("srt", None);
+                let Some((port, hint)) = descriptor.as_deref().and_then(srt_offer) else {
+                    return failed(
+                        "the upstream does not offer SRT for this stream (link.srt_port is not set there, or its link output offers HTTP only)"
+                            .to_owned(),
+                        false,
+                    );
+                };
+                let latency_ms =
+                    srt_latency_ms(self.latency_ms, upstream.spec().srt_latency_ms, hint);
+                self.stats.set_transport("srt", Some(latency_ms));
+                let request = SrtPull {
+                    port,
+                    latency: Duration::from_millis(u64::from(latency_ms)),
+                    head,
+                };
+                tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Pulled::Cancelled,
+                    r = api.open_srt(&self.stream, &request) => r,
+                }
+            }
         };
         let mut feed: Box<dyn TsFeed> = match opened {
             Ok(feed) => feed,
@@ -415,12 +624,19 @@ impl GammitySource {
         let mut got_data = false;
         let mut watching = true;
         let mut deadline = Instant::now() + idle;
+        let mut net = tokio::time::interval(Duration::from_secs(1));
+        net.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Pulled::Cancelled,
                 () = tokio::time::sleep_until(deadline) => {
                     return failed(format!("no data for {} s", idle.as_secs()), got_data);
+                }
+                _ = net.tick(), if pull == Pull::Srt => {
+                    if let Some(stats) = feed.net_stats() {
+                        self.stats.set_net(stats);
+                    }
                 }
                 changed = changes.changed(), if watching => {
                     if changed.is_err() {
@@ -431,9 +647,12 @@ impl GammitySource {
                 }
                 next = feed.next_chunk() => match next {
                     Ok(Some(bytes)) => {
+                        if !got_data {
+                            self.resolver.pulled(&self.stream, provider);
+                        }
                         got_data = true;
                         deadline = Instant::now() + idle;
-                        self.stats.bytes.add(bytes.len() as u64);
+                        self.stats.count(bytes.len());
                         self.reader.feed(&bytes, ctx, &self.stats.align);
                     }
                     Ok(None) => {
@@ -548,6 +767,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auto_never_picks_srt_by_itself_and_the_input_wins_over_the_upstream() {
+        use LinkPull::{Auto, Http, Srt};
+        assert_eq!(choose_transport(Auto, Auto), Pull::Http);
+        assert_eq!(choose_transport(Auto, Http), Pull::Http);
+        assert_eq!(choose_transport(Auto, Srt), Pull::Srt);
+        assert_eq!(choose_transport(Srt, Auto), Pull::Srt);
+        assert_eq!(choose_transport(Srt, Http), Pull::Srt);
+        assert_eq!(choose_transport(Http, Srt), Pull::Http);
+    }
+
+    #[test]
+    fn the_srt_latency_is_the_largest_ask_within_what_srt_takes() {
+        assert_eq!(srt_latency_ms(None, None, None), 200);
+        assert_eq!(srt_latency_ms(Some(500), Some(300), Some(200)), 500);
+        assert_eq!(srt_latency_ms(Some(100), None, Some(250)), 250);
+        assert_eq!(srt_latency_ms(None, Some(400), None), 400);
+        assert_eq!(srt_latency_ms(Some(5), None, None), 20);
+        assert_eq!(srt_latency_ms(Some(60_000), None, None), 10_000);
+    }
+
+    #[test]
+    fn the_srt_offer_comes_from_the_descriptor() {
+        let mut d = LinkDescriptor::default();
+        assert_eq!(srt_offer(&d), None);
+        d.transports.push(crate::dto::LinkTransportOffer {
+            kind: "http_ts".into(),
+            path: Some("/link/v1/streams/ch1/ts".into()),
+            port: None,
+            latency_ms: None,
+        });
+        assert_eq!(srt_offer(&d), None, "no srt entry");
+        d.transports.push(crate::dto::LinkTransportOffer {
+            kind: "srt".into(),
+            path: None,
+            port: Some(9001),
+            latency_ms: Some(250),
+        });
+        assert_eq!(srt_offer(&d), Some((9001, Some(250))));
+        d.transports[1].port = None;
+        assert_eq!(srt_offer(&d), None, "an offer without a port is no offer");
+    }
+
+    #[test]
     fn the_pause_before_trying_a_provider_again_doubles_to_a_cap() {
         let pauses: Vec<u64> = (1..=8).map(|n| cooldown(n).as_secs()).collect();
         assert_eq!(pauses, vec![1, 2, 4, 8, 16, 30, 30, 30]);
@@ -559,6 +821,8 @@ mod tests {
             stream: "ch1".into(),
             providers: vec![],
             timeout_s: None,
+            transport: LinkPull::Auto,
+            latency_ms: None,
             state: dummy_state(),
             resolver: Arc::new(NoResolver),
             stats: Arc::default(),

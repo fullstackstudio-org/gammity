@@ -18,9 +18,11 @@ use axum::body::Bytes;
 use gammity_config::model::{LinkUpstream, MIN_LINK_KEY_LEN};
 use serde::Deserialize;
 
-use super::PREFIX;
+use gammity_srt::{RejectKind, SrtConnection, SrtError, SrtOptions, SrtPassphrase};
+
+use super::{PREFIX, serve_srt};
 use crate::dto::{LinkCataloguePage, LinkDescriptor, LinkWatchAnswer};
-use crate::peer::auth::{LINK, SigningKeys};
+use crate::peer::auth::{KeySlot, LINK, SigningKeys, new_nonce, now_ms};
 use crate::peer::client::{Call, FetchError, PeerClient, PeerStream};
 
 /// Largest `hello` answer.
@@ -164,11 +166,43 @@ impl fmt::Debug for EpgDocument {
     }
 }
 
+/// What the pull over SRT needs of the publisher's offer (the `srt` entry of the descriptor's
+/// `transports`) and of this input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SrtPull {
+    /// The publisher's UDP port (`link.srt_port` there); the host is the one of the
+    /// upstream's URL.
+    pub port: u16,
+    /// The latency to ask for: the largest of what the input, the upstream entry and the
+    /// publisher want.
+    pub latency: Duration,
+    /// How long the handshake may take.
+    pub head: Duration,
+}
+
+/// Link statistics of a pull that has any (SRT), as the receiver sees them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetStats {
+    /// Smoothed round-trip time in microseconds (0: not measured yet).
+    pub rtt_us: u64,
+    /// Packets detected as lost.
+    pub lost: u64,
+    /// Retransmitted packets received (recovered losses).
+    pub retransmitted: u64,
+    /// Packets dropped because they could not be recovered within the latency.
+    pub dropped: u64,
+}
+
 /// A transport stream (or another long body) being pulled.
 #[async_trait]
 pub trait TsFeed: Send {
     /// The next chunk of the stream; `Ok(None)` when the publisher ended it.
     async fn next_chunk(&mut self) -> Result<Option<Bytes>, FetchError>;
+
+    /// Statistics of the connection, for transports that have them.
+    fn net_stats(&self) -> Option<NetStats> {
+        None
+    }
 }
 
 #[async_trait]
@@ -227,6 +261,19 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
         idle: Duration,
     ) -> Result<Box<dyn TsFeed>, FetchError>;
 
+    /// Pulls the stream over SRT (task 15L.11): a caller on the publisher's `link.srt_port`,
+    /// authorised in the handshake with a stream id signed with the link key and a passphrase
+    /// derived from it. Waits at most `pull.head` for the handshake.
+    async fn open_srt(
+        &self,
+        _stream: &str,
+        _pull: &SrtPull,
+    ) -> Result<Box<dyn TsFeed>, FetchError> {
+        Err(FetchError::Unreachable(
+            "this upstream cannot be pulled over SRT".to_owned(),
+        ))
+    }
+
     /// `GET /link/v1/streams/{id}/dvr/{file}` (`file` is a checked catch-up file name).
     /// Any status the upstream signed comes back; a `5xx` is an error.
     async fn open_dvr(
@@ -235,6 +282,56 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
         file: &str,
         ask: &DvrAsk,
     ) -> Result<DvrAnswer, FetchError>;
+
+    /// `GET /link/v1/streams/{id}/dvr/extents?from=&to=` (Unix seconds, task 15L.9): the
+    /// signed status and body (at most [`EXTENTS_LIMIT`] bytes). A `5xx` is an error.
+    async fn dvr_extents(
+        &self,
+        _stream: &str,
+        _from_s: Option<i64>,
+        _to_s: Option<i64>,
+    ) -> Result<(u16, Bytes), FetchError> {
+        Err(FetchError::Unreachable(
+            "this upstream offers no archive copy".to_owned(),
+        ))
+    }
+
+    /// `GET /link/v1/streams/{id}/dvr/extents/{path}` with `Range: bytes={start}-{end}`
+    /// (`path` is `YYYY-MM-DD/HHMMSS.idx|ts`), `?wait=1` to long-poll an index for bytes
+    /// beyond `start`: the signed status and body. A `5xx` is an error.
+    async fn dvr_extent_range(
+        &self,
+        _stream: &str,
+        _path: &str,
+        _start: u64,
+        _end: u64,
+        _wait: bool,
+    ) -> Result<(u16, Bytes), FetchError> {
+        Err(FetchError::Unreachable(
+            "this upstream offers no archive copy".to_owned(),
+        ))
+    }
+}
+
+/// Largest extent list the link carries.
+pub const EXTENTS_LIMIT: usize = 8 * 1024 * 1024;
+/// How long an extent read may take to start (an index read long-polls up to 2 s).
+const EXTENTS_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an extent read may go without data.
+const EXTENTS_IDLE: Duration = Duration::from_secs(30);
+
+/// Reads a relayed body of at most `limit` bytes.
+async fn read_body(feed: &mut dyn TsFeed, limit: usize) -> Result<Bytes, FetchError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = feed.next_chunk().await? {
+        if out.len() + chunk.len() > limit {
+            return Err(FetchError::Unreachable(
+                "the answer is too large".to_owned(),
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(out))
 }
 
 /// Builds the [`UpstreamApi`] of an upstream entry. Called at every (re)connect, so a changed
@@ -242,6 +339,20 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
 pub trait Connector: Send + Sync + fmt::Debug {
     /// The api for `upstream`; the error is a message for people (never a key).
     fn connect(&self, upstream: &LinkUpstream) -> Result<Arc<dyn UpstreamApi>, String>;
+
+    /// The api for the implicit upstream of another cluster node (task 15.4), signed with
+    /// the cluster's link keys.
+    fn connect_node(
+        &self,
+        upstream: &LinkUpstream,
+        cluster: &crate::cluster::ClusterService,
+    ) -> Result<Arc<dyn UpstreamApi>, String> {
+        Ok(Arc::new(HttpUpstreamApi::for_node(
+            upstream,
+            cluster.link_keys(),
+            cluster.client().tls().cloned(),
+        )?))
+    }
 }
 
 /// Percent-encodes a stream id for a path segment (ids are plain in practice).
@@ -262,9 +373,11 @@ pub struct HttpUpstreamApi {
     client: PeerClient,
     base_url: String,
     audience: String,
-    keys: SigningKeys,
+    /// The id this server has at the upstream (the `u` of an SRT stream id).
+    peer: String,
+    keys: Arc<SigningKeys>,
     /// The key before a rotation, tried once when the current one is refused.
-    previous: Option<SigningKeys>,
+    previous: Option<Arc<SigningKeys>>,
     /// The previous key is the one that works.
     use_previous: AtomicBool,
 }
@@ -319,8 +432,30 @@ impl HttpUpstreamApi {
             client,
             base_url: upstream.url.trim_end_matches('/').to_owned(),
             audience: upstream.audience().to_owned(),
-            keys: SigningKeys::single(LINK, key.as_bytes()),
-            previous: previous.map(|p| SigningKeys::single(LINK, p.as_bytes())),
+            peer: upstream.peer.clone(),
+            keys: Arc::new(SigningKeys::single(LINK, key.as_bytes())),
+            previous: previous.map(|p| Arc::new(SigningKeys::single(LINK, p.as_bytes()))),
+            use_previous: AtomicBool::new(false),
+        })
+    }
+
+    /// The api of another node of this server's cluster (task 15.4): the request is signed
+    /// with the link keys of the cluster secret (`keys`, both secrets during a rotation are
+    /// accepted by the other side) to the node's id, over the cluster's mutual TLS when it
+    /// has one.
+    pub fn for_node(
+        upstream: &LinkUpstream,
+        keys: Arc<SigningKeys>,
+        tls: Option<crate::tls::TlsClientCert>,
+    ) -> Result<Self, String> {
+        let client = PeerClient::new(LINK, &upstream.peer, tls)?;
+        Ok(Self {
+            client,
+            base_url: upstream.url.trim_end_matches('/').to_owned(),
+            audience: upstream.audience().to_owned(),
+            peer: upstream.peer.clone(),
+            keys,
+            previous: None,
             use_previous: AtomicBool::new(false),
         })
     }
@@ -460,6 +595,54 @@ impl UpstreamApi for HttpUpstreamApi {
         Ok(Box::new(stream))
     }
 
+    async fn open_srt(&self, stream: &str, pull: &SrtPull) -> Result<Box<dyn TsFeed>, FetchError> {
+        let url = reqwest::Url::parse(&self.base_url)
+            .map_err(|e| FetchError::Unreachable(format!("invalid upstream URL: {e}")))?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| FetchError::Unreachable("the upstream URL has no host".to_owned()))?;
+        // The listener is IPv4: prefer an A record when the name has both.
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, pull.port))
+            .await
+            .map_err(|e| FetchError::Unreachable(format!("cannot resolve {host}: {e}")))?
+            .collect();
+        let target = resolved
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or(resolved.first())
+            .ok_or_else(|| FetchError::Unreachable(format!("{host} has no address")))?;
+        let remote = target.to_string();
+        let keys = self.keys();
+        let nonce = new_nonce()
+            .ok_or_else(|| FetchError::Unreachable("no randomness for a nonce".to_owned()))?;
+        let stream_id = serve_srt::SrtStreamId::signed(
+            keys,
+            KeySlot::Current,
+            &self.audience,
+            stream,
+            &self.peer,
+            now_ms(),
+            &nonce,
+        )
+        .map_err(|e| FetchError::Unreachable(format!("cannot name the stream over SRT: {e}")))?;
+        let invalid = |e: SrtError| FetchError::Unreachable(format!("SRT: {e}"));
+        let opts = SrtOptions {
+            latency: pull.latency,
+            passphrase: Some(
+                SrtPassphrase::new(keys.srt_passphrase(KeySlot::Current)).map_err(invalid)?,
+            ),
+            // AES-256.
+            pbkeylen: 32,
+            streamid: Some(stream_id),
+            connect_timeout: pull.head.max(Duration::from_secs(1)),
+            ..SrtOptions::default()
+        };
+        match gammity_srt::connect(&remote, &opts).await {
+            Ok(conn) => Ok(Box::new(SrtFeed { conn })),
+            Err(e) => Err(srt_failure(e)),
+        }
+    }
+
     async fn open_dvr(
         &self,
         stream: &str,
@@ -497,6 +680,66 @@ impl UpstreamApi for HttpUpstreamApi {
         })
     }
 
+    async fn dvr_extents(
+        &self,
+        stream: &str,
+        from_s: Option<i64>,
+        to_s: Option<i64>,
+    ) -> Result<(u16, Bytes), FetchError> {
+        let mut path = format!("{PREFIX}/streams/{}/dvr/extents", segment(stream));
+        let mut sep = '?';
+        for (k, v) in [("from", from_s), ("to", to_s)] {
+            if let Some(v) = v {
+                path.push_str(&format!("{sep}{k}={v}"));
+                sep = '&';
+            }
+        }
+        let call = self.call(&path, 0, EXTENTS_TIMEOUT);
+        let mut answer = self
+            .client
+            .get_relay(&call, EXTENTS_IDLE, None, None, &[])
+            .await?;
+        let status = answer.status;
+        let body = read_body(&mut answer, EXTENTS_LIMIT).await?;
+        Ok((status, body))
+    }
+
+    async fn dvr_extent_range(
+        &self,
+        stream: &str,
+        path: &str,
+        start: u64,
+        end: u64,
+        wait: bool,
+    ) -> Result<(u16, Bytes), FetchError> {
+        // `path` was rendered from parsed numbers: digits, `-`, `/` and `.` only.
+        let mut url = format!("{PREFIX}/streams/{}/dvr/extents/{path}", segment(stream));
+        if wait {
+            url.push_str("?wait=1");
+        }
+        let call = self.call(&url, 0, EXTENTS_TIMEOUT);
+        let range = format!("bytes={start}-{end}");
+        let mut answer = self
+            .client
+            .get_relay(&call, EXTENTS_IDLE, Some(&range), None, &[])
+            .await?;
+        let status = answer.status;
+        if status == 206
+            && !answer
+                .header("content-range")
+                .is_some_and(|c| c.starts_with(&format!("bytes {start}-")))
+        {
+            return Err(FetchError::Unreachable(
+                "the answer covers another range".to_owned(),
+            ));
+        }
+        let limit = usize::try_from(end.saturating_sub(start))
+            .unwrap_or(usize::MAX)
+            .saturating_add(64 * 1024);
+        let body = read_body(&mut answer, limit).await?;
+        Ok((status, body))
+    }
+
     async fn open_epg(
         &self,
         etag: Option<&str>,
@@ -518,6 +761,47 @@ impl UpstreamApi for HttpUpstreamApi {
             length: s.length,
             body: Box::new(s),
         }))
+    }
+}
+
+/// A pull over SRT.
+struct SrtFeed {
+    conn: SrtConnection,
+}
+
+#[async_trait]
+impl TsFeed for SrtFeed {
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>, FetchError> {
+        Ok(self.conn.recv_batch().await)
+    }
+
+    fn net_stats(&self) -> Option<NetStats> {
+        let s = self.conn.stats()?;
+        Some(NetStats {
+            rtt_us: s
+                .rtt
+                .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX)),
+            lost: s.rx_lost,
+            retransmitted: s.rx_retransmitted,
+            dropped: s.rx_dropped,
+        })
+    }
+}
+
+/// What a failed SRT connect means for the input: a refusal by the publisher's handshake is
+/// told apart from a network failure, without ever repeating more than a code.
+fn srt_failure(e: SrtError) -> FetchError {
+    match e {
+        SrtError::Rejected(RejectKind::Unauthorized) => FetchError::Refused("unauthorized".into()),
+        SrtError::Rejected(RejectKind::Forbidden) => FetchError::Unreachable(
+            "the upstream does not offer this stream to this server over SRT".to_owned(),
+        ),
+        SrtError::Rejected(RejectKind::Busy) => FetchError::Busy,
+        SrtError::Rejected(kind) => {
+            FetchError::Unreachable(format!("SRT handshake refused: {kind}"))
+        }
+        SrtError::Timeout => FetchError::Unreachable("SRT handshake timed out".to_owned()),
+        other => FetchError::Unreachable(format!("SRT: {other}")),
     }
 }
 

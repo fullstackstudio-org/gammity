@@ -83,6 +83,23 @@ ssh -p <port> root@<vm-host> 'cd /opt/gammity-<name> && E2E_REQUIRE=all ~/.cargo
 `E2E_REQUIRE=all` makes a missing tool fail the test instead of skipping it.
 Nothing should be skipped on the VM.
 
+### The gammity link over SRT on a lossy loopback
+
+`crates/gammity/tests/link_srt.rs` runs real `gammity` processes on loopback: a subscriber pulls over SRT while HTTP
+stays the default for the inputs that do not ask for it, an explicit `srt` is never silently HTTP, a provider that
+dies is replaced, and a removed peer is refused in the handshake. One more test, `a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms`,
+only runs when the loopback really loses packets (it skips itself without `GAMMITY_TEST_NETEM`): 2 % loss, a stream
+over SRT at 200 ms latency that has no continuity errors after the join and shows the retransmissions that repaired it.
+Put the loss in a network namespace of its own, so nothing else on the machine feels it:
+
+```sh
+ip netns add srt15
+ip netns exec srt15 ip link set lo up
+ip netns exec srt15 tc qdisc add dev lo root netem loss 2%
+ip netns exec srt15 env GAMMITY_TEST_NETEM=1 ~/.cargo/bin/cargo test -p gammity --test link_srt a_lossy_link -- --nocapture
+ip netns del srt15
+```
+
 ## Required tools (e2e)
 
 Only `cargo` is required. The rest adds extra validation and is skipped with a visible message
@@ -493,6 +510,20 @@ When the file wraps around, the first PCR packet of every PCR PID gets a `discon
 source rewrites them after the first pass. To be safe, most file scenarios capture less than
 one pass (80 %); `file_loop_is_signalled_on_the_pcr_and_continuous` and
 `file_loop_of_program_102_is_continuous` loop 2.5 times and require 0 CC errors.
+
+### DVR mirror over the link (`crates/gammity/tests/link_dvr_mirror.rs`, `crates/gammity-dvr/src/sync/`)
+
+The harness test starts an origin that records and an edge that mirrors its archive (`mirror.dvr: "mirror"`). The
+environment variable `GAMMITY_DVR_EXTENT_S` (1 to 600, a test knob, logged as a warning, and only read together with
+`GAMMITY_TEST=1`) makes extents roll after that many seconds instead of 600, so the test sees a dozen extents seal in under a minute instead of hours. It checks that
+the sealed extents are byte-identical on both sides, that the copy stays less than 5 s behind, that a killed and
+restarted edge converges (only the extent open at the kill differs: its prefix and a continuation), and that the edge
+still serves the range when the origin is gone. It is in the slow set. The writer's crash tests (every cut point of
+the last two tail appends, a crash at every step of a placement) and the fake-upstream scenarios (rolling extents, an
+upstream restart with and without lost records, retention deleting an extent during its download, a slow upstream,
+the bandwidth cap, a refused share, provider failover, a session that fails mid-tail and resumes, busy answers,
+placements that keep being refused, a deleted range, a paused and a renamed archive, an incompatible provider) run
+in the quick tier as unit tests of `gammity-dvr`.
 
 ### T2-MI (`crates/gammity-input/tests/t2mi.rs`, `crates/gammity-dvb/tests/t2mi.rs`)
 

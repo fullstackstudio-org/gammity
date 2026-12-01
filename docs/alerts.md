@@ -55,6 +55,7 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `softcam_failover` | a softcam input switched to a backup softcam because the one in charge failed (time-outs, empty answers or a lost connection; see [cas.md](cas.md#primary-backups-and-parallel-mode)) | `input` (the stream's input), `from` (the softcam that failed), `reason` (the new softcam and what happened) |
 | `softcam_recovered` | a softcam input is served by an earlier, preferred softcam again | `input` (the stream's input), `from` (the softcam that was in charge), `reason` |
 | `cluster_config_out_of_sync` | this node refused the shared config of the cluster (it does not validate here) and keeps running its last good config; reported once per refused revision; the stream is empty (see [cluster.md](cluster.md#shared-configuration)) | `input` (the refused shared revision), `from` (the controller), `reason` (the problems) |
+| `dvr_sync_lag` | the mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind its upstream's newest data; at most once a minute per stream (see [link.md](link.md#mirror-a-copy-of-the-upstreams-archive)) | `input` (the upstream), `reason` (the lag) |
 
 The opt-in events occur once per viewer, publisher or archive, so they are only sent when they are listed in `events`.
 An exporter without an `events` list never sends them.

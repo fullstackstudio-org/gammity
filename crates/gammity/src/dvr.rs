@@ -69,7 +69,27 @@ pub fn manager_config(config: &Config, config_path: &Path) -> DvrConfig {
         DvrOnFull::DeleteOldest => OnFull::DeleteOldest,
         DvrOnFull::Pause => OnFull::Pause,
     };
+    if let Some(secs) = extent_seconds_override() {
+        cfg.writer.roll.max_duration_ms = secs * 1000;
+    }
     cfg
+}
+
+/// Test knob: `GAMMITY_DVR_EXTENT_S` shortens the extents (10 minutes by default) so the
+/// multi-process tests see extents roll and seal within seconds. Only read together with
+/// `GAMMITY_TEST=1`, so a stray variable cannot change a production archive.
+fn extent_seconds_override() -> Option<i64> {
+    if std::env::var("GAMMITY_TEST").ok().as_deref() != Some("1") {
+        return None;
+    }
+    let v: i64 = std::env::var("GAMMITY_DVR_EXTENT_S").ok()?.parse().ok()?;
+    (1..=600).contains(&v).then(|| {
+        tracing::warn!(
+            seconds = v,
+            "GAMMITY_DVR_EXTENT_S is set: DVR extents roll early (test knob)"
+        );
+        v
+    })
 }
 
 /// The archive of a stream. Stream ids are 1 to 64 characters of `a-z`, `0-9`, `_` and `-`,

@@ -793,15 +793,18 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut process,
     );
     // The DVR manager is built once at start (directory, threads, disk limits).
-    // `flussonic_urls` and `max_exports` are read on every request.
+    // `flussonic_urls` and `max_exports` are read on every request, `sync_mbps` by the
+    // mirrors as they copy.
     field(
         crate::model::DvrSettings {
             flussonic_urls: true,
             max_exports: 0,
+            sync_mbps: None,
             ..old.dvr.clone()
         } != crate::model::DvrSettings {
             flussonic_urls: true,
             max_exports: 0,
+            sync_mbps: None,
             ..new.dvr.clone()
         },
         "dvr",
@@ -815,6 +818,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(
         old.dvr.max_exports != new.dvr.max_exports,
         "dvr.max_exports",
+        &mut live,
+    );
+    field(
+        old.dvr.sync_mbps != new.dvr.sync_mbps,
+        "dvr.sync_mbps",
         &mut live,
     );
     field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);
@@ -969,6 +977,23 @@ mod tests {
         let changed = diff(&d, &e);
         assert_eq!(changes(&changed), vec![("a", StreamChange::Unchanged)]);
         assert_eq!(changed.sections[0].action, SectionAction::Live);
+    }
+
+    #[test]
+    fn the_srt_port_of_the_link_moves_only_the_listener() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let with_port = |port: &str| {
+            format!(
+                r#""link": {{ "srt_port": {port}, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }},"#
+            )
+        };
+        let a = config(&stream("a", OUT_UDP), &with_port("9100"));
+        let b = config(&stream("a", OUT_UDP), &with_port("9200"));
+        let d = diff(&a, &b);
+        assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Link);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
     }
 
     /// A stream with one `gammity` input pulling from upstream `hq`.

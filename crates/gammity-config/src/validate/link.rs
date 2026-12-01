@@ -6,11 +6,14 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkUpstream, ListenerRole,
-    MAX_LINK_MIRRORS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, Output,
+    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkTransport,
+    LinkUpstream, ListenerRole, MAX_LINK_MIRRORS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS,
+    MIN_LINK_KEY_LEN, Output,
 };
 use crate::secret::Secret;
 
+/// The stages a `gammity` input can ask for inside a cluster.
+const GAMMITY_STAGES: [&str; 4] = ["any", "ingest", "transcode", "local"];
 /// The warning for a component filter next to a shared archive.
 const ARCHIVE_UNFILTERED: &str = "applies to the live transport stream only: the archive (share dvr, dvr_mirror) is served unfiltered; remove dvr and dvr_mirror from the share if the filtered components must not reach the peer";
 
@@ -42,6 +45,12 @@ impl Validator {
         if link.srt_port == Some(0) {
             self.error("link.srt_port", "must be a port from 1 to 65535");
         }
+        if link.srt_port.is_some() && !link.publishes() && c.cluster.is_none() {
+            self.warn(
+                "link.srt_port",
+                "no link.peers and no cluster: nobody may connect, so no SRT listener is started",
+            );
+        }
         if link.peers.len() > MAX_LINK_PEERS {
             self.error(
                 "link.peers",
@@ -62,6 +71,18 @@ impl Validator {
                 self.error(
                     &format!("{base}.id"),
                     format!("peer id {:?} also appears in link.peers[{first}]", peer.id),
+                );
+            }
+            if c.cluster
+                .as_ref()
+                .is_some_and(|cl| cl.node(&peer.id).is_some())
+            {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "{:?} is the id of a cluster node: cluster nodes are link peers implicitly (with keys from the cluster secret), remove this entry",
+                        peer.id
+                    ),
                 );
             }
             self.link_key(&format!("{base}.key"), &peer.key);
@@ -320,6 +341,12 @@ impl Validator {
                 "must name at least one transport",
             );
         }
+        if o.enabled && o.transports == [LinkTransport::Srt] && self.link_srt_port.is_none() {
+            self.warn(
+                &format!("{base}.transports"),
+                "only srt is offered but link.srt_port is not set: peers cannot pull this stream",
+            );
+        }
     }
 
     /// Remembers the upstream ids, for the `from` of `gammity` inputs (before the streams are
@@ -331,6 +358,16 @@ impl Validator {
             .iter()
             .map(|u| (u.id.clone(), u.enabled))
             .collect();
+        self.link_srt_port = c.link.srt_port;
+        self.cluster_names = c
+            .cluster
+            .as_ref()
+            .map(|cl| super::ClusterNames {
+                own: Some(cl.id.clone()),
+                nodes: cl.nodes.iter().map(|n| n.id.clone()).collect(),
+                groups: cl.groups.iter().map(|g| g.id.clone()).collect(),
+            })
+            .unwrap_or_default();
     }
 
     /// `link.upstreams`: unique ids, a URL without user info, path or query that is `https`
@@ -359,6 +396,15 @@ impl Validator {
                     ),
                 );
             }
+            if self.cluster_names.is_node_or_group(&u.id) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "{:?} is also a node or group of the cluster: a gammity input could not tell which one it names (cluster nodes are upstreams implicitly)",
+                        u.id
+                    ),
+                );
+            }
             self.upstream_fields(&base, u);
         }
     }
@@ -382,10 +428,18 @@ impl Validator {
         if let Some(previous) = &u.previous_key {
             self.link_key(&format!("{base}.previous_key"), previous);
         }
-        if u.transport == LinkPull::Srt {
+        if u.srt_latency_ms.is_some() && u.transport == LinkPull::Http {
+            self.warn(
+                &format!("{base}.srt_latency_ms"),
+                "only the SRT transport uses a latency; this upstream's transport is \"http\": ignored",
+            );
+        }
+        if let Some(ms) = u.srt_latency_ms
+            && !(20..=10_000).contains(&ms)
+        {
             self.error(
-                &format!("{base}.transport"),
-                "the SRT transport of the link comes with a later version; use \"auto\" or \"http\"",
+                &format!("{base}.srt_latency_ms"),
+                "must be from 20 to 10000 milliseconds",
             );
         }
         if let Some(ca) = &u.ca
@@ -476,12 +530,6 @@ impl Validator {
                     "peer, key, previous_key, publisher, allow_plaintext and ca belong to the inline form: set url too, or use from",
                 );
             }
-            if i.transport == LinkPull::Srt {
-                self.error(
-                    &format!("{base}.transport"),
-                    "the SRT transport of the link comes with a later version; use \"auto\" or \"http\"",
-                );
-            }
         }
         let mut named: HashSet<&str> = HashSet::new();
         for (k, id) in i.from.iter().enumerate() {
@@ -490,11 +538,33 @@ impl Validator {
                 self.warn(&path, format!("upstream {id:?} is listed twice"));
                 continue;
             }
+            if self.cluster_names.own.as_deref() == Some(id.as_str()) {
+                self.error(
+                    &path,
+                    format!("{id:?} is this node: a node does not pull from itself"),
+                );
+                continue;
+            }
+            if self.cluster_names.is_node_or_group(id) {
+                // A node or group of the cluster (task 15.4); a name that is both an upstream
+                // and a node is reported at the upstream.
+                continue;
+            }
             match self.link_upstreams.iter().find(|(u, _)| u == id) {
                 None => {
-                    let ids: Vec<&str> = self.link_upstreams.iter().map(|u| u.0.as_str()).collect();
-                    let message =
-                        super::unknown_reference(id, "an upstream", "link.upstreams", &ids);
+                    let mut ids: Vec<&str> =
+                        self.link_upstreams.iter().map(|u| u.0.as_str()).collect();
+                    ids.extend(self.cluster_names.nodes.iter().map(String::as_str));
+                    ids.extend(self.cluster_names.groups.iter().map(String::as_str));
+                    let (what, where_) = if self.cluster_names.own.is_some() {
+                        (
+                            "an upstream, a node or a group",
+                            "link.upstreams, cluster.nodes or cluster.groups",
+                        )
+                    } else {
+                        ("an upstream", "link.upstreams")
+                    };
+                    let message = super::unknown_reference(id, what, where_, &ids);
                     self.error(&path, message);
                 }
                 Some((_, false)) => self.warn(
@@ -509,10 +579,28 @@ impl Validator {
         {
             self.error(&format!("{base}.stream"), ID_RULE);
         }
-        if i.latency_ms.is_some() {
+        if let Some(stage) = &i.stage {
+            let path = format!("{base}.stage");
+            if !GAMMITY_STAGES.contains(&stage.as_str()) {
+                self.error(
+                    &path,
+                    format!("must be one of {}", GAMMITY_STAGES.join(", ")),
+                );
+            } else if !i
+                .from
+                .iter()
+                .any(|p| self.cluster_names.is_node_or_group(p))
+            {
+                self.warn(
+                    &path,
+                    "only applies when from names nodes or groups of the cluster: ignored",
+                );
+            }
+        }
+        if i.latency_ms.is_some() && i.transport == LinkPull::Http {
             self.warn(
                 &format!("{base}.latency_ms"),
-                "only the SRT transport uses a latency, and that comes with a later version: ignored",
+                "only the SRT transport uses a latency; the transport is \"http\": ignored",
             );
         }
     }
@@ -775,10 +863,106 @@ mod tests {
             "link.upstreams[2].id",
             "link.upstreams[2].peer",
             "link.upstreams[2].key",
-            "link.upstreams[2].transport",
         ] {
             assert!(at(&found, path)[0].is_error(), "{path}: {found:?}");
         }
+    }
+
+    #[test]
+    fn the_srt_transport_is_accepted_and_its_latency_is_checked() {
+        // SRT on an upstream and on an input.
+        let found = pulling(
+            &format!(
+                "[{}]",
+                upstream(r#", "transport": "srt", "srt_latency_ms": 300"#)
+            ),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "transport": "srt", "latency_ms": 400 }"#,
+        );
+        assert!(found.is_empty(), "{found:?}");
+        // A latency SRT does not take.
+        let found = pulling(
+            &format!("[{}]", upstream(r#", "srt_latency_ms": 5"#)),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"] }"#,
+        );
+        assert!(
+            at(&found, "link.upstreams[0].srt_latency_ms")[0].is_error(),
+            "{found:?}"
+        );
+        // A latency next to HTTP does nothing: said, not refused.
+        let found = pulling(
+            &format!(
+                "[{}]",
+                upstream(r#", "transport": "http", "srt_latency_ms": 300"#)
+            ),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "transport": "http", "latency_ms": 300 }"#,
+        );
+        for path in [
+            "link.upstreams[0].srt_latency_ms",
+            "streams[0].inputs[0].latency_ms",
+        ] {
+            let w = at(&found, path);
+            assert_eq!(w.len(), 1, "{path}: {found:?}");
+            assert!(!w[0].is_error(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_srt_port_needs_peers_and_a_link_output_that_offers_it() {
+        let streams = |transports: &str| {
+            format!(
+                r#"[{{ "id": "ch1", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                    "outputs": [{{ "type": "link", "id": "l", "transports": {transports} }}] }}]"#
+            )
+        };
+        // A port and peers, the default transports: clean.
+        let json = config(
+            &format!(r#"{{ "srt_port": 9100, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["http", "srt"]"#),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(found.is_empty(), "{found:?}");
+        // A port without peers: nobody can connect.
+        let json = config(
+            r#"{ "srt_port": 9100 }"#,
+            STREAM,
+            r#"[{ "bind": "127.0.0.1:8000" }]"#,
+        );
+        let found = issues(&json);
+        let w = at(&found, "link.srt_port");
+        assert_eq!(w.len(), 1, "{found:?}");
+        assert!(!w[0].is_error());
+        // An output that offers only SRT without a port offers nothing.
+        let json = config(
+            &format!(r#"{{ "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["srt"]"#),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        let w = at(&found, "streams[0].outputs[0].transports");
+        assert_eq!(w.len(), 1, "{found:?}");
+        assert!(!w[0].is_error());
+        // With the port set it is fine.
+        let json = config(
+            &format!(r#"{{ "srt_port": 9100, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["srt"]"#),
+            LISTENERS,
+        );
+        assert!(issues(&json).is_empty());
+        // The UDP port is not shared with an SRT listener output.
+        let json = config(
+            &format!(r#"{{ "srt_port": 9100, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            r#"[{ "id": "ch1", "inputs": [{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }],
+                "outputs": [{ "type": "srt", "id": "s", "mode": "listener", "port": 9100 }] }]"#,
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(
+            found
+                .iter()
+                .any(|i| i.is_error() && i.message.contains("9100")),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -944,5 +1128,78 @@ mod tests {
                 .any(|i| i.is_error() && i.path.ends_with(".type")),
             "{found:?}"
         );
+    }
+
+    /// A config of node `a` of a cluster `a`, `b`, `c` with the group `origins` (b, c),
+    /// optional link upstreams and peers, and one stream pulling with `input`.
+    fn in_cluster(link: &str, input: &str) -> Vec<Issue> {
+        let json = format!(
+            r#"{{ "version": 1,
+                "http": {{ "listeners": [{{ "bind": "127.0.0.1:8000" }}, {{ "bind": "0.0.0.0:9000", "roles": ["cluster"] }}] }},
+                "cluster": {{ "id": "a", "secret": "cluster-secret-0123456789abcdef-0123", "allow_plaintext": true,
+                    "nodes": [{{ "id": "a", "url": "http://127.0.0.1:9000" }}, {{ "id": "b", "url": "http://127.0.0.1:9001" }},
+                              {{ "id": "c", "url": "http://127.0.0.1:9002" }}],
+                    "groups": [{{ "id": "origins", "nodes": ["b", "c"] }}] }},
+                "link": {link},
+                "streams": [{{ "id": "ch1", "inputs": [{{ "type": "gammity", "id": "g" {input} }}] }}] }}"#
+        );
+        issues(&json)
+    }
+
+    #[test]
+    fn inside_a_cluster_from_names_nodes_and_groups() {
+        let found = in_cluster("{}", r#", "from": ["b", "origins"], "stage": "local""#);
+        assert!(found.iter().all(|i| !i.is_error()), "{found:?}");
+        // Unknown names say where names come from.
+        let found = in_cluster("{}", r#", "from": ["ghost"]"#);
+        let e = at(&found, "streams[0].inputs[0].from[0]");
+        assert!(e[0].is_error(), "{found:?}");
+        assert!(e[0].message.contains("cluster.nodes"), "{e:?}");
+        // This node itself.
+        let found = in_cluster("{}", r#", "from": ["a"]"#);
+        assert!(at(&found, "streams[0].inputs[0].from[0]")[0].is_error());
+        // A stage that does not exist; one that applies to nothing.
+        let found = in_cluster("{}", r#", "from": ["b"], "stage": "decode""#);
+        assert!(
+            at(&found, "streams[0].inputs[0].stage")[0].is_error(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_both_an_upstream_and_a_node_is_an_error() {
+        let link = format!(
+            r#"{{ "upstreams": [{{ "id": "b", "url": "https://b.example.net", "peer": "a", "key": "{KEY}" }},
+                {{ "id": "origins", "url": "https://o.example.net", "peer": "a", "key": "{KEY}" }}] }}"#
+        );
+        let found = in_cluster(&link, r#", "from": ["b"]"#);
+        assert!(
+            at(&found, "link.upstreams[0].id")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "link.upstreams[1].id")[0].is_error(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_cluster_node_is_never_a_configured_link_peer() {
+        let link = format!(
+            r#"{{ "peers": [{{ "id": "b", "key": "{KEY}" }}, {{ "id": "edge", "key": "{KEY}" }}] }}"#
+        );
+        let found = in_cluster(&link, r#", "from": ["b"]"#);
+        assert!(at(&found, "link.peers[0].id")[0].is_error(), "{found:?}");
+        assert!(at(&found, "link.peers[1].id").is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn outside_a_cluster_a_stage_is_ignored_with_a_warning() {
+        let found = pulling(
+            &format!("[{}]", upstream("")),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "stage": "ingest" }"#,
+        );
+        let w = at(&found, "streams[0].inputs[0].stage");
+        assert!(!w.is_empty() && !w[0].is_error(), "{found:?}");
     }
 }

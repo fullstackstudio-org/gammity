@@ -42,6 +42,7 @@ export const EVENT_TEXT: Record<string, string> = {
   input_stalled: 'Input stalled',
   mirror_down: 'Mirror down',
   buffer_underrun: 'Buffer ran dry',
+  dvr_sync_lag: 'Archive mirror behind',
 };
 
 /** Events that are bad news, for the colour of the line. */

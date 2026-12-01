@@ -68,6 +68,8 @@ pub struct PeerView {
     pub error: Option<String>,
     /// The last catalogue fetched, with its generation.
     pub catalogue: Option<Arc<Catalogue>>,
+    /// The position of every stream id in [`PeerView::catalogue`].
+    pub catalogue_index: Arc<std::collections::HashMap<String, usize>>,
     /// The last DVR range table fetched.
     pub dvr: Option<Arc<DvrRanges>>,
 }
@@ -84,8 +86,16 @@ impl PeerView {
             status: None,
             error: Some("not reached yet".to_owned()),
             catalogue: None,
+            catalogue_index: Arc::default(),
             dvr: None,
         }
+    }
+
+    /// The catalogue entry of stream `id`, when the catalogue was read and lists it.
+    #[must_use]
+    pub fn catalogue_entry(&self, id: &str) -> Option<&crate::dto::CatalogueEntry> {
+        let i = *self.catalogue_index.get(id)?;
+        self.catalogue.as_ref()?.streams.get(i)
     }
 
     fn set_state(&mut self, state: NodeState, now: Instant) {
@@ -258,6 +268,14 @@ impl ClusterView {
     /// Stores the catalogue fetched from `id`.
     pub fn record_catalogue(&mut self, id: &str, catalogue: Catalogue) {
         if let Some(peer) = self.peers.get_mut(id) {
+            peer.catalogue_index = Arc::new(
+                catalogue
+                    .streams
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (e.id.clone(), i))
+                    .collect(),
+            );
             peer.catalogue = Some(Arc::new(catalogue));
         }
     }

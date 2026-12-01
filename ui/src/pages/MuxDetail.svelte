@@ -23,6 +23,7 @@
   import type { Node } from '../lib/schema';
   import AdvancedJson from '../lib/components/AdvancedJson.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import DeleteReview from '../lib/components/DeleteReview.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -148,12 +149,14 @@
     restarting = false;
   }
 
-  async function remove() {
-    if (!row || !watched) return;
+  /** The review of the delete: the stored multiplex against nothing, sent with the revision it was read at. */
+  let del = $state<DeleteReview | undefined>();
+  async function remove(revision: string): Promise<boolean> {
+    if (!row || !watched) return false;
     removing = true;
-    const done = await deleteMux(watched, row.name);
+    const done = await deleteMux(watched, row.name, revision);
     removing = false;
-    if (done) window.location.hash = '#/multiplexes';
+    return done;
   }
 
   // ---- services ---------------------------------------------------------------------------
@@ -268,15 +271,7 @@
           <!-- Operators can only turn multiplexes on and off, and restart them. -->
         {:else if live.canEditConfig}
           <a class="btn" href={newMuxHref(watched ?? undefined)}><Icon name="copy" size={15} /> Duplicate</a>
-          <ConfirmButton
-            label="Delete"
-            confirmText="Delete this multiplex from the config?"
-            danger
-            busy={removing}
-            onconfirm={remove}
-          >
-            {#snippet icon()}<Icon name="trash" size={15} />{/snippet}
-          </ConfirmButton>
+          <button type="button" class="btn danger" disabled={removing} onclick={() => void del?.start()}><Icon name="trash" size={15} /> Delete</button>
         {/if}
       </div>
     {/if}
@@ -713,6 +708,17 @@
     {#if settingsTab}<EditBar {s} />{/if}
   {/if}
 </div>
+
+{#if !creating && watched}
+  {#snippet deleteNote()}
+    <p>
+      <strong>{row?.name ?? watched}</strong> and its outputs are removed from the config.
+      {#if (row?.sessions ?? 0) > 0}{row?.sessions} {row?.sessions === 1 ? 'viewer is' : 'viewers are'} watching it now and will be disconnected.{/if}
+      The config history keeps the previous version.
+    </p>
+  {/snippet}
+  <DeleteReview bind:this={del} base="/multiplexes" id={watched} noun="multiplex" note={deleteNote} {remove} ondeleted={() => (window.location.hash = '#/multiplexes')} />
+{/if}
 
 <style>
   .note {
