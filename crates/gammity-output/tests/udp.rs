@@ -726,3 +726,125 @@ async fn a_closed_gate_sends_nothing_and_a_lapsed_one_stops_by_itself() {
         GATE_NOW.store(1_000, std::sync::atomic::Ordering::SeqCst);
     }
 }
+
+/// A TS packet of `pid` with payload and continuity counter `cc`.
+fn ts_packet(pid: u16, cc: u8) -> [u8; TS_PACKET_SIZE] {
+    let mut p = [0xFFu8; TS_PACKET_SIZE];
+    p[0] = 0x47;
+    p[1] = ((pid >> 8) as u8) & 0x1F;
+    p[2] = (pid & 0xFF) as u8;
+    p[3] = 0x10 | (cc & 0x0F);
+    p
+}
+
+/// Task 15.12: on the active gate of a hot-standby pair (all cells open or all closed) a
+/// passive output sends zero datagrams, keeps its socket, and resumes within one flush
+/// interval of the switch to active; after the resume the continuity counters run on
+/// without a break (one jump at the resume, as after a restart of the output).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_passive_standby_output_sends_nothing_and_resumes_at_once() {
+    let (sock, port) = receiver().await;
+    let gates = gammity_core::gate::Gates::new(gate_now);
+    gates.set_all(gammity_core::gate::CLOSED);
+    let cfg = udp_config(port, serde_json::json!({}));
+    let factory = UdpOutputFactory::new(&cfg).unwrap();
+    let stats = factory.stats();
+    let spec_out = OutputSpec {
+        id: OutputId::new("u1"),
+        fingerprint: 1,
+        factory: Arc::new(factory),
+        gate: gates.gate("s1/u1"),
+    };
+    let source = MockSourceFactory::new("mock://udp-standby");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    assert!(wait_until(WAIT, || source.is_running()).await);
+    let feeder = {
+        let source = source.clone();
+        tokio::spawn(async move {
+            let mut cc = 0u8;
+            loop {
+                let mut chunk = Vec::with_capacity(7 * TS_PACKET_SIZE);
+                for _ in 0..7 {
+                    chunk.extend_from_slice(&ts_packet(0x100, cc));
+                    cc = (cc + 1) & 0x0F;
+                }
+                source.feed(TsChunk::new_unchecked(
+                    bytes::Bytes::from(chunk),
+                    std::time::Instant::now(),
+                ));
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+    };
+    // Passive: nothing leaves, the output keeps running.
+    assert_eq!(count_for(&sock, Duration::from_millis(600)).await, 0);
+    assert_eq!(stats.datagrams.get(), 0);
+    // Active: the first datagram arrives within a flush interval.
+    let switched = tokio::time::Instant::now();
+    gates.set_all(gammity_core::gate::OPEN);
+    let mut buf = vec![0u8; 65536];
+    let n = tokio::time::timeout(Duration::from_secs(2), sock.recv(&mut buf))
+        .await
+        .expect("a datagram after the switch")
+        .unwrap();
+    assert!(
+        switched.elapsed() < Duration::from_millis(100),
+        "resumed after {:?}",
+        switched.elapsed()
+    );
+    // The counters run on from the first resumed packet.
+    let mut last: Option<u8> = None;
+    let mut packets = 0;
+    let mut breaks = 0;
+    let mut check = |data: &[u8]| {
+        for p in data.chunks(TS_PACKET_SIZE) {
+            let cc = p[3] & 0x0F;
+            if let Some(prev) = last
+                && cc != (prev + 1) & 0x0F
+            {
+                breaks += 1;
+            }
+            last = Some(cc);
+            packets += 1;
+        }
+    };
+    check(&buf[..n]);
+    let end = tokio::time::Instant::now() + Duration::from_millis(300);
+    while let Ok(Ok(n)) = tokio::time::timeout_at(end, sock.recv(&mut buf)).await {
+        check(&buf[..n]);
+    }
+    assert!(packets > 100, "{packets} packets");
+    assert_eq!(breaks, 0, "continuity breaks after the resume");
+    // Passive again: it stops within a flush.
+    gates.set_all(gammity_core::gate::CLOSED);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = count_for(&sock, Duration::from_millis(30)).await;
+    assert_eq!(count_for(&sock, Duration::from_millis(400)).await, 0);
+    feeder.abort();
+    sup.shutdown().await;
+}
+
+/// `source_address` (task 15.12): the datagrams leave with it. Linux only: there the whole
+/// of 127.0.0.0/8 is local, so 127.0.0.2 can be bound without configuring anything.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_address_is_the_source_of_the_datagrams() {
+    let (sock, port) = receiver().await;
+    let cfg = udp_config(port, serde_json::json!({ "source_address": "127.0.0.2" }));
+    let (spec_out, _stats) = udp_spec(&cfg);
+    let source = MockSourceFactory::new("mock://udp-source-address");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    let data = read_fixture("h264_aac_spts.ts");
+    feed_once(&source, &data).await;
+    let mut buf = vec![0u8; 65536];
+    let (_, from) = tokio::time::timeout(WAIT, sock.recv_from(&mut buf))
+        .await
+        .expect("a datagram")
+        .unwrap();
+    assert_eq!(from.ip(), std::net::IpAddr::from([127, 0, 0, 2]));
+    sup.shutdown().await;
+}

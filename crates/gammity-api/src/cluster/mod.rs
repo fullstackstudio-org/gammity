@@ -51,6 +51,10 @@ pub mod shared_config;
 mod shared_sim;
 pub mod shared_store;
 pub mod stage;
+pub mod standby;
+pub mod standby_machine;
+#[cfg(test)]
+mod standby_sim;
 pub mod status;
 pub mod table;
 pub mod term;
@@ -174,6 +178,8 @@ struct Inner {
     assignments: tokio::sync::watch::Sender<u64>,
     /// What the balancer counted and decided (task 15.9).
     balancer: balancer::Stats,
+    /// The hot-standby pair (task 15.12), with `cluster.standby`.
+    standby: Option<standby::Standby>,
 }
 
 /// A node whose archive holds a requested range (task 15.11): its id and the base URL
@@ -330,6 +336,7 @@ impl ClusterService {
                 changes: tokio::sync::watch::channel(0).0,
                 assignments: tokio::sync::watch::channel(0).0,
                 balancer: balancer::Stats::default(),
+                standby: standby::Standby::new(cluster),
             }),
         })
     }
@@ -386,6 +393,12 @@ impl ClusterService {
     #[must_use]
     pub fn shared(&self) -> &shared_config::SharedConfig {
         &self.inner.shared
+    }
+
+    /// The hot-standby pair of this node (task 15.12), with `cluster.standby`.
+    #[must_use]
+    pub fn standby(&self) -> Option<&standby::Standby> {
+        self.inner.standby.as_ref()
     }
 
     /// Placement on this node (task 15.6): the assignment table, draining, fencing.
@@ -511,6 +524,9 @@ impl ClusterService {
         if let Some(tls) = self.inner.client.tls() {
             // The client certificate is renewed like the listeners' certificates.
             tls.watch(cancel.clone());
+        }
+        if let Some(sb) = &self.inner.standby {
+            sb.spawn(self, api, &cancel);
         }
         let this = self.clone();
         let token = cancel.clone();
@@ -1149,6 +1165,7 @@ impl ClusterService {
                 .collect(),
             nodes,
             controller: Some(self.inner.controller.view()),
+            standby: self.inner.standby.as_ref().map(standby::Standby::view),
         }
     }
 }
@@ -1237,6 +1254,9 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/shared/fetch", post(shared_fetch))
         .route("/assignments", get(peer_assignments))
         .route("/drain", post(peer_drain))
+        .route("/standby/heartbeat", post(standby_heartbeat))
+        .route("/standby/demote", post(standby_demote))
+        .route("/standby/promote", post(standby_promote))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -1317,6 +1337,115 @@ async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "not_persisted", &e);
     }
     json_answer(&serde_json::json!({ "ok": true, "draining": body.draining }))
+}
+
+/// The pair of this node and the body of a standby route from its peer; `Err` is the ready
+/// refusal. Only the configured peer may talk to the pair routes.
+#[allow(
+    clippy::result_large_err,
+    reason = "the refusal is a ready response handed straight back to axum"
+)]
+fn standby_body<T: serde::de::DeserializeOwned>(
+    api: &ApiState,
+    sender: &str,
+    body: &[u8],
+) -> Result<standby::Standby, Response> {
+    let Some(sb) = api.cluster().and_then(|c| c.standby().cloned()) else {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no standby pair",
+        ));
+    };
+    if sender != sb.peer() {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "not_peer",
+            "only the peer of the standby pair may send this",
+        ));
+    }
+    serde_json::from_slice::<T>(body).map(|_| sb).map_err(|_| {
+        refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "invalid standby request",
+        )
+    })
+}
+
+/// `POST /cluster/v1/standby/heartbeat` (task 15.12): the peer's report; the answer is this
+/// node's.
+async fn standby_heartbeat(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    let sb = match standby_body::<standby_machine::Report>(&api, &sender, &body) {
+        Ok(sb) => sb,
+        Err(r) => return r,
+    };
+    let Ok(report) = serde_json::from_slice::<standby_machine::Report>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid heartbeat");
+    };
+    if report.id != sender {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "the report names another node",
+        );
+    }
+    json_answer(&sb.on_heartbeat(report, Some(&api)))
+}
+
+/// `POST /cluster/v1/standby/demote`: the peer moves the active role away from this node
+/// (first half of a switch). Answered once the gate is closed and settled.
+async fn standby_demote(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    let sb = match standby_body::<standby::HandBody>(&api, &sender, &body) {
+        Ok(sb) => sb,
+        Err(r) => return r,
+    };
+    let Ok(hand) = serde_json::from_slice::<standby::HandBody>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid demote");
+    };
+    if hand.from.id != sender {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "the report names another node",
+        );
+    }
+    json_answer(&sb.on_demote(hand.from, Some(&api)).await)
+}
+
+/// `POST /cluster/v1/standby/promote`: the peer stepped down and hands the active role to
+/// this node (second half of a switch). Refused while the peer still says it is active.
+async fn standby_promote(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    let sb = match standby_body::<standby::HandBody>(&api, &sender, &body) {
+        Ok(sb) => sb,
+        Err(r) => return r,
+    };
+    let Ok(hand) = serde_json::from_slice::<standby::HandBody>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid promote");
+    };
+    if hand.from.id != sender {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "the report names another node",
+        );
+    }
+    match sb.on_promote(hand.from, Some(&api)) {
+        Ok(report) => json_answer(&report),
+        Err(e) => refuse(StatusCode::CONFLICT, "peer_active", &e),
+    }
 }
 
 /// Starts or ends draining node `id` (task 15.6): this node itself, or another node through

@@ -1592,6 +1592,17 @@
             "null"
           ]
         },
+        "standby": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterStandby"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the\noutputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP\npush, Simulcrypt) send only on the active one. Exclusive with `placement` and with the\n`controller` role. Changing it needs a restart."
+        },
         "sync": {
           "anyOf": [
             {
@@ -1764,6 +1775,55 @@
           "type": "string"
         }
       ]
+    },
+    "ClusterStandby": {
+      "additionalProperties": false,
+      "description": "The hot-standby pair (`cluster.standby`, AD-56).\n\nThe two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`\nfor its peer: when the peer is active it becomes passive; when the peer does not answer\nit becomes active, but only while a majority of the `witness` targets is reachable (an\nisolated node stays passive); when both start together the higher `priority` wins, then\nthe lower node id. A node that comes back stays passive unless `preempt`. Two actives\nafter a partition heals: the one that ranks lower becomes passive at once.",
+      "properties": {
+        "dead_after_ms": {
+          "default": 1500,
+          "description": "The peer is down when its heartbeat has not been answered for this long, in\nmilliseconds (1000 to 60000). Default: 1500.",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "peer": {
+          "description": "The other node of the pair (an id of `cluster.nodes`).",
+          "type": "string"
+        },
+        "preempt": {
+          "description": "A node that comes back takes the active role from a peer that ranks lower (the peer\nhands it over first, so there are never two actives). Default: false (a returning\nnode stays passive).",
+          "type": "boolean"
+        },
+        "preempt_delay_ms": {
+          "default": 30000,
+          "description": "With `preempt`: how long a returning node runs, and its streams with outputs that\nsend only on the active node must be on air, before it asks for the role, in\nmilliseconds (0 to 3600000). Default: 30000.",
+          "format": "uint32",
+          "maximum": 3600000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "priority": {
+          "default": 100,
+          "description": "The rank of this node when both decide at once (0 to 1000, higher wins; equal: the\nlower node id). Default: 100.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "witness": {
+          "description": "Things a node must reach before it takes the active role from a peer it cannot hear\n(at most 8): `tcp://host:port` (a TCP connect) or an `http://` / `https://` URL (a GET\nanswered below 500). A majority must answer. Use things on the path to the viewers,\nsuch as the gateway. Empty: a node that cannot hear its peer always becomes active.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "peer"
+      ],
+      "type": "object"
     },
     "ClusterSync": {
       "additionalProperties": false,
@@ -8218,6 +8278,14 @@
                 "null"
               ]
             },
+            "source_address": {
+              "description": "Source address of the datagrams: the socket is bound to it (receivers of\nsource-specific multicast accept only the source they joined). In a hot-standby pair\nuse the virtual address keepalived moves to the active node, and set\n`net.ipv4.ip_nonlocal_bind = 1` (`net.ipv6.ip_nonlocal_bind` for IPv6) on both nodes\nso the passive node can open its socket before the address is on it.",
+              "format": "ip",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stage": {
               "anyOf": [
                 {
@@ -8228,6 +8296,17 @@
                 }
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -8325,6 +8404,17 @@
                 }
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -8452,6 +8542,17 @@
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+            },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
               "description": "Subtitle renditions (WebVTT). Default: `\"auto\"`."
@@ -8565,6 +8666,17 @@
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+            },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
               "description": "Subtitle adaptation sets (WebVTT in fMP4). Default: `\"auto\"`."
@@ -8669,6 +8781,17 @@
                 }
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "icecast",
@@ -8835,6 +8958,17 @@
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+            },
             "statsout_s": {
               "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
               "format": "uint32",
@@ -8934,6 +9068,17 @@
                 }
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "preview",
@@ -9038,6 +9183,17 @@
                 }
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "rtmp",
@@ -9147,6 +9303,17 @@
               "default": "dvb_c",
               "description": "Broadcast standard."
             },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+            },
             "symbol_rate_kbd": {
               "description": "DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the\nfirst generation only support 6900.",
               "format": "uint32",
@@ -9220,6 +9387,17 @@
                 }
               ],
               "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "timeout_s": {
               "default": 10,
@@ -9398,6 +9576,21 @@
         {
           "const": "deliver",
           "description": "On every node of the stream's deliver groups.",
+          "type": "string"
+        }
+      ]
+    },
+    "OutputStandby": {
+      "description": "`outputs[].standby`: whether an output sends on both nodes of a hot-standby pair\n(AD-56).",
+      "oneOf": [
+        {
+          "const": "active_only",
+          "description": "Only on the active node: the output is built on both, and the passive one sends\nnothing.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "On both nodes.",
           "type": "string"
         }
       ]
@@ -13981,6 +14174,16 @@
         {
           "const": "cluster_node_down",
           "description": "A cluster node that runs jobs stopped answering the controller; its jobs are placed\nagain. The stream is empty, `input` names the node.",
+          "type": "string"
+        },
+        {
+          "const": "standby_active",
+          "description": "This node of a hot-standby pair (`cluster.standby`) became active: its push outputs\nsend from now on. The stream is empty, `input` names this node, `from` the role it\nhad (`init` or `passive`), `reason` why.",
+          "type": "string"
+        },
+        {
+          "const": "standby_passive",
+          "description": "This node of a hot-standby pair became passive: its push outputs stop sending. The\nstream is empty, `input` names this node, `from` the role it had, `reason` why.",
           "type": "string"
         },
         {

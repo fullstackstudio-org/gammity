@@ -1,0 +1,71 @@
+# keepalived for a gammity hot-standby pair (cluster.standby, AD-56/AD-57).
+#
+# gammity decides which node of the pair is active; keepalived only moves a virtual address
+# to that node, so viewers, a multicast router or a source-specific multicast receiver always
+# reach the active node under one address. gammity has no VRRP of its own.
+#
+# Install this file as /etc/keepalived/keepalived.conf on both nodes. Change per node:
+#   - interface and virtual_ipaddress (the same virtual address on both nodes);
+#   - unicast_src_ip / unicast_peer (this node and the other node), or remove both blocks to
+#     use multicast VRRP adverts;
+#   - the URL: the loopback address and port of gammity's api listener on this node (the
+#     script never reads gammity's config file, so keepalived needs no access to it);
+#   - the token file: a read-only API token for the script:
+#       gammity token create --name keepalived --role observer
+#     prints the token once and the `api_tokens` entry to add to gammity.json on this node
+#     (role `observer`: it can read the status and change nothing). Write the token alone
+#     into /etc/keepalived/gammity.token, owned by the script user and readable by it only:
+#       install -m 0600 -o keepalived_script -g keepalived_script /dev/null /etc/keepalived/gammity.token
+#     and then put the token into that file with an editor.
+#
+# How it works: both nodes have the same priority (100). The script exits 0 on the active
+# gammity node, 3 on the passive one, 4 while gammity decides and 1 when gammity does not
+# answer, so only the active node gets the weight (+50) and wins the VRRP election. When
+# gammity switches (a failure, `POST /api/v1/cluster/standby/switch`), the scripts follow
+# within `interval` and the higher priority preempts: the address moves. Leave preemption on
+# (no `nopreempt`), or the address stays on the old node after a switch. gammity's role
+# always comes first: keepalived never decides on its own.
+#
+# The addresses below are documentation addresses (RFC 5737); replace them.
+
+global_defs {
+    # Run the check script as an unprivileged user (it only reads the loopback API).
+    script_user keepalived_script
+    enable_script_security
+}
+
+vrrp_script gammity_active {
+    # --url: gammity's api listener on this node; the script never reads gammity's config.
+    script "/usr/local/bin/gammity cluster status --exit-code --url http://127.0.0.1:8000 --token-file /etc/keepalived/gammity.token"
+    interval 1      # seconds between checks
+    timeout 2       # a check that hangs counts as failed
+    rise 1          # one success is enough: gammity already decided
+    fall 1          # one failure is enough: gammity is passive or not answering
+    weight 50       # added to the priority while the script succeeds (exit 0)
+}
+
+vrrp_instance gammity {
+    state BACKUP            # both nodes start as backup; the weight decides
+    interface eth0
+    virtual_router_id 51    # 1..255, unique on the segment
+    priority 100            # the same on both nodes
+    advert_int 1
+
+    unicast_src_ip 192.0.2.11
+    unicast_peer {
+        192.0.2.12
+    }
+
+    authentication {
+        auth_type PASS
+        auth_pass change-me
+    }
+
+    virtual_ipaddress {
+        192.0.2.10/24 dev eth0
+    }
+
+    track_script {
+        gammity_active
+    }
+}

@@ -195,6 +195,60 @@ impl Output {
     }
 }
 
+impl Output {
+    /// The `standby` key as written (`None` for `link`, which has none).
+    #[must_use]
+    pub fn standby_setting(&self) -> Option<OutputStandby> {
+        match self {
+            Self::Udp(o) => o.standby,
+            Self::HttpTs(o) => o.standby,
+            Self::Hls(o) => o.standby,
+            Self::Dash(o) => o.standby,
+            Self::Icecast(o) => o.standby,
+            Self::Srt(o) => o.standby,
+            Self::Preview(o) => o.standby,
+            Self::Rtmp(o) => o.standby,
+            Self::Modulator(o) => o.standby,
+            Self::HttpPush(o) => o.standby,
+            Self::Link(_) => None,
+        }
+    }
+
+    /// Whether the output sends only on the active node of a hot-standby pair (AD-56): the
+    /// `standby` key, else `active_only` for push outputs and `always` for the others.
+    #[must_use]
+    pub fn active_only(&self) -> bool {
+        match self.standby_setting() {
+            Some(OutputStandby::ActiveOnly) => true,
+            Some(OutputStandby::Always) => false,
+            None => self.is_push(),
+        }
+    }
+}
+
+/// `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair
+/// (AD-56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStandby {
+    /// Only on the active node: the output is built on both, and the passive one sends
+    /// nothing.
+    ActiveOnly,
+    /// On both nodes.
+    Always,
+}
+
+impl OutputStandby {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ActiveOnly => "active_only",
+            Self::Always => "always",
+        }
+    }
+}
+
 /// `outputs[].stage`: which stage of a placed stream an output runs with (AD-48).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +292,12 @@ pub struct UdpOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// Destination address (unicast or multicast).
     pub address: IpAddr,
     /// Destination port.
@@ -245,6 +305,13 @@ pub struct UdpOutput {
     /// Network interface (name or IP address) to send from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// Source address of the datagrams: the socket is bound to it (receivers of
+    /// source-specific multicast accept only the source they joined). In a hot-standby pair
+    /// use the virtual address keepalived moves to the active node, and set
+    /// `net.ipv4.ip_nonlocal_bind = 1` (`net.ipv6.ip_nonlocal_bind` for IPv6) on both nodes
+    /// so the passive node can open its socket before the address is on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_address: Option<IpAddr>,
     /// Multicast TTL.
     #[serde(default = "d::udp_ttl::get", skip_serializing_if = "d::udp_ttl::is")]
     #[schemars(transform = d::udp_ttl::schema)]
@@ -381,6 +448,12 @@ pub struct HttpTsOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// URL path. Default: `/play/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -428,6 +501,12 @@ pub struct IcecastOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// URL path. Default: `/radio/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -750,6 +829,12 @@ pub struct HlsOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// URL path. Default: `/hls/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -965,6 +1050,12 @@ pub struct DashOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// URL path. Default: `/dash/{id}` with the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -1076,6 +1167,12 @@ pub struct RtmpOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// `push` (the default): publish to the server at `url`. `listener`: wait for players on
     /// the RTMP server of gammity (`rtmp.listeners`).
     #[serde(default, skip_serializing_if = "is_default")]
@@ -1151,6 +1248,12 @@ pub struct SrtOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// `caller` connects to `host`, `listener` waits on `port`.
     pub mode: SrtMode,
     /// Remote host (caller) or local address to bind (listener).
@@ -1274,6 +1377,12 @@ pub struct PreviewOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// Where the picture comes from: decoded here (`decode`) or relayed from the gammity
     /// upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
     /// viewer asks for it).
@@ -1388,6 +1497,12 @@ pub struct ModulatorOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// The modulator driver.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ModulatorBackendKind>)]

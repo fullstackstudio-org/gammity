@@ -29,9 +29,75 @@ pub(crate) async fn overview(State(api): State<ApiState>) -> Response {
             groups: Vec::new(),
             nodes: Vec::new(),
             controller: None,
+            standby: None,
         },
     };
     ok(&api, &overview)
+}
+
+/// `GET /cluster/standby`: the hot-standby pair as this node sees it (task 15.12).
+pub(crate) async fn standby(State(api): State<ApiState>) -> Response {
+    match api.cluster().and_then(|c| c.standby()) {
+        Some(sb) => ok(&api, &sb.view()),
+        None => fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this node is not part of a hot-standby pair (no cluster.standby)",
+            &[],
+        ),
+    }
+}
+
+/// The body of `POST /cluster/standby/switch`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchBody {
+    /// Promote this node although the peer does not answer.
+    #[serde(default)]
+    force: bool,
+}
+
+/// `POST /cluster/standby/switch` (task 15.12), body `{ "force": false }` (optional): moves
+/// the active role to the other node of the pair, demoting the active node before the other
+/// is promoted. Refused (409) while the peer does not answer, unless `force`.
+pub(crate) async fn standby_switch(State(api): State<ApiState>, body: Bytes) -> Response {
+    let Some(c) = api.cluster() else {
+        return no_cluster();
+    };
+    let Some(sb) = c.standby() else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this node is not part of a hot-standby pair (no cluster.standby)",
+            &[],
+        );
+    };
+    let body: SwitchBody = if body.iter().all(u8::is_ascii_whitespace) {
+        SwitchBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(e) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    &format!("invalid body: {e}"),
+                    &[],
+                );
+            }
+        }
+    };
+    match crate::cluster::standby::switch(c, sb, &api, body.force).await {
+        Ok(view) => ok(&api, &view),
+        Err(e) => {
+            let code = match e {
+                crate::cluster::standby::SwitchError::PeerDown => "peer_down",
+                crate::cluster::standby::SwitchError::NoActive(_) => "no_active",
+                crate::cluster::standby::SwitchError::Peer(_) => "peer_refused",
+            };
+            fail(StatusCode::CONFLICT, code, &e.describe(), &[])
+        }
+    }
 }
 
 /// `GET /cluster/controller`: the controller election as this node sees it (task 15.2).

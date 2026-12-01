@@ -42,6 +42,8 @@ export const EVENT_TEXT: Record<string, string> = {
   cluster_job_unplaced: 'Cluster job not placed',
   cluster_job_moved: 'Cluster job moved',
   cluster_node_down: 'Cluster node down',
+  standby_active: 'Standby: this node active',
+  standby_passive: 'Standby: this node passive',
   input_stalled: 'Input stalled',
   mirror_down: 'Mirror down',
   buffer_underrun: 'Buffer ran dry',

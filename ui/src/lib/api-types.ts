@@ -1076,6 +1076,8 @@ export interface ClusterOverview {
   nodes: ClusterNodeView[];
   /** Cluster protocol version of this node. */
   protocol: string;
+  /** The hot-standby pair (task 15.12), when `cluster.standby` is set. */
+  standby?: StandbyView | null;
   /** Nodes per state. */
   states: StateCount[];
 }
@@ -1820,7 +1822,7 @@ export interface EcmgInfo {
 }
 
 /** Connection state of an ECMG channel. */
-export type EcmgStateInfo = "connecting" | "open" | "down" | "stopped";
+export type EcmgStateInfo = "connecting" | "open" | "down" | "stopped" | "standby";
 
 /** One EIT event. */
 export interface EitEventInfo {
@@ -5054,6 +5056,66 @@ export interface StableSourceInfo {
 
 /** Playout state of a stable input. */
 export type StableState = "filling" | "playing" | "holding";
+
+/** The peer of a hot-standby pair as this node last heard it. */
+export interface StandbyPeerView {
+  /** Why the last heartbeat to it failed (absent after a good one), for example "the peer
+   * answers but is not in standby mode". */
+  error?: string | null;
+  /** Milliseconds since its last heartbeat. */
+  heard_ms_ago?: number | null;
+  /** The peer's node id. */
+  id: string;
+  /** Its priority in its last heartbeat. */
+  priority?: number | null;
+  /** Its role in its last heartbeat. */
+  role?: StandbyRole | null;
+  /** Whether its heartbeat was heard within `dead_after_ms`. */
+  up: boolean;
+}
+
+/** The role of a node of a hot-standby pair (AD-56). */
+export type StandbyRole = "init" | "active" | "passive";
+
+/** `GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it (task 15.12). */
+export interface StandbyView {
+  /** `cluster.standby.dead_after_ms`. */
+  dead_after_ms: number;
+  /** This node was promoted with `force` while the peer did not answer: the witnesses do
+   * not demote it until the peer is heard again. */
+  forced: boolean;
+  /** This node's id. */
+  node: string;
+  /** The peer. */
+  peer: StandbyPeerView;
+  /** `cluster.standby.preempt`. */
+  preempt: boolean;
+  /** `cluster.standby.priority`. */
+  priority: number;
+  /** Why it has the role (absent while it decides at start). */
+  reason?: string | null;
+  /** This node's role. */
+  role: StandbyRole;
+  /** Since when it has the role, Unix milliseconds (an estimate from this node's clock). */
+  since_ms: number;
+  /** Role changes since the start. */
+  transitions: number;
+  /** `up` (a majority answered in the last round), `down` (no majority in the last two
+   * rounds), `unknown` (not probed yet, or one failed round) or `unconfigured`. */
+  witness: string;
+  /** The witnesses (empty when none are configured). */
+  witnesses: StandbyWitnessView[];
+  /** This node handed the role over by hand and does not take it back by rank. */
+  yielded: boolean;
+}
+
+/** One witness of a hot-standby pair. */
+export interface StandbyWitnessView {
+  /** Whether it answered in the last round (absent before the first). */
+  reachable?: boolean | null;
+  /** The target as configured. */
+  target: string;
+}
 
 /** How many nodes are in one state. */
 export interface StateCount {

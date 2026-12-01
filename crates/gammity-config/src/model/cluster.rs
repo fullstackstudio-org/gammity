@@ -35,6 +35,9 @@ macro_rules! default_value {
 default_value!(dead_after_ms: u32 = 4000);
 default_value!(lease_ms: u32 = 3000);
 default_value!(balancer_max_load: f64 = 0.85);
+default_value!(standby_dead_after_ms: u32 = 1500);
+default_value!(standby_priority: u32 = 100);
+default_value!(standby_preempt_delay_ms: u32 = 30_000);
 
 /// Shortest allowed `cluster.lease_ms`.
 pub const MIN_LEASE_MS: u32 = 1000;
@@ -140,6 +143,12 @@ pub struct Cluster {
     /// The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub balancer: BalancerSettings,
+    /// The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the
+    /// outputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP
+    /// push, Simulcrypt) send only on the active one. Exclusive with `placement` and with the
+    /// `controller` role. Changing it needs a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<ClusterStandby>,
 }
 
 /// Most `cluster.balancer.zones`.
@@ -184,6 +193,119 @@ pub struct BalancerZone {
     pub cidr: Cidr,
     /// The zone of the nodes these clients prefer.
     pub zone: String,
+}
+
+/// Most `cluster.standby.witness` targets.
+pub const MAX_STANDBY_WITNESSES: usize = 8;
+
+/// Shortest allowed `cluster.standby.dead_after_ms`.
+pub const MIN_STANDBY_DEAD_AFTER_MS: u32 = 1000;
+
+/// Longest allowed `cluster.standby.preempt_delay_ms`.
+pub const MAX_STANDBY_PREEMPT_DELAY_MS: u32 = 3_600_000;
+
+/// Longest allowed `cluster.standby.dead_after_ms`.
+pub const MAX_STANDBY_DEAD_AFTER_MS: u32 = 60_000;
+
+/// The hot-standby pair (`cluster.standby`, AD-56).
+///
+/// The two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`
+/// for its peer: when the peer is active it becomes passive; when the peer does not answer
+/// it becomes active, but only while a majority of the `witness` targets is reachable (an
+/// isolated node stays passive); when both start together the higher `priority` wins, then
+/// the lower node id. A node that comes back stays passive unless `preempt`. Two actives
+/// after a partition heals: the one that ranks lower becomes passive at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterStandby {
+    /// The other node of the pair (an id of `cluster.nodes`).
+    pub peer: String,
+    /// The rank of this node when both decide at once (0 to 1000, higher wins; equal: the
+    /// lower node id). Default: 100.
+    #[serde(
+        default = "standby_priority::get",
+        skip_serializing_if = "standby_priority::is"
+    )]
+    #[schemars(transform = standby_priority::schema)]
+    #[schemars(range(max = 1000))]
+    pub priority: u32,
+    /// A node that comes back takes the active role from a peer that ranks lower (the peer
+    /// hands it over first, so there are never two actives). Default: false (a returning
+    /// node stays passive).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preempt: bool,
+    /// With `preempt`: how long a returning node runs, and its streams with outputs that
+    /// send only on the active node must be on air, before it asks for the role, in
+    /// milliseconds (0 to 3600000). Default: 30000.
+    #[serde(
+        default = "standby_preempt_delay_ms::get",
+        skip_serializing_if = "standby_preempt_delay_ms::is"
+    )]
+    #[schemars(transform = standby_preempt_delay_ms::schema)]
+    #[schemars(range(max = 3_600_000))]
+    pub preempt_delay_ms: u32,
+    /// The peer is down when its heartbeat has not been answered for this long, in
+    /// milliseconds (1000 to 60000). Default: 1500.
+    #[serde(
+        default = "standby_dead_after_ms::get",
+        skip_serializing_if = "standby_dead_after_ms::is"
+    )]
+    #[schemars(transform = standby_dead_after_ms::schema)]
+    #[schemars(range(min = 1000, max = 60_000))]
+    pub dead_after_ms: u32,
+    /// Things a node must reach before it takes the active role from a peer it cannot hear
+    /// (at most 8): `tcp://host:port` (a TCP connect) or an `http://` / `https://` URL (a GET
+    /// answered below 500). A majority must answer. Use things on the path to the viewers,
+    /// such as the gateway. Empty: a node that cannot hear its peer always becomes active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witness: Vec<String>,
+}
+
+/// A parsed `cluster.standby.witness` target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WitnessTarget {
+    /// `tcp://host:port`: a TCP connect.
+    Tcp {
+        /// Host name or address.
+        host: String,
+        /// Port.
+        port: u16,
+    },
+    /// An `http://` or `https://` URL: a GET answered with a status below 500.
+    Http(String),
+}
+
+impl WitnessTarget {
+    /// Parses a witness; the error is a message for people.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if let Some(rest) = text.strip_prefix("tcp://") {
+            let rest = rest.trim_end_matches('/');
+            let (host, port) = rest
+                .rsplit_once(':')
+                .ok_or_else(|| "tcp:// needs host:port".to_owned())?;
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            if host.is_empty() || host.contains(['/', '@', ' ', '?', '#']) {
+                return Err("tcp:// needs a host name or address".to_owned());
+            }
+            let port: u16 = port
+                .parse()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| "tcp:// needs a port from 1 to 65535".to_owned())?;
+            return Ok(Self::Tcp {
+                host: host.to_owned(),
+                port,
+            });
+        }
+        if text.starts_with("http://") || text.starts_with("https://") {
+            let rest = text.split_once("://").map_or("", |(_, r)| r);
+            if rest.is_empty() || rest.starts_with('/') || rest.contains(' ') {
+                return Err("the URL needs a host".to_owned());
+            }
+            return Ok(Self::Http(text.to_owned()));
+        }
+        Err("must be tcp://host:port or an http:// or https:// URL".to_owned())
+    }
 }
 
 /// What a node does with a catch-up request for a range only another node has
@@ -448,6 +570,12 @@ impl Cluster {
         self.node(&self.id)
     }
 
+    /// Whether this node is one of a hot-standby pair (`standby`, AD-56).
+    #[must_use]
+    pub fn is_standby(&self) -> bool {
+        self.standby.is_some()
+    }
+
     /// The node `id`.
     #[must_use]
     pub fn node(&self, id: &str) -> Option<&ClusterNode> {
@@ -530,7 +658,7 @@ impl Cluster {
     }
 
     /// The parts that only take effect after a restart of gammity: the node's identity, the
-    /// secrets and the TLS material.
+    /// secrets, the TLS material and the hot-standby pair.
     #[must_use]
     pub fn identity_eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -538,6 +666,7 @@ impl Cluster {
             && self.previous_secret == other.previous_secret
             && self.next_secret == other.next_secret
             && self.tls == other.tls
+            && self.standby == other.standby
     }
 }
 

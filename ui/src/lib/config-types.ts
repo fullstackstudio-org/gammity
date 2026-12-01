@@ -475,6 +475,11 @@ export interface Cluster {
    * uses the larger of this and what the providing node offers. Default: what the
    * providing node offers (200 ms unless its link output says otherwise). */
   srt_latency_ms?: number | null;
+  /** The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the
+   * outputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP
+   * push, Simulcrypt) send only on the active one. Exclusive with `placement` and with the
+   * `controller` role. Changing it needs a restart. */
+  standby?: ClusterStandby | null;
   /** What every node shares through the controller (AD-55, task 15.3): sections and
    * selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
    * `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
@@ -536,6 +541,38 @@ export interface ClusterNode {
 /** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
  * them. */
 export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
+
+/** The hot-standby pair (`cluster.standby`, AD-56).
+ * 
+ * The two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`
+ * for its peer: when the peer is active it becomes passive; when the peer does not answer
+ * it becomes active, but only while a majority of the `witness` targets is reachable (an
+ * isolated node stays passive); when both start together the higher `priority` wins, then
+ * the lower node id. A node that comes back stays passive unless `preempt`. Two actives
+ * after a partition heals: the one that ranks lower becomes passive at once. */
+export interface ClusterStandby {
+  /** The peer is down when its heartbeat has not been answered for this long, in
+   * milliseconds (1000 to 60000). Default: 1500. */
+  dead_after_ms?: number;
+  /** The other node of the pair (an id of `cluster.nodes`). */
+  peer: string;
+  /** A node that comes back takes the active role from a peer that ranks lower (the peer
+   * hands it over first, so there are never two actives). Default: false (a returning
+   * node stays passive). */
+  preempt?: boolean;
+  /** With `preempt`: how long a returning node runs, and its streams with outputs that
+   * send only on the active node must be on air, before it asks for the role, in
+   * milliseconds (0 to 3600000). Default: 30000. */
+  preempt_delay_ms?: number;
+  /** The rank of this node when both decide at once (0 to 1000, higher wins; equal: the
+   * lower node id). Default: 100. */
+  priority?: number;
+  /** Things a node must reach before it takes the active role from a peer it cannot hear
+   * (at most 8): `tcp://host:port` (a TCP connect) or an `http://` / `https://` URL (a GET
+   * answered below 500). A majority must answer. Use things on the path to the viewers,
+   * such as the gateway. Empty: a node that cannot hear its peer always becomes active. */
+  witness?: string[];
+}
 
 /** What a cluster or a group shares through the controller (AD-55 as amended). */
 export interface ClusterSync {
@@ -2509,12 +2546,23 @@ export type Output = {
   scramble?: OutputScramble | null;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
+  /** Source address of the datagrams: the socket is bound to it (receivers of
+   * source-specific multicast accept only the source they joined). In a hot-standby pair
+   * use the virtual address keepalived moves to the active node, and set
+   * `net.ipv4.ip_nonlocal_bind = 1` (`net.ipv6.ip_nonlocal_bind` for IPv6) on both nodes
+   * so the passive node can open its socket before the address is on it. */
+  source_address?: string | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
@@ -2546,6 +2594,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   type: "http_ts";
@@ -2599,6 +2652,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "hls";
@@ -2650,6 +2708,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "dash";
@@ -2689,6 +2752,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   type: "icecast";
 } | {
   /** Connection timeout in seconds. */
@@ -2741,6 +2809,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
@@ -2778,6 +2851,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   type: "preview";
   /** Image width in pixels. */
   width?: number;
@@ -2818,6 +2896,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   type: "rtmp";
   /** `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
    * 1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names
@@ -2862,6 +2945,11 @@ export type Output = {
   stage?: OutputStage | null;
   /** Broadcast standard. */
   standard?: ModulatorStandard;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the
    * first generation only support 6900. */
   symbol_rate_kbd?: number | null;
@@ -2891,6 +2979,11 @@ export type Output = {
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+   * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+   * `always` for the others. Without `cluster.standby` it has no effect. */
+  standby?: OutputStandby | null;
   /** Seconds to wait for the connection and for each write. Default: 10. */
   timeout_s?: number;
   type: "http_push";
@@ -2950,6 +3043,10 @@ export type OutputScramble = {
 
 /** `outputs[].stage`: which stage of a placed stream an output runs with (AD-48). */
 export type OutputStage = "ingest" | "deliver";
+
+/** `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair
+ * (AD-56). */
+export type OutputStandby = "active_only" | "always";
 
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
@@ -4292,7 +4389,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

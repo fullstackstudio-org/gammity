@@ -1915,6 +1915,19 @@ impl Validator {
         if o.join && !multicast {
             self.error(&format!("{base}.join"), "needs a multicast address");
         }
+        if let Some(source) = o.source_address {
+            if source.is_ipv4() != o.address.is_ipv4() {
+                self.error(
+                    &format!("{base}.source_address"),
+                    "must be of the same family (IPv4 or IPv6) as address",
+                );
+            } else if source.is_multicast() || source.is_unspecified() {
+                self.error(
+                    &format!("{base}.source_address"),
+                    "must be a unicast address of this host (or a virtual address keepalived moves to it)",
+                );
+            }
+        }
         if let Err(e) = o.reload_time() {
             self.error(&format!("{base}.reload"), e);
         }

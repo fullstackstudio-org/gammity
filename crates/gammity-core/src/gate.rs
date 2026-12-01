@@ -12,6 +12,12 @@
 //! An output without a gate ([`SendGate::open`], every output outside a cluster and every
 //! output of an unplaced stream) costs one branch per check; a gated one one atomic load and
 //! one read of the cluster clock.
+//!
+//! The hot-standby pair (task 15.12, AD-56) uses the same gates: its `ActiveGate` is a
+//! [`Gates`] whose cells are all [`OPEN`] while the node is active and all [`CLOSED`] while
+//! it is passive ([`Gates::set_all`]), so a gated output of a pair costs one atomic load and
+//! no clock read. A pair has no placement (validation), so an output follows either the
+//! fence of its placed job or the active state of its pair, never both.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -131,6 +137,57 @@ impl SendGate {
     }
 }
 
+/// The streams a passive node of a hot-standby pair does not serve to pull clients (task
+/// 15.12): the Simulcrypt-scrambled ones. Their ECMG channel is connected on the active node
+/// only, so on the passive node they are scrambled with control words no ECM carries; play
+/// and link requests for them answer `503 standby_passive` there, so clients and balancers
+/// go to the active node. Cheap to clone; clones share state. [`StandbyHold::none`] (every
+/// node outside a pair) holds nothing.
+#[derive(Debug, Clone, Default)]
+pub struct StandbyHold(Option<Arc<HoldInner>>);
+
+#[derive(Debug)]
+struct HoldInner {
+    active: tokio::sync::watch::Receiver<bool>,
+    streams: arc_swap::ArcSwap<std::collections::HashSet<String>>,
+}
+
+impl StandbyHold {
+    /// Holds nothing.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// Holds the streams of [`StandbyHold::set_streams`] while `active` is `false`.
+    #[must_use]
+    pub fn new(active: tokio::sync::watch::Receiver<bool>) -> Self {
+        Self(Some(Arc::new(HoldInner {
+            active,
+            streams: arc_swap::ArcSwap::from_pointee(std::collections::HashSet::new()),
+        })))
+    }
+
+    /// The streams (and multiplexes) that are held while passive: the Simulcrypt-scrambled
+    /// ones of the applied config.
+    pub fn set_streams(&self, streams: impl IntoIterator<Item = String>) {
+        if let Some(inner) = &self.0 {
+            inner.streams.store(Arc::new(streams.into_iter().collect()));
+        }
+    }
+
+    /// Whether a pull request for `stream` must be refused now.
+    #[must_use]
+    pub fn holds(&self, stream: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|i| !*i.active.borrow() && i.streams.load().contains(stream))
+    }
+}
+
+/// The `Retry-After` of a `503 standby_passive`, in seconds.
+pub const STANDBY_RETRY_AFTER_S: u32 = 2;
+
 /// How often [`SendGate::opened`] and [`SendGate::closed_for`] look at the deadline.
 pub const POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -145,6 +202,8 @@ pub const SESSION_STOP: std::time::Duration = std::time::Duration::from_millis(2
 pub struct Gates {
     clock: GateClock,
     cells: Mutex<HashMap<String, Arc<GateCell>>>,
+    /// The deadline of a new cell ([`CLOSED`] unless [`Gates::set_all`] moved it).
+    initial: AtomicU64,
 }
 
 impl Gates {
@@ -154,6 +213,7 @@ impl Gates {
         Self {
             clock,
             cells: Mutex::new(HashMap::new()),
+            initial: AtomicU64::new(CLOSED),
         }
     }
 
@@ -167,15 +227,29 @@ impl Gates {
         self.cells.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The cell of `key`, created closed when there is none. The same cell every time, so an
-    /// output that keeps running keeps following it.
+    /// The cell of `key`, created closed when there is none (with the deadline of the last
+    /// [`Gates::set_all`] when there was one). The same cell every time, so an output that
+    /// keeps running keeps following it.
     #[must_use]
     pub fn cell(&self, key: &str) -> Arc<GateCell> {
+        let mut cells = self.lock();
+        let initial = self.initial.load(Ordering::Acquire);
         Arc::clone(
-            self.lock()
+            cells
                 .entry(key.to_owned())
-                .or_insert_with(|| Arc::new(GateCell::new(self.clock, CLOSED))),
+                .or_insert_with(|| Arc::new(GateCell::new(self.clock, initial))),
         )
+    }
+
+    /// Sets every cell, and every cell created from now on, to `until` (the active gate of a
+    /// hot-standby pair: [`OPEN`] while active, [`CLOSED`] while passive). Under the lock of
+    /// the cells, so a cell created at the same time gets the new deadline too.
+    pub fn set_all(&self, until: u64) {
+        let cells = self.lock();
+        self.initial.store(until, Ordering::Release);
+        for cell in cells.values() {
+            cell.set_until(until);
+        }
     }
 
     /// The gate of `key` for an output.
@@ -241,6 +315,35 @@ mod tests {
         gates.update(|_| None);
         assert!(!g.is_open());
         assert_eq!(gates.snapshot(), [("tv/mc".to_owned(), CLOSED)]);
+    }
+
+    #[test]
+    fn a_standby_hold_refuses_its_streams_only_while_passive() {
+        assert!(!StandbyHold::none().holds("tv"));
+        let (active, rx) = tokio::sync::watch::channel(false);
+        let hold = StandbyHold::new(rx);
+        let copy = hold.clone();
+        assert!(!hold.holds("tv"), "nothing held yet");
+        hold.set_streams(["tv".to_owned()]);
+        assert!(hold.holds("tv") && !hold.holds("radio"));
+        active.send_replace(true);
+        assert!(!hold.holds("tv"), "the active node serves");
+        active.send_replace(false);
+        assert!(copy.holds("tv"), "clones share state");
+    }
+
+    #[test]
+    fn set_all_moves_existing_and_future_cells() {
+        let gates = Gates::new(now);
+        let a = gates.gate("s/a");
+        assert!(!a.is_open());
+        gates.set_all(OPEN);
+        assert!(a.is_open());
+        let b = gates.gate("s/b");
+        assert!(b.is_open(), "a cell made while open starts open");
+        gates.set_all(CLOSED);
+        assert!(!a.is_open() && !b.is_open());
+        assert!(!gates.gate("s/c").is_open());
     }
 
     /// A `closed_for` made once completes after its budget even while other branches of a

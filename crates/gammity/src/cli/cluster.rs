@@ -3,13 +3,18 @@
 //!
 //! Exit code 0 when every node is up, 2 when some node is not (or the node has no cluster
 //! section), 1 when the API could not be asked.
+//!
+//! With `--exit-code` (task 15.12, AD-57) the exit code is the role of this node of a
+//! hot-standby pair instead, for keepalived's `vrrp_script`: 0 active, 3 passive, 4
+//! undecided (deciding at start, or no `cluster.standby`), 1 when the API could not be
+//! asked. See `packaging/keepalived.conf.example`.
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use gammity_api::dto::{ClusterOverview, NodeState};
+use gammity_api::dto::{ClusterOverview, NodeState, StandbyRole};
 use gammity_config::model::ListenerRole;
 
 /// What to ask and how to print it.
@@ -23,6 +28,36 @@ pub struct StatusOptions {
     pub token: Option<String>,
     /// Print JSON.
     pub json: bool,
+    /// Exit with the hot-standby role (0 active, 3 passive, 4 undecided).
+    pub exit_code: bool,
+}
+
+/// Exit code of `--exit-code` for an active node.
+pub const EXIT_ACTIVE: u8 = 0;
+/// Exit code of `--exit-code` for a passive node.
+pub const EXIT_PASSIVE: u8 = 3;
+/// Exit code of `--exit-code` for a node that is deciding or has no standby pair.
+pub const EXIT_UNDECIDED: u8 = 4;
+
+/// The `--exit-code` of an overview.
+#[must_use]
+pub fn standby_exit_code(o: &ClusterOverview) -> u8 {
+    match o.standby.as_ref().map(|s| s.role) {
+        Some(StandbyRole::Active) => EXIT_ACTIVE,
+        Some(StandbyRole::Passive) => EXIT_PASSIVE,
+        Some(StandbyRole::Init) | None => EXIT_UNDECIDED,
+    }
+}
+
+/// The token in the first line of `path`.
+pub fn read_token_file(path: &std::path::Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read the token file {}: {e}", path.display()))?;
+    let token = text.lines().next().unwrap_or("").trim().to_owned();
+    if token.is_empty() {
+        return Err(format!("the token file {} is empty", path.display()));
+    }
+    Ok(token)
 }
 
 /// The API base URL of a config: its first listener with the api role, with an unspecified
@@ -90,6 +125,21 @@ pub fn status(options: &StatusOptions) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if options.exit_code {
+        let code = standby_exit_code(&overview);
+        if options.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&overview.standby).unwrap_or_default()
+            );
+        } else {
+            match &overview.standby {
+                Some(s) => println!("{}", standby_word(s.role)),
+                None => println!("no standby pair"),
+            }
+        }
+        return ExitCode::from(code);
+    }
     if options.json {
         println!(
             "{}",
@@ -103,6 +153,14 @@ pub fn status(options: &StatusOptions) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
+    }
+}
+
+fn standby_word(role: StandbyRole) -> &'static str {
+    match role {
+        StandbyRole::Init => "init",
+        StandbyRole::Active => "active",
+        StandbyRole::Passive => "passive",
     }
 }
 
@@ -120,6 +178,18 @@ pub fn render(o: &ClusterOverview) -> String {
         o.node.as_deref().unwrap_or("?"),
         o.protocol
     );
+    if let Some(s) = &o.standby {
+        let _ = writeln!(
+            out,
+            "standby {} (peer {} {}{})",
+            standby_word(s.role),
+            s.peer.id,
+            if s.peer.up { "up" } else { "down" },
+            s.peer
+                .role
+                .map_or_else(String::new, |r| format!(", {}", standby_word(r)))
+        );
+    }
     if let Some(c) = &o.controller {
         let _ = match &c.id {
             Some(id) => writeln!(

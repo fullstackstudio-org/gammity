@@ -68,6 +68,26 @@ All notable changes to gammity are documented in this file. The format is based 
 - `tests/hw_real.rs` picks a render node by its driver instead of the first `renderD*`, which on a host with an NVIDIA
   GPU is the NVIDIA node, and skips (or fails with `E2E_REQUIRE=vaapi`) when there is none.
 
+- Hot-standby pair (`cluster.standby`, task 15.12): two nodes run every stream warm, and the outputs that must not
+  exist twice (multicast/RTP, modulators, SRT callers, RTMP and HTTP push, HLS/DASH push, multiplex push outputs)
+  send only on the active node, through the same per-flush send gate as the cluster fence (one atomic load per
+  flush). The pair exchanges a signed heartbeat every 300 ms; at start a node waits `dead_after_ms` (default 1500)
+  for its peer, both starting together elect by `priority` then node id, a node that cannot hear its peer becomes
+  active only while a majority of its `witness` targets (`tcp://host:port` or an HTTP URL) answers (an isolated
+  active node steps down), two actives after a partition resolve to the higher rank, and a returning node stays
+  passive unless `preempt` (after `preempt_delay_ms`, default 30 s, with its gated streams on air; the active node
+  hands over first and the other waits until its session outputs have stopped). `outputs[].standby` (`active_only`/`always`)
+  overrides the default per output. Simulcrypt ECMG channels connect only on the active node (the ECMG link shows
+  `standby` on the passive one); in a pair `cas[].fail: "open"` is not honoured (never clear on the passive node), and
+  HTTP-TS and link pulls of Simulcrypt-scrambled streams answer `503 standby_passive` with `Retry-After` there. `POST /api/v1/cluster/standby/switch` moves the role by hand (demote, then promote;
+  refused while the peer is down unless `force`, which then holds against down witnesses until the peer is heard), `GET /api/v1/cluster/standby` and `standby` in
+  `GET /api/v1/cluster` show the pair, the alert events `standby_active` and `standby_passive` and the metrics
+  `gammity_cluster_standby_active`, `_state`, `_peer_up` and `_transitions_total` report it.
+  `gammity cluster status --exit-code` exits 0/3/4 for active/passive/undecided for a keepalived `vrrp_script`
+  (`--token-file` reads the API token from a file); `packaging/keepalived.conf.example` moves a virtual address
+  along (no VRRP in gammity, AD-57). `outputs[].source_address` on `udp` outputs binds the source address (for
+  source-specific multicast from a pair's virtual address). See "The hot-standby pair" in docs/cluster.md.
+
 ## [0.5.0] - 2026-12-01
 
 ### Breaking

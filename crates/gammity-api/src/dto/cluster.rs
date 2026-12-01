@@ -485,6 +485,87 @@ pub struct ClusterOverview {
     /// The controller election as this node sees it (task 15.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<ControllerView>,
+    /// The hot-standby pair (task 15.12), when `cluster.standby` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<StandbyView>,
+}
+
+/// The role of a node of a hot-standby pair (AD-56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StandbyRole {
+    /// Deciding (at start).
+    Init,
+    /// The push outputs send.
+    Active,
+    /// The push outputs are built and send nothing.
+    Passive,
+}
+
+/// The peer of a hot-standby pair as this node last heard it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StandbyPeerView {
+    /// The peer's node id.
+    pub id: String,
+    /// Whether its heartbeat was heard within `dead_after_ms`.
+    pub up: bool,
+    /// Its role in its last heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<StandbyRole>,
+    /// Its priority in its last heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
+    /// Milliseconds since its last heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_ms_ago: Option<u64>,
+    /// Why the last heartbeat to it failed (absent after a good one), for example "the peer
+    /// answers but is not in standby mode".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One witness of a hot-standby pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StandbyWitnessView {
+    /// The target as configured.
+    pub target: String,
+    /// Whether it answered in the last round (absent before the first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reachable: Option<bool>,
+}
+
+/// `GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it (task 15.12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StandbyView {
+    /// This node's id.
+    pub node: String,
+    /// This node's role.
+    pub role: StandbyRole,
+    /// Since when it has the role, Unix milliseconds (an estimate from this node's clock).
+    pub since_ms: u64,
+    /// Why it has the role (absent while it decides at start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `cluster.standby.priority`.
+    pub priority: u32,
+    /// `cluster.standby.preempt`.
+    pub preempt: bool,
+    /// `cluster.standby.dead_after_ms`.
+    pub dead_after_ms: u64,
+    /// This node handed the role over by hand and does not take it back by rank.
+    pub yielded: bool,
+    /// This node was promoted with `force` while the peer did not answer: the witnesses do
+    /// not demote it until the peer is heard again.
+    pub forced: bool,
+    /// The peer.
+    pub peer: StandbyPeerView,
+    /// The witnesses (empty when none are configured).
+    pub witnesses: Vec<StandbyWitnessView>,
+    /// `up` (a majority answered in the last round), `down` (no majority in the last two
+    /// rounds), `unknown` (not probed yet, or one failed round) or `unconfigured`.
+    pub witness: String,
+    /// Role changes since the start.
+    pub transitions: u64,
 }
 
 /// The role of a node in the controller election.

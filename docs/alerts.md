@@ -58,6 +58,8 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `cluster_job_unplaced` | the cluster controller cannot place a job: no member of its group can take it (down, draining, a missing adapter, another zone, no capacity); once per job until it is placed (see [cluster.md](cluster.md#placement-and-the-scheduler)) | `stream` (the job's stream, empty for a transcoder), `reason` (the job and why) |
 | `cluster_job_moved` | the cluster controller moved a job to another node (failover, drain, rebalance, a manual move, or its node no longer meets its constraints) | `stream` (the job's stream, empty for a transcoder), `input` (the new node), `from` (the old node), `reason` (the job and why) |
 | `cluster_node_down` | a cluster node that runs jobs stopped answering the controller (or became `unauthorized`/`incompatible`); its jobs are placed again; the stream is empty | `input` (the node), `reason` |
+| `standby_active` | this node of a hot-standby pair became active: its push outputs send from now on (see [cluster.md](cluster.md#the-hot-standby-pair)); the stream is empty | `input` (this node), `from` (the role before: `init` or `passive`), `reason` |
+| `standby_passive` | this node of a hot-standby pair became passive: its push outputs stop sending; the stream is empty | `input` (this node), `from` (the role before), `reason` |
 | `dvr_sync_lag` | the mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind its upstream's newest data; at most once a minute per stream (see [link.md](link.md#mirror-a-copy-of-the-upstreams-archive)) | `input` (the upstream), `reason` (the lag) |
 
 The opt-in events occur once per viewer, publisher or archive, so they are only sent when they are listed in `events`.

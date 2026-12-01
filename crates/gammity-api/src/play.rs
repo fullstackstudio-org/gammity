@@ -77,6 +77,9 @@ pub struct PlayState {
     dvr: Option<Arc<dvr::DvrPlay>>,
     /// Asked once before a play path answers `404`, see [`PlayState::with_miss`].
     miss: Option<Arc<dyn PlayMiss>>,
+    /// The streams a passive node of a hot-standby pair does not serve (task 15.12), see
+    /// [`PlayState::set_standby_hold`]. Shared by all clones.
+    standby: Arc<std::sync::OnceLock<gammity_core::gate::StandbyHold>>,
 }
 
 impl PlayState {
@@ -96,7 +99,22 @@ impl PlayState {
             )),
             dvr: None,
             miss: None,
+            standby: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// On a node of a hot-standby pair: refuse play requests for the streams `hold` holds
+    /// (`503 standby_passive` while passive). Set once; reaches every clone.
+    pub fn set_standby_hold(&self, hold: gammity_core::gate::StandbyHold) {
+        let _ = self.standby.set(hold);
+    }
+
+    /// The answer to a play request for `stream` while the passive node of a pair holds it.
+    pub(crate) fn standby_refusal(&self, stream: &str) -> Option<Response> {
+        self.standby
+            .get()
+            .filter(|h| h.holds(stream))
+            .map(|_| standby_passive())
     }
 
     /// Serves DVR catch-up over HLS from the archives of `handle` (AD-19): `/dvr/{stream}/...`
@@ -297,6 +315,9 @@ async fn serve_once(
             .then(|| (StatusCode::NOT_FOUND, "no such stream\n").into_response());
     };
 
+    if let Some(r) = state.standby_refusal(endpoint.stream().as_str()) {
+        return Some(r);
+    }
     let head = method == Method::HEAD;
     if method != Method::GET && !head {
         let mut r = (StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n").into_response();
@@ -373,6 +394,26 @@ async fn serve_once(
         }
         Err(SessionError::Full(_)) => Some(unavailable("too many clients")),
     }
+}
+
+/// `503 standby_passive` with `Retry-After`: this node is the passive node of a hot-standby
+/// pair and the stream is Simulcrypt-scrambled (its ECMs come from the active node only).
+#[must_use]
+pub fn standby_passive() -> Response {
+    let mut r = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "standby_passive: this node is the passive node of a hot-standby pair; ask the active node\n",
+    )
+        .into_response();
+    r.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(gammity_core::gate::STANDBY_RETRY_AFTER_S),
+    );
+    r.headers_mut().insert(
+        "x-gammity-error",
+        HeaderValue::from_static("standby_passive"),
+    );
+    r
 }
 
 /// Longest query string looked at, and most parameters kept, for the access decision.

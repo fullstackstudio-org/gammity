@@ -181,6 +181,9 @@ fn crypto_period(entries: &BTreeMap<String, Entry>, scramble: &Scramble) -> Dura
 #[derive(Debug, Clone, Default)]
 pub struct SimulcryptService {
     entries: Arc<Mutex<BTreeMap<String, Entry>>>,
+    /// The active gate of a hot-standby pair (task 15.12): the ECMG channels connect only
+    /// while it is `true`.
+    active: Arc<Mutex<Option<tokio::sync::watch::Receiver<bool>>>>,
 }
 
 fn ecmg_config(c: &Cas) -> EcmgConfig {
@@ -239,11 +242,26 @@ impl SimulcryptService {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Connects the ECMG channels only while `active` is `true` (the active node of a
+    /// hot-standby pair, AD-56). Set it before the first [`SimulcryptService::apply`]: the
+    /// channels started from then on follow it.
+    pub fn set_active(&self, active: tokio::sync::watch::Receiver<bool>) {
+        *self.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(active);
+    }
+
+    fn active(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Brings the CA systems in line with `cas` (disabled entries are dropped): new ones
     /// connect, changed ones reconnect (their EMMG listener is bound again when its settings
     /// changed), removed ones stop. Streams keep their handles.
     pub async fn apply(&self, cas: &[Cas]) {
         let wanted: Vec<&Cas> = cas.iter().filter(|c| c.enabled).collect();
+        let active = self.active();
         let mut rebind = Vec::new();
         {
             let mut entries = self.lock();
@@ -271,7 +289,7 @@ impl SimulcryptService {
                             Entry {
                                 serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
                                 config: (*c).clone(),
-                                ecmg: EcmgClient::start(ecmg_config(c)),
+                                ecmg: EcmgClient::start_gated(ecmg_config(c), active.clone()),
                                 emm_tx: EmmgServer::channel(),
                                 emmg: None,
                                 emmg_error: None,
@@ -310,6 +328,7 @@ impl SimulcryptService {
         taken: &[u16],
         stats: Arc<ScrambleStats>,
     ) -> Scrambling {
+        let pair = self.active().is_some();
         let entries = self.lock();
         let mut warnings = Vec::new();
         let mut used: Vec<u16> = taken.to_vec();
@@ -369,7 +388,9 @@ impl SimulcryptService {
                         .map(|(pid, private, _)| (*pid, private.clone())),
                 },
                 access_criteria: hex_bytes(&sc.access_criteria).filter(|a| !a.is_empty()),
-                fail_open: e.config.fail == CasFail::Open,
+                // In a hot-standby pair never clear: the ECMG is connected on the active
+                // node only, so `fail: "open"` would send clear on the passive one.
+                fail_open: e.config.fail == CasFail::Open && !pair,
                 emm: emm.map(|(_, _, kbps)| (e.emm_tx.clone(), kbps)),
             });
         }
@@ -402,6 +423,7 @@ impl SimulcryptService {
         taken: &[u16],
         emm_stats: Arc<ScrambleStats>,
     ) -> MuxScrambling {
+        let pair = self.active().is_some();
         let entries = self.lock();
         let mut used: Vec<u16> = taken.to_vec();
         let mut emm_ids: Vec<&str> = Vec::new();
@@ -485,7 +507,7 @@ impl SimulcryptService {
                         emm: None,
                     },
                     access_criteria: hex_bytes(&sc.access_criteria).filter(|a| !a.is_empty()),
-                    fail_open: e.config.fail == CasFail::Open,
+                    fail_open: e.config.fail == CasFail::Open && !pair,
                     emm: None,
                 });
             }

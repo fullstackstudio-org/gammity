@@ -3697,6 +3697,7 @@ struct ApiTypes {
     cluster_jobs: ClusterJobs,
     cluster_balancer: ClusterBalancer,
     cluster_moves: ClusterMoves,
+    cluster_standby: StandbyView,
     link: LinkOverview,
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,

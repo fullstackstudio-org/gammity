@@ -59,6 +59,7 @@ fn sample(kind: WebhookEvent) -> Event {
         K::TranscoderDown | K::TranscoderUp | K::TranscoderSlow | K::GpuDegraded => {}
         K::LinkPeerRefused | K::ClusterControllerChanged | K::ClusterConfigOutOfSync => {}
         K::ClusterJobUnplaced | K::ClusterJobMoved | K::ClusterNodeDown => {}
+        K::StandbyActive | K::StandbyPassive => {}
         K::InputStalled | K::MirrorDown | K::BufferUnderrun => {}
         K::SoftcamFailover | K::SoftcamRecovered => {
             e.input = Some("main".into());
@@ -172,6 +173,8 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::ClusterJobUnplaced
                 | WebhookEvent::ClusterJobMoved
                 | WebhookEvent::ClusterNodeDown
+                | WebhookEvent::StandbyActive
+                | WebhookEvent::StandbyPassive
                 | WebhookEvent::InputStalled
                 | WebhookEvent::MirrorDown
                 | WebhookEvent::BufferUnderrun

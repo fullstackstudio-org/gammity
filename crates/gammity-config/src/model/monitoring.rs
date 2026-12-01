@@ -277,6 +277,13 @@ pub enum WebhookEvent {
     /// A cluster node that runs jobs stopped answering the controller; its jobs are placed
     /// again. The stream is empty, `input` names the node.
     ClusterNodeDown,
+    /// This node of a hot-standby pair (`cluster.standby`) became active: its push outputs
+    /// send from now on. The stream is empty, `input` names this node, `from` the role it
+    /// had (`init` or `passive`), `reason` why.
+    StandbyActive,
+    /// This node of a hot-standby pair became passive: its push outputs stop sending. The
+    /// stream is empty, `input` names this node, `from` the role it had, `reason` why.
+    StandbyPassive,
     /// A stable input delivered nothing for longer than its `hold_s`; the normal failover
     /// takes over. `input` names the input.
     InputStalled,
@@ -336,6 +343,8 @@ impl WebhookEvent {
             Self::ClusterJobUnplaced => "cluster_job_unplaced",
             Self::ClusterJobMoved => "cluster_job_moved",
             Self::ClusterNodeDown => "cluster_node_down",
+            Self::StandbyActive => "standby_active",
+            Self::StandbyPassive => "standby_passive",
             Self::InputStalled => "input_stalled",
             Self::MirrorDown => "mirror_down",
             Self::BufferUnderrun => "buffer_underrun",
@@ -362,7 +371,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -394,6 +403,8 @@ impl WebhookEvent {
         Self::ClusterJobUnplaced,
         Self::ClusterJobMoved,
         Self::ClusterNodeDown,
+        Self::StandbyActive,
+        Self::StandbyPassive,
         Self::InputStalled,
         Self::MirrorDown,
         Self::BufferUnderrun,

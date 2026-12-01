@@ -219,6 +219,10 @@ pub(super) async fn admit_probe(
     protocol: AccessProtocol,
     probe: bool,
 ) -> Result<SegmentClient, Box<Response>> {
+    // A passive node of a hot-standby pair does not serve Simulcrypt-scrambled streams.
+    if let Some(r) = state.standby_refusal(stream.as_str()) {
+        return Err(Box::new(r));
+    }
     let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
     let ip = remote.map(|a| a.ip().to_canonical());
     let user_agent = headers

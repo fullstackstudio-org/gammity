@@ -354,6 +354,8 @@ pub enum EcmgStateInfo {
     Down,
     /// Stopped (disabled, or no Simulcrypt service).
     Stopped,
+    /// Not connected on purpose: this node is the passive node of a hot-standby pair.
+    Standby,
 }
 
 /// One CA system of a scrambled stream or service.
