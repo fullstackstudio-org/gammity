@@ -440,3 +440,115 @@ async fn stable_http_ts_reconnects_fast_and_stays_continuous() {
     }
     assert_eq!(report.underruns.get(), 0);
 }
+
+/// HLS segments made by ffmpeg (H.264 with a keyframe per second, AAC), one second each; `None`
+/// when ffmpeg (with libx264) is not available.
+fn ffmpeg_segments(seconds: u32) -> Option<Arc<Vec<Vec<u8>>>> {
+    let ffmpeg = gammity_input::find_ffmpeg(None)?;
+    let dir = std::env::temp_dir().join(format!("gammity-stable-hls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    let status = std::process::Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc=size=320x180:rate=25")
+        .args(["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"])
+        .args(["-t", &seconds.to_string()])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "25",
+            "-keyint_min",
+            "25",
+        ])
+        .args(["-sc_threshold", "0", "-c:a", "aac", "-b:a", "64k"])
+        .args(["-f", "hls", "-hls_time", "1", "-hls_list_size", "0"])
+        .arg("-hls_segment_filename")
+        .arg(dir.join("seg-%d.ts"))
+        .arg(dir.join("index.m3u8"))
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let mut segs = Vec::new();
+    while let Ok(data) = std::fs::read(dir.join(format!("seg-{}.ts", segs.len()))) {
+        segs.push(data);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    (segs.len() >= seconds as usize - 1).then(|| Arc::new(segs))
+}
+
+/// PTS of the video PES starts (PID 0x100, ffmpeg's first stream) in `data`.
+fn video_pts(data: &[u8]) -> Vec<u64> {
+    data.as_chunks::<TS_PACKET_SIZE>()
+        .0
+        .iter()
+        .filter_map(|p| {
+            let v = TsPacket::new(p);
+            if v.pid() != 0x100 || !v.pusi() {
+                return None;
+            }
+            gammity_ts::PesHeader::parse(v.payload()?).ok()?.pts
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ffmpeg_hls_from_two_lossy_origins_merges_into_a_clean_stream() {
+    let Some(segs) = ffmpeg_segments(30) else {
+        eprintln!("skipped: no ffmpeg with libx264");
+        return;
+    };
+    let a = start_origin(
+        Arc::clone(&segs),
+        None,
+        Arc::new(|path: &str, n, _| {
+            if !path.ends_with(".m3u8") && n % 4 == 1 {
+                Fault::Status(404)
+            } else {
+                Fault::Ok
+            }
+        }),
+    )
+    .await;
+    let b = start_origin(
+        Arc::clone(&segs),
+        None,
+        Arc::new(|path: &str, n, _| {
+            if !path.ends_with(".m3u8") && n % 4 == 3 {
+                Fault::Status(500)
+            } else {
+                Fault::Ok
+            }
+        }),
+    )
+    .await;
+    let extra = serde_json::json!({ "segment_timeout_s": 1, "stable": { "delay_s": 1 } });
+    let fa = HlsFactory::new(&hls(a.url("/live.m3u8"), extra.clone())).unwrap();
+    let fb = HlsFactory::new(&hls(b.url("/live.m3u8"), extra)).unwrap();
+    let factory = StableFactory::new(Arc::new(fa), vec![Arc::new(fb)], settings(5));
+    let report = report_of(&factory);
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let out = collect_for(&mut sub, Duration::from_secs(20)).await;
+    assert_eq!(synth::cc_errors(&out), 0, "continuity errors in the output");
+    let pts = video_pts(&out);
+    assert!(pts.len() > 200, "only {} pictures came out", pts.len());
+    // Decode order with B-frames is not monotonic in PTS; the spread of a window of pictures
+    // is: no second of pictures may be missing.
+    let mut sorted = pts.clone();
+    sorted.sort_unstable();
+    for w in sorted.windows(2) {
+        assert!(
+            w[1] - w[0] <= 3600,
+            "pictures missing: PTS {} -> {}",
+            w[0],
+            w[1]
+        );
+    }
+    assert_eq!(report.gaps.get(), 0);
+    assert!(report.members[0].won.get() > 0 && report.members[1].won.get() > 0);
+}
