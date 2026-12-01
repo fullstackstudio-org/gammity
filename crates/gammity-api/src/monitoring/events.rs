@@ -290,6 +290,8 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::InputStalled => WebhookEvent::InputStalled,
             StreamEventKind::MirrorDown => WebhookEvent::MirrorDown,
             StreamEventKind::BufferUnderrun => WebhookEvent::BufferUnderrun,
+            StreamEventKind::SoftcamFailover => WebhookEvent::SoftcamFailover,
+            StreamEventKind::SoftcamRecovered => WebhookEvent::SoftcamRecovered,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

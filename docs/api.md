@@ -216,7 +216,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /monitoring/exporters/{id}/test` | send one clearly marked test message through an alert exporter of the running config, in one attempt (admin); answers `{ ok, error?, duration_ms }` even when the receiver refuses; 404 `not_found`, 400 for an exporter that pushes metrics, 422 `exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter) |
 | `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test` | "Save & test": test an entry that is **not saved yet** and change nothing; admin, rate limited. See [Tests and probes](#tests-and-probes) |
 | `GET /streams/{id}/capture?side=input\|output&input=&seconds=` | a `.ts` download of what a stream sends (`output`, default) or one input receives (`input`, with `input=<id>`): at most 60 s and 128 MiB, one per stream (operator). See [Capture](#capture) |
-| `GET /streams/{id}/ecm` | the ECM side of a stream (every dashboard role): `inputs` (`input`, `descramble` as in the stream status: counters, ECM numbers, the softcam in charge), `softcams` (the softcams these inputs name, as in `GET /softcams`) and `events` (the latest descrambling events of the stream, oldest first, at most 50: `bad_key`, `cam_switch`, `cw_timeout`, `cam_down`, `ecmg_down`, `cp_extended`). No control words, ECM content or credentials; 404 `stream_not_found` |
+| `GET /streams/{id}/ecm` | the ECM side of a stream (every dashboard role): `inputs` (`input`, `descramble` as in the stream status: counters, ECM numbers, the softcam in charge), `softcams` (the softcams these inputs name, as in `GET /softcams`) and `events` (the latest descrambling events of the stream, oldest first, at most 50: `bad_key`, `cw_timeout`, `cam_down`, `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`). No control words, ECM content or credentials; 404 `stream_not_found` |
 | `GET /suggest/multicast?range=&port=&check=` | the next free multicast group (every dashboard role): `range` is an IPv4 network of at most 65536 groups (default `239.255.0.0/16`), `port` defaults to 1234; a group is free when no UDP input or output of the config (streams and multiplexes, enabled or not) uses it on any port, and `224.0.0.0/23` is never suggested. Answers `{ range, port, next, free (up to 10), used (every use in the range: address, port, role, stream, entry), clashes }`; with `check=address[:port]`, `clashes` lists who has exactly that group and port. 400 for a range outside multicast space, a prefix shorter than /16, or a bad `check` |
 | `GET /system/interfaces` | the network interfaces of this machine (operator): `interfaces[]` with `name`, `up`, `loopback`, `multicast`, `ipv4[]`, `ipv6[]`; what `interface` settings take |
 | `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
@@ -728,9 +728,13 @@ and `stream.detail`:
   "scrambled_packets": 120345, "descrambled_packets": 120300, "missing_key_packets": 45, "dropped_packets": 45,
   "bad_key": 0, "cw_changes": 61, "provisional_keys": 60, "ecm_sections": 61, "last_cw_change_ms": 1767225600000,
   "ecm_pid": 496, "caid": 32513, "active_cam": "cam1", "cams": ["cam1", "cam2"],
-  "ecm": { "requests": 61, "deduped": 240, "suppressed": 0, "busy": 0, "ok": 61, "empty": 0, "timeouts": 0, "failed": 0, "no_cam": 0,
+  "ecm": { "requests": 61, "deduped": 240, "suppressed": 0, "busy": 0, "ok": 61, "empty": 0, "timeouts": 0, "leg_timeouts": 0, "failed": 0, "no_cam": 0,
            "cache_hits": 0, "joined": 0, "skipped": 0, "cam_switches": 0, "last_ms": 42 } }
 ```
+
+A `cam` input adds `parallel` (true in `mode: parallel`; then `ecm.timeouts` counts requests neither softcam
+answered and `ecm.leg_timeouts` the time-outs of one softcam while the other answered) and, while a backup softcam is in charge, `failover`:
+`{ "since_ms": 1767225600000, "primary": "cam1", "reason": "timeout" }` (`reason` is one of the values of `ecm.failure`).
 
 `mode` is `biss`, `biss_e`, `cam` or `ci`; `state` is `off`, `waiting_key`, `descrambling`, `bad_key` or
 `not_supported`; `key` (trust in the key of the packets last seen scrambled) is `missing`, `unverified`,
@@ -747,7 +751,8 @@ they arrive (see [cas.md](cas.md#softcam-newcamd) for `deduped` and `suppressed`
 (`stream`, `input`, `rank` in the input's `cams`, `active`, `failed_over`) and `last_error`. The topic `cas` sends
 `cas.snapshot` (`time_ms`, `softcams`, `systems`) after subscribing and `cas.update` with the same shape once per second while
 something changed. Descrambling events arrive as `stream.event` (topic `streams` or `stream:<id>`) with `kind`
-`bad_key`, `cam_switch`, `cw_timeout` or `cam_down` and the `input`.
+`bad_key`, `cw_timeout`, `cam_down`, `softcam_failover` or `softcam_recovered` and the `input` (for the last two
+`from` is the softcam that failed or was in charge, and `reason` names the softcam that took over and why).
 
 A stream with Simulcrypt `scramble` has a `scramble` block in `GET /streams/{id}/status` and `stream.detail`, and every
 scrambled multiplex service has the same block in the `services` of `GET /multiplexes/{id}/status`:

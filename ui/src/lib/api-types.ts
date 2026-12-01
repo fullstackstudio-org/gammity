@@ -632,6 +632,16 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
+/** Since when and why an input is served by a backup softcam instead of its primary. */
+export interface CamFailoverInfo {
+  /** The primary softcam (the first of `cams`). */
+  primary: string;
+  /** Why the primary is not in charge (the kind of answer it gave). */
+  reason: EcmFailureInfo;
+  /** When the input left its primary softcam, Unix milliseconds. */
+  since_ms: number;
+}
+
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
 export interface CasSnapshot {
@@ -1075,6 +1085,9 @@ export interface DescrambleEcmInfo {
   joined: number;
   /** Response time of the last answer, in ms. */
   last_ms?: number | null;
+  /** `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+   * count against that softcam, not as failed requests). */
+  leg_timeouts?: number;
   /** ECMs without a connected softcam that fits. */
   no_cam: number;
   /** Answers with control words (cache hits included). */
@@ -1086,7 +1099,7 @@ export interface DescrambleEcmInfo {
   /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
    * channel delivered. */
   suppressed: number;
-  /** Requests that timed out. */
+  /** Requests that timed out (in `parallel` mode: neither softcam answered). */
   timeouts: number;
 }
 
@@ -1112,6 +1125,8 @@ export interface DescrambleInfo {
   ecm_pid?: number | null;
   /** ECM sections with new content. */
   ecm_sections: number;
+  /** Set while a backup softcam is in charge: since when, and why the primary is not. */
+  failover?: CamFailoverInfo | null;
   /** Whether the mode was verified against real equipment (BISS mode E is not). */
   hardware_verified: boolean;
   /** The adapter whose default this input uses (`source` is `adapter`). */
@@ -1124,6 +1139,8 @@ export interface DescrambleInfo {
   missing_key_packets: number;
   /** Mode. */
   mode: DescrambleModeInfo;
+  /** The input asks the first two connected softcams at once (`mode: parallel`). */
+  parallel?: boolean;
   /** Key halves used provisionally (from the source of an already verified key). */
   provisional_keys: number;
   /** The outgoing stream still carries scrambled packets. */
@@ -4525,8 +4542,9 @@ export interface StreamDvrInfo {
 /** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
  * events only; control words, ECM content and credentials never appear. */
 export interface StreamEcm {
-  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
-   * `cam_down`, ...), oldest first, at most 50. */
+  /** The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+   * most 50. */
   events: StreamEventInfo[];
   /** The inputs of the stream that descramble, in config order. */
   inputs: StreamEcmInput[];
@@ -4554,8 +4572,8 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-   * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-   * `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+   * `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
    * `rtmp_publish_end`. */
