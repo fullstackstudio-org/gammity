@@ -29,6 +29,7 @@
 //! appear in logs, the API or the audit log.
 
 pub mod assignments;
+pub mod balancer;
 pub mod capacity;
 pub mod catalogue;
 pub mod clock;
@@ -135,6 +136,8 @@ struct Inner {
     changes: tokio::sync::watch::Sender<u64>,
     /// The assignment generation of the scheduler.
     assignments: tokio::sync::watch::Sender<u64>,
+    /// What the balancer counted and decided (task 15.9).
+    balancer: balancer::Stats,
 }
 
 /// A node whose archive holds a requested range (task 15.11): its id and the base URL
@@ -290,6 +293,7 @@ impl ClusterService {
                 link_ring,
                 changes: tokio::sync::watch::channel(0).0,
                 assignments: tokio::sync::watch::channel(0).0,
+                balancer: balancer::Stats::default(),
             }),
         })
     }

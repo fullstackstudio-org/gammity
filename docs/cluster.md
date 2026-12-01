@@ -61,6 +61,7 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `srt_latency_ms` | what the providing node offers | SRT latency (20 to 10000) for hops over SRT that have none of their own. |
 | `transport_rules[]` | none | Transport per pair of nodes, groups or zones: `{ "a", "b", "transport", "latency_ms" }`, at most 64. |
 | `dvr_fallback` | `redirect` | What a node does with a catch-up request for a range its own archive lacks and another node holds: `redirect`, `proxy` or `off`; see [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range). |
+| `balancer` | `{ "max_load": 0.85, "zones": [] }` | How nodes with the `balancer` role answer `/lb/`; see [The balancer](#the-balancer). |
 
 A node (`nodes[]`):
 
@@ -80,7 +81,7 @@ Validation also requires 1, 3 or 5 nodes with the `controller` role (2 or 4 cann
 partition; none is a warning, since placement and shared configuration need a controller), at least one listener
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
-Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `dvr_fallback`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
+Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `dvr_fallback`, `balancer`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
 node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
 effect after a restart (gammity logs a warning until then).
 
@@ -960,6 +961,62 @@ what happens (applied per request, so a change takes effect on a reload):
   forwarded to a third node.
 - **Outside a cluster** nothing changes: only the link relay of `dvr.sync.mode: "proxy"` exists.
 
+## The balancer
+
+A node with the `balancer` role answers every play path under `/lb/` with a redirect to the delivery node chosen for
+the viewer: `https://tv.example/lb/hls/ch1/index.m3u8?token=abc` is a `302` to
+`<play_url of the node>/hls/ch1/index.m3u8?token=abc`. Only the entry request goes through the balancer (playlists
+use relative URIs, so segments are fetched from the chosen node directly). The balancer does not authenticate: the
+delivery node does, with the same token, so the nodes must agree on the access policy (see
+[Shared configuration](#shared-configuration)). A `POST` (a WHEP offer) gets a `307`, which keeps the method and the
+body; every answer carries `Cache-Control: no-store`, `HEAD` is answered like `GET`, and any other method is a `405`.
+
+```json
+"cluster": {
+  "balancer": {
+    "max_load": 0.85,
+    "zones": [ { "cidr": "10.1.0.0/16", "zone": "ams" }, { "cidr": "10.2.0.0/16", "zone": "fra" } ]
+  }
+}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `balancer.max_load` | `0.85` | A node whose scarcest resource (CPU, outgoing bandwidth or viewer sessions, as far as it has a capacity) is used above this share is only chosen when no other node has room. |
+| `balancer.zones[]` | none | `{ "cidr", "zone" }`, at most 64: a client in `cidr` is sent to a node whose `zone` matches while one has room. The first matching entry wins. |
+
+Both are read per request, so a change applies live. Validation warns when a delivery node has no `play_url` (a
+redirect needs one), when no node has the `deliver` role, and when a zone names no node.
+
+- **Which stream.** The path is read for every play path family with the default layouts: `/hls/{id}/...`,
+  `/dash/{id}/...`, `/play/{id}`, `/radio/{id}`, `/dvr/{stream}/<file>` (and, with `settings.dvr.flussonic_urls`,
+  `/{stream}/<file>`), the Xtream forms `/live/{user}/{pass}/{id}.ts|.m3u8`, `/live/{user}/{pass}/{id}/{file}`,
+  `/{user}/{pass}/{id}` and `/timeshift/...`, `{base}/{id}/whep`, `/embed/{id}` and `/{id}/embed.html`. A path that is
+  none of these (or whose id is not a stream id) is a `404`, never a redirect, so a request cannot make the balancer
+  point anywhere but at a configured `play_url`. An Xtream request carries a number the balancer cannot map to a stream:
+  it is balanced over every delivery node. Outputs with a custom `path` are not recognised.
+- **Candidates.** The nodes with the `deliver` role that are `up`, whose catalogue lists the stream (so a node that
+  runs it, or derives it on demand, in a state other than `error`), that have a `play_url` (this node itself needs
+  none: it serves the request, `/lb` removed) and are below `max_load`. If none is, the nodes that are `up` but
+  over `max_load` serve (reason `overloaded`), and after them nodes that are `draining`. A node that is `down`,
+  `suspect`, `unauthorized` or `incompatible` is never chosen. With no candidate at all this node serves the path
+  itself when it can, and answers `503` with `Retry-After: 5` when it cannot.
+- **Choice.** Among the candidates, an archive request (`/dvr/...` with a time in it) keeps the nodes whose DVR range
+  table covers the time (the lookup of [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range)),
+  then the nodes of the client's zone are kept, and a weighted rendezvous hash picks one: each node scores
+  `-ln(h) / weight` for a hash `h` of the client address, the stream and the node id, and the lowest score wins. The
+  weight is the node's size times its headroom below `max_load`; the size is the declared or probed outgoing
+  bandwidth of the node when every candidate has one, else the viewer session capacity when every one has it, else
+  all nodes count the same. The shares of the nodes follow their weights, and a viewer that asks again for the same
+  stream lands on the same node while the weights stay about the same; a node that drops out only moves its own
+  viewers. The client address is the TCP peer, or the forwarded address when the peer is in `http.trusted_proxies`.
+- **Cost.** Everything reads the in-memory cluster view: O(nodes) per request, no I/O.
+- **Observing.** `GET /api/v1/cluster/balancer` shows every node with its weight, share and status (`available`,
+  `overloaded`, `draining`, or why it is left out: `not_deliver`, `unavailable`, `no_stream`, `no_play_url`), the counters
+  per target node and reason and the last 32 decisions (no client addresses and no paths). The counter
+  `gammity_cluster_balancer_redirects_total{node,reason}` counts decisions (reasons `weighted`, `zone`, `dvr_range`,
+  `overloaded`, `draining`, `no_candidate`; node `none` when nothing could serve).
+
 ## API, metrics and the command line
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the
@@ -997,6 +1054,8 @@ what happens (applied per request, so a change takes effect on a reload):
 - DVR replication (see [DVR replication between nodes](#dvr-replication-between-nodes)): `GET /api/v1/cluster/dvr`
   (per stream and node: `mode`, `sync_state`, `provider`, `lag_s`, `holes`, `bytes_behind`, `seconds`, `ranges`);
   `dvr_gen` and `dvr_lag_ms` in every status document.
+- Balancer (see [The balancer](#the-balancer)): `GET /api/v1/cluster/balancer` and the counter
+  `gammity_cluster_balancer_redirects_total` (labels `node`, `reason`).
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,

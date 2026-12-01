@@ -49,11 +49,11 @@ pub use cas::{
     effective_descramble, hex_bytes,
 };
 pub use cluster::{
-    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, ClusterTransport,
-    DvrFallback, DvrPlacement, Hop, HopSource, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
-    MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    NodeCapacity, RebalanceMode, SchedulerSettings, StreamPlacement, TranscoderPlacement,
-    TransportRule, ZONE_SELECTOR,
+    BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync,
+    ClusterTls, ClusterTransport, DvrFallback, DvrPlacement, Hop, HopSource, MAX_BALANCER_ZONES,
+    MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES,
+    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity, RebalanceMode, SchedulerSettings,
+    StreamPlacement, TranscoderPlacement, TransportRule, ZONE_SELECTOR,
 };
 pub use drm::{
     ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,

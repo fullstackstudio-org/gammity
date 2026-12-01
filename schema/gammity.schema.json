@@ -991,6 +991,47 @@
         }
       ]
     },
+    "BalancerSettings": {
+      "additionalProperties": false,
+      "description": "How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
+      "properties": {
+        "max_load": {
+          "default": 0.85,
+          "description": "A node whose scarcest resource (CPU, outgoing bandwidth or viewer sessions, as far as\nit reports a capacity) is used above this share counts as full: it is only chosen\nwhen no other delivery node is available. Default: 0.85.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "zones": {
+          "description": "Client networks and the zone they belong to (at most 64): a client in `cidr` is sent\nto a node of that `zone` (`cluster.nodes[].zone`) while one of them is available. The\nfirst matching entry wins; a client that matches none is not tied to a zone.",
+          "items": {
+            "$ref": "#/$defs/BalancerZone"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BalancerZone": {
+      "additionalProperties": false,
+      "description": "A client network and its zone (`cluster.balancer.zones[]`).",
+      "properties": {
+        "cidr": {
+          "$ref": "#/$defs/Cidr",
+          "description": "The client network, for example `10.1.0.0/16`."
+        },
+        "zone": {
+          "description": "The zone of the nodes these clients prefer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cidr",
+        "zone"
+      ],
+      "type": "object"
+    },
     "BissChecksum": {
       "description": "How the checksum bytes of a BISS session word are treated.",
       "oneOf": [
@@ -1467,6 +1508,10 @@
         "allow_plaintext": {
           "description": "Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the\nnetwork (requests stay signed): only for a private network.",
           "type": "boolean"
+        },
+        "balancer": {
+          "$ref": "#/$defs/BalancerSettings",
+          "description": "The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`."
         },
         "dead_after_ms": {
           "default": 4000,

@@ -396,6 +396,7 @@ pub fn render(api: &ApiState) -> String {
     }
     if let Some(cluster) = api.cluster() {
         render_cluster(&cluster.view(), &mut out);
+        render_balancer(cluster, &mut out);
         render_controller(&cluster.controller().view(), &mut out);
         render_shared(&cluster.shared().status(&api.config().config()), &mut out);
         // Only the controller's table is the cluster's; the others hold a copy.
@@ -561,6 +562,19 @@ fn render_cluster(view: &crate::cluster::view::ClusterView, out: &mut String) {
     for family in [&up, &rtt, &skew] {
         family.render(out);
     }
+}
+
+/// Balancer families (task 15.9), on nodes with the `balancer` role that decided something.
+/// Labels: `node` (the ids of `cluster.nodes`, or `none`) and `reason` (a fixed set).
+fn render_balancer(cluster: &crate::cluster::ClusterService, out: &mut String) {
+    let mut redirects = counter(
+        "gammity_cluster_balancer_redirects_total",
+        "Play requests the balancer sent to a node (or served here), by target node and reason.",
+    );
+    for (node, reason, count) in cluster.balancer_stats().counters() {
+        redirects.add(&[("node", node.as_str()), ("reason", reason)], count);
+    }
+    redirects.render(out);
 }
 
 /// Controller election families (task 15.2). Label `node`: the candidates of the config.

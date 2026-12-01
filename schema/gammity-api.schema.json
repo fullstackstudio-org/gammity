@@ -2695,6 +2695,173 @@
         }
       ]
     },
+    "ClusterBalancer": {
+      "description": "`GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the\ndelivery nodes now, its counters and the last decisions.",
+      "properties": {
+        "counters": {
+          "description": "Redirects counted per target node (`none` when nothing could serve) and reason.",
+          "items": {
+            "$ref": "#/$defs/ClusterBalancerSample"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "description": "The last decisions, newest first. Neither client addresses nor paths are kept.",
+          "items": {
+            "$ref": "#/$defs/ClusterBalancerDecision"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Whether this node has the `balancer` role (answers `/lb/`).",
+          "type": "boolean"
+        },
+        "max_load": {
+          "description": "`cluster.balancer.max_load`.",
+          "format": "double",
+          "type": "number"
+        },
+        "nodes": {
+          "description": "Every node of the cluster with the weight it has for a request that names no stream.",
+          "items": {
+            "$ref": "#/$defs/ClusterBalancerNode"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "max_load",
+        "nodes",
+        "counters",
+        "decisions"
+      ],
+      "type": "object"
+    },
+    "ClusterBalancerDecision": {
+      "description": "One decision of the balancer.",
+      "properties": {
+        "at_ms": {
+          "description": "When (Unix milliseconds).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "client_zone": {
+          "description": "The zone of the client's network, when it matched one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "description": "The play path family.",
+          "type": "string"
+        },
+        "node": {
+          "description": "The node chosen, or none when nothing could serve.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "The stream, when the path named one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at_ms",
+        "family",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ClusterBalancerNode": {
+      "description": "One node as the balancer sees it.",
+      "properties": {
+        "id": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "is_self": {
+          "description": "Whether this is the node that answers.",
+          "type": "boolean"
+        },
+        "load": {
+          "description": "Used share of its scarcest resource.",
+          "format": "double",
+          "type": "number"
+        },
+        "share": {
+          "description": "Its share of the viewers among the nodes of the best tier (0 when not in it).",
+          "format": "double",
+          "type": "number"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "The node's state in the view."
+        },
+        "status": {
+          "description": "`available`, `overloaded` (chosen only when no node has room), `draining` (last\nresort), or why it is excluded: `not_deliver`, `unavailable`, `no_stream`,\n`no_play_url`.",
+          "type": "string"
+        },
+        "weight": {
+          "description": "Its weight (size times headroom below `max_load`); 0 for a node that cannot be chosen.",
+          "format": "double",
+          "type": "number"
+        },
+        "zone": {
+          "description": "The node's zone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "is_self",
+        "state",
+        "load",
+        "weight",
+        "share",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ClusterBalancerSample": {
+      "description": "Redirects of one node for one reason.",
+      "properties": {
+        "count": {
+          "description": "How many requests.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "description": "The target node, or `none`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "`weighted`, `zone`, `dvr_range`, `overloaded`, `draining` or `no_candidate`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    },
     "ClusterGroupView": {
       "description": "A group of the cluster.",
       "properties": {
@@ -18956,6 +19123,9 @@
     "cluster": {
       "$ref": "#/$defs/ClusterOverview"
     },
+    "cluster_balancer": {
+      "$ref": "#/$defs/ClusterBalancer"
+    },
     "cluster_jobs": {
       "$ref": "#/$defs/ClusterJobs"
     },
@@ -19315,6 +19485,7 @@
     "capture_devices",
     "cluster",
     "cluster_jobs",
+    "cluster_balancer",
     "cluster_moves",
     "link",
     "link_descriptor",

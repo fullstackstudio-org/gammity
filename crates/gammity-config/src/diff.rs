@@ -703,6 +703,8 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
             );
             // Read per catch-up request (task 15.11).
             field(o.dvr_fallback != n.dvr_fallback, "dvr_fallback", false);
+            // Read per `/lb/` request (task 15.9).
+            field(o.balancer != n.balancer, "balancer", false);
             (process, live)
         }
         _ => (vec!["cluster".to_owned()], Vec::new()),

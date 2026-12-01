@@ -128,6 +128,15 @@ pub(crate) async fn dvr(State(api): State<ApiState>) -> Response {
     ok(&api, &answer)
 }
 
+/// `GET /cluster/balancer` (task 15.9): the weights the balancer of this node gives the
+/// delivery nodes now, its counters per target node and reason, and the last decisions.
+pub(crate) async fn balancer(State(api): State<ApiState>) -> Response {
+    match api.cluster() {
+        Some(c) => ok(&api, &c.balancer_overview()),
+        None => no_cluster(),
+    }
+}
+
 fn no_cluster() -> Response {
     fail(
         StatusCode::NOT_FOUND,

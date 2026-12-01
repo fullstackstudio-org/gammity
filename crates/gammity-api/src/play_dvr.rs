@@ -340,6 +340,20 @@ pub fn parse_path(path: &str, flussonic: bool) -> Option<DvrPath<'_>> {
     })
 }
 
+/// The stream an archive path (`/dvr/{stream}/<file>`, with `flussonic` also `/{stream}/<file>`)
+/// is about and the time it asks for in Unix milliseconds (`None` for files that name none,
+/// such as `recording_status.json`), for the balancer (task 15.9). Nothing of the path is
+/// kept; `None` when it is no archive path.
+#[must_use]
+pub(crate) fn locate(
+    path: &str,
+    flussonic: bool,
+    now_ms: i64,
+) -> Option<(&str, Option<(i64, i64)>)> {
+    let target = parse_path(path, flussonic)?;
+    Some((target.stream, proxy::window(target.file, now_ms)))
+}
+
 /// A running HTTP-TS session of the archive routes: its stream, the link peer (in peer
 /// mode), the session.
 type LiveSession = (String, Option<String>, Weak<Session>);
