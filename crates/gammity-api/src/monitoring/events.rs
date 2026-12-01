@@ -286,6 +286,9 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::GpuDegraded => WebhookEvent::GpuDegraded,
             StreamEventKind::LinkPeerRefused => WebhookEvent::LinkPeerRefused,
             StreamEventKind::ClusterControllerChanged => WebhookEvent::ClusterControllerChanged,
+            StreamEventKind::InputStalled => WebhookEvent::InputStalled,
+            StreamEventKind::MirrorDown => WebhookEvent::MirrorDown,
+            StreamEventKind::BufferUnderrun => WebhookEvent::BufferUnderrun,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

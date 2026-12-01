@@ -262,6 +262,15 @@ pub enum WebhookEvent {
     /// been no controller for a lease. The stream is empty, `input` names the new controller
     /// (absent when there is none), `from` the previous one.
     ClusterControllerChanged,
+    /// A stable input delivered nothing for longer than its `hold_s`; the normal failover
+    /// takes over. `input` names the input.
+    InputStalled,
+    /// A mirror (or the main URL) of an HLS or HTTP input failed twice in a row and is
+    /// skipped for a while. `input` names the input, `reason` the host.
+    MirrorDown,
+    /// The delay buffer of a stable input ran dry; the output holds until it refills.
+    /// `input` names the input.
+    BufferUnderrun,
 }
 
 impl WebhookEvent {
@@ -296,6 +305,9 @@ impl WebhookEvent {
             Self::GpuDegraded => "gpu_degraded",
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
+            Self::InputStalled => "input_stalled",
+            Self::MirrorDown => "mirror_down",
+            Self::BufferUnderrun => "buffer_underrun",
         }
     }
 
@@ -316,7 +328,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 30] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -344,6 +356,9 @@ impl WebhookEvent {
         Self::GpuDegraded,
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
+        Self::InputStalled,
+        Self::MirrorDown,
+        Self::BufferUnderrun,
     ];
 }
 

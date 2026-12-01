@@ -835,6 +835,111 @@ pub struct InputInfo {
     /// T2-MI decapsulation of this input, when it has `t2mi`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub t2mi: Option<T2miInfo>,
+    /// Stable mode of this input (delay buffer, redundant sources), when it has `stable`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stable: Option<StableInfo>,
+    /// Fetch figures of an HLS or HTTP input (segments, retries, mirrors).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fetch: Option<FetchInfo>,
+}
+
+/// Playout state of a stable input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StableState {
+    /// Filling the buffer to the delay.
+    Filling,
+    /// Playing behind live.
+    Playing,
+    /// The buffer ran dry; holding until it holds half the delay again.
+    Holding,
+}
+
+/// The stable mode of an input: its delay buffer and, with redundant sources, the merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StableInfo {
+    /// Playout state.
+    pub state: StableState,
+    /// Target delay, in milliseconds.
+    pub delay_ms: u64,
+    /// Media held ahead of playout, in milliseconds (the current delay).
+    pub buffer_ms: u64,
+    /// Bytes held by the buffer.
+    pub buffer_bytes: u64,
+    /// The most the buffer may hold (`max_delay_s` times the bit-rate cap).
+    pub max_bytes: u64,
+    /// Times the buffer ran dry while playing.
+    pub underruns: u64,
+    /// Seconds spent holding after underruns.
+    pub stall_s: u64,
+    /// Times the buffer skipped forward to the delay after an outage.
+    pub skips: u64,
+    /// GOPs missing on every source.
+    pub gaps: u64,
+    /// Damaged GOPs played because no source had a clean one.
+    pub damaged: u64,
+    /// Hot-standby switches to a source whose timestamps do not line up.
+    pub standby_switches: u64,
+    /// Index into `sources` of the source of the GOP played last.
+    pub chosen: u32,
+    /// The sources: the input itself first, then its redundant partners.
+    pub sources: Vec<StableSourceInfo>,
+}
+
+/// One source of a stable input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StableSourceInfo {
+    /// The source (URL without credentials).
+    pub label: String,
+    /// The source delivers.
+    pub running: bool,
+    /// `aligned` (its GOPs line up with the others), `unaligned` (hot standby only) or
+    /// `unknown`.
+    pub alignment: String,
+    /// GOPs that arrived.
+    pub units: u64,
+    /// GOPs that went to the output.
+    pub won: u64,
+    /// Continuity errors on the way in.
+    pub cc_errors: u64,
+}
+
+/// Fetch figures of an HLS or HTTP input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FetchInfo {
+    /// Segments (HLS) or connections (HTTP) that delivered.
+    pub segments: u64,
+    /// Segments given up after their retries.
+    pub segment_failures: u64,
+    /// Requests repeated after a failure.
+    pub retries: u64,
+    /// Playlists fetched again out of turn (stuck playlist, expired token).
+    pub refetches: u64,
+    /// Times the playlist did not advance in time.
+    pub stuck_playlists: u64,
+    /// Reconnects of the whole input.
+    pub reconnects: u64,
+    /// Variant changes of the adaptive choice.
+    pub variant_switches: u64,
+    /// The URL and its mirrors, as scored.
+    pub mirrors: Vec<MirrorInfo>,
+}
+
+/// One URL (the main URL or a mirror) of an input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MirrorInfo {
+    /// Host and port.
+    pub host: String,
+    /// Usable (not in its penalty time).
+    pub up: bool,
+    /// Health score, 0 to 100.
+    pub score: u32,
+    /// Requests that succeeded.
+    pub successes: u64,
+    /// Requests that failed.
+    pub failures: u64,
+    /// The last request went here.
+    pub active: bool,
 }
 
 /// The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a

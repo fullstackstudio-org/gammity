@@ -436,6 +436,72 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
     }
 }
 
+/// The stable mode of an input as an API object.
+pub fn stable_info(r: &gammity_core::stable::StableReport) -> crate::dto::StableInfo {
+    use gammity_core::stable::BufferState;
+    use gammity_core::stable::merge::Alignment;
+    crate::dto::StableInfo {
+        state: match r.state() {
+            BufferState::Filling => crate::dto::StableState::Filling,
+            BufferState::Playing => crate::dto::StableState::Playing,
+            BufferState::Holding => crate::dto::StableState::Holding,
+        },
+        delay_ms: u64::try_from(r.delay.as_millis()).unwrap_or(u64::MAX),
+        buffer_ms: r.buffer_ms.get(),
+        buffer_bytes: r.buffer_bytes.get(),
+        max_bytes: r.max_bytes as u64,
+        underruns: r.underruns.get(),
+        stall_s: r.stall_ms.get() / 1000,
+        skips: r.skips.get(),
+        gaps: r.gaps.get(),
+        damaged: r.damaged_units.get(),
+        standby_switches: r.standby_switches.get(),
+        chosen: u32::try_from(r.chosen.get()).unwrap_or(0),
+        sources: r
+            .members
+            .iter()
+            .map(|m| crate::dto::StableSourceInfo {
+                label: m.label.clone(),
+                running: m.running(),
+                alignment: match m.alignment() {
+                    Alignment::Aligned => "aligned",
+                    Alignment::Unaligned => "unaligned",
+                    Alignment::Unknown => "unknown",
+                }
+                .to_owned(),
+                units: m.units.get(),
+                won: m.won.get(),
+                cc_errors: m.cc_errors.get(),
+            })
+            .collect(),
+    }
+}
+
+/// The fetch figures of an input as an API object.
+pub fn fetch_info(r: &gammity_core::stable::FetchReport) -> crate::dto::FetchInfo {
+    crate::dto::FetchInfo {
+        segments: r.segments.get(),
+        segment_failures: r.segment_failures.get(),
+        retries: r.retries.get(),
+        refetches: r.refetches.get(),
+        stuck_playlists: r.stuck_playlists.get(),
+        reconnects: r.reconnects.get(),
+        variant_switches: r.variant_switches.get(),
+        mirrors: r
+            .mirrors()
+            .into_iter()
+            .map(|m| crate::dto::MirrorInfo {
+                host: m.label,
+                up: m.up,
+                score: m.score,
+                successes: m.successes,
+                failures: m.failures,
+                active: m.active,
+            })
+            .collect(),
+    }
+}
+
 /// The T2-MI decapsulation of a source as an API object.
 pub fn t2mi_info(report: &gammity_core::T2miReport) -> crate::dto::T2miInfo {
     let s = &report.stats;

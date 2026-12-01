@@ -12465,6 +12465,21 @@
           "const": "cluster_controller_changed",
           "description": "The controller of the cluster changed: another node won the election, or there has\nbeen no controller for a lease. The stream is empty, `input` names the new controller\n(absent when there is none), `from` the previous one.",
           "type": "string"
+        },
+        {
+          "const": "input_stalled",
+          "description": "A stable input delivered nothing for longer than its `hold_s`; the normal failover\ntakes over. `input` names the input.",
+          "type": "string"
+        },
+        {
+          "const": "mirror_down",
+          "description": "A mirror (or the main URL) of an HLS or HTTP input failed twice in a row and is\nskipped for a while. `input` names the input, `reason` the host.",
+          "type": "string"
+        },
+        {
+          "const": "buffer_underrun",
+          "description": "The delay buffer of a stable input ran dry; the output holds until it refills.\n`input` names the input.",
+          "type": "string"
         }
       ]
     },

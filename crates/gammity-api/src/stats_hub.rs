@@ -255,11 +255,13 @@ impl StatsHub {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(TICK);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut stable = crate::stable_events::StableEvents::default();
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = tick.tick() => {
                         hub.collect_now();
+                        stable.tick(&hub.inner.runtime, now_ms());
                     }
                 }
             }
@@ -766,6 +768,14 @@ impl StatsHub {
                         .and_then(|f| f.t2mi_slot())
                         .and_then(|slot| slot.get())
                         .map(|r| convert::t2mi_info(&r)),
+                    stable: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.stable_report())
+                        .map(|r| convert::stable_info(&r)),
+                    fetch: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.fetch_report())
+                        .map(|r| convert::fetch_info(&r)),
                 }
             })
             .collect();
