@@ -66,6 +66,10 @@ struct Running {
 
 /// Starts a stream fed with the fixture at ~2 Mbit/s and one SRT output.
 async fn start(cfg: &SrtOutput, name: &str) -> Running {
+    start_gated(cfg, name, gammity_core::gate::SendGate::open()).await
+}
+
+async fn start_gated(cfg: &SrtOutput, name: &str, gate: gammity_core::gate::SendGate) -> Running {
     let sessions = SessionRegistry::new();
     let factory = SrtOutputFactory::new("s1", cfg, sessions.clone()).unwrap();
     let stats = factory.stats();
@@ -73,7 +77,7 @@ async fn start(cfg: &SrtOutput, name: &str) -> Running {
         id: OutputId::new("srt1"),
         fingerprint: 1,
         factory: Arc::new(factory),
-        gate: gammity_core::gate::SendGate::open(),
+        gate,
     };
     let source = MockSourceFactory::new(name);
     let registry = SourceRegistry::new(TaskTracker::new());
@@ -294,6 +298,60 @@ async fn caller_pushes_and_reconnects() {
     }
     assert!(run.stats.chunks.get() > 0);
     assert!(run.stats.packets.get() > 0);
+    run.stop().await;
+}
+
+static GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn gate_now() -> u64 {
+    GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Task 15.7: a caller whose gate is closed does not call; it calls once the gate opens, and
+/// ends the session within the stop budget once the gate's deadline passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gated_caller_calls_only_while_its_gate_is_open() {
+    let port = free_port();
+    let gates = gammity_core::gate::Gates::new(gate_now);
+    let cell = gates.cell("s1/srt1");
+    let run = start_gated(
+        &srt_config(serde_json::json!({
+            "mode": "caller", "host": "127.0.0.1", "port": port
+        })),
+        "mock://srt-out-gated",
+        gates.gate("s1/srt1"),
+    )
+    .await;
+    let mut server = SrtServer::bind(port, &peer_opts(None), None).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1500), server.next_request())
+            .await
+            .is_err(),
+        "no call while the gate is closed"
+    );
+    assert_eq!(run.stats.attempts.get(), 0);
+    cell.set_until(gate_now() + 60_000);
+    let request = tokio::time::timeout(WAIT, server.next_request())
+        .await
+        .expect("output never called")
+        .unwrap();
+    let mut conn = request.accept().await.unwrap();
+    receive(&mut conn, 50_000).await;
+    GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    let closed = std::time::Instant::now();
+    // The session ends (libsrt may deliver what it already holds first).
+    let ended = tokio::time::timeout(Duration::from_secs(3), async {
+        while conn.recv().await.is_some() {}
+    })
+    .await;
+    assert!(ended.is_ok(), "the session stayed open");
+    assert!(closed.elapsed() < Duration::from_secs(3));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1500), server.next_request())
+            .await
+            .is_err(),
+        "no new call after the deadline"
+    );
     run.stop().await;
 }
 

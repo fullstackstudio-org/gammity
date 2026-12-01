@@ -708,6 +708,7 @@ impl Output for DashTask {
             status,
             cancel,
             stats,
+            gate: send_gate,
             ..
         } = ctx;
         let store = Arc::new(CmafStore::new(CmafStoreConfig::new(f.window)));
@@ -760,6 +761,7 @@ impl Output for DashTask {
                     f.output.as_str(),
                     Arc::clone(&f.push_stats),
                     cancel.clone(),
+                    send_gate.clone(),
                 )
                 .map_err(|e| OutputError::Other(format!("push: {e}")))?,
             ),

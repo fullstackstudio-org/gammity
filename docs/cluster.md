@@ -617,7 +617,9 @@ For a placed stream:
 
 - **ingest**: the node the table gives `ingest:<id>` (and the old node of a make-before-break move until the new one is
   on air) runs the stream as configured, with its `ingest` outputs: push outputs (`udp`, `modulator`, an `srt` caller,
-  `rtmp`, `http_push`) and previews by default. When the node is also in a deliver group it runs the `deliver` outputs
+  `rtmp` in `push` mode, `http_push`, and `hls`/`dash` outputs with `push`, which upload to an origin, CDN or object
+  store) and previews by default. Give viewers on the deliver nodes an HLS output of their own next to the uploading
+  one. When the node is also in a deliver group it runs the `deliver` outputs
   too: **one node holding every role runs one local stream, without a link hop**.
 - **deliver**: every member of `placement.deliver` serves the stream's `deliver` outputs (HLS, DASH, HTTP-TS, SRT
   listener, radio, `link` by default). A deliver node that does not ingest pulls the stream with one `gammity` input
@@ -627,8 +629,12 @@ For a placed stream:
   move of the ingest job changes nothing in the consumer's config: it switches provider without a restart, with at
   most one discontinuity.
 - **dvr**: the nodes of `dvr:<id>#<n>` record the stream (its `dvr` section), pulling it like a deliver node when they
-  do not ingest it. Without `placement.dvr` the stream records where it is ingested. (The repair sync between the
-  replicas comes with tasks 15L.10 and 15.10.)
+  do not ingest it. With two or more replicas and no `dvr.sync` of its own, each replica gets
+  `sync: { "from": ["<dvr group>"], "mode": "repair" }` and fills its holes from the others
+  ([DVR replication](#dvr-replication-between-nodes)). Without `placement.dvr` the stream records where it is
+  ingested. A pulling node that may record or transcode the stream (it is in the DVR group or a transcoder's group)
+  pulls it all the time, also for an on-demand stream, so a replica or transcoder that moves to or from it does not
+  restart the stream.
 - **transcode**: a transcoder with `placement` runs on the node of `transcode:<id>` together with its rendition streams
   (streams without placement with a `transcode` input of it); the source is pulled there when that node does not
   ingest it. Other members of the source's deliver groups pull the rendition streams from the transcode group.
@@ -645,16 +651,41 @@ Placed streams are read-only in the API like other derived config.
 **Exclusive jobs on the wire.** Every push output of a placed stream sends through a gate. The gate is a deadline on
 the cluster clock: the end of the node's fence while the node's table gives it the job, else closed; the placement sets
 it under its lock whenever the table, the fence or the rules change, so a table that takes a job away closes its gates
-before the fence can be extended on it. The output asks the gate at every flush (the UDP output for every batch, the
-CBR pacer for every datagram, the other push outputs for every chunk they take) and drops what it would send while the
-gate is closed. A lapsed fence therefore stops the output at its next flush, without a timer, a packet or a working
-cluster task; while the gate is closed the stream itself keeps running, so its viewer outputs and its pulls go on. A
-job that is exclusive for more than its push outputs (it reads a tuner or scrambles with Simulcrypt) is not derived
-while the node is not fenced in: a timer on the fence's end derives again and the stream stops. A stream whose job
-waits to come back to the node (`fencing` after a controller change, `stopping` during a drain or a move towards it)
-keeps or starts running with its gates closed, so it is not restarted when the job is given back and viewers do not
-notice a controller change. The residual: what an output handed to the kernel or to libsrt before the deadline still
-leaves (a UDP batch in flight, the SRT send buffer within its latency, datagrams scheduled ahead with kernel pacing).
+before the fence can be extended on it. The gate is asked where the bytes leave and drops what would be sent while it is
+closed:
+
+- UDP: for every batch of the direct path and every datagram of the CBR pacer (which keeps clocking padding);
+  announcements of SAP are not sent (and a deletion only for a session that was announced);
+- a modulator: right before every write to the card, in its writer thread;
+- HTTP push (`http_push`): for every frame of the request body; a closed gate fails the body, which abandons the
+  upload;
+- HLS and DASH with `push`: before every upload, and an upload in progress is abandoned when the gate closes;
+- an SRT caller and an RTMP push: for every chunk (RTMP also for every write to the socket).
+
+A lapsed fence therefore stops the output at its next flush, without a timer, a packet or a working cluster task; while
+the gate is closed the stream itself keeps running, so its viewer outputs and its pulls go on. **Connection-based push
+outputs** (an SRT caller, an RTMP push, HTTP push) connect only while their gate is open, and end their session once
+the gate has been closed for 250 ms, so a node whose fence ended (or one that waits for a job) never holds a second
+session at the destination (a single-caller SRT listener, an RTMP server that refuses a second publisher, a long PUT).
+The output then shows `idle` until the gate opens again. The output list of a stream shows `gate_open` for every gated
+output (the dashboard says "Cluster: held, sends nothing").
+
+A stream whose job waits to come back to the node (`fencing` after a controller change, `stopping` during a drain or a
+move towards it) keeps or starts running with its gates closed, so it is not restarted when the job is given back and
+viewers do not notice a controller change. The residual: what an output handed to the kernel or to libsrt before the
+deadline still leaves (a UDP batch in flight, the SRT send buffer within its latency until the session ends, datagrams
+scheduled ahead with kernel pacing).
+
+**Tuner and Simulcrypt jobs stop more slowly.** A job that is exclusive for more than its push outputs (it reads a
+tuner or scrambles with Simulcrypt, also through a rendition stream) is not derived while the node is not fenced in: the
+stage loop looks at the fence on the cluster clock every 250 ms and derives again when it lapsed, the run loop applies
+it (behind a config change that is being applied, if any), the stream task stops (within 1 s, else it is aborted) and
+the stream's Simulcrypt session ends with it. What is released then: the stream's read of the tuner (its source
+subscription, which lingers up to 5 s in the source registry before the source stops), its descrambling and its ECMG
+session. The DVB adapter itself is node configuration: it stays tuned as configured. The node keeps reporting such a
+job until its source can no longer linger, and the controller gives it to another node only `fence_ms` +
+`SLOW_STOP_MS` (10 s) after it last heard from a silent node, instead of `fence_ms`: failover of a tuner or
+Simulcrypt job takes about 15 s with the default lease.
 
 **What a node reports.** The jobs its data plane runs (from the effective config the runtime applied last, so a
 stopping job is reported until the runtime stopped it) and the jobs of its table that have not started yet: `running`
@@ -664,7 +695,13 @@ with every gate closed when its push outputs are its only exclusivity); `failed`
 there while the node reports it (it reports such a job with generation 0 when the table gives it elsewhere).
 
 **Fail static.** Without a controller a node keeps its last table: everything keeps running, only the gates of
-exclusive jobs close when the fence ends.
+exclusive jobs close when the fence ends (and tuner and Simulcrypt jobs stop).
+
+**Multiplexes are not placed (yet).** A multiplex is shared config like a stream but has no `placement`: every node
+would build it and send its multicast. In a cluster a multiplex with a push output (`udp`, an `srt` caller) must
+therefore name exactly one node in `multiplexes[].cluster.nodes` (validation refuses it otherwise); it runs only on
+that node, and its push outputs are gated like an exclusive job there: they send only while the node is fenced in.
+Placement of multiplexes by the scheduler is a later task.
 
 `GET /api/v1/cluster/streams/{id}` shows a placed stream as this node sees it: the ingest job (node, handover, pending
 reason), the DVR replicas and transcoders, the deliver nodes, every involved node with its stage, state and bitrate
@@ -842,8 +879,8 @@ providers, the range tables and the view:
   with each other (the share `dvr_mirror` needs no configuration between nodes). `mode: "mirror"` keeps a
   byte-identical copy of one node's archive on this node (which records nothing itself); `mode: "repair"` is for
   nodes that record the same stream (the DVR replicas of placement, both nodes of a standby pair): each fills its
-  holes from the others. The replicas of a placed stream use `repair` with `from` set to the DVR group; the
-  scheduler of the next stage wires that up for them.
+  holes from the others. The replicas of a placed stream use `repair` with `from` set to the DVR group: stage
+  derivation sets it for them ([Stage derivation](#stage-derivation)).
 - **The provider is the node with the most complete range.** Every node publishes a DVR range table: per stream
   its archive's recorded ranges (the ones its link descriptor carries, at most 256 per stream, merged across the
   smallest gaps) and how it keeps them. The replication of a node orders the nodes of `from` that answer by how much of

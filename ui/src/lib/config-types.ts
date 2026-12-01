@@ -2043,6 +2043,12 @@ export interface Multiplex {
   bitrate_kbps: number;
   /** Text encoding of the names in SDT and NIT. */
   charset?: EpgCharset;
+  /** In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
+   * every other node it is kept but not started). A multiplex with a `udp` output (or an
+   * `srt` caller) needs it in a cluster, or every node would send the same multicast; its
+   * push outputs send only while that node is fenced in (they are gated like an exclusive
+   * job, task 15.7). Placement by the scheduler is a later step. */
+  cluster?: StreamCluster | null;
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
   /** Free-form description. */
@@ -2278,8 +2284,9 @@ export type Output = {
   socket_buffer_kb?: number | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
@@ -2308,8 +2315,9 @@ export type Output = {
   play?: PlayPolicy | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
@@ -2355,8 +2363,9 @@ export type Output = {
   split_at_cues?: boolean;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
@@ -2401,8 +2410,9 @@ export type Output = {
   split_at_cues?: boolean;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
@@ -2439,8 +2449,9 @@ export type Output = {
   play?: PlayPolicy | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   type: "icecast";
 } | {
@@ -2490,8 +2501,9 @@ export type Output = {
   scramble?: OutputScramble | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
@@ -2526,8 +2538,9 @@ export type Output = {
   source?: PreviewSource;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   type: "preview";
   /** Image width in pixels. */
@@ -2565,8 +2578,9 @@ export type Output = {
   reconnect_s?: number;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   type: "rtmp";
   /** `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
@@ -2606,8 +2620,9 @@ export type Output = {
   modulation?: ModulatorModulation;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Broadcast standard. */
   standard?: ModulatorStandard;
@@ -2636,8 +2651,9 @@ export type Output = {
   reconnect_s?: number;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Seconds to wait for the connection and for each write. Default: 10. */
   timeout_s?: number;
@@ -2663,8 +2679,9 @@ export type Output = {
   srt_latency_ms?: number;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-   * `http_push`) and previews, `deliver` for the others. Only for streams with `placement`. */
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
   stage?: OutputStage | null;
   /** Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set). */
   transports?: LinkTransport[];

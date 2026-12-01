@@ -393,8 +393,16 @@ async fn pusher(
     }));
     let registry = PushRegistry::default();
     let cancel = CancellationToken::new();
-    let pusher =
-        Pusher::start(&cfg, &registry, "s1", "o1", Arc::default(), cancel.clone()).unwrap();
+    let pusher = Pusher::start(
+        &cfg,
+        &registry,
+        "s1",
+        "o1",
+        Arc::default(),
+        cancel.clone(),
+        SendGate::open(),
+    )
+    .unwrap();
     (pusher, registry, cancel)
 }
 
@@ -491,6 +499,7 @@ async fn a_failing_destination_counts_failures_and_never_blocks_the_caller() {
         "o1",
         Arc::default(),
         CancellationToken::new(),
+        SendGate::open(),
     )
     .unwrap();
     let source = FakeSource::new();
@@ -909,4 +918,46 @@ async fn low_latency_output_pushes_plain_playlists_and_no_parts() {
     }));
     assert_segments_precede_playlists(&seen, "index.m3u8", ".ts");
     out.stop().await;
+}
+
+static PUSH_GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn push_gate_now() -> u64 {
+    PUSH_GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Task 15.7: an HLS/DASH upload of a placed stream sends nothing while its cluster gate is
+/// closed, uploads once it opens, and stops when the gate's deadline passes.
+#[tokio::test]
+async fn a_closed_gate_uploads_nothing() {
+    let origin = FakeOrigin::start().await;
+    let cfg = push_cfg(serde_json::json!({ "url": format!("{}/live", origin.url()) }));
+    let registry = PushRegistry::default();
+    let gates = gammity_core::gate::Gates::new(push_gate_now);
+    let cell = gates.cell("s1/o1");
+    let mut pusher = Pusher::start(
+        &cfg,
+        &registry,
+        "s1",
+        "o1",
+        Arc::default(),
+        CancellationToken::new(),
+        gates.gate("s1/o1"),
+    )
+    .unwrap();
+    let source = FakeSource::new();
+    source.set(&["1.ts"], "#EXTM3U 1");
+    pusher.sync(&source);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(origin.calls().is_empty(), "closed: {:?}", origin.calls());
+    cell.set_until(push_gate_now() + 60_000);
+    source.set(&["1.ts", "2.ts"], "#EXTM3U 2");
+    pusher.sync(&source);
+    wait_calls(&origin, 2).await;
+    let before = origin.calls().len();
+    PUSH_GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    source.set(&["2.ts", "3.ts"], "#EXTM3U 3");
+    pusher.sync(&source);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(origin.calls().len(), before, "lapsed: {:?}", origin.calls());
 }

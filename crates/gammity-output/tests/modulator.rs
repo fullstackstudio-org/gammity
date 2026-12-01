@@ -117,6 +117,10 @@ struct Running {
 }
 
 fn start(behaviour: Behaviour) -> (Running, Arc<Card>) {
+    start_gated(behaviour, gammity_core::gate::SendGate::open())
+}
+
+fn start_gated(behaviour: Behaviour, gate: gammity_core::gate::SendGate) -> (Running, Arc<Card>) {
     let card = Arc::new(Card::default());
     let backend = Arc::new(FakeBackend {
         card: Arc::clone(&card),
@@ -136,7 +140,7 @@ fn start(behaviour: Behaviour) -> (Running, Arc<Card>) {
         status: status_tx,
         cancel: cancel.clone(),
         stats: Arc::clone(&stats),
-        gate: gammity_core::gate::SendGate::open(),
+        gate,
     };
     let task = tokio::spawn(factory.create().unwrap().run(ctx));
     (
@@ -284,4 +288,39 @@ async fn an_unimplemented_driver_reports_unavailable() {
         cancel.cancel();
         task.await.unwrap().unwrap();
     }
+}
+
+static GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn gate_now() -> u64 {
+    GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Task 15.7: the writer asks the gate right before every write to the card.
+#[tokio::test]
+async fn a_closed_gate_writes_nothing_to_the_card() {
+    let gates = gammity_core::gate::Gates::new(gate_now);
+    let cell = gates.cell("news/qam");
+    let (run, card) = start_gated(Behaviour::Works, gates.gate("news/qam"));
+    assert!(wait_until(WAIT, || *run.status.borrow() == OutputStatus::Running).await);
+    for seed in 1..=5u8 {
+        run.bus
+            .send(TsChunk::new_unchecked(packets(seed, 7), Instant::now()));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(card.written.lock().unwrap().is_empty(), "closed");
+    cell.set_until(gate_now() + 60_000);
+    let chunk = packets(9, 7);
+    let len = chunk.len();
+    run.bus.send(TsChunk::new_unchecked(chunk, Instant::now()));
+    assert!(wait_until(WAIT, || card.written.lock().unwrap().len() == len).await);
+    GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    for seed in 10..=15u8 {
+        run.bus
+            .send(TsChunk::new_unchecked(packets(seed, 7), Instant::now()));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(card.written.lock().unwrap().len(), len, "lapsed");
+    run.cancel.cancel();
+    run.task.await.unwrap().unwrap();
 }

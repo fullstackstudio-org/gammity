@@ -498,7 +498,9 @@ impl ClusterService {
     /// and the gates of the outputs it may have created.
     pub fn set_applied(&self, effective: &gammity_config::Effective) {
         let (running, stages) = running_jobs(&effective.config, &effective.markers);
-        self.inner.placement.set_running(running, stages);
+        self.inner
+            .placement
+            .set_running(running, stages, clock::now_ms());
     }
 
     async fn placement_loop(&self, api: &ApiState, cancel: CancellationToken) {
@@ -1406,42 +1408,43 @@ impl crate::link::derive::StageSource for ClusterStage {
 
 /// Derives again whenever the table changes or this node becomes fenced in, and when its
 /// fence lapses (the timer on the fence: an exclusive job that is exclusive for more than
-/// its gated push outputs stops then).
+/// its gated push outputs stops then; seen within [`STAGE_STEP`] on the cluster clock).
 async fn stage_loop(
     placement: assignments::Placement,
     deriver: crate::link::derive::Deriver,
     cancel: CancellationToken,
 ) {
     let mut changes = placement.changes();
+    // Whether the fence held at the last look: a lapse is a change from true to false.
+    let mut was_fenced = placement.fenced_in(clock::now_ms());
     loop {
-        let now = clock::now_ms();
-        let lapse = placement
-            .fence_until()
-            .filter(|u| *u > now)
-            .map(|u| tokio::time::Instant::now() + Duration::from_millis(u - now));
+        // The fence is on the cluster clock (CLOCK_BOOTTIME on Linux), which keeps running in
+        // a suspend while tokio's monotonic clock does not: never sleep towards the fence's
+        // end on the tokio clock, look at the cluster clock at least every STAGE_STEP.
         tokio::select! {
             () = cancel.cancelled() => return,
             changed = changes.changed() => {
                 if changed.is_err() {
                     return;
                 }
+                changes.borrow_and_update();
             }
-            () = async {
-                match lapse {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if placement.fenced_in(clock::now_ms()) {
-                    // Extended meanwhile: nothing lapsed.
+            () = tokio::time::sleep(STAGE_STEP) => {
+                let fenced = placement.fenced_in(clock::now_ms());
+                let lapsed = was_fenced && !fenced;
+                was_fenced = fenced;
+                if !lapsed {
                     continue;
                 }
             }
         }
-        changes.borrow_and_update();
+        was_fenced = placement.fenced_in(clock::now_ms());
         deriver.refresh_now();
     }
 }
+
+/// How often the stage loop looks at the fence on the cluster clock.
+const STAGE_STEP: Duration = Duration::from_millis(250);
 
 /// The ingest jobs of `config` this node cannot run (task 15.7): one of their `dvb` inputs
 /// reads an adapter whose device is missing or unusable here (after a hardware change), with

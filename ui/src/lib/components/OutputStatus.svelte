@@ -45,6 +45,11 @@
       <span class="k">Viewers</span>
       {#if sessionsHref && output.sessions > 0}<a href={sessionsHref}>{int(output.sessions)}</a>{:else}{int(output.sessions)}{/if}
     </span>
+    {#if output.gate_open === false}
+      <span class="fact" title="A push output of a placed stream: it sends only while this node runs the job and hears from the cluster controller">
+        <span class="k">Cluster</span> held, sends nothing
+      </span>
+    {/if}
     {#if output.encryption}
       <span class="fact num" title={output.encryption.rotate_s > 0 ? `A new key every ${int(output.encryption.rotate_s)} s` : 'One key'}>
         <span class="k">Encryption</span> {output.encryption.method}, key {output.encryption.key_period}

@@ -244,6 +244,9 @@ impl Output for UdpOutputTask {
     async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
         let p = &self.params;
         let socket = open_socket(p)?;
+        // A deletion is sent only for a session that was announced (a gated output may never
+        // have announced).
+        let mut announced = false;
         let mut announcer = if p.sap {
             let name = self
                 .session_name
@@ -407,11 +410,12 @@ impl Output for UdpOutputTask {
                 _ = sap_tick.tick(), if announcer.is_some() => {
                     if let Some(a) = announcer.as_mut().filter(|_| ctx.may_send()) {
                         a.announce(&self.stats).await;
+                        announced = true;
                     }
                 }
             }
         };
-        if let Some(a) = &announcer {
+        if let Some(a) = announcer.as_ref().filter(|_| announced) {
             a.withdraw().await;
         }
         if let (true, Some(cbr), Path::Paced(flow)) = (cancelled, &p.cbr, path)

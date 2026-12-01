@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use gammity_config::model::{SrtMode, SrtOutput};
 use gammity_core::access::{AccessProtocol, AccessRequest, Decision, supervise};
+use gammity_core::gate::SESSION_STOP;
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
 };
@@ -233,6 +234,8 @@ enum CallerEnd {
     Stop,
     /// The connection was lost; `carried` tells whether it delivered data.
     Lost { reason: String, carried: bool },
+    /// The send gate stayed closed for [`SESSION_STOP`]: the session was ended on purpose.
+    Gated,
 }
 
 impl SrtOutputTask {
@@ -242,6 +245,21 @@ impl SrtOutputTask {
         let mut delay = MIN_BACKOFF;
         let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         loop {
+            // Call only while the send gate is open (task 15.7): a node waiting for its
+            // cluster fence never holds a second session at a single-caller destination.
+            if !ctx.may_send() {
+                ctx.set_status(OutputStatus::Idle);
+                let gate = ctx.gate.clone();
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = gate.opened() => break,
+                        ev = ctx.next() => if matches!(ev, OutputEvent::Closed | OutputEvent::Cancelled) {
+                            return Ok(());
+                        },
+                    }
+                }
+            }
             ctx.set_status(OutputStatus::Starting);
             stats.attempts.inc();
             let attempt = tokio::select! {
@@ -260,6 +278,10 @@ impl SrtOutputTask {
                     stats.rtt_us.set(0);
                     match end {
                         CallerEnd::Stop => return Ok(()),
+                        CallerEnd::Gated => {
+                            tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} closed: the cluster fence closed its gate");
+                            continue;
+                        }
                         CallerEnd::Lost { reason, carried } => {
                             stats.disconnects.inc();
                             if carried {
@@ -307,11 +329,16 @@ impl SrtOutputTask {
         let mut carried = false;
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let gate = ctx.gate.clone();
         let end = loop {
             tokio::select! {
                 biased;
                 () = conn.closed() => break CallerEnd::Lost { reason: "connection closed".into(), carried },
+                // Closed longer than the stop budget: end the session (what libsrt still
+                // holds would otherwise be sent, and the destination keeps this caller).
+                () = gate.closed_for(SESSION_STOP) => break CallerEnd::Gated,
                 ev = ctx.next() => match ev {
+                    OutputEvent::Chunk(_) if !gate.is_open() => {}
                     OutputEvent::Chunk(chunk) => match send(conn, &chunk, stats) {
                         Ok(Sent::Queued) => {
                             carried = true;

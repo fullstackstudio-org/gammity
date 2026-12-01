@@ -3396,6 +3396,10 @@ export interface OutputInfo {
   encryption?: OutputEncryption | null;
   /** Times the output task failed. */
   failures: number;
+  /** For a push output of a placed stream in a cluster (task 15.7): whether its send gate
+   * is open (`true`) or closed (`false`: the node's fence or table holds it, it sends
+   * nothing). Absent for every other output. */
+  gate_open?: boolean | null;
   /** Output id. */
   id: string;
   /** Output type. */

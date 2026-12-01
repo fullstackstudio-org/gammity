@@ -34,7 +34,7 @@ pub(crate) fn job(id: &str, group: &[&str]) -> Job {
 }
 
 fn exclusive(mut j: Job) -> Job {
-    j.exclusive = vec!["tuner".to_owned()];
+    j.exclusive = vec!["push output mc (udp)".to_owned()];
     j
 }
 
@@ -1151,4 +1151,36 @@ fn a_job_its_node_cannot_run_goes_elsewhere() {
     let third = run(&jobs, &nodes, &second.table, s.fence_ms + 2000);
     assert_ne!(node_of(&third, "tv"), Some(at.as_str()));
     assert!(node_of(&third, "tv").is_some());
+}
+
+#[test]
+fn a_tuner_job_of_a_silent_node_waits_the_longer_fence() {
+    // Task 15.7: a tuner or Simulcrypt job is released by stopping its stream (and its
+    // source lingers), so it gets SLOW_STOP_MS more than a gated push job.
+    let s = settings();
+    let mut tuner = job("dvb", &["a", "b"]);
+    tuner.exclusive = vec!["tuner".to_owned()];
+    assert!(tuner.stops_slowly());
+    let jobs = [tuner, exclusive(job("tv", &["a", "b"]))];
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let mut first = run(&jobs, &nodes, &Table::default(), 0);
+    for e in first.table.entries.values_mut() {
+        e.node = "a".to_owned();
+    }
+    report(&mut nodes, &first.table);
+    nodes[0].health = Health::Down;
+    nodes[0].seen_ms_ago = Some(0);
+    let later = |ms: u64, nodes: &mut Vec<NodeFacts>| {
+        nodes[0].seen_ms_ago = Some(ms);
+        run(&jobs, nodes, &first.table, 100_000 + ms)
+    };
+    let at_fence = later(s.fence_ms + 1, &mut nodes);
+    assert_eq!(node_of(&at_fence, "tv"), Some("b"));
+    assert_eq!(
+        node_of(&at_fence, "dvb"),
+        Some("a"),
+        "the tuner job still waits"
+    );
+    let after = later(s.fence_ms + SLOW_STOP_MS + 1, &mut nodes);
+    assert_eq!(node_of(&after, "dvb"), Some("b"));
 }

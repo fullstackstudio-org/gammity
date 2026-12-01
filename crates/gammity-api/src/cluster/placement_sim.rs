@@ -59,6 +59,9 @@ const MAX_LATENCY_MS: u64 = 300;
 const MAX_STOP_MS: u64 = 400;
 /// Longest time a stream takes to stop on the real path (its gate closes at once).
 const MAX_STREAM_STOP_MS: u64 = 3000;
+/// How long a stopped stream's source lingers ([`gammity_core::registry::LINGER`]).
+#[allow(clippy::cast_possible_truncation)]
+const LINGER_MS: u64 = gammity_core::registry::LINGER.as_millis() as u64;
 
 thread_local! {
     /// The local clock of the node whose gates are asked (the real path).
@@ -136,6 +139,9 @@ struct Node {
     data: BTreeMap<String, Option<u64>>,
     /// The running set last given to `placement`.
     data_synced: Vec<String>,
+    /// The real path: tuner jobs whose stream stopped but whose source still lingers in the
+    /// source registry, until then (real time): they still use the tuner.
+    lingering: BTreeMap<String, u64>,
     /// The real path with every gate open (a check that the simulation sees the gate).
     ungated: bool,
 }
@@ -186,12 +192,13 @@ impl Node {
     /// The real path: hands the table, the fence and the running set to the real placement
     /// (creating it with the gate rules of stage derivation on first use).
     fn sync_real(&mut self, id: &str, jobs: &[Job], real: u64) -> &Placement {
-        SIM_NOW.with(|c| c.set(self.local(real)));
+        let local = self.local(real);
+        SIM_NOW.with(|c| c.set(local));
         let placement = self.placement.get_or_insert_with(|| {
             let p = Placement::with_clock(sim_now);
             let rules = jobs
                 .iter()
-                .filter(|j| j.is_exclusive())
+                .filter(|j| j.is_exclusive() && !j.stops_slowly())
                 .map(|j| {
                     let rule = if self.ungated {
                         GateRule::Open
@@ -201,7 +208,10 @@ impl Node {
                     (out_key(&j.id), rule)
                 })
                 .collect();
-            for j in jobs.iter().filter(|j| j.is_exclusive()) {
+            for j in jobs
+                .iter()
+                .filter(|j| j.is_exclusive() && !j.stops_slowly())
+            {
                 // The wiring takes the cell when it builds the output.
                 let _ = p.gates().cell(&out_key(&j.id));
             }
@@ -221,7 +231,7 @@ impl Node {
                         (
                             k.clone(),
                             RunningJob {
-                                gated_only: true,
+                                gated_only: !jobs.iter().any(|j| j.id == *k && j.stops_slowly()),
                                 streams: vec![k.clone()],
                                 ..RunningJob::default()
                             },
@@ -229,6 +239,7 @@ impl Node {
                     })
                     .collect(),
                 BTreeMap::new(),
+                local,
             );
             self.data_synced = keys;
         }
@@ -239,18 +250,28 @@ impl Node {
     /// this node; push outputs are gated, so the fence does not stop the stream), with a
     /// stream the table took away stopping after `stop`.
     fn advance_real(&mut self, id: &str, jobs: &[Job], real: u64, stop: u64) {
+        let fenced_in = self.fenced_in(real);
+        self.lingering.retain(|_, until| real < *until);
         for j in jobs {
             if self.crashed {
                 self.data.clear();
+                self.lingering.clear();
                 break;
             }
-            if self.table.runs(id, &j.id) {
+            // A tuner job is derived only while the node is fenced in; a gated job runs
+            // whatever the fence (its gates close instead).
+            let derived = self.table.runs(id, &j.id) && (!j.stops_slowly() || fenced_in);
+            if derived {
                 self.data.insert(j.id.clone(), None);
+                self.lingering.remove(&j.id);
             } else if let Some(state) = self.data.get_mut(&j.id) {
                 match state {
                     None => *state = Some(real + stop),
                     Some(at) if real >= *at => {
                         self.data.remove(&j.id);
+                        if j.stops_slowly() {
+                            self.lingering.insert(j.id.clone(), real + LINGER_MS);
+                        }
                     }
                     Some(_) => {}
                 }
@@ -264,13 +285,29 @@ impl Node {
     /// The real path: whether the push output of `job` sends now: its stream runs and its
     /// real gate is open on this node's clock.
     fn produces_real(&self, job: &str, real: u64) -> bool {
-        if self.crashed || !self.data.contains_key(job) {
+        if self.crashed {
+            return false;
+        }
+        // A tuner job has no gate: it uses the tuner while its stream runs or its source
+        // lingers.
+        if !self.has_gate(job) {
+            return self.data.contains_key(job)
+                || self.lingering.get(job).is_some_and(|u| real < *u);
+        }
+        if !self.data.contains_key(job) {
             return false;
         }
         SIM_NOW.with(|c| c.set(self.local(real)));
         self.placement
             .as_ref()
             .is_some_and(|p| p.gates().cell(&out_key(job)).is_open())
+    }
+
+    /// Whether the push output of `job` has a gate (every exclusive job but the tuner ones).
+    fn has_gate(&self, job: &str) -> bool {
+        self.placement
+            .as_ref()
+            .is_some_and(|p| p.gates().snapshot().iter().any(|(k, _)| *k == out_key(job)))
     }
 
     /// The real path: the snapshot from the real report.
@@ -442,6 +479,11 @@ impl Sim {
             j.exclusive = vec!["push".to_owned()];
             jobs.push(j);
         }
+        // A tuner job: exclusive for more than a push output, so it stops its stream when
+        // its node is not fenced in, and its source lingers after that.
+        let mut tuner = job("ingest:dvb0", &refs);
+        tuner.exclusive = vec!["tuner".to_owned()];
+        jobs.push(tuner);
         jobs.push(job("ingest:web", &refs));
         jobs.push(job("ingest:news", &refs));
         let nodes = (0..n)

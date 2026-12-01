@@ -178,6 +178,13 @@ fn dvr_replicas_pull_and_record() {
     let a = run(&file, "a", &t, true).stage.streams.remove(0);
     assert_eq!((a.stage.as_str(), a.jobs.len()), ("ingest", 2));
     assert!(a.stream.dvr.is_some());
+    // The replicas repair from each other.
+    let sync = a.stream.dvr.as_ref().unwrap().sync.as_ref().unwrap();
+    assert_eq!(sync.mode, gammity_config::model::DvrSyncMode::Repair);
+    assert_eq!(
+        sync.from,
+        gammity_config::model::DvrSyncFrom::Upstreams(vec!["in".to_owned()])
+    );
     let b = run(&file, "b", &t, true).stage.streams.remove(0);
     assert_eq!(b.stage, "dvr");
     assert_eq!(b.jobs, ["dvr:tv#2"]);
@@ -433,4 +440,69 @@ proptest! {
         let limit = if handover.is_some() && !exclusive { 2 } else { 1 };
         prop_assert!(ingesting <= limit);
     }
+}
+
+#[test]
+fn an_hls_output_that_uploads_is_a_push_output_of_the_ingest() {
+    let mut s = tv(serde_json::json!({ "ingest": "in", "deliver": ["edge"] }));
+    s["outputs"] = serde_json::json!([
+        { "type": "hls", "id": "cdn", "push": { "url": "https://origin.example/live" } },
+        { "type": "hls", "id": "hls" },
+        { "type": "rtmp", "id": "play", "mode": "listener", "name": "tv" }
+    ]);
+    let file = config(serde_json::json!([s]), serde_json::json!([]));
+    let t = table(&[("ingest:tv", "a", None, true)]);
+    let a = run(&file, "a", &t, true);
+    assert_eq!(outputs_of(only(&a)), [("cdn", "hls")]);
+    assert_eq!(
+        a.gate_rules.get("tv/cdn"),
+        Some(&GateRule::Job("ingest:tv".to_owned()))
+    );
+    // An RTMP listener is not a push output: it serves players on every deliver node.
+    assert!(!a.gate_rules.contains_key("tv/play"));
+    let c = run(&file, "c", &t, true);
+    assert_eq!(outputs_of(only(&c)), [("hls", "hls"), ("play", "rtmp")]);
+}
+
+#[test]
+fn a_dvr_replica_moving_off_a_deliver_node_does_not_flip_on_demand() {
+    let mut s = tv(serde_json::json!({
+        "ingest": "in", "deliver": ["edge"], "dvr": { "group": "edge", "replicas": 1 }
+    }));
+    s["on_demand"] = serde_json::json!({});
+    let file = config(serde_json::json!([s]), serde_json::json!([]));
+    let with = table(&[
+        ("ingest:tv", "a", None, true),
+        ("dvr:tv#1", "c", None, false),
+    ]);
+    let without = table(&[
+        ("ingest:tv", "a", None, true),
+        ("dvr:tv#1", "d", None, false),
+    ]);
+    let c1 = run(&file, "c", &with, true).stage.streams.remove(0);
+    let c2 = run(&file, "c", &without, true).stage.streams.remove(0);
+    assert!(c1.stream.on_demand.is_none() && c2.stream.on_demand.is_none());
+    assert_eq!(
+        gammity_config::diff::stream_change(&c1.stream, &c2.stream),
+        gammity_config::StreamChange::ReconcileOutputs
+    );
+}
+
+#[test]
+fn a_multiplex_pinned_to_this_node_is_gated_on_the_fence() {
+    let mut file = config(serde_json::json!([]), serde_json::json!([]));
+    let mux: gammity_config::model::Multiplex = serde_json::from_value(serde_json::json!({
+        "id": "mux1", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
+        "services": [{ "stream": "x", "service_id": 1 }],
+        "outputs": [{ "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 }],
+        "cluster": { "nodes": ["a"] }
+    }))
+    .unwrap();
+    file.multiplexes.push(mux);
+    let t = table(&[]);
+    assert_eq!(
+        run(&file, "a", &t, true).gate_rules.get("mux1/mc"),
+        Some(&GateRule::Fenced)
+    );
+    assert!(run(&file, "b", &t, true).gate_rules.is_empty());
 }

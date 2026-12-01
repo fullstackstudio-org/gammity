@@ -8,6 +8,11 @@
 //! `reconnect_s` up to 30 seconds. The status shows in the output list through the
 //! [`PushRegistry`](crate::PushRegistry): last success, failures, drops and the backlog.
 //!
+//! In a cluster (task 15.7) the output follows its send gate: it connects only while the gate
+//! is open, the request body ends with an error (the upload is abandoned) the moment the gate
+//! closes, and the connection is closed once the gate has been closed for
+//! [`SESSION_STOP`], so a node whose fence ended never holds a second upload.
+//!
 //! Authentication is `none`, `basic`, `bearer` or `sigv4` (signed with an unsigned payload
 //! hash, which S3-compatible stores accept over https). Redirects are followed only within the
 //! same host. Header values and credentials never reach a log line.
@@ -20,6 +25,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::HttpPushOutput;
+use gammity_core::gate::{SESSION_STOP, SendGate};
 use gammity_core::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus, StreamId,
 };
@@ -39,23 +45,33 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How often the counters are refreshed.
 const TICK: Duration = Duration::from_secs(1);
 
-/// The body of the request: the chunks the output sends, until it drops the sender.
+/// The body of the request: the chunks the output sends, until it drops the sender. Every
+/// frame is checked against the send gate right before it leaves: once the gate is closed the
+/// body fails, which abandons the request (task 15.7).
 #[derive(Debug)]
 struct ChannelBody {
     rx: mpsc::Receiver<Bytes>,
+    gate: SendGate,
 }
 
 impl http_body::Body for ChannelBody {
     type Data = Bytes;
-    type Error = std::convert::Infallible;
+    type Error = std::io::Error;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        self.rx
-            .poll_recv(cx)
-            .map(|chunk| chunk.map(|b| Ok(Frame::data(b))))
+        let gate = self.gate.clone();
+        self.rx.poll_recv(cx).map(|chunk| {
+            chunk.map(|b| {
+                if gate.is_open() {
+                    Ok(Frame::data(b))
+                } else {
+                    Err(std::io::Error::other("the send gate closed"))
+                }
+            })
+        })
     }
 }
 
@@ -117,6 +133,8 @@ enum End {
     Stop,
     /// The connection could not be made or was lost; `carried` tells whether it took data.
     Lost { reason: String, carried: bool },
+    /// The send gate stayed closed for [`SESSION_STOP`]: the upload was ended on purpose.
+    Gated,
 }
 
 #[async_trait]
@@ -129,9 +147,29 @@ impl Output for HttpPushTask {
         let target = f.cfg.target();
         let mut delay = f.base_delay;
         loop {
+            // Connect only while the send gate is open: a node waiting for its fence never
+            // opens a second upload at the destination.
+            if !ctx.may_send() {
+                ctx.set_status(OutputStatus::Idle);
+                let gate = ctx.gate.clone();
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = gate.opened() => break,
+                        ev = ctx.next() => match ev {
+                            OutputEvent::Chunk(_) | OutputEvent::Lagged(_) => {}
+                            OutputEvent::Closed | OutputEvent::Cancelled => return Ok(()),
+                        },
+                    }
+                }
+            }
             ctx.set_status(OutputStatus::Starting);
             let (reason, carried) = match self.connection(&mut ctx).await {
                 End::Stop => return Ok(()),
+                End::Gated => {
+                    tracing::info!(stream = %f.stream, output = %f.output, "HTTP push to {target} ended: the cluster fence closed its gate");
+                    continue;
+                }
                 End::Lost { reason, carried } => (reason, carried),
             };
             if carried {
@@ -184,7 +222,14 @@ impl HttpPushTask {
             Some("video/mp2t"),
             sigv4::UNSIGNED_PAYLOAD,
         );
-        let mut send = Box::pin(req.body(reqwest::Body::wrap(ChannelBody { rx })).send());
+        let mut send = Box::pin(
+            req.body(reqwest::Body::wrap(ChannelBody {
+                rx,
+                gate: ctx.gate.clone(),
+            }))
+            .send(),
+        );
+        let gate = ctx.gate.clone();
         tracing::info!(stream = %f.stream, output = %f.output, "HTTP push sending to {}", display_target(&url));
         ctx.set_status(OutputStatus::Running);
 
@@ -213,6 +258,7 @@ impl HttpPushTask {
                     };
                     return End::Lost { reason, carried };
                 }
+                () = gate.closed_for(SESSION_STOP) => return End::Gated,
                 _ = tick.tick() => {
                     f.stats.success(pending_bytes);
                     pending_bytes = 0;

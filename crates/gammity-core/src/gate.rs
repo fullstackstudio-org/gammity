@@ -93,7 +93,50 @@ impl SendGate {
     pub fn is_gated(&self) -> bool {
         self.0.is_some()
     }
+
+    /// The deadline of the cell ([`OPEN`] without one): for status displays.
+    #[must_use]
+    pub fn until(&self) -> u64 {
+        self.0.as_ref().map_or(OPEN, |c| c.until())
+    }
+
+    /// Resolves once the gate is open (at once without a cell). The deadline can move at
+    /// any time, so it is asked again every [`POLL`].
+    pub async fn opened(&self) {
+        while !self.is_open() {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Resolves once the gate has been closed for `budget` without a break (never without a
+    /// cell): a connection-based output ends its session then, so a node whose fence ended
+    /// does not hold a second session at the destination (an SRT caller, an RTMP publish, a
+    /// long HTTP upload).
+    pub async fn closed_for(&self, budget: std::time::Duration) {
+        if self.0.is_none() {
+            return std::future::pending().await;
+        }
+        let mut since: Option<tokio::time::Instant> = None;
+        loop {
+            if self.is_open() {
+                since = None;
+            } else {
+                let at = *since.get_or_insert_with(tokio::time::Instant::now);
+                if at.elapsed() >= budget {
+                    return;
+                }
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
 }
+
+/// How often [`SendGate::opened`] and [`SendGate::closed_for`] look at the deadline.
+pub const POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// How long a connection-based output keeps its session while its gate is closed before it
+/// ends it (within the stop latency of the fence budget, AD-49).
+pub const SESSION_STOP: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The gate cells of a node, by key (`<stream>/<output>`). The cluster owns it; the wiring
 /// of outputs takes a cell for every gated output from it. A new cell is closed: an output

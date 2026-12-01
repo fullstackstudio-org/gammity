@@ -1179,6 +1179,11 @@ pub struct OutputInfo {
     /// Low-latency HLS figures of a running HLS output with `low_latency`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub low_latency: Option<OutputLowLatency>,
+    /// For a push output of a placed stream in a cluster (task 15.7): whether its send gate
+    /// is open (`true`) or closed (`false`: the node's fence or table holds it, it sends
+    /// nothing). Absent for every other output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gate_open: Option<bool>,
 }
 
 /// The state of an HTTP push, in the stream detail.

@@ -372,6 +372,44 @@ impl Validator {
                 }
             }
         }
+        self.mux_nodes(c);
+    }
+
+    /// `multiplexes[].cluster.nodes` (task 15.7): multiplexes are not placed by the
+    /// scheduler, so in a cluster one with a push output (`udp`, an `srt` caller) must name
+    /// exactly one node, or every node would send the same multicast.
+    fn mux_nodes(&mut self, c: &Config) {
+        for (i, m) in c.multiplexes.iter().enumerate() {
+            let path = format!("multiplexes[{i}].cluster.nodes");
+            let nodes: &[String] = m.cluster.as_ref().map_or(&[], |s| s.nodes.as_slice());
+            let Some(cluster) = &c.cluster else {
+                if !nodes.is_empty() {
+                    self.warn(&path, "has no effect without a cluster section");
+                }
+                continue;
+            };
+            let pushes = m.enabled && m.outputs.iter().any(|o| o.enabled() && o.is_push());
+            if pushes && nodes.len() != 1 {
+                self.error(
+                    &path,
+                    "in a cluster a multiplex with a push output (udp, srt caller) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
+                );
+            } else if nodes.len() > 1 {
+                self.error(
+                    &path,
+                    "names at most one node (multiplexes are not placed yet)",
+                );
+            }
+            for (k, node) in nodes.iter().enumerate() {
+                if cluster.node(node).is_none() {
+                    let ids: Vec<&str> = cluster.nodes.iter().map(|n| n.id.as_str()).collect();
+                    self.error(
+                        &format!("{path}[{k}]"),
+                        super::unknown_reference(node, "a cluster node", "cluster.nodes", &ids),
+                    );
+                }
+            }
+        }
     }
 
     /// `streams[].placement` and `transcoders[].placement` (AD-48, task 15.6): every group
@@ -941,6 +979,37 @@ mod tests {
                 .any(|i| !i.is_error() && i.to_string().contains("transport_rules[0]")),
             "{w:?}"
         );
+    }
+
+    #[test]
+    fn a_multiplex_that_pushes_in_a_cluster_names_one_node() {
+        let mux = |cluster: &str| {
+            format!(
+                r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                    "streams": [ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ] }} ],
+                    "multiplexes": [ {{ "id": "m1", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
+                        "services": [ {{ "stream": "s1", "service_id": 1 }} ],
+                        "outputs": [ {{ "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 }} ]
+                        {cluster} }} ],
+                    "cluster": {} }}"#,
+                three("")
+            )
+        };
+        let check = |text: String| {
+            let config: crate::Config = serde_json::from_str(&text).expect("model");
+            errors(&crate::validate(&config))
+        };
+        let e = check(mux("")).join("\n");
+        assert!(
+            e.contains("multiplexes[0].cluster.nodes") && e.contains("exactly one"),
+            "{e}"
+        );
+        let ok = check(mux(r#", "cluster": { "nodes": ["a"] }"#));
+        assert!(!ok.iter().any(|e| e.contains("cluster.nodes")), "{ok:?}");
+        let e = check(mux(r#", "cluster": { "nodes": ["a", "b"] }"#)).join("\n");
+        assert!(e.contains("exactly one"), "{e}");
+        let e = check(mux(r#", "cluster": { "nodes": ["zz"] }"#)).join("\n");
+        assert!(e.contains("multiplexes[0].cluster.nodes[0]"), "{e}");
     }
 
     #[test]

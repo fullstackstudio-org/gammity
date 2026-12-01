@@ -323,16 +323,22 @@ impl Drop for Receiver {
 }
 
 fn start(tag: &str, push_port: u16) -> TestCluster {
+    start_with(tag, push_port, json!({}))
+}
+
+/// [`start`] with extra keys on the UDP push output (`cbr_kbps` for the paced path).
+fn start_with(tag: &str, push_port: u16, push_extra: Value) -> TestCluster {
     let file = fixture();
+    let mut push = json!({ "type": "udp", "id": "mc", "address": "127.0.0.1", "port": push_port });
+    for (k, v) in push_extra.as_object().into_iter().flatten() {
+        push[k] = v.clone();
+    }
     let input = json!([ { "id": "f", "type": "file", "path": file, "loop": true } ]);
     let streams = json!([
         {
             "id": "tv",
             "inputs": input,
-            "outputs": [
-                { "type": "http_ts", "id": "play" },
-                { "type": "udp", "id": "mc", "address": "127.0.0.1", "port": push_port }
-            ],
+            "outputs": [ { "type": "http_ts", "id": "play" }, push ],
             "placement": { "ingest": "in", "deliver": ["edge"], "bitrate_mbps": 2 }
         },
         {
@@ -614,4 +620,64 @@ fn with_the_controller_down_everything_keeps_playing() {
         "from the same node: {log:?} ctl was n{ctl}, placement {p:?}"
     );
     rx.assert_one_sender();
+}
+
+/// The ingest node stays up but is cut off from every other node (a partition, not a
+/// crash): its fence ends, its gate closes and its push (CBR paced, so the pacer keeps
+/// sending padding on its own clock) stops by itself before the controller lets the other
+/// ingest node send. After the heal there is still one sender.
+#[test]
+fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
+    let rx = Receiver::start();
+    let c = start_with("stage-part", rx.port, json!({ "cbr_kbps": 4000 }));
+    let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
+    // tv on the ingest node that is not the controller.
+    let victim = if ctl < 2 { 1 - ctl } else { ingest["tv"] };
+    if ingest["tv"] != victim {
+        let r = send(
+            c.nodes[ctl].api(),
+            "POST",
+            "/api/v1/cluster/jobs/ingest:tv/move",
+            Some(&json!({ "to": format!("n{victim}") })),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    c.wait_until("tv on the victim", Duration::from_secs(60), |c| {
+        placement(c, ctl)
+            .get("ingest:tv")
+            .is_some_and(|(n, from)| *n == format!("n{victim}") && from.is_none())
+    });
+    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
+        rx.hearing(Duration::from_millis(500))
+    });
+    let others: Vec<usize> = (0..4).filter(|&i| i != victim).collect();
+    let cut = Instant::now();
+    c.partition(&[victim], &others);
+    let survivor = 1 - victim;
+    c.wait_until(
+        "tv moved to the other ingest node",
+        Duration::from_secs(40),
+        |c| {
+            controller(c, &others).is_some_and(|ctl| {
+                placement(c, ctl)
+                    .get("ingest:tv")
+                    .is_some_and(|(n, _)| *n == format!("n{survivor}"))
+            })
+        },
+    );
+    c.wait_until(
+        "the push from the survivor",
+        Duration::from_secs(20),
+        |_| rx.sources(cut).len() == 2 && rx.hearing(Duration::from_millis(500)),
+    );
+    rx.assert_one_sender();
+    c.heal();
+    std::thread::sleep(Duration::from_secs(6));
+    rx.assert_one_sender();
+    assert!(
+        rx.hearing(Duration::from_millis(500)),
+        "still one sender after the heal"
+    );
 }

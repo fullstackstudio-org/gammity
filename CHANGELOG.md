@@ -26,6 +26,20 @@ All notable changes to gammity are documented in this file. The format is based 
   notice the change. `GET /api/v1/cluster/streams/{id}` shows the node per stage, state and bitrate per hop; the
   catalogue says the stage a node runs a stream as (`ingest`, `transcode`, `dvr`, `deliver`). See "Stage
   derivation" in [docs/cluster.md](docs/cluster.md#stage-derivation).
+  - HLS and DASH outputs with `push` are push outputs (ingest stage, gated: no upload while the gate is closed, an
+    upload in progress is abandoned when it closes); an RTMP output is a push output only in `push` mode.
+  - The gate is checked where bytes leave: every UDP batch and pacer datagram, every modulator write, every frame of
+    an HTTP push body, every chunk and socket write of SRT and RTMP. SRT callers, RTMP push and HTTP push connect only
+    while the gate is open and end their session after 250 ms closed, so a waiting node never holds a second session.
+  - Tuner and Simulcrypt jobs are released by stopping the stream: the node's stage loop looks at the fence every
+    250 ms on the cluster clock, the stream stops (within 1 s) and its tuner read lingers up to 5 s in the source
+    registry (the DVB adapter itself stays tuned as configured); the node reports the job meanwhile and the
+    controller waits `fence_ms` + 10 s before it gives such a job of a silent node to another node.
+  - DVR replicas (two or more) repair their archives from each other (`sync: { from: [<dvr group>], mode:
+    "repair" }`, unless the stream sets `dvr.sync`).
+  - In a cluster a multiplex with a `udp` or `srt` caller output must name exactly one node in the new
+    `multiplexes[].cluster.nodes`; it runs there only and its push outputs are gated on that node's fence.
+  - The output list shows `gate_open` for gated outputs (dashboard: "Cluster: held, sends nothing").
 
 - `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
   the qdiscs over rtnetlink) without root and reports, per check, a severity, what it found, the recommended value, why

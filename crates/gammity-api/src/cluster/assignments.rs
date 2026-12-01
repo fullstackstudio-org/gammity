@@ -124,7 +124,22 @@ pub struct RunningJob {
     pub gated_only: bool,
     /// The streams that carry it out here (whose gates count).
     pub streams: Vec<String>,
+    /// A job that is exclusive for more than its gated outputs (a tuner, Simulcrypt) whose
+    /// stream the runtime stopped: its source lingers in the source registry until then
+    /// (cluster clock), so it is still reported as running.
+    pub lingers_until: Option<u64>,
 }
+
+/// How long a stopped stream's source may linger after the runtime stopped it
+/// ([`gammity_core::registry::LINGER`]) plus a margin, milliseconds: a job that is exclusive
+/// for more than its gated outputs is reported that long after its stream stopped.
+pub const SOURCE_LINGER_MS: u64 = {
+    let linger = gammity_core::registry::LINGER.as_millis();
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        linger as u64 + 1000
+    }
+};
 
 /// What this node reports of its table: the jobs and the table they come from, taken from
 /// one snapshot.
@@ -310,6 +325,7 @@ impl Placement {
         let fence = st.fence_until.unwrap_or(gate::CLOSED);
         self.gates.update(|key| match st.gate_rules.get(key)? {
             GateRule::Open => Some(gate::OPEN),
+            GateRule::Fenced => Some(fence),
             GateRule::Job(job) => st
                 .table
                 .entries
@@ -328,17 +344,29 @@ impl Placement {
     /// The runtime applied a config in which the data plane runs `running` (task 15.7), with
     /// `stages` the stage of every stream that runs as a stage here. Generations and
     /// exclusivity come from the table (else from what was known before).
+    ///
+    /// A job that is exclusive for more than its gated outputs and is no longer in `running`
+    /// stays in the running set for [`SOURCE_LINGER_MS`] (its source may still be read), so
+    /// the controller does not start it elsewhere before it is released. `now_ms` is the
+    /// cluster clock.
     pub fn set_running(
         &self,
         running: std::collections::BTreeMap<String, RunningJob>,
         stages: std::collections::BTreeMap<String, String>,
+        now_ms: u64,
     ) {
         let mut st = self.lock();
         let before = st.running.take().unwrap_or_default();
-        let merged = running
+        let own = st.own.clone();
+        let mut merged: std::collections::BTreeMap<String, RunningJob> = running
             .into_iter()
             .map(|(id, mut job)| {
-                match st.table.entries.get(&id) {
+                // Only an entry of this node (or the old side of its handover) says the
+                // generation this node runs the job with.
+                let mine = st.table.entries.get(&id).filter(|e| {
+                    own.is_empty() || e.node == own || e.handover_from.as_deref() == Some(&own)
+                });
+                match mine {
                     Some(e) => {
                         job.generation = e.generation;
                         job.exclusive = e.exclusive;
@@ -353,6 +381,17 @@ impl Placement {
                 (id, job)
             })
             .collect();
+        for (id, mut old) in before {
+            if merged.contains_key(&id) || old.gated_only || !old.exclusive {
+                continue;
+            }
+            let until = *old
+                .lingers_until
+                .get_or_insert(now_ms.saturating_add(SOURCE_LINGER_MS));
+            if now_ms < until {
+                merged.insert(id, old);
+            }
+        }
         st.running = Some(merged);
         st.stages = Arc::new(stages);
         self.sync_gates(&st);
@@ -495,8 +534,10 @@ impl Placement {
     ) -> Report {
         let st = self.lock();
         let fenced_in = st.fence_until.is_some_and(|u| now_ms < u);
-        let empty = std::collections::BTreeMap::new();
-        let running = st.running.as_ref().unwrap_or(&empty);
+        let mut running: std::collections::BTreeMap<String, RunningJob> =
+            st.running.clone().unwrap_or_default();
+        running.retain(|_, r| r.lingers_until.is_none_or(|u| now_ms < u));
+        let running = &running;
         let mine: std::collections::BTreeMap<&str, (&table::Entry, bool)> = st
             .table
             .jobs_of(own_id)
@@ -1294,6 +1335,7 @@ mod tests {
             [("tv".to_owned(), "ingest".to_owned())]
                 .into_iter()
                 .collect(),
+            clock::now_ms(),
         );
         assert_eq!(p.stages().get("tv").map(String::as_str), Some("ingest"));
         // The table takes both away; the streams still run (stopping).
@@ -1315,9 +1357,19 @@ mod tests {
             Some(2),
             "the generation it ran with"
         );
-        // The runtime stopped them: no longer reported.
-        p.set_running(running(&[]), std::collections::BTreeMap::new());
-        assert!(p.report("a", &[], clock::now_ms()).jobs.is_empty());
+        // The runtime stopped them: the gated one is gone at once; the tuner job is reported
+        // until its source can no longer linger.
+        let stopped = clock::now_ms();
+        p.set_running(running(&[]), std::collections::BTreeMap::new(), stopped);
+        let ids = |now: u64| -> Vec<String> {
+            p.report("a", &[], now)
+                .jobs
+                .into_iter()
+                .map(|j| j.id)
+                .collect()
+        };
+        assert_eq!(ids(stopped), ["ingest:dvb"]);
+        assert!(ids(stopped + SOURCE_LINGER_MS).is_empty());
         // A job it cannot run is reported, also when it is not assigned here.
         p.set_failed(
             [(
@@ -1327,7 +1379,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let r = p.report("a", &[], clock::now_ms());
+        let r = p.report("a", &[], clock::now_ms() + SOURCE_LINGER_MS);
         assert_eq!(r.jobs[0].state, "failed");
         assert_eq!(r.jobs[0].generation, 0);
         assert!(r.jobs[0].reason.as_deref().unwrap().contains("sat1"));

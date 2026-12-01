@@ -124,6 +124,16 @@ impl Job {
     pub fn is_exclusive(&self) -> bool {
         !self.exclusive.is_empty()
     }
+
+    /// Whether the job is exclusive for more than its gated push outputs (it reads a tuner or
+    /// scrambles with Simulcrypt, also through a rendition stream): its node releases it by
+    /// stopping the stream, which takes longer than closing a gate (task 15.7).
+    #[must_use]
+    pub fn stops_slowly(&self) -> bool {
+        self.exclusive
+            .iter()
+            .any(|r| r == "tuner" || r == "simulcrypt" || r.ends_with(": simulcrypt"))
+    }
 }
 
 /// The jobs of `config`, sorted by id. Without a cluster section there are none.

@@ -153,8 +153,9 @@ pub struct HttpPushOutput {
     pub filter: super::ComponentFilter,
     /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
-    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp`,
-    /// `http_push`) and previews, `deliver` for the others. Only for streams with `placement`.
+    /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+    /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+    /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
     /// The URL to send the stream to (`http://` or `https://`). Redirects are followed only

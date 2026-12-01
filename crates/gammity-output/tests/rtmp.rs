@@ -217,6 +217,10 @@ struct Running {
 }
 
 fn start(cfg: &RtmpOutput) -> Running {
+    start_gated(cfg, gammity_core::gate::SendGate::open())
+}
+
+fn start_gated(cfg: &RtmpOutput, gate: gammity_core::gate::SendGate) -> Running {
     let factory = RtmpOutputFactory::new("news", cfg).unwrap();
     let stats = factory.stats();
     let bus = StreamBusTx::new(1 << 12);
@@ -229,7 +233,7 @@ fn start(cfg: &RtmpOutput) -> Running {
         status: status_tx,
         cancel: cancel.clone(),
         stats: Arc::new(OutputStats::default()),
-        gate: gammity_core::gate::SendGate::open(),
+        gate,
     };
     let task = tokio::spawn(factory.create().unwrap().run(ctx));
     Running {
@@ -528,6 +532,39 @@ async fn scte35_cues_are_pushed_as_cue_points_when_ad_markers_is_set() {
             .count(),
         0
     );
+    feeder.abort();
+    run.stop().await;
+}
+
+static GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn gate_now() -> u64 {
+    GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Task 15.7: no publish while the gate is closed, a publish once it opens, and no frame
+/// (and no new publish) after the gate's deadline passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gated_push_publishes_only_while_its_gate_is_open() {
+    let sink = Sink::start(Behaviour::default()).await;
+    let gates = gammity_core::gate::Gates::new(gate_now);
+    let cell = gates.cell("news/push");
+    let run = start_gated(
+        &config(sink.port, serde_json::json!({})),
+        gates.gate("news/push"),
+    );
+    let feeder = run.feed("h264_aac_spts.ts", 2000);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(sink.accepted(), 0, "no publish while closed");
+    cell.set_until(gate_now() + 60_000);
+    assert!(wait_until(WAIT, || sink.accepted() == 1 && sink.videos(0) >= 5).await);
+    GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let frames = sink.videos(0);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(sink.videos(0), frames, "nothing after the deadline");
+    assert_eq!(sink.accepted(), 1, "no new publish");
+    assert_eq!(*run.status.borrow(), OutputStatus::Idle);
     feeder.abort();
     run.stop().await;
 }

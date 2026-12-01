@@ -14,7 +14,9 @@
 //!   `outputs[].stage`), and with its `deliver` outputs too when the node is also in a
 //!   deliver group: the chain collapses to one local stream without a link hop.
 //! - **dvr** on the nodes of the `dvr:<id>#<n>` jobs: the recording (the stream's `dvr`
-//!   section). Without `placement.dvr` the stream records where it is ingested.
+//!   section). With two or more replicas and no `dvr.sync` of its own each replica repairs
+//!   its archive from the others (`sync: { from: [<dvr group>], mode: "repair" }`). Without
+//!   `placement.dvr` the stream records where it is ingested.
 //! - **deliver** on every member of the deliver groups: the stream's `deliver` outputs.
 //! - A node that delivers or records but does not ingest pulls the stream with one `gammity`
 //!   input from the ingest group (`stage: "ingest"`). The cluster resolver (task 15.4) finds
@@ -40,7 +42,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gammity_config::effective::{is_placed, rendition_of};
 use gammity_config::model::{
-    Config, GammityInput, Input, LinkPull, OutputStage, Stream, StreamQuality,
+    Config, DvrSync, DvrSyncFrom, DvrSyncMode, GammityInput, Input, LinkPull, OutputStage, Stream,
+    StreamQuality,
 };
 use gammity_config::{Origin, Stage, StagedStream};
 
@@ -60,6 +63,8 @@ pub enum GateRule {
     Open,
     /// Open while this node runs this job by its table and is fenced in.
     Job(String),
+    /// Open while this node is fenced in (a multiplex pinned to this node).
+    Fenced,
 }
 
 /// The input of [`derive`].
@@ -193,6 +198,24 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
         }
     }
     out.stage.transcoders = transcoders_here.into_iter().map(str::to_owned).collect();
+    // Multiplexes are not placed: one pinned to this node (`cluster.nodes`) sends its push
+    // outputs like an exclusive job, only while the node is fenced in.
+    for m in file.multiplexes.iter().filter(|m| m.enabled) {
+        if !gammity_config::effective::is_pinned_mux(file, m)
+            || !m
+                .cluster
+                .as_ref()
+                .is_some_and(|c| c.nodes.iter().any(|n| n == own))
+        {
+            continue;
+        }
+        for output in m.outputs.iter().filter(|o| o.enabled() && o.is_push()) {
+            out.gate_rules.insert(
+                gammity_core::gate::Gates::key(&m.id, output.id()),
+                GateRule::Fenced,
+            );
+        }
+    }
     out
 }
 
@@ -257,8 +280,21 @@ fn placed_stream(
         pull(&mut s, &p.ingest, "ingest");
         s.outputs
             .retain(|o| deliver_here && o.stage() == OutputStage::Deliver);
-        // Recording and transcoding need the stream all the time.
-        if !dvr_jobs.is_empty() || source_here {
+        // Recording and transcoding need the stream all the time. Decided from the groups,
+        // not the table, so a DVR replica or transcoder that moves to or from this node
+        // does not restart the stream.
+        let may_record = p
+            .dvr
+            .as_ref()
+            .is_some_and(|d| members(file, std::slice::from_ref(&d.group)).contains(own));
+        let may_transcode = file.transcoders.iter().any(|t| {
+            t.enabled
+                && t.source == stream.id
+                && t.placement
+                    .as_ref()
+                    .is_some_and(|tp| members(file, std::slice::from_ref(&tp.group)).contains(own))
+        });
+        if may_record || may_transcode || !dvr_jobs.is_empty() || source_here {
             s.on_demand = None;
         }
         if dvr_jobs.is_empty() {
@@ -271,6 +307,16 @@ fn placed_stream(
     };
     if !record_here {
         s.dvr = None;
+    } else if let (Some(d), Some(dvr)) = (&p.dvr, s.dvr.as_mut())
+        && d.replicas >= 2
+        && dvr.sync.is_none()
+    {
+        // The replicas keep each other complete: each fills its holes from the archives of
+        // the other members of the DVR group (AD-48, the repair sync of task 15.10).
+        dvr.sync = Some(DvrSync {
+            from: DvrSyncFrom::Upstreams(vec![d.group.clone()]),
+            mode: DvrSyncMode::Repair,
+        });
     }
     jobs.extend(dvr_jobs);
     jobs.sort();
