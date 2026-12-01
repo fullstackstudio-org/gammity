@@ -7,14 +7,6 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-01
-
-### Breaking
-
-- Cluster configs (task 15.7): a multiplex with a push output (`udp`, an `srt` caller) must now name exactly one
-  node in `multiplexes[].cluster.nodes`; a cluster config without it is refused by validation. Placed streams (with
-  `placement`) no longer run on every node: only where the scheduler's table puts them.
-
 ### Added
 
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
@@ -31,6 +23,16 @@ All notable changes to gammity are documented in this file. The format is based 
   second factor get none.
   Dashboard sessions now also end when the role, `enabled` or `allow` of their user changes, not only the
   password, the second factor or `must_change_password`.
+
+## [0.5.0] - 2026-12-01
+
+### Breaking
+
+- Cluster configs (task 15.7): a multiplex with a push output (`udp`, an `srt` caller) must now name exactly one
+  node in `multiplexes[].cluster.nodes`; a cluster config without it is refused by validation. Placed streams (with
+  `placement`) no longer run on every node: only where the scheduler's table puts them.
+
+### Added
 
 - Catch-up from the node that has the range (task 15.11). When a catch-up request names a range this node's archive lacks
   and the DVR range table of another cluster node holds it, `cluster.dvr_fallback` decides: `redirect` (the default)
