@@ -876,6 +876,9 @@ export interface ChangedDefaultView {
 export interface ChangedDefaultsView {
   /** The findings; empty when the config is not exposed to a changed default. */
   changed: ChangedDefaultView[];
+  /** Set when the last change had to rewrite the config file in canonical form, so values
+   * written down that equal their default were lost: what happened and why. */
+  rewritten?: string | null;
 }
 
 /** What happens to one program in the CI module. */

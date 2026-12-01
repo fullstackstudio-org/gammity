@@ -1001,8 +1001,9 @@ as it is (it only ever holds the one version before the last write).
   new version with source `restore`. `POST /config/history/{revision}/plan` is the dry run. A version of an older
   schema that no longer validates can be read and compared (as JSON) but not restored: the restore answers
   `422 config_invalid` with what is wrong. Restoring the version that already is the running config changes
-  nothing. The canonical form is written, so the restored file can differ in layout from a hand-written version
-  and has its own revision.
+  nothing. The version's own document is restored (values written down in it stay written, keys keep their
+  order); it is written with two-space indentation, so it can differ in layout from a hand-written version and
+  has its own revision.
 - In the dashboard: Config, Versions lists the versions (time, who, source, what changed) and compares each with the
   running config or with the version before it. "Restore this version" opens the usual review with the diff and
   the plan. A record in the audit log links its revisions to their versions as long as those are kept.

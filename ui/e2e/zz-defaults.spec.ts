@@ -69,9 +69,12 @@ test('Pin all defaults shows the counts per section and writes after the review'
   const config = configInFile();
   // Every input of every stream now has its timeout written down.
   for (const s of config.streams) for (const i of s.inputs) expect(i.timeout_s).toBe(5);
-  // A second pin has less to do: what was written is not filled again.
+  // Values equal to their default stay written too (they used to vanish on the next save).
+  expect(config.settings.flush_ms).toBe(5);
+  expect(config.settings.udp_flush_ms).toBe(4);
+  // A second pin has nothing to do: what was written stays written and is not filled again.
   await card.getByRole('button', { name: 'Pin all defaults' }).click();
-  await expect(dialog).toContainText(/Writes \d+ defaults/);
+  await expect(page.getByText(/^Nothing to pin/)).toBeVisible();
 });
 
 test('the review of a pin can be cancelled without writing', async ({ page }) => {

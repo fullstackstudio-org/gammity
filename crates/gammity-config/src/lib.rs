@@ -10,6 +10,7 @@ pub mod alert_template;
 pub mod base32;
 pub mod changed_defaults;
 pub mod diff;
+pub mod document;
 pub mod effective;
 pub mod extra_args;
 pub mod history;
@@ -32,6 +33,7 @@ pub use diff::{
     AdapterChange, AdapterDiff, ConfigDiff, MuxChange, MuxDiff, Section, SectionAction,
     SectionDiff, ServiceChange, ServiceDiff, StreamChange, StreamDiff, diff,
 };
+pub use document::Draft;
 pub use effective::{
     DerivedEpgSource, DerivedPart, DerivedStream, Effective, Markers, MetaFill, Origin, Overlay,
     Part, PartMarker, Stage, StageMarker, StagedMux, StagedStream,

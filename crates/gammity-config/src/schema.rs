@@ -12,6 +12,8 @@ pub fn json_schema() -> serde_json::Value {
     if let Some(obj) = value.as_object_mut() {
         obj.insert("title".to_owned(), "gammity configuration".into());
     }
+    // Keys in a fixed order, however the generator built the objects.
+    crate::document::sort_keys(&mut value);
     value
 }
 

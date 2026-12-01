@@ -856,8 +856,8 @@ fn audit_request(
 
 async fn get_config(State(api): State<ApiState>) -> Response {
     let snapshot = api.config().snapshot();
-    let mut config = serde_json::to_value(&*snapshot.config).unwrap_or(Value::Null);
-    convert::redact_config(&mut config);
+    // The file as written (pinned defaults stay visible), not the canonical form.
+    let config = routes::mutate::document_view(api.config());
     let view = ConfigView {
         config,
         status: api.config_status(),

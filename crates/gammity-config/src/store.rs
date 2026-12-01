@@ -19,7 +19,8 @@
 //! - Writing from the API ([`ConfigStore::apply_mutation`]) runs under the same mutex as
 //!   reloads, so mutations are serialised: check the `If-Match` revision and the file on disk
 //!   (an external change that was not loaded yet is a conflict), mutate a clone, validate,
-//!   write atomically ([`crate::write`], keeps `<name>.bak`), then swap and send the same
+//!   apply the change to the file's document (values written down stay, see
+//!   [`crate::document`]), write atomically ([`crate::write`], keeps `<name>.bak`), then swap and send the same
 //!   [`ConfigEvent::Changed`] a reload sends (with [`ChangeSource::Api`]). The store remembers
 //!   the hash of its own write so the watcher event it causes is ignored. When writing fails
 //!   nothing changes: the running config and the old file stay as they were.
@@ -39,13 +40,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arc_swap::ArcSwap;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 
 use crate::diff::{self, ConfigDiff};
+use crate::document::{self, Draft};
 use crate::effective::{self, Effective, Overlay};
 use crate::history::{ConfigHistory, NewVersion, VersionSource, VersionSummary};
-use crate::load::{ConfigError, finish, load_str};
+use crate::load::{ConfigError, Loaded, finish, load_str, load_value};
 use crate::model::{Config, Settings};
 use crate::validate::Issue;
 use crate::{redact, write};
@@ -117,7 +120,7 @@ pub struct ConfigProblem {
 }
 
 impl ConfigProblem {
-    fn from_issue(issue: &Issue) -> Self {
+    pub(crate) fn from_issue(issue: &Issue) -> Self {
         Self {
             path: issue.path.clone(),
             message: issue.message.clone(),
@@ -191,6 +194,13 @@ pub struct ConfigSnapshot {
     pub revision: Revision,
     /// Validation warnings of that file.
     pub warnings: Arc<[Issue]>,
+    /// The file as a JSON document, as the operator wrote it: explicit values (also those
+    /// equal to their default) and the key order are kept ([`crate::document`]).
+    pub document: Arc<Value>,
+    /// Set when the last write had to fall back to the canonical form (values written down that
+    /// equal their default were lost): the warning for the operator. Cleared by the next write
+    /// or reload that keeps the document.
+    pub rewritten: Option<Arc<str>>,
 }
 
 /// Where a config change came from.
@@ -408,12 +418,14 @@ impl ConfigStore {
             message: e.to_string(),
         })?;
         let revision = Revision::of(&bytes);
-        let loaded = load_str(&decode(&bytes)?)?;
+        let (loaded, document) = load_document(&bytes)?;
         let boot = loaded.config.settings.clone();
         let snapshot = ConfigSnapshot {
             config: Arc::new(loaded.config),
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
+            document: Arc::new(document),
+            rewritten: None,
         };
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         // Merged with the empty overlay, not the file itself: in a cluster a placed stream or
@@ -487,6 +499,13 @@ impl ConfigStore {
     #[must_use]
     pub fn config(&self) -> Arc<Config> {
         Arc::clone(&self.inner.current.load().config)
+    }
+
+    /// The config file as a JSON document, as the operator wrote it (explicit values and key
+    /// order kept, see [`crate::document`]).
+    #[must_use]
+    pub fn document(&self) -> Arc<Value> {
+        Arc::clone(&self.inner.current.load().document)
     }
 
     /// The running config with revision and warnings.
@@ -669,7 +688,7 @@ impl ConfigStore {
             });
             return ReloadOutcome::Changed { revision, diff };
         }
-        let loaded = match decode(&bytes).and_then(|text| load_str(&text)) {
+        let (loaded, document) = match load_document(&bytes) {
             Ok(loaded) => loaded,
             Err(err) => return self.reject(Some(revision), ConfigProblem::from_error(&err)),
         };
@@ -682,6 +701,8 @@ impl ConfigStore {
             config: Arc::clone(&config),
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
+            document: Arc::new(document),
+            rewritten: None,
         }));
         self.refresh_effective();
         self.inner.status.store(Arc::new(ConfigStatus::Valid));
@@ -740,9 +761,11 @@ impl ConfigStore {
     /// 3. `mutate` runs on a clone of the running config (its error is returned as is);
     /// 4. the result is validated ([`MutationError::Invalid`] with paths), and a config that
     ///    still holds a secret placeholder ([`redact::REDACTED`]) is refused;
-    /// 5. the canonical JSON ([`Config::to_canonical_json`]) is written atomically
-    ///    ([`write::write_atomic`], keeps `<name>.bak`). When it equals the file on disk byte
-    ///    for byte nothing is written and the running revision is returned;
+    /// 5. the file's document with the change applied as a structural patch
+    ///    ([`crate::document`]: explicit values and key order stay) is written atomically
+    ///    ([`write::write_atomic`], keeps `<name>.bak`). When the document did not change, or
+    ///    its text equals the file on disk byte for byte, nothing is written and the running
+    ///    revision is returned;
     /// 6. the store records the new hash as its own write, swaps the config and sends
     ///    [`ConfigEvent::Changed`] with the diff and [`ChangeSource::Api`].
     ///
@@ -780,6 +803,27 @@ impl ConfigStore {
     where
         F: FnOnce(&mut Config) -> Result<(), MutationError>,
     {
+        self.apply_draft_as(meta, if_match, |draft: &mut Draft| mutate(draft))
+    }
+
+    /// Like [`ConfigStore::apply_mutation_as`] for a change that may edit the document itself
+    /// ([`Draft::edit_document`]), so values it writes stay written even when they equal the
+    /// default. Changes made on the typed config reach the document as a structural patch.
+    ///
+    /// What is written is the document ([`crate::document`]): explicit values and key order
+    /// of the file stay as they were wherever the change did not touch them. It must load
+    /// back to exactly the changed config; should it not, the canonical JSON is written
+    /// instead (with a warning in the log). A change that leaves the document as it was
+    /// (key order included) writes nothing.
+    pub fn apply_draft_as<F>(
+        &self,
+        meta: &MutationMeta,
+        if_match: &str,
+        mutate: F,
+    ) -> Result<AppliedMutation, MutationError>
+    where
+        F: FnOnce(&mut Draft) -> Result<(), MutationError>,
+    {
         let mut state = self.lock();
         if !self.is_writable() {
             return Err(MutationError::ReadOnly);
@@ -797,33 +841,34 @@ impl ConfigStore {
             return Err(conflict());
         }
 
-        let mut next = (*current.config).clone();
-        mutate(&mut next)?;
+        let mut draft = Draft::new((*current.config).clone(), (*current.document).clone());
+        mutate(&mut draft)?;
+        let (next, next_document) = draft.into_parts();
         let loaded =
             finish(next).map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
-        let text = loaded.config.to_canonical_json();
-        refuse_placeholders(&text)?;
-        // What is written must load back to exactly this config.
-        let reloaded = load_str(&text).map_err(|e| {
-            MutationError::Io(format!("the written config would not load back: {e}"))
-        })?;
-        if reloaded.config != loaded.config {
-            return Err(MutationError::Io(
-                "the written config would not load back unchanged".to_owned(),
-            ));
-        }
-        if text.as_bytes() == on_disk.as_slice() {
+        if document::same_order(&next_document, &current.document) {
             return Ok(AppliedMutation {
                 base: current.revision.clone(),
                 revision: current.revision.clone(),
                 before: Arc::clone(&current.config),
                 after: Arc::clone(&current.config),
+                rewritten: None,
+            });
+        }
+        let written = writable_text(&loaded.config, next_document)?;
+        if written.text.as_bytes() == on_disk.as_slice() {
+            return Ok(AppliedMutation {
+                base: current.revision.clone(),
+                revision: current.revision.clone(),
+                before: Arc::clone(&current.config),
+                after: Arc::clone(&current.config),
+                rewritten: None,
             });
         }
 
-        write::write_atomic(&self.inner.path, text.as_bytes())
+        write::write_atomic(&self.inner.path, written.text.as_bytes())
             .map_err(|e| MutationError::Io(e.to_string()))?;
-        let revision = Revision::of(text.as_bytes());
+        let revision = Revision::of(written.text.as_bytes());
         state.own_write = Some(revision.clone());
         state.last_seen = Some(revision.clone());
         let diff = Arc::new(diff::diff(&current.config, &loaded.config));
@@ -831,7 +876,9 @@ impl ConfigStore {
         self.inner.current.store(Arc::new(ConfigSnapshot {
             config: Arc::clone(&after),
             revision: revision.clone(),
-            warnings: loaded.warnings.into(),
+            warnings: written.warnings.into(),
+            document: Arc::new(written.document),
+            rewritten: written.rewritten.clone().map(Arc::from),
         }));
         self.refresh_effective();
         self.inner.status.store(Arc::new(ConfigStatus::Valid));
@@ -843,7 +890,7 @@ impl ConfigStore {
         );
         self.save_version(
             &after,
-            text.as_bytes(),
+            written.text.as_bytes(),
             &revision,
             NewVersion {
                 source: meta.source,
@@ -862,8 +909,80 @@ impl ConfigStore {
             revision,
             before: Arc::clone(&current.config),
             after,
+            rewritten: written.rewritten,
         })
     }
+
+    /// A draft of the running config and its document, for a dry run of a change.
+    #[must_use]
+    pub fn draft(&self) -> Draft {
+        let current = self.inner.current.load();
+        Draft::new((*current.config).clone(), (*current.document).clone())
+    }
+}
+
+/// What a mutation writes: the text, the document it is, and the warnings it loads with.
+struct Written {
+    text: String,
+    document: Value,
+    warnings: Vec<Issue>,
+    /// Set when the canonical form was written instead of the document: what to tell the
+    /// operator (also among `warnings`).
+    rewritten: Option<String>,
+}
+
+/// The text to write for `config` (validated), whose document is `document`: the document
+/// when it loads back to exactly `config`, else the canonical JSON, with a warning that says
+/// so (values written down that equal their default are lost then). Refuses secret
+/// placeholders, and a canonical form that would not load back either.
+fn writable_text(config: &Config, document: Value) -> Result<Written, MutationError> {
+    let text = document::to_text(&document);
+    refuse_placeholders(&text)?;
+    let why = match load_str(&text) {
+        Ok(reloaded) if reloaded.config == *config => {
+            return Ok(Written {
+                text,
+                document,
+                warnings: reloaded.warnings,
+                rewritten: None,
+            });
+        }
+        Ok(_) => "the changed document would not load back to the changed config".to_owned(),
+        Err(e) => format!("the changed document would not load back ({e})"),
+    };
+    let message = format!(
+        "the config was rewritten in canonical form; written-down defaults and the key order \
+         were lost because {why}"
+    );
+    tracing::warn!("{message}");
+    let text = config.to_canonical_json();
+    refuse_placeholders(&text)?;
+    let reloaded = load_str(&text)
+        .map_err(|e| MutationError::Io(format!("the written config would not load back: {e}")))?;
+    if reloaded.config != *config {
+        return Err(MutationError::Io(
+            "the written config would not load back unchanged".to_owned(),
+        ));
+    }
+    let mut warnings = reloaded.warnings;
+    warnings.push(Issue::warning("", message.clone()));
+    Ok(Written {
+        document: document::canonical(config),
+        text,
+        warnings,
+        rewritten: Some(message),
+    })
+}
+
+/// Loads file bytes: the validated config and the parsed document.
+fn load_document(bytes: &[u8]) -> Result<(Loaded, Value), ConfigError> {
+    let text = decode(bytes)?;
+    let document: Value = serde_json::from_str(&text).map_err(|e| ConfigError::Syntax {
+        line: e.line(),
+        column: e.column(),
+        message: e.to_string(),
+    })?;
+    Ok((load_value(&document)?, document))
 }
 
 /// The result of [`ConfigStore::apply_mutation_detailed`].
@@ -877,6 +996,9 @@ pub struct AppliedMutation {
     pub before: Arc<Config>,
     /// The config after the change.
     pub after: Arc<Config>,
+    /// Set when the file had to be rewritten in canonical form (see
+    /// [`ConfigSnapshot::rewritten`]): the warning for the operator.
+    pub rewritten: Option<String>,
 }
 
 /// The checks [`ConfigStore::apply_mutation`] makes before it writes, for a config that has
@@ -1228,24 +1350,36 @@ mod tests {
     #[test]
     fn writing_back_an_unchanged_config_keeps_the_file_byte_identical() {
         let dir = TempDir::new("identical");
-        // A hand-written file is normalised by the first write ...
+        // Even a hand-written file stays as it is when nothing changes ...
         std::fs::write(dir.file(), ONE).expect("write");
         let store = ConfigStore::open(dir.file()).expect("open");
+        let mut events = store.subscribe();
+        let base = store.revision();
+        let same = store
+            .apply_mutation(base.short(), |_: &mut Config| Ok(()))
+            .expect("unchanged");
+        assert_eq!(same, base);
+        assert_eq!(std::fs::read(dir.file()).expect("read"), ONE.as_bytes());
+        assert!(events.try_recv().is_err());
+        // ... a change writes the document in the usual style ...
         let first = store
-            .apply_mutation(store.revision().short(), |_: &mut Config| Ok(()))
-            .expect("normalise");
-        let normalised = std::fs::read(dir.file()).expect("read");
-        assert_eq!(normalised, store.config().to_canonical_json().as_bytes());
+            .apply_mutation(base.short(), rename_a)
+            .expect("change");
+        let written = std::fs::read(dir.file()).expect("read");
         let mtime = std::fs::metadata(dir.file())
             .and_then(|m| m.modified())
             .ok();
+        assert_eq!(
+            written,
+            crate::document::to_text(&store.document()).as_bytes()
+        );
+        let _ = events.try_recv();
         // ... after which an unchanged write-back changes nothing at all.
-        let mut events = store.subscribe();
         let second = store
             .apply_mutation(first.short(), |_: &mut Config| Ok(()))
             .expect("unchanged");
         assert_eq!(second, first);
-        assert_eq!(std::fs::read(dir.file()).expect("read"), normalised);
+        assert_eq!(std::fs::read(dir.file()).expect("read"), written);
         assert_eq!(
             std::fs::metadata(dir.file())
                 .and_then(|m| m.modified())
@@ -1253,6 +1387,116 @@ mod tests {
             mtime
         );
         assert!(events.try_recv().is_err());
+    }
+
+    /// A file that writes two defaults down (`flush_ms`, `warm_on_degraded`), keys not in the
+    /// model's order.
+    const PINNED: &str = r#"{
+  "streams": [
+    { "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/a.ts" }] }
+  ],
+  "settings": {
+    "udp_flush_ms": 4,
+    "flush_ms": 5,
+    "failover": { "warm_on_degraded": false }
+  },
+  "version": 1
+}
+"#;
+
+    fn keys_of(v: &Value) -> Vec<String> {
+        v.as_object().expect("object").keys().cloned().collect()
+    }
+
+    #[test]
+    fn explicit_defaults_and_key_order_survive_a_typed_change() {
+        let dir = TempDir::new("pinned-typed");
+        std::fs::write(dir.file(), PINNED).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        store
+            .apply_mutation(store.revision().short(), rename_a)
+            .expect("change");
+        let doc: Value =
+            serde_json::from_slice(&std::fs::read(dir.file()).expect("read")).expect("json");
+        assert_eq!(keys_of(&doc), ["streams", "settings", "version"]);
+        assert_eq!(doc["settings"]["flush_ms"], 5);
+        assert_eq!(doc["settings"]["udp_flush_ms"], 4);
+        assert_eq!(doc["settings"]["failover"]["warm_on_degraded"], false);
+        assert_eq!(doc["streams"][0]["name"], "Renamed");
+        assert_eq!(*store.document(), doc);
+    }
+
+    #[test]
+    fn a_document_that_does_not_load_back_is_written_canonical_with_a_warning() {
+        let dir = TempDir::new("fallback");
+        std::fs::write(dir.file(), PINNED).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let meta = MutationMeta::default();
+        let applied = store
+            .apply_draft_as(&meta, store.revision().short(), |d: &mut Draft| {
+                rename_a(d)?;
+                // A document that would load to another config than the change made.
+                d.document_mut()["settings"]["flush_ms"] = Value::from(7);
+                Ok(())
+            })
+            .expect("written");
+        let message = applied.rewritten.expect("a warning");
+        assert!(message.contains("rewritten in canonical form"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(dir.file()).expect("read"),
+            store.config().to_canonical_json()
+        );
+        assert_eq!(store.config().settings.flush_ms, 5);
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.rewritten.as_deref(), Some(message.as_str()));
+        assert!(snapshot.warnings.iter().any(|w| w.message == message));
+        // The next write that keeps the document clears it.
+        store
+            .apply_mutation(store.revision().short(), |c: &mut Config| {
+                c.streams[0].name = Some("Again".to_owned());
+                Ok(())
+            })
+            .expect("change");
+        assert!(store.snapshot().rewritten.is_none());
+    }
+
+    #[test]
+    fn a_document_edit_pins_a_default_and_a_removal_removes_it() {
+        let dir = TempDir::new("pinned-doc");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let meta = MutationMeta::default();
+        let pinned = store
+            .apply_draft_as(&meta, store.revision().short(), |d: &mut Draft| {
+                d.edit_document(&[], |next, _| {
+                    next["settings"] = serde_json::json!({ "flush_ms": 5, "udp_flush_ms": 4 });
+                    Ok(())
+                })
+            })
+            .expect("pin");
+        assert_ne!(pinned.revision, pinned.base, "pinning defaults is a change");
+        assert_eq!(pinned.before, pinned.after, "the typed config is the same");
+        assert_eq!(store.document()["settings"]["flush_ms"], 5);
+        // A later typed change keeps the pins.
+        store
+            .apply_mutation(store.revision().short(), rename_a)
+            .expect("change");
+        assert_eq!(store.document()["settings"]["udp_flush_ms"], 4);
+        // Removing the key removes it from the file.
+        store
+            .apply_draft_as(&meta, store.revision().short(), |d: &mut Draft| {
+                d.edit_document(&[], |next, _| {
+                    next["settings"]
+                        .as_object_mut()
+                        .expect("settings")
+                        .shift_remove("flush_ms");
+                    Ok(())
+                })
+            })
+            .expect("unpin");
+        let text = std::fs::read_to_string(dir.file()).expect("read");
+        assert!(!text.contains("\"flush_ms\""), "{text}");
+        assert!(text.contains("\"udp_flush_ms\": 4"), "{text}");
     }
 
     #[test]

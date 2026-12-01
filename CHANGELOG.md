@@ -246,6 +246,23 @@ All notable changes to gammity are documented in this file. The format is based 
 - The bench harness's `http` scenario takes `--tools` like `udp`.
 
 ### Fixed
+
+- Values you write stay written. A setting written down in the config file (also one equal to its default, such as
+  a pinned `settings.flush_ms: 5` or a new entry prefilled with the defaults) is kept through every change: `PUT
+  /config`, the entity routes (`PUT`, `PATCH`, `POST`, `DELETE`), bulk edit, renames, restoring a version, user
+  changes, the shared cluster config and the `gammity user` command. Before, the file was written back from the
+  parsed config, which leaves out every value equal to its default, so pinning a default (task 18.7) was lost on
+  the next save and its "changed default" finding never cleared. The file is now kept as the document you wrote:
+  a change replaces, adds or removes only the keys it touches, key order included, and a save that changes nothing
+  leaves the file byte for byte as it is. `GET /config` shows the file's own values. A change of a variant (an
+  output's `type`, a tune's `system`) or of what an Astra-style URL stands for writes that entry in full, so no key
+  of the old variant and no stale URL option (such as a `#passphrase=`) stays behind; bulk edit and the entity
+  routes see URL options expanded into their fields, as the dashboard does. Should the document ever not load back
+  to the changed config, the canonical form is written and the API answer, `GET /config` and the System page say
+  so. In a cluster that shares config, pins in shared parts live on the controller: the documents it distributes
+  carry the parsed values, a node that applies them takes that form in its shared parts, and a node that is not
+  the controller refuses to write a default down in a shared part (`409 not_controller`); local parts keep their
+  pins.
 - A stream with an on-demand HLS or DASH output (`on_demand: true`) showed as degraded ("1 of 3 outputs not running") while nobody watched: an on-demand output that waits for viewers now counts as running.
 
 - `ffmpeg` installed after gammity started is found without a restart: while it is missing, the preview outputs

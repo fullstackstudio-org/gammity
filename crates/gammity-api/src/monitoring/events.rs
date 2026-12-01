@@ -132,6 +132,8 @@ impl AlertEvent {
                 o.insert("test".into(), json!(true));
             }
         }
+        // Receivers have always seen the keys sorted; keep the payload byte for byte.
+        gammity_config::document::sort_keys(&mut v);
         v
     }
 }

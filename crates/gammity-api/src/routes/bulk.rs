@@ -31,7 +31,6 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gammity_config::MutationError;
-use gammity_config::model::Config;
 use gammity_core::session::REASON_ADMIN;
 
 use super::bulk_edit;
@@ -351,7 +350,7 @@ async fn with_skipped(response: Response, skipped: &[BulkSkip]) -> Response {
 
 /// Makes the change of `request` on `config`.
 fn apply(
-    config: &mut Config,
+    config: &mut gammity_config::Draft,
     entity: Entity,
     request: &BulkRequest,
     ids: &[String],
