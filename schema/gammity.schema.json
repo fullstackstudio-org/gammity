@@ -2985,6 +2985,13 @@
             "null"
           ]
         },
+        "export_tmp_dir": {
+          "description": "Directory for the temporary files of progressive MP4 exports\n(`archive-{from}-{duration}.mp4?faststart=1`). A relative path is resolved against the\ndirectory of the config file. Default: `tmp` inside `settings.data_dir`. Leftover files\nare removed when gammity starts. Takes effect at once (no restart).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "flussonic_urls": {
           "default": true,
           "description": "Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to\n`/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is\nshadowed. Takes effect at once (no restart).",
@@ -11886,6 +11893,10 @@
       "additionalProperties": false,
       "description": "`streams[].dvr`: record the outgoing TS of the stream into an archive.\n\nOne archive per stream, kept on disk as immutable extents of raw TS. Either `retention_h`\nor `max_size_gb` (or both) must be set while the archive records, unless\n`settings.dvr.max_size_gb` bounds all archives. A change restarts only the recorder, never\nthe stream or its other outputs. See `docs/dvr.md`.",
       "properties": {
+        "allow_clear": {
+          "description": "Serve the clear forms of the archive (the HLS catch-up with TS segments when\n`encryption` is not set, the timeshift and clip TS streams, the MP4 export, and their\nrelays) although an output of the stream encrypts with `drm`. Default `false`: those\nforms then answer 403 `drm_protected`, because anyone who may play the catch-up could\notherwise copy the protected programme in the clear. Turn it on only when every\nclient that may reach the archive is allowed to have the content unprotected.",
+          "type": "boolean"
+        },
         "enabled": {
           "default": true,
           "description": "Record this stream. A disabled archive keeps its data until retention removes it.",

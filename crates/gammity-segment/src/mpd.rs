@@ -378,12 +378,39 @@ fn representation(
     id: &str,
     path: &str,
 ) {
+    representation_head(out, id, track, bandwidth(index, track.timescale, segments));
+    let start_number = segments.first().map_or(0, |s| s.sequence);
+    let suffix = escape(suffix);
+    let path = escape(path);
+    let _ = writeln!(
+        out,
+        "        <SegmentTemplate timescale=\"{}\" presentationTimeOffset=\"{}\" \
+         startNumber=\"{start_number}\" initialization=\"{path}/init.mp4{suffix}\" \
+         media=\"{path}/$Number$.m4s{suffix}\">",
+        track.timescale,
+        period.start_in(track.timescale)
+    );
+    out.push_str("          <SegmentTimeline>\n");
+    for (t, d, r) in timeline(index, segments) {
+        if r > 0 {
+            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\" r=\"{r}\"/>");
+        } else {
+            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\"/>");
+        }
+    }
+    out.push_str("          </SegmentTimeline>\n        </SegmentTemplate>\n");
+    out.push_str("      </Representation>\n");
+}
+
+/// The start tag of a `Representation` of `track` (with its video or audio attributes and,
+/// for audio, the `AudioChannelConfiguration`).
+fn representation_head(out: &mut String, id: &str, track: &TrackInfo, bandwidth: u64) {
     let _ = write!(
         out,
         "      <Representation id=\"{}\" codecs=\"{}\" bandwidth=\"{}\"",
         escape(id),
         escape(&track.codecs),
-        bandwidth(index, track.timescale, segments)
+        bandwidth
     );
     match track.kind {
         TrackKind::Video => {
@@ -419,27 +446,6 @@ fn representation(
             }
         }
     }
-    let start_number = segments.first().map_or(0, |s| s.sequence);
-    let suffix = escape(suffix);
-    let path = escape(path);
-    let _ = writeln!(
-        out,
-        "        <SegmentTemplate timescale=\"{}\" presentationTimeOffset=\"{}\" \
-         startNumber=\"{start_number}\" initialization=\"{path}/init.mp4{suffix}\" \
-         media=\"{path}/$Number$.m4s{suffix}\">",
-        track.timescale,
-        period.start_in(track.timescale)
-    );
-    out.push_str("          <SegmentTimeline>\n");
-    for (t, d, r) in timeline(index, segments) {
-        if r > 0 {
-            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\" r=\"{r}\"/>");
-        } else {
-            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\"/>");
-        }
-    }
-    out.push_str("          </SegmentTimeline>\n        </SegmentTemplate>\n");
-    out.push_str("      </Representation>\n");
 }
 
 /// A further member of an ABR ladder in a manifest ([`render_ladder`]).
@@ -622,6 +628,151 @@ pub fn render_ladder(
         "  <UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:direct:2014\" value=\"{}\"/>",
         xs_datetime(opts.now)
     );
+    out.push_str("</MPD>\n");
+    out
+}
+
+/// The `SegmentTimeline` entries (`t`, `d`, `r`) of the segments of an archive period in
+/// `timescale`: each segment from its start on the archive timeline, lasting until the next
+/// one starts (the last one: its indexed duration).
+fn archive_timeline(
+    segments: &[crate::archive_playlist::Fmp4Segment],
+    timescale: u32,
+) -> Vec<(u64, u64, u32)> {
+    use crate::cmaf::archive::time_in;
+    let mut out: Vec<(u64, u64, u32)> = Vec::new();
+    for (i, s) in segments.iter().enumerate() {
+        let t = time_in(s.time_90k, timescale);
+        let own = time_in(u64::from(s.duration_90k), timescale);
+        let d = segments
+            .get(i + 1)
+            .map(|n| time_in(n.time_90k, timescale).saturating_sub(t))
+            .filter(|d| *d > 0)
+            .unwrap_or(own);
+        match out.last_mut() {
+            Some((lt, ld, r)) if *lt + *ld * (u64::from(*r) + 1) == t && *ld == d => *r += 1,
+            _ => out.push((t, d, 0)),
+        }
+    }
+    out
+}
+
+/// Renders the manifest of an fMP4 catch-up (AD-68): `type="static"` for a closed range
+/// (VOD, with `mediaPresentationDuration`), else `type="dynamic"` with the Unix epoch plus
+/// [`Fmp4Manifest::delay_s`] as `availabilityStartTime` (so the periods start at their
+/// wall-clock time and the manifest stays valid while it grows). One `Period` per archive
+/// period, one `AdaptationSet` per track as in the live manifest, and a `SegmentList` per
+/// representation: the fragments are named by their wall-clock start
+/// (`{track}/{start_ms}.m4s`), which no `SegmentTemplate` can express, with a
+/// `SegmentTimeline` on the archive timeline and `presentationTimeOffset` at the period's
+/// first segment. Encrypted periods get the `ContentProtection` elements of the live manifest
+/// (without a ClearKey licence URL).
+///
+/// [`Fmp4Manifest`]: crate::archive_playlist::Fmp4Manifest
+#[must_use]
+pub fn render_archive(m: &crate::archive_playlist::Fmp4Manifest<'_>) -> String {
+    use crate::archive_playlist::{
+        ArchivePlaylistKind, fmp4_bandwidth, fragment_init_uri, fragment_uri,
+    };
+    use crate::cmaf::archive::time_in;
+    let segments: usize = m.periods.iter().map(|p| p.segments.len()).sum();
+    let mut out = String::with_capacity(2048 + segments * (80 + m.uri_suffix.len()) * 2);
+    let target = m.target_s() as f64;
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let drm_ns = if m.periods.iter().any(|p| p.first.period.drm.is_some()) {
+        " xmlns:cenc=\"urn:mpeg:cenc:2013\" xmlns:dashif=\"https://dashif.org/CPS\" \
+         xmlns:mspr=\"urn:microsoft:playready\""
+    } else {
+        ""
+    };
+    let dynamic = m.kind != ArchivePlaylistKind::Vod;
+    if dynamic {
+        let ast = UNIX_EPOCH + std::time::Duration::from_secs(m.delay_s);
+        let _ = writeln!(
+            out,
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"{drm_ns} \
+             profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"dynamic\" \
+             availabilityStartTime=\"{}\" publishTime=\"{}\" minimumUpdatePeriod=\"{}\" \
+             minBufferTime=\"{}\" timeShiftBufferDepth=\"{}\" suggestedPresentationDelay=\"{}\">",
+            xs_datetime(ast),
+            xs_datetime(m.now),
+            xs_duration(target),
+            xs_duration(target),
+            xs_duration(m.depth_s.max(target)),
+            xs_duration((target * 3.0).min(m.depth_s.max(target))),
+        );
+    } else {
+        let total: f64 = m.periods.iter().map(|p| p.duration_s()).sum();
+        let _ = writeln!(
+            out,
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"{drm_ns} \
+             profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"static\" \
+             mediaPresentationDuration=\"{}\" minBufferTime=\"{}\">",
+            xs_duration(total),
+            xs_duration(target),
+        );
+    }
+    let suffix = escape(m.uri_suffix);
+    for p in m.periods {
+        let period = &p.first.period;
+        let from = p.from_ms();
+        if dynamic {
+            let _ = writeln!(
+                out,
+                "  <Period id=\"p{from}\" start=\"{}\">",
+                xs_duration(p.start_s)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  <Period id=\"p{from}\" start=\"{}\" duration=\"{}\">",
+                xs_duration(p.start_s),
+                xs_duration(p.duration_s())
+            );
+        }
+        for (index, track) in period.tracks.iter().enumerate() {
+            adaptation_set_head(&mut out, index + 1, track);
+            content_protection(&mut out, period, None, m.uri_suffix);
+            representation_head(&mut out, &track.name, track, fmp4_bandwidth(p, index));
+            let name = escape(&track.name);
+            let _ = writeln!(
+                out,
+                "        <SegmentList timescale=\"{}\" presentationTimeOffset=\"{}\">",
+                track.timescale,
+                time_in(period.start_90k, track.timescale)
+            );
+            let _ = writeln!(
+                out,
+                "          <Initialization sourceURL=\"{name}/{}{suffix}\"/>",
+                fragment_init_uri(from)
+            );
+            out.push_str("          <SegmentTimeline>\n");
+            for (t, d, r) in archive_timeline(p.segments, track.timescale) {
+                if r > 0 {
+                    let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\" r=\"{r}\"/>");
+                } else {
+                    let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\"/>");
+                }
+            }
+            out.push_str("          </SegmentTimeline>\n");
+            for s in p.segments {
+                let _ = writeln!(
+                    out,
+                    "          <SegmentURL media=\"{name}/{}{suffix}\"/>",
+                    fragment_uri(s.start_ms)
+                );
+            }
+            out.push_str("        </SegmentList>\n      </Representation>\n    </AdaptationSet>\n");
+        }
+        out.push_str("  </Period>\n");
+    }
+    if dynamic {
+        let _ = writeln!(
+            out,
+            "  <UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:direct:2014\" value=\"{}\"/>",
+            xs_datetime(m.now)
+        );
+    }
     out.push_str("</MPD>\n");
     out
 }

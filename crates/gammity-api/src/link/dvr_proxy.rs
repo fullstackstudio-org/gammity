@@ -523,22 +523,33 @@ fn describe(e: &FetchError) -> String {
 /// What a relayed text body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKind {
-    /// An HLS playlist.
+    /// An HLS playlist (TS or fMP4, multivariant or media).
     Playlist,
     /// A WebVTT thumbnail track.
     Vtt,
+    /// A DASH manifest of the archive (AD-68).
+    Mpd,
 }
 
-/// Checks and rewrites a relayed playlist or thumbnail track line by line. A gammity archive
-/// writes only file names of its own catch-up routes as URIs, so that is all that may pass:
+/// Checks and rewrites a relayed playlist, manifest or thumbnail track line by line. A
+/// gammity archive writes only file names of its own catch-up routes as URIs, so that is all
+/// that may pass:
 ///
-/// - a line that is exactly a catch-up file name gets the viewer's query string appended (so
-///   its token travels along to the segments, as on a local archive);
+/// - a line that is exactly a catch-up file name (or, in an HLS-fMP4 media playlist, a file
+///   of its track directory) gets the viewer's query string appended (so its token travels
+///   along to the segments, as on a local archive);
+/// - `#EXT-X-MAP` and `#EXT-X-MEDIA` whose `URI` is such a name get it appended inside the
+///   quotes; any other playlist tag with a `URI=` (`EXT-X-KEY`, ...) is refused;
 /// - a playlist tag without a `URI=` attribute and, in a track, `WEBVTT`, a cue timing line
 ///   and an empty line pass unchanged;
-/// - anything else (another URI, an address of another host, a tag with a `URI=` such as
-///   `EXT-X-KEY` or `EXT-X-MAP`) ends the body with an error: nothing of a foreign address
-///   reaches the viewer, and a player sees an incomplete file instead of a wrong one.
+/// - a manifest passes line by line through an allowlist of the elements and attributes a
+///   gammity archive manifest has (case-insensitive): `media`, `sourceURL` and
+///   `initialization` must be catch-up names and get the query appended (XML-escaped);
+///   `xmlns`, `schemeIdUri` and `profiles` must be URNs; every other attribute value and
+///   element text may neither start with `//` nor with a URI scheme;
+/// - anything else (another URI, an address of another host) ends the body with an error:
+///   nothing of a foreign address reaches the viewer, and a player sees an incomplete file
+///   instead of a wrong one.
 ///
 /// Works on a stream of chunks, holding at most one line.
 #[derive(Debug)]
@@ -546,6 +557,98 @@ pub struct Rewriter {
     kind: TextKind,
     suffix: String,
     carry: Vec<u8>,
+}
+
+/// The elements of a gammity archive manifest (case-insensitive).
+const MPD_ELEMENTS: [&str; 13] = [
+    "mpd",
+    "period",
+    "adaptationset",
+    "role",
+    "label",
+    "representation",
+    "audiochannelconfiguration",
+    "segmentlist",
+    "initialization",
+    "segmenttimeline",
+    "s",
+    "segmenturl",
+    "utctiming",
+];
+
+/// The attributes of a gammity archive manifest (lower case; `xmlns:*` besides).
+const MPD_ATTRIBUTES: [&str; 37] = [
+    "version",
+    "encoding",
+    "xmlns",
+    "profiles",
+    "type",
+    "availabilitystarttime",
+    "publishtime",
+    "minimumupdateperiod",
+    "minbuffertime",
+    "timeshiftbufferdepth",
+    "suggestedpresentationdelay",
+    "mediapresentationduration",
+    "id",
+    "start",
+    "duration",
+    "contenttype",
+    "mimetype",
+    "segmentalignment",
+    "lang",
+    "schemeiduri",
+    "value",
+    "codecs",
+    "bandwidth",
+    "width",
+    "height",
+    "sar",
+    "framerate",
+    "audiosamplingrate",
+    "timescale",
+    "presentationtimeoffset",
+    "startnumber",
+    "t",
+    "d",
+    "r",
+    "media",
+    "sourceurl",
+    "initialization",
+];
+
+fn mpd_element_ok(name: &str) -> bool {
+    MPD_ELEMENTS.iter().any(|e| e.eq_ignore_ascii_case(name))
+}
+
+/// A value that names no address: it neither starts with `//` nor with a URI scheme
+/// (`letters:`), and holds no `://`.
+fn mpd_value_ok(value: &str) -> bool {
+    let v = value.trim();
+    if v.starts_with("//") || v.contains("://") || v.contains('\\') {
+        return false;
+    }
+    let scheme_len = v
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        .count();
+    let has_scheme = scheme_len > 0
+        && v.as_bytes()[0].is_ascii_alphabetic()
+        && v.as_bytes().get(scheme_len) == Some(&b':');
+    !has_scheme
+}
+
+/// A URN of the kinds a manifest names (`urn:mpeg:...`): no slash, no other scheme.
+fn urn_ok(value: &str) -> bool {
+    let v = value.trim();
+    v.len() > 4 && v[..4].eq_ignore_ascii_case("urn:") && !v.contains('/') && !v.contains('\\')
+}
+
+/// Whether `name` is a catch-up file name: one of the stream directory, or a file of a track
+/// directory as an HLS-fMP4 media playlist names it (relative to its own directory).
+fn catchup_name(name: &str) -> bool {
+    crate::play::dvr::parse_file(name).is_some()
+        || crate::play::dvr::parse_track_file(name).is_some()
 }
 
 /// Whether `line` is a cue timing line of a WebVTT track (`00:00:00.000 --> 00:00:10.000`).
@@ -577,24 +680,144 @@ impl Rewriter {
             io::Error::other("the upstream's text holds something that is not a catch-up file name")
         };
         let text_str = std::str::from_utf8(text).map_err(|_| refuse())?;
-        let file = crate::play::dvr::parse_file(text_str).is_some();
-        let plain = match self.kind {
-            TextKind::Playlist => {
-                text_str.is_empty() || (text_str.starts_with('#') && !text_str.contains("URI="))
+        if self.kind == TextKind::Mpd {
+            out.extend_from_slice(self.mpd_line(text_str).ok_or_else(refuse)?.as_bytes());
+        } else if let Some(tagged) = self.uri_tag(text_str) {
+            out.extend_from_slice(tagged.ok_or_else(refuse)?.as_bytes());
+        } else {
+            let file = catchup_name(text_str);
+            let plain = match self.kind {
+                TextKind::Playlist => {
+                    text_str.is_empty() || (text_str.starts_with('#') && !text_str.contains("URI="))
+                }
+                TextKind::Vtt => {
+                    text_str.is_empty() || text_str == "WEBVTT" || cue_timing(text_str)
+                }
+                TextKind::Mpd => false,
+            };
+            if !file && !plain {
+                return Err(refuse());
             }
-            TextKind::Vtt => text_str.is_empty() || text_str == "WEBVTT" || cue_timing(text_str),
-        };
-        if !file && !plain {
-            return Err(refuse());
-        }
-        out.extend_from_slice(text);
-        if file {
-            out.extend_from_slice(self.suffix.as_bytes());
+            out.extend_from_slice(text);
+            if file {
+                out.extend_from_slice(self.suffix.as_bytes());
+            }
         }
         if cr {
             out.push(b'\r');
         }
         Ok(())
+    }
+
+    /// A playlist tag that names a file in `URI="..."` (`EXT-X-MAP`, `EXT-X-MEDIA`): the line
+    /// with the suffix in the quotes, or `Some(None)` when the URI may not pass. `None` for
+    /// any other line.
+    fn uri_tag(&self, line: &str) -> Option<Option<String>> {
+        if self.kind != TextKind::Playlist
+            || !(line.starts_with("#EXT-X-MAP:") || line.starts_with("#EXT-X-MEDIA:"))
+        {
+            return None;
+        }
+        let at = line.find("URI=\"")? + 5;
+        let end = at + line[at..].find('"')?;
+        let ok = catchup_name(&line[at..end]) && !line[end + 1..].contains("URI=");
+        Some(ok.then(|| format!("{}{}{}", &line[..end], self.suffix, &line[end..])))
+    }
+
+    /// A manifest line, checked and rewritten (see the type); `None` when it may not pass.
+    fn mpd_line(&self, line: &str) -> Option<String> {
+        let t = line.trim();
+        if t.is_empty() {
+            return Some(line.to_owned());
+        }
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let body = t.strip_prefix('<')?;
+        if let Some(name) = body.strip_prefix('/') {
+            let name = name.strip_suffix('>')?;
+            return mpd_element_ok(name).then(|| line.to_owned());
+        }
+        let decl = body.starts_with("?xml ");
+        let name_end = body
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .unwrap_or(body.len());
+        let name = &body[..name_end];
+        if !decl && !mpd_element_ok(name) {
+            return None;
+        }
+        let mut rest = &body[name_end..];
+        let mut out = format!("{indent}<{name}");
+        loop {
+            let trimmed = rest.trim_start();
+            out.push_str(&rest[..rest.len() - trimmed.len()]);
+            rest = trimmed;
+            if rest.is_empty() {
+                return None;
+            }
+            if rest == "/>" || rest == "?>" || rest == ">" {
+                out.push_str(rest);
+                return Some(out);
+            }
+            if let Some(after) = rest.strip_prefix('>') {
+                // Element text (a `Label`): `>text</Name>` on the same line.
+                let (text, close) = after.split_once("</")?;
+                let close = close.strip_suffix('>')?;
+                if !name.eq_ignore_ascii_case("Label")
+                    || close != name
+                    || text.contains('<')
+                    || !mpd_value_ok(text)
+                {
+                    return None;
+                }
+                out.push_str(rest);
+                return Some(out);
+            }
+            let eq = rest.find("=\"")?;
+            let attr = &rest[..eq];
+            let value_at = eq + 2;
+            let end = value_at + rest[value_at..].find('"')?;
+            let value = &rest[value_at..end];
+            let lower = attr.to_ascii_lowercase();
+            if !MPD_ATTRIBUTES.contains(&lower.as_str()) && !lower.starts_with("xmlns:") {
+                return None;
+            }
+            out.push_str(attr);
+            out.push_str("=\"");
+            match lower.as_str() {
+                "media" | "sourceurl" | "initialization" => {
+                    if !catchup_name(value) {
+                        return None;
+                    }
+                    out.push_str(value);
+                    out.push_str(
+                        &self
+                            .suffix
+                            .replace('&', "&amp;")
+                            .replace('"', "&quot;")
+                            .replace('<', "&lt;"),
+                    );
+                }
+                "xmlns" | "schemeiduri" | "profiles" => {
+                    if !value.split(',').all(urn_ok) {
+                        return None;
+                    }
+                    out.push_str(value);
+                }
+                _ if lower.starts_with("xmlns:") => {
+                    if !urn_ok(value) {
+                        return None;
+                    }
+                    out.push_str(value);
+                }
+                _ => {
+                    if !mpd_value_ok(value) {
+                        return None;
+                    }
+                    out.push_str(value);
+                }
+            }
+            out.push('"');
+            rest = &rest[end + 1..];
+        }
     }
 
     /// The rewritten complete lines of `chunk` (the rest waits for the next chunk).

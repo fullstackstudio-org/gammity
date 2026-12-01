@@ -935,3 +935,174 @@ async fn a_holder_that_answers_404_hands_on_to_the_next_one() {
         Err(RelayError::Unavailable(_))
     ));
 }
+
+// ---- fMP4 forms (AD-68, task 16.2) -------------------------------------------------------
+
+#[test]
+fn fmp4_manifests_and_playlists_get_the_query_and_nothing_else() {
+    let mut mpd = Rewriter::new(TextKind::Mpd, "?token=t1&x=2".to_owned());
+    let text = mpd
+        .feed(
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+              <MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\">\n\
+              <Initialization sourceURL=\"video/init-1796040000000.mp4\"/>\n\
+              <S t=\"1\" d=\"90000\"/>\n\
+              <SegmentURL media=\"audio0/1796040000000.m4s\"/>\n</MPD>\n",
+        )
+        .unwrap();
+    let text = String::from_utf8_lossy(&text);
+    assert!(
+        text.contains("sourceURL=\"video/init-1796040000000.mp4?token=t1&amp;x=2\""),
+        "{text}"
+    );
+    assert!(text.contains("media=\"audio0/1796040000000.m4s?token=t1&amp;x=2\""));
+    assert!(text.contains("<S t=\"1\" d=\"90000\"/>"));
+    // What a gammity manifest holds passes, in any case of the names.
+    let mut ok = Rewriter::new(TextKind::Mpd, String::new());
+    ok.feed(
+        b"<UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:direct:2014\" value=\"2026-11-30T12:00:00.000Z\"/>\n\
+          <Representation id=\"video\" codecs=\"avc1.42c00b\" bandwidth=\"6\" sar=\"1:1\">\n\
+          <Label>nld</Label>\n<segmenturl MEDIA=\"video/1796040000000.m4s\"/>\n</Representation>\n",
+    )
+    .unwrap();
+    for line in [
+        "<BaseURL>https://elsewhere.example/</BaseURL>",
+        "<SegmentURL media=\"https://elsewhere.example/a.m4s\"/>",
+        "<SegmentURL media=\"../x/1796040000000.m4s\"/>",
+        "<Location>x</Location>",
+        "<dashif:laurl>x</dashif:laurl>",
+        "<dashif:Laurl>https://lic.example/</dashif:Laurl>",
+        "<UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:http-xsdate:2014\" value=\"//evil.example/time\"/>",
+        "<UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:http-xsdate:2014\" value=\"HTTPS:evil.example\"/>",
+        "<SEGMENTURL MEDIA=\"//evil.example/1796040000000.m4s\"/>",
+        "<SegmentURL media=\"video/1796040000000.m4s\" foo=\"bar\"/>",
+        "<Representation id=\"video\" codecs=\"javascript:x\">",
+        "<MPD xmlns=\"http://evil.example/\">",
+        "<Label>//evil.example</Label>",
+        "<ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\"/>",
+        "plain text",
+    ] {
+        let mut r = Rewriter::new(TextKind::Mpd, String::new());
+        assert!(
+            r.feed(format!("<MPD>\n{line}\n").as_bytes()).is_err(),
+            "{line}"
+        );
+    }
+    // HLS-fMP4: the map and the renditions name catch-up files; the media playlist of a
+    // track names the files of its own directory.
+    let mut pl = Rewriter::new(TextKind::Playlist, "?token=t1".to_owned());
+    let text = pl
+        .feed(
+            b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"a\",URI=\"audio0.hls/index-1796040000-60.fmp4.m3u8\"\n\
+              video.hls/index-1796040000-60.fmp4.m3u8\n#EXT-X-MAP:URI=\"init-1796040000000.mp4\"\n\
+              1796040000000.m4s\n",
+        )
+        .unwrap();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("URI=\"audio0.hls/index-1796040000-60.fmp4.m3u8?token=t1\"\n"));
+    assert!(text.contains("\nvideo.hls/index-1796040000-60.fmp4.m3u8?token=t1\n"));
+    assert!(text.contains("#EXT-X-MAP:URI=\"init-1796040000000.mp4?token=t1\"\n"));
+    assert!(text.contains("\n1796040000000.m4s?token=t1\n"));
+    for line in [
+        "#EXT-X-MAP:URI=\"https://elsewhere.example/init.mp4\"",
+        "#EXT-X-MAP:URI=\"init-1796040000000.mp4\",URI=\"x\"",
+        "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"init-1796040000000.mp4\"",
+    ] {
+        let mut r = Rewriter::new(TextKind::Playlist, String::new());
+        assert!(r.feed(format!("{line}\n").as_bytes()).is_err(), "{line}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fmp4_forms_are_relayed_under_their_canonical_names() {
+    let rig = rig().await;
+    rig.script(
+        "index-1796000000-60.mpd",
+        DvrReply {
+            status: 200,
+            headers: vec![("content-type", "text/plain".to_owned())],
+            chunks: vec![Bytes::from_static(
+                b"<MPD type=\"static\">\n<SegmentURL media=\"video/1796000000000.m4s\"/>\n</MPD>\n",
+            )],
+            endless: None,
+        },
+    );
+    let r = rig
+        .get("/dvr/ch1/archive-1796000000-60.mpd?token=tok", &[])
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "application/dash+xml");
+    let body = text(r).await;
+    assert!(
+        body.contains("media=\"video/1796000000000.m4s?token=tok\""),
+        "{body}"
+    );
+    rig.script(
+        "video/1796000000000.m4s",
+        DvrReply {
+            status: 200,
+            headers: vec![("content-length", "8".to_owned())],
+            chunks: vec![Bytes::from_static(b"\0\0\0\x08mdat")],
+            endless: None,
+        },
+    );
+    let r = rig
+        .get("/dvr/ch1/video/1796000000000.m4s?token=tok", &[])
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(text(r).await.len(), 8);
+    // `?container=fmp4` and `?faststart=1` reach the upstream as canonical names.
+    rig.script(
+        "index-1796000000-60.fmp4.m3u8",
+        DvrReply {
+            status: 200,
+            headers: Vec::new(),
+            chunks: vec![Bytes::from_static(
+                b"#EXTM3U\nvideo.hls/index-1796000000-60.fmp4.m3u8\n",
+            )],
+            endless: None,
+        },
+    );
+    let r = rig
+        .get(
+            "/dvr/ch1/index-1796000000-60.m3u8?container=fmp4&token=tok",
+            &[],
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    rig.script(
+        "archive-1796000000-60.faststart.mp4",
+        DvrReply {
+            status: 200,
+            headers: vec![(
+                "content-disposition",
+                "attachment; filename=\"up-1796000000-60.mp4\"".to_owned(),
+            )],
+            chunks: vec![Bytes::from_static(b"\0\0\0\x08ftyp")],
+            endless: None,
+        },
+    );
+    let r = rig
+        .get(
+            "/dvr/ch1/archive-1796000000-60.mp4?faststart=1&token=tok",
+            &[],
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(
+        r.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"ch1-1796000000-60.mp4\""
+    );
+    let files: Vec<String> = rig.asks().into_iter().map(|(_, f, _)| f).collect();
+    assert_eq!(
+        files,
+        [
+            "index-1796000000-60.mpd",
+            "video/1796000000000.m4s",
+            "index-1796000000-60.fmp4.m3u8",
+            "archive-1796000000-60.faststart.mp4",
+        ]
+    );
+}

@@ -14,6 +14,8 @@
 //! | `recording_status.json` | state and recorded ranges |
 //! | `key/{period}.key` | the AES-128 key of a period (with `streams[].dvr.encryption`) |
 //! | `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4`, `thumbnails-{from}-{duration}.vtt` | thumbnails, see the `thumbs` module (task 16.9) |
+//! | `*.mpd`, `*.fmp4.m3u8` (or `.m3u8?container=fmp4`), `{track}/...` | DASH and HLS-fMP4 catch-up, see the `fmp4` module (AD-68, task 16.2) |
+//! | `archive-{from}-{duration}.mp4` (`?faststart=1`, or `.faststart.mp4`) | the range as one MP4 download (HTTP-TS session, see [`ts`]) |
 //!
 //! Only these exact patterns match (digits only, bounded lengths), so the Flussonic alias
 //! never shadows a dashboard route or another play path; the alias is also only tried after
@@ -107,6 +109,9 @@ mod ts;
 #[path = "play_dvr_proxy.rs"]
 pub(crate) mod proxy;
 
+#[path = "play_dvr_fmp4.rs"]
+mod fmp4;
+
 /// Who asks for an archive file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode<'a> {
@@ -193,15 +198,176 @@ pub enum DvrFile {
     /// Thumbnails: `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4` and
     /// `thumbnails-{from}-{duration}.vtt` (see the `thumbs` module).
     Thumb(ThumbFile),
+    /// The DASH manifest of a window (AD-68): `index-{from}-{duration}.mpd`,
+    /// `archive-{from}-{duration}.mpd`, `index-{from}-now.mpd`, `timeshift_abs-{from}.mpd`,
+    /// `timeshift_rel-{seconds}.mpd`.
+    Dash(Window),
+    /// The HLS-fMP4 multivariant playlist of a window: the HLS names with `.fmp4.m3u8`, or with
+    /// `.m3u8` and `?container=fmp4`.
+    Fmp4Master(Window),
+    /// `{track}.hls/{window}.fmp4.m3u8`: the HLS-fMP4 media playlist of one track.
+    Fmp4Media {
+        /// The track ([`gammity_segment::cmaf::archive::track_index`]).
+        track: u8,
+        /// The window.
+        window: Window,
+    },
+    /// `{track}/init-{from_ms}.mp4` (DASH) and `{track}.hls/init-{from_ms}.mp4` (HLS-fMP4):
+    /// the init segment of a track as the segment that starts at `from_ms` describes it.
+    Init {
+        /// The track.
+        track: u8,
+        /// Of the HLS-fMP4 forms (a `.hls` directory: admitted as HLS, with the DRM of the
+        /// HLS-fMP4 output).
+        hls: bool,
+        /// Wall-clock start of the segment, Unix ms.
+        from_ms: i64,
+    },
+    /// `{track}/{start_ms}.m4s` (DASH) and `{track}.hls/{start_ms}.m4s` (HLS-fMP4): one
+    /// archived segment of a track as an fMP4 fragment.
+    Fragment {
+        /// The track.
+        track: u8,
+        /// Of the HLS-fMP4 forms.
+        hls: bool,
+        /// Wall-clock start of the segment, Unix ms.
+        start_ms: i64,
+    },
+    /// `archive-{from}-{duration}.mp4`: the range as one MP4 download (fragmented; with
+    /// `?faststart=1`, or spelled `archive-{from}-{duration}.faststart.mp4`, progressive).
+    Mp4 {
+        /// Start, Unix seconds.
+        from_s: i64,
+        /// Length in seconds.
+        duration_s: i64,
+        /// A progressive file (`moov` first).
+        faststart: bool,
+    },
+}
+
+/// The time window of a playlist or manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Window {
+    /// A closed range.
+    Vod {
+        /// Start, Unix seconds.
+        from_s: i64,
+        /// Length in seconds.
+        duration_s: i64,
+    },
+    /// From a start to the live edge.
+    Event {
+        /// Start, Unix seconds.
+        from_s: i64,
+    },
+    /// A moving window ending `delay_s` before now.
+    Sliding {
+        /// Delay behind now, seconds.
+        delay_s: i64,
+    },
+}
+
+impl Window {
+    /// The HLS-TS form of the same window.
+    #[must_use]
+    pub fn ts_file(self) -> DvrFile {
+        match self {
+            Self::Vod { from_s, duration_s } => DvrFile::Vod { from_s, duration_s },
+            Self::Event { from_s } => DvrFile::Event { from_s },
+            Self::Sliding { delay_s } => DvrFile::Sliding { delay_s },
+        }
+    }
+
+    /// The canonical name without extension (`index-{from}-{duration}`, `index-{from}-now`,
+    /// `timeshift_rel-{seconds}`).
+    #[must_use]
+    pub fn stem(self) -> String {
+        match self {
+            Self::Vod { from_s, duration_s } => format!("index-{from_s}-{duration_s}"),
+            Self::Event { from_s } => format!("index-{from_s}-now"),
+            Self::Sliding { delay_s } => format!("timeshift_rel-{delay_s}"),
+        }
+    }
 }
 
 impl DvrFile {
-    /// An HTTP-TS stream or download (access with protocol `http_ts`).
+    /// An HTTP-TS stream or download, or the MP4 download (access with protocol `http_ts`,
+    /// an HTTP-TS session).
     fn is_ts_stream(self) -> bool {
         matches!(
             self,
-            Self::TsAbs { .. } | Self::TsRel { .. } | Self::Export { .. }
+            Self::TsAbs { .. } | Self::TsRel { .. } | Self::Export { .. } | Self::Mp4 { .. }
         )
+    }
+
+    /// A form of the fMP4 catch-up (AD-68): manifests, playlists, init segments, fragments.
+    fn is_fmp4(self) -> bool {
+        matches!(
+            self,
+            Self::Dash(_)
+                | Self::Fmp4Master(_)
+                | Self::Fmp4Media { .. }
+                | Self::Init { .. }
+                | Self::Fragment { .. }
+        )
+    }
+
+    /// The window of a playlist or manifest form.
+    fn window(self) -> Option<Window> {
+        match self {
+            Self::Vod { from_s, duration_s } => Some(Window::Vod { from_s, duration_s }),
+            Self::Event { from_s } => Some(Window::Event { from_s }),
+            Self::Sliding { delay_s } => Some(Window::Sliding { delay_s }),
+            Self::Dash(w) | Self::Fmp4Master(w) | Self::Fmp4Media { window: w, .. } => Some(w),
+            _ => None,
+        }
+    }
+
+    /// A growing playlist or manifest (EVENT or sliding, any container): one source per
+    /// client for as long as it asks.
+    fn growing(self) -> bool {
+        matches!(
+            self.window(),
+            Some(Window::Event { .. } | Window::Sliding { .. })
+        )
+    }
+
+    /// The protocol a request for this file is admitted with.
+    fn access_protocol(self) -> AccessProtocol {
+        if self.is_ts_stream() {
+            AccessProtocol::HttpTs
+        } else if matches!(
+            self,
+            Self::Dash(_) | Self::Init { hls: false, .. } | Self::Fragment { hls: false, .. }
+        ) {
+            AccessProtocol::Dash
+        } else {
+            AccessProtocol::Hls
+        }
+    }
+
+    /// The form a query string asks for: `container=fmp4` turns an HLS playlist into the
+    /// HLS-fMP4 one, `faststart=1` an MP4 download into a progressive one.
+    #[must_use]
+    pub fn with_query(self, query: Option<&str>) -> Self {
+        let has = |pair: &str| query.is_some_and(|q| q.split('&').any(|p| p == pair));
+        match self {
+            Self::Vod { .. } | Self::Event { .. } | Self::Sliding { .. }
+                if has("container=fmp4") =>
+            {
+                self.window().map_or(self, Self::Fmp4Master)
+            }
+            Self::Mp4 {
+                from_s,
+                duration_s,
+                faststart: false,
+            } if has("faststart=1") => Self::Mp4 {
+                from_s,
+                duration_s,
+                faststart: true,
+            },
+            other => other,
+        }
     }
 }
 
@@ -241,10 +407,7 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
         return Some(DvrFile::Status);
     }
     if let Some(name) = file.strip_suffix(".ts") {
-        if let Some(start_ms) = digits(name, 13)
-            .filter(|v| (MIN_UNIX_S * 1000..MAX_UNIX_S * 1000).contains(v))
-            .and_then(|v| i64::try_from(v).ok())
-        {
+        if let Some(start_ms) = unix_ms(name) {
             return Some(DvrFile::Segment { start_ms });
         }
         if let Some(from) = name.strip_prefix("timeshift_abs-") {
@@ -269,6 +432,45 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
             duration_s: seconds(duration, 1)?,
         });
     }
+    if let Some((dir, rest)) = file.split_once('/') {
+        let (dir, hls) = match dir.strip_suffix(".hls") {
+            Some(d) => (d, true),
+            None => (dir, false),
+        };
+        let track = gammity_segment::cmaf::archive::track_index(dir)?;
+        return match parse_track_file(rest)? {
+            TrackFile::Init(from_ms) => Some(DvrFile::Init {
+                track,
+                hls,
+                from_ms,
+            }),
+            TrackFile::Fragment(start_ms) => Some(DvrFile::Fragment {
+                track,
+                hls,
+                start_ms,
+            }),
+            // Media playlists are HLS only.
+            TrackFile::Media(window) => hls.then_some(DvrFile::Fmp4Media { track, window }),
+        };
+    }
+    if let Some(name) = file.strip_suffix(".mpd") {
+        return parse_window(name).map(DvrFile::Dash);
+    }
+    if let Some(name) = file.strip_suffix(".mp4") {
+        let (name, faststart) = match name.strip_suffix(".faststart") {
+            Some(n) => (n, true),
+            None => (name, false),
+        };
+        let (from, duration) = name.strip_prefix("archive-")?.split_once('-')?;
+        return Some(DvrFile::Mp4 {
+            from_s: unix_s(from)?,
+            duration_s: seconds(duration, 1)?,
+            faststart,
+        });
+    }
+    if let Some(name) = file.strip_suffix(".fmp4.m3u8") {
+        return parse_window(name).map(DvrFile::Fmp4Master);
+    }
     let name = file.strip_suffix(".m3u8")?;
     if let Some(at) = name.strip_prefix("programme-") {
         return Some(DvrFile::Programme {
@@ -276,6 +478,13 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
             ts: false,
         });
     }
+    parse_window(name).map(Window::ts_file)
+}
+
+/// A playlist or manifest window from a name without extension: `index-{from}-{duration}`,
+/// `archive-{from}-{duration}`, `index-{from}-now`, `timeshift_abs-{from}`,
+/// `timeshift_rel-{seconds}`.
+fn parse_window(name: &str) -> Option<Window> {
     if let Some(rest) = name
         .strip_prefix("index-")
         .or_else(|| name.strip_prefix("archive-"))
@@ -283,22 +492,55 @@ pub fn parse_file(file: &str) -> Option<DvrFile> {
         let (from, tail) = rest.split_once('-')?;
         let from_s = unix_s(from)?;
         if tail == "now" && name.starts_with("index-") {
-            return Some(DvrFile::Event { from_s });
+            return Some(Window::Event { from_s });
         }
         let duration_s = seconds(tail, 1)?;
-        return Some(DvrFile::Vod { from_s, duration_s });
+        return Some(Window::Vod { from_s, duration_s });
     }
     if let Some(from) = name.strip_prefix("timeshift_abs-") {
-        return Some(DvrFile::Event {
+        return Some(Window::Event {
             from_s: unix_s(from)?,
         });
     }
     if let Some(delay) = name.strip_prefix("timeshift_rel-") {
-        return Some(DvrFile::Sliding {
+        return Some(Window::Sliding {
             delay_s: seconds(delay, 0)?,
         });
     }
     None
+}
+
+/// A file inside a track directory (`{track}/<file>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrackFile {
+    /// `init-{from_ms}.mp4`.
+    Init(i64),
+    /// `{start_ms}.m4s`.
+    Fragment(i64),
+    /// `{window}.fmp4.m3u8`.
+    Media(Window),
+}
+
+/// A wall-clock time in Unix milliseconds between 2000 and 2100 (13 digits).
+fn unix_ms(s: &str) -> Option<i64> {
+    digits(s, 13)
+        .filter(|v| (MIN_UNIX_S * 1000..MAX_UNIX_S * 1000).contains(v))
+        .and_then(|v| i64::try_from(v).ok())
+}
+
+/// Parses the name of a file inside a track directory, as an HLS-fMP4 media playlist lists
+/// them (relative to its own directory).
+pub(crate) fn parse_track_file(name: &str) -> Option<TrackFile> {
+    if let Some(from) = name
+        .strip_prefix("init-")
+        .and_then(|n| n.strip_suffix(".mp4"))
+    {
+        return unix_ms(from).map(TrackFile::Init);
+    }
+    if let Some(start) = name.strip_suffix(".m4s") {
+        return unix_ms(start).map(TrackFile::Fragment);
+    }
+    parse_window(name.strip_suffix(".fmp4.m3u8")?).map(TrackFile::Media)
 }
 
 /// A stream id as it may appear in an archive path: `^[a-z0-9][a-z0-9_-]{0,63}$` (the config's
@@ -363,7 +605,9 @@ type LiveSession = (String, Option<String>, Weak<Session>);
 pub(crate) struct DvrPlay {
     handle: DvrHandle,
     config: ConfigStore,
-    sessions: Mutex<HashMap<String, Arc<ClientSessions>>>,
+    /// The viewer sessions of the playlist and segment forms, per stream and protocol (HLS;
+    /// DASH for the fMP4 manifests and track files).
+    sessions: Mutex<HashMap<(String, SessionProtocol), Arc<ClientSessions>>>,
     limits: Mutex<HashMap<String, (Arc<Semaphore>, usize)>>,
     /// Running clip exports (`settings.dvr.max_exports`).
     exports: Arc<AtomicUsize>,
@@ -387,6 +631,13 @@ pub(crate) struct DvrPlay {
     /// one source per client for as long as it keeps asking, so the segment names of its
     /// playlist never jump between two archives. Key: stream, file, client.
     sticky: Mutex<HashMap<String, (bool, Instant)>>,
+    /// Remuxes recorded segments for the fMP4 forms and the MP4 export (AD-68).
+    remuxer: Arc<gammity_dvr::ArchiveRemuxer>,
+    /// The common encryption of the fMP4 forms per stream and form (AD-67): one encryptor per
+    /// stream, form and DRM setting, so init segments and fragments agree. Key:
+    /// `{stream}|dash` or `{stream}|hls`; value: the fingerprint of the setting and the
+    /// encryptor.
+    drm: Mutex<HashMap<String, (u64, Arc<gammity_segment::cmaf::encrypt::Encryptor>)>>,
 }
 
 impl Drop for DvrPlay {
@@ -401,6 +652,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl DvrPlay {
     pub(crate) fn new(handle: DvrHandle, config: ConfigStore) -> Self {
+        // Temporary files of progressive MP4 exports a crash left behind.
+        let removed = gammity_dvr::sweep_temp(&ts::export_tmp_dir(&config));
+        if removed > 0 {
+            tracing::info!(removed, "removed leftover temporary files of MP4 exports");
+        }
         Self {
             handle,
             config,
@@ -417,6 +673,8 @@ impl DvrPlay {
             peer_stats: Arc::new(OutputStats::default()),
             peer_exports: Mutex::default(),
             sticky: Mutex::default(),
+            remuxer: Arc::default(),
+            drm: Mutex::default(),
         }
     }
 
@@ -431,20 +689,32 @@ impl DvrPlay {
         self.relay.get().filter(|_| dvr.falls_back())
     }
 
-    /// The client sessions of the archive of `stream`, created on first use.
+    /// The HLS client sessions of the archive of `stream`, created on first use.
     fn sessions_of(
         self: &Arc<Self>,
         registry: &SessionRegistry,
         stream: &str,
         dvr: &StreamDvr,
     ) -> Arc<ClientSessions> {
+        self.sessions_for(registry, stream, dvr, SessionProtocol::Hls)
+    }
+
+    /// The client sessions of the archive of `stream` for `protocol` (HLS or DASH), created
+    /// on first use.
+    fn sessions_for(
+        self: &Arc<Self>,
+        registry: &SessionRegistry,
+        stream: &str,
+        dvr: &StreamDvr,
+        protocol: SessionProtocol,
+    ) -> Arc<ClientSessions> {
         self.start_sweeper();
         let mut map = lock(&self.sessions);
-        Arc::clone(map.entry(stream.to_owned()).or_insert_with(|| {
+        Arc::clone(map.entry((stream.to_owned(), protocol)).or_insert_with(|| {
             Arc::new(ClientSessions::new(
                 StreamId::new(stream),
                 OutputId::new(DVR_OUTPUT),
-                SessionProtocol::Hls,
+                protocol,
                 dvr.segment_s,
                 self.cancel.child_token(),
                 Arc::clone(&self.stats),
@@ -486,24 +756,29 @@ impl DvrPlay {
             .retain(|_, n| {
                 Arc::strong_count(n) > 1 || n.load(std::sync::atomic::Ordering::Acquire) > 0
             });
-        let all: Vec<(String, Arc<ClientSessions>)> = lock(&self.sessions)
+        let all: Vec<((String, SessionProtocol), Arc<ClientSessions>)> = lock(&self.sessions)
             .iter()
             .map(|(k, v)| (k.clone(), Arc::clone(v)))
             .collect();
         let mut gone = Vec::new();
-        for (stream, sessions) in all {
-            if config.stream(&stream).is_some_and(|s| s.dvr.is_some()) {
+        for (key, sessions) in all {
+            if config.stream(&key.0).is_some_and(|s| s.dvr.is_some()) {
                 sessions.expire(now);
             } else {
                 sessions.close_all();
-                gone.push(stream);
+                gone.push(key);
             }
         }
         if !gone.is_empty() {
             let mut map = lock(&self.sessions);
-            for stream in gone {
-                map.remove(&stream);
+            for key in gone {
+                map.remove(&key);
             }
+            let mut drm = lock(&self.drm);
+            drm.retain(|slot, _| {
+                let stream = slot.split_once('|').map_or(slot.as_str(), |(s, _)| s);
+                config.stream(stream).is_some_and(|s| s.dvr.is_some())
+            });
         }
         self.close_orphans(|stream| config.stream(stream).is_some_and(|s| s.dvr.is_some()));
         lock(&self.limits)
@@ -663,9 +938,7 @@ impl DvrPlay {
         }
         // A growing playlist that came from another node keeps coming from one for as long as
         // the client asks, so its segment names never jump between two archives.
-        let sticky = (mode == DvrFallback::Proxy
-            && matches!(file, DvrFile::Event { .. } | DvrFile::Sliding { .. }))
-        .then(|| {
+        let sticky = (mode == DvrFallback::Proxy && file.growing()).then(|| {
             format!(
                 "cluster|{}|{file:?}|{}",
                 stream.id,
@@ -761,7 +1034,7 @@ pub(super) async fn serve(
             dvr,
             stream,
             stream_dvr,
-            target.file,
+            target.file.with_query(uri.query()),
             method,
             uri,
             headers,
@@ -910,10 +1183,10 @@ async fn serve_file(
             peer,
             &stream_id,
             &OutputId::new(DVR_OUTPUT),
-            if is_ts || programme.is_some_and(|(_, ts)| ts) {
-                AccessProtocol::HttpTs
-            } else {
-                AccessProtocol::Hls
+            match programme {
+                Some((_, true)) => AccessProtocol::HttpTs,
+                Some((_, false)) => AccessProtocol::Hls,
+                None => file.access_protocol(),
             },
             (is_ts && head) || programme.is_some(),
         )
@@ -925,6 +1198,22 @@ async fn serve_file(
         // The peer's grant was checked by the link route.
         Mode::Peer { .. } => peer_client(),
     };
+    // The clear forms of a stream that an output protects with DRM (local or relayed): only
+    // with `dvr.allow_clear`. A link peer protects (or refuses) what it gets itself.
+    let clear = match file {
+        DvrFile::Segment { .. }
+        | DvrFile::Vod { .. }
+        | DvrFile::Event { .. }
+        | DvrFile::Sliding { .. } => stream_dvr.encryption.is_none(),
+        DvrFile::TsAbs { .. }
+        | DvrFile::TsRel { .. }
+        | DvrFile::Export { .. }
+        | DvrFile::Mp4 { .. } => true,
+        _ => false,
+    };
+    if mode == Mode::Viewer && clear && !stream_dvr.allow_clear && fmp4::has_drm_output(stream) {
+        return fmp4::drm_protected();
+    }
     let Some(permit) = dvr.permit(&client, mode) else {
         let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, "too many requests\n");
         r.headers_mut()
@@ -1008,7 +1297,8 @@ async fn serve_file(
     {
         let remote = relay.remote(&stream.id);
         // A growing playlist keeps the source it started with, for as long as the client asks.
-        let sticky = matches!(file, DvrFile::Event { .. } | DvrFile::Sliding { .. })
+        let sticky = file
+            .growing()
             .then(|| format!("{}|{file:?}|{}", stream.id, client_key(&client, mode)));
         let now = Instant::now();
         let decided = match sticky.as_deref().and_then(|k| dvr.sticky_get(k, now)) {
@@ -1098,6 +1388,22 @@ async fn serve_file(
             plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
         });
     }
+    if file.is_fmp4() {
+        let request = fmp4::Fmp4Request {
+            state,
+            dvr,
+            stream,
+            stream_dvr,
+            reader: &reader,
+            client,
+            head,
+            peer: mode.peer().is_some(),
+        };
+        return request.serve(file).await.unwrap_or_else(|e| {
+            tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+            plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
+        });
+    }
     let sessions = dvr.sessions_of(state.registry.sessions(), &stream.id, stream_dvr);
     let req = Request {
         state,
@@ -1119,6 +1425,12 @@ async fn serve_file(
         DvrFile::TsAbs { .. }
         | DvrFile::TsRel { .. }
         | DvrFile::Export { .. }
+        | DvrFile::Mp4 { .. }
+        | DvrFile::Dash(_)
+        | DvrFile::Fmp4Master(_)
+        | DvrFile::Fmp4Media { .. }
+        | DvrFile::Init { .. }
+        | DvrFile::Fragment { .. }
         | DvrFile::Programme { .. }
         | DvrFile::Status => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
     };
@@ -1610,6 +1922,128 @@ mod tests {
         let p = parse_path("/news/programme-1796040000.m3u8", true).unwrap();
         assert!(!p.canonical);
         assert_eq!(parse_path("/news/programme-1796040000.m3u8", false), None);
+    }
+
+    #[test]
+    fn the_fmp4_forms_parse_and_follow_the_query() {
+        let vod = Window::Vod {
+            from_s: 1_796_040_000,
+            duration_s: 120,
+        };
+        assert_eq!(
+            parse_file("index-1796040000-120.mpd"),
+            Some(DvrFile::Dash(vod))
+        );
+        assert_eq!(
+            parse_file("archive-1796040000-120.fmp4.m3u8"),
+            Some(DvrFile::Fmp4Master(vod))
+        );
+        assert_eq!(
+            parse_file("timeshift_rel-30.mpd"),
+            Some(DvrFile::Dash(Window::Sliding { delay_s: 30 }))
+        );
+        assert_eq!(
+            parse_file("audio1.hls/index-1796040000-now.fmp4.m3u8"),
+            Some(DvrFile::Fmp4Media {
+                track: 2,
+                window: Window::Event {
+                    from_s: 1_796_040_000
+                }
+            })
+        );
+        assert_eq!(
+            parse_file("video/init-1796040000123.mp4"),
+            Some(DvrFile::Init {
+                track: 0,
+                hls: false,
+                from_ms: 1_796_040_000_123
+            })
+        );
+        assert_eq!(
+            parse_file("video.hls/init-1796040000123.mp4"),
+            Some(DvrFile::Init {
+                track: 0,
+                hls: true,
+                from_ms: 1_796_040_000_123
+            })
+        );
+        assert_eq!(
+            parse_file("audio0/1796040000123.m4s"),
+            Some(DvrFile::Fragment {
+                track: 1,
+                hls: false,
+                start_ms: 1_796_040_000_123
+            })
+        );
+        let mp4 = DvrFile::Mp4 {
+            from_s: 1_796_040_000,
+            duration_s: 60,
+            faststart: false,
+        };
+        assert_eq!(parse_file("archive-1796040000-60.mp4"), Some(mp4));
+        assert_eq!(
+            parse_file("archive-1796040000-60.faststart.mp4"),
+            Some(DvrFile::Mp4 {
+                from_s: 1_796_040_000,
+                duration_s: 60,
+                faststart: true
+            })
+        );
+        // The query switches: `container=fmp4` on an HLS playlist, `faststart=1` on an export.
+        let hls = parse_file("index-1796040000-120.m3u8").unwrap();
+        assert_eq!(
+            hls.with_query(Some("token=a&container=fmp4")),
+            DvrFile::Fmp4Master(vod)
+        );
+        assert_eq!(hls.with_query(Some("container=fmp4x")), hls);
+        assert_eq!(hls.with_query(None), hls);
+        assert_eq!(
+            mp4.with_query(Some("faststart=1")),
+            parse_file("archive-1796040000-60.faststart.mp4").unwrap()
+        );
+        let seg = parse_file("1796040000123.ts").unwrap();
+        assert_eq!(seg.with_query(Some("container=fmp4")), seg);
+        // Protocols: DASH for the manifest and its track files, HLS for the playlists and the
+        // `.hls` track files.
+        assert_eq!(DvrFile::Dash(vod).access_protocol(), AccessProtocol::Dash);
+        assert_eq!(
+            parse_file("video/1796040000123.m4s")
+                .unwrap()
+                .access_protocol(),
+            AccessProtocol::Dash
+        );
+        assert_eq!(
+            DvrFile::Fmp4Master(vod).access_protocol(),
+            AccessProtocol::Hls
+        );
+        assert_eq!(mp4.access_protocol(), AccessProtocol::HttpTs);
+        assert_eq!(
+            parse_file("video.hls/1796040000123.m4s")
+                .unwrap()
+                .access_protocol(),
+            AccessProtocol::Hls
+        );
+        for bad in [
+            "audio8/1796040000123.m4s",
+            "video/1796040000123.ts",
+            "video/init.mp4",
+            "video/init-1796040000.mp4",
+            "video/index-1796040000-120.m3u8",
+            "video/index-1796040000-120.fmp4.m3u8",
+            "video.dash/1796040000123.m4s",
+            "video.hls.hls/1796040000123.m4s",
+            "video/audio0/1796040000123.m4s",
+            "subs/1796040000123.m4s",
+            "Video/1796040000123.m4s",
+            "1796040000123.m4s",
+            "init-1796040000123.mp4",
+            "index-1796040000-120.fmp4.mpd",
+            "archive-1796040000-0.mp4",
+            "archive-1796040000-60.slow.mp4",
+            "index-1796040000-now.mp4",
+        ] {
+            assert_eq!(parse_file(bad), None, "{bad}");
+        }
     }
 
     #[test]

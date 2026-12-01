@@ -556,6 +556,9 @@ pub struct Encryptor {
     constant_iv: [u8; BLOCK],
     /// Random start of the `cenc` IV counters ([`Self::iv_start`]).
     iv_seed: u64,
+    /// `cenc` with 16-byte per-sample IVs given by the caller ([`Self::with_derived_ivs`]),
+    /// instead of 8-byte counters.
+    derived_ivs: bool,
     header_fallbacks: AtomicU64,
     clear_slices: AtomicU64,
     warned: AtomicBool,
@@ -602,7 +605,9 @@ impl Encryptor {
         let mut seed = [0u8; 8];
         getrandom::fill(&mut seed).map_err(|e| format!("random source failed: {e}"))?;
         let mut enc = Self::with_constant_iv(cfg, iv)?;
-        enc.iv_seed = u64::from_be_bytes(seed);
+        // The top bit stays clear: counters of live packagers never meet the 16-byte IVs of
+        // the archive, whatever they derive to.
+        enc.iv_seed = u64::from_be_bytes(seed) & !(1 << 63);
         Ok(enc)
     }
 
@@ -641,10 +646,27 @@ impl Encryptor {
             systems: cfg.systems,
             constant_iv,
             iv_seed: 0,
+            derived_ivs: false,
             header_fallbacks: AtomicU64::new(0),
             clear_slices: AtomicU64::new(0),
             warned: AtomicBool::new(false),
         })
+    }
+
+    /// `cenc` with 16-byte per-sample IVs that the caller derives for every sample
+    /// ([`Self::protect_derived`]): the archive's remux (AD-68), whose IVs must depend on the
+    /// samples themselves, never on a counter that two remuxes could restart at the same
+    /// place. `tenc`, `seig` and `senc` then say 16. No effect on `cbcs` (constant IV).
+    #[must_use]
+    pub fn with_derived_ivs(mut self) -> Self {
+        self.derived_ivs = true;
+        self
+    }
+
+    /// Whether `cenc` IVs are given per sample ([`Self::with_derived_ivs`]).
+    #[must_use]
+    pub fn has_derived_ivs(&self) -> bool {
+        self.derived_ivs
     }
 
     /// The scheme.
@@ -823,6 +845,7 @@ impl Encryptor {
 
     fn iv_size(&self) -> u8 {
         match self.scheme {
+            Scheme::Cenc if self.derived_ivs => 16,
             Scheme::Cenc => CENC_IV_SIZE,
             Scheme::Cbcs => 0,
         }
@@ -862,24 +885,57 @@ impl Encryptor {
         let entry = self.entry(period)?;
         let aux = samples
             .iter_mut()
-            .map(|s| self.encrypt_with(&entry, codec, s, counter, params))
+            .map(|s| self.encrypt_with(&entry, codec, s, Iv::Counter(counter), params))
             .collect();
+        Some(self.fragment_protection(&entry, codec, period, aux))
+    }
+
+    /// [`Self::protect`] with 16-byte IVs (an encryptor [`Self::with_derived_ivs`]):
+    /// `iv_of(index, clear sample)` gives the IV of every sample. Its low four bytes should be
+    /// zero (the block counter then never carries into the rest, however players count).
+    pub fn protect_derived(
+        &self,
+        period: u64,
+        codec: SampleCodec,
+        samples: &mut [Vec<u8>],
+        iv_of: &mut dyn FnMut(usize, &[u8]) -> [u8; BLOCK],
+        params: Option<&SliceParams>,
+    ) -> Option<FragmentProtection> {
+        let entry = self.entry(period)?;
+        let aux = samples
+            .iter_mut()
+            .enumerate()
+            .map(|(i, s)| {
+                let iv = iv_of(i, s);
+                self.encrypt_with(&entry, codec, s, Iv::Given(iv), params)
+            })
+            .collect();
+        Some(self.fragment_protection(&entry, codec, period, aux))
+    }
+
+    fn fragment_protection(
+        &self,
+        entry: &PeriodKey,
+        codec: SampleCodec,
+        period: u64,
+        aux: Vec<SampleAux>,
+    ) -> FragmentProtection {
         let rotates = self.rotates();
-        Some(FragmentProtection {
+        FragmentProtection {
             aux,
             subsamples: codec.is_video(),
             seig: rotates.then(|| SeigEntry {
                 pattern: self.pattern(codec),
                 iv_size: self.iv_size(),
                 kid: entry.key.kid,
-                constant_iv: (self.scheme == Scheme::Cbcs).then(|| self.constant_iv_of(&entry)),
+                constant_iv: (self.scheme == Scheme::Cbcs).then(|| self.constant_iv_of(entry)),
             }),
             pssh: if rotates {
                 self.pssh_boxes(period)
             } else {
                 Vec::new()
             },
-        })
+        }
     }
 
     /// Encrypts one sample in place with the key of `period`; `None` (and the sample
@@ -893,7 +949,7 @@ impl Encryptor {
         params: Option<&SliceParams>,
     ) -> Option<SampleAux> {
         let entry = self.entry(period)?;
-        Some(self.encrypt_with(&entry, codec, data, counter, params))
+        Some(self.encrypt_with(&entry, codec, data, Iv::Counter(counter), params))
     }
 
     fn encrypt_with(
@@ -901,12 +957,18 @@ impl Encryptor {
         entry: &PeriodKey,
         codec: SampleCodec,
         data: &mut [u8],
-        counter: &mut u64,
+        iv: Iv<'_>,
         params: Option<&SliceParams>,
     ) -> SampleAux {
         let cipher = &entry.cipher;
         let subsamples = if codec.is_video() {
-            let (subsamples, counts) = video_subsamples(data, codec, self.scheme, params);
+            let (subsamples, counts) = video_subsamples_for(
+                data,
+                codec,
+                self.scheme,
+                params,
+                usize::from(self.iv_size()),
+            );
             self.count(counts);
             subsamples
         } else {
@@ -914,18 +976,20 @@ impl Encryptor {
         };
         match self.scheme {
             Scheme::Cenc => {
-                let iv = counter.to_be_bytes();
-                *counter = counter.wrapping_add(1);
-                let mut ctr = Ctr::new(cipher, &iv);
+                let (mut ctr, iv) = match iv {
+                    Iv::Counter(counter) => {
+                        let iv = counter.to_be_bytes();
+                        *counter = counter.wrapping_add(1);
+                        (Ctr::new(cipher, &iv), iv.to_vec())
+                    }
+                    Iv::Given(iv) => (Ctr::with_counter(cipher, iv), iv.to_vec()),
+                };
                 if subsamples.is_empty() {
                     ctr.apply(data);
                 } else {
                     for_protected(data, &subsamples, |range| ctr.apply(range));
                 }
-                SampleAux {
-                    iv: iv.to_vec(),
-                    subsamples,
-                }
+                SampleAux { iv, subsamples }
             }
             Scheme::Cbcs => {
                 let iv = self.constant_iv_of(entry);
@@ -965,6 +1029,12 @@ impl Encryptor {
             );
         }
     }
+}
+
+/// The IV of a `cenc` sample: the next value of an 8-byte counter, or 16 given bytes.
+enum Iv<'a> {
+    Counter(&'a mut u64),
+    Given([u8; BLOCK]),
 }
 
 /// An [`Encryptor`] shared by the periods and segments of an output; two are equal when
@@ -1019,8 +1089,19 @@ pub fn video_subsamples(
     scheme: Scheme,
     params: Option<&SliceParams>,
 ) -> (Vec<Subsample>, SliceCounts) {
+    video_subsamples_for(data, codec, scheme, params, usize::from(CENC_IV_SIZE))
+}
+
+/// [`video_subsamples`] for `cenc` IVs of `iv_size` bytes.
+fn video_subsamples_for(
+    data: &[u8],
+    codec: SampleCodec,
+    scheme: Scheme,
+    params: Option<&SliceParams>,
+    iv_size: usize,
+) -> (Vec<Subsample>, SliceCounts) {
     let max = max_subsamples(match scheme {
-        Scheme::Cenc => usize::from(CENC_IV_SIZE),
+        Scheme::Cenc => iv_size,
         Scheme::Cbcs => 0,
     });
     let mut counts = SliceCounts::default();
@@ -1188,8 +1269,13 @@ pub fn decrypt_sample(
     let mut out = data.to_vec();
     match scheme {
         Scheme::Cenc => {
-            let iv: [u8; 8] = aux.iv.as_slice().try_into().unwrap_or([0; 8]);
-            let mut ctr = Ctr::new(&cipher, &iv);
+            let mut ctr = match <[u8; BLOCK]>::try_from(aux.iv.as_slice()) {
+                Ok(iv16) => Ctr::with_counter(&cipher, iv16),
+                Err(_) => {
+                    let iv: [u8; 8] = aux.iv.as_slice().try_into().unwrap_or([0; 8]);
+                    Ctr::new(&cipher, &iv)
+                }
+            };
             if aux.subsamples.is_empty() {
                 ctr.apply(&mut out);
             } else {

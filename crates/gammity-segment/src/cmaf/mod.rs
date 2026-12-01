@@ -31,11 +31,13 @@
 //!
 //! Nothing here panics on broken input; damaged PES packets and frames are dropped.
 
+pub mod archive;
 pub mod audio;
 pub mod boxes;
 pub mod encrypt;
 pub mod h264;
 pub mod hevc;
+pub mod mp4file;
 pub mod nal;
 pub mod slice_header;
 pub mod store;
@@ -1031,9 +1033,9 @@ impl Packager {
     /// end (the cutter cuts segments and parts right before a video PES start); with
     /// `audio_clock` (parts of a radio program) the same holds for the audio PID the cutter
     /// times parts by: the first audio stream of the PMT.
-    fn feed(&mut self, data: &[Bytes], audio_clock: bool) {
+    fn feed<B: AsRef<[u8]>>(&mut self, data: &[B], audio_clock: bool) {
         for part in data {
-            for raw in part.as_chunks::<TS_PACKET_SIZE>().0 {
+            for raw in part.as_ref().as_chunks::<TS_PACKET_SIZE>().0 {
                 let pid = (u16::from(raw[1] & 0x1F) << 8) | u16::from(raw[2]);
                 if self.psi.is_psi_pid(pid) {
                     self.psi.push(raw);

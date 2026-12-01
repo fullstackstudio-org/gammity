@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT21S" minBufferTime="PT1S">
+  <Period id="p1796040000000" start="PT0S" duration="PT8S">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4" segmentAlignment="true">
+      <Representation id="video" codecs="avc1.42c00b" bandwidth="63088" width="160" height="90" sar="1:1" frameRate="25">
+        <SegmentList timescale="90000" presentationTimeOffset="161645389154176">
+          <Initialization sourceURL="video/init-1796040000000.mp4"/>
+          <SegmentTimeline>
+            <S t="161645389154176" d="90000" r="7"/>
+          </SegmentTimeline>
+          <SegmentURL media="video/1796040000000.m4s"/>
+          <SegmentURL media="video/1796040001000.m4s"/>
+          <SegmentURL media="video/1796040002000.m4s"/>
+          <SegmentURL media="video/1796040003000.m4s"/>
+          <SegmentURL media="video/1796040004000.m4s"/>
+          <SegmentURL media="video/1796040005000.m4s"/>
+          <SegmentURL media="video/1796040006000.m4s"/>
+          <SegmentURL media="video/1796040007000.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="2" contentType="audio" mimeType="audio/mp4" segmentAlignment="true">
+      <Representation id="audio0" codecs="mp4a.40.2" bandwidth="37683" audioSamplingRate="48000">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentList timescale="48000" presentationTimeOffset="86210874215561">
+          <Initialization sourceURL="audio0/init-1796040000000.mp4"/>
+          <SegmentTimeline>
+            <S t="86210874215561" d="48000" r="7"/>
+          </SegmentTimeline>
+          <SegmentURL media="audio0/1796040000000.m4s"/>
+          <SegmentURL media="audio0/1796040001000.m4s"/>
+          <SegmentURL media="audio0/1796040002000.m4s"/>
+          <SegmentURL media="audio0/1796040003000.m4s"/>
+          <SegmentURL media="audio0/1796040004000.m4s"/>
+          <SegmentURL media="audio0/1796040005000.m4s"/>
+          <SegmentURL media="audio0/1796040006000.m4s"/>
+          <SegmentURL media="audio0/1796040007000.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <Period id="p1796040038000" start="PT8S" duration="PT6S">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4" segmentAlignment="true">
+      <Representation id="video" codecs="avc1.42c00b" bandwidth="63088" width="160" height="90" sar="1:1" frameRate="25">
+        <SegmentList timescale="90000" presentationTimeOffset="161645389874176">
+          <Initialization sourceURL="video/init-1796040038000.mp4"/>
+          <SegmentTimeline>
+            <S t="161645389874176" d="90000" r="5"/>
+          </SegmentTimeline>
+          <SegmentURL media="video/1796040038000.m4s"/>
+          <SegmentURL media="video/1796040039000.m4s"/>
+          <SegmentURL media="video/1796040040000.m4s"/>
+          <SegmentURL media="video/1796040041000.m4s"/>
+          <SegmentURL media="video/1796040042000.m4s"/>
+          <SegmentURL media="video/1796040043000.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="2" contentType="audio" mimeType="audio/mp4" segmentAlignment="true">
+      <Representation id="audio0" codecs="mp4a.40.2" bandwidth="37683" audioSamplingRate="48000">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentList timescale="48000" presentationTimeOffset="86210874599561">
+          <Initialization sourceURL="audio0/init-1796040038000.mp4"/>
+          <SegmentTimeline>
+            <S t="86210874599561" d="48000" r="5"/>
+          </SegmentTimeline>
+          <SegmentURL media="audio0/1796040038000.m4s"/>
+          <SegmentURL media="audio0/1796040039000.m4s"/>
+          <SegmentURL media="audio0/1796040040000.m4s"/>
+          <SegmentURL media="audio0/1796040041000.m4s"/>
+          <SegmentURL media="audio0/1796040042000.m4s"/>
+          <SegmentURL media="audio0/1796040043000.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <Period id="p1796040044000" start="PT14S" duration="PT7S">
+    <AdaptationSet id="1" contentType="video" mimeType="video/mp4" segmentAlignment="true">
+      <Representation id="video" codecs="avc1.42c01f" bandwidth="63088" width="160" height="90" sar="1:1" frameRate="25">
+        <SegmentList timescale="90000" presentationTimeOffset="161645390414176">
+          <Initialization sourceURL="video/init-1796040044000.mp4"/>
+          <SegmentTimeline>
+            <S t="161645390414176" d="90000" r="6"/>
+          </SegmentTimeline>
+          <SegmentURL media="video/1796040044000.m4s"/>
+          <SegmentURL media="video/1796040045000.m4s"/>
+          <SegmentURL media="video/1796040046000.m4s"/>
+          <SegmentURL media="video/1796040047000.m4s"/>
+          <SegmentURL media="video/1796040048000.m4s"/>
+          <SegmentURL media="video/1796040049000.m4s"/>
+          <SegmentURL media="video/1796040050000.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="2" contentType="audio" mimeType="audio/mp4" segmentAlignment="true">
+      <Representation id="audio0" codecs="mp4a.40.2" bandwidth="37683" audioSamplingRate="48000">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentList timescale="48000" presentationTimeOffset="86210874887561">
+          <Initialization sourceURL="audio0/init-1796040044000.mp4"/>
+          <SegmentTimeline>
+            <S t="86210874887561" d="48000" r="6"/>
+          </SegmentTimeline>
+          <SegmentURL media="audio0/1796040044000.m4s"/>
+          <SegmentURL media="audio0/1796040045000.m4s"/>
+          <SegmentURL media="audio0/1796040046000.m4s"/>
+          <SegmentURL media="audio0/1796040047000.m4s"/>
+          <SegmentURL media="audio0/1796040048000.m4s"/>
+          <SegmentURL media="audio0/1796040049000.m4s"/>
+          <SegmentURL media="audio0/1796040050000.m4s"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

@@ -28,8 +28,8 @@ use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_S
 use gammity_core::stats::OutputStats;
 use gammity_core::{NewSession, OutputId, Session, SessionProtocol, StreamId};
 use gammity_dvr::{
-    ArchiveReader, ArchiveState, End, FeedOptions, SegmentMeta, SegmentSource, run_export,
-    run_timeshift,
+    ArchiveReader, ArchiveState, End, FeedOptions, Mp4ExportOptions, SegmentMeta, SegmentSource,
+    run_export, run_mp4_export, run_timeshift,
 };
 use gammity_output::SegmentClient;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
@@ -62,7 +62,13 @@ pub(super) struct TsRequest<'a> {
 enum Feed {
     Timeshift(SegmentMeta),
     Export(Vec<SegmentMeta>),
+    /// The MP4 export (AD-68).
+    Mp4(Vec<SegmentMeta>, Box<Mp4ExportOptions>),
 }
+
+/// Largest progressive MP4 export (`?faststart=1`): the TS of the range may not be larger,
+/// nor the temporary file the `moov` is built through.
+pub(super) const MAX_FASTSTART_BYTES: u64 = 4 << 30;
 
 impl TsRequest<'_> {
     pub(super) async fn serve(self, reader: ArchiveReader, file: DvrFile) -> io::Result<Response> {
@@ -75,6 +81,11 @@ impl TsRequest<'_> {
             DvrFile::Export { from_s, duration_s } => {
                 self.export(&reader, from_s, duration_s).await
             }
+            DvrFile::Mp4 {
+                from_s,
+                duration_s,
+                faststart,
+            } => self.mp4(&reader, from_s, duration_s, faststart).await,
             _ => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
         }
     }
@@ -163,6 +174,124 @@ impl TsRequest<'_> {
         ))
     }
 
+    /// `archive-{from}-{duration}.mp4` (AD-68): the range as one MP4 file, fragmented, or
+    /// progressive with `faststart`. Admitted, limited and counted like the TS export.
+    async fn mp4(
+        self,
+        reader: &ArchiveReader,
+        from_s: i64,
+        duration_s: i64,
+        faststart: bool,
+    ) -> io::Result<Response> {
+        if duration_s > i64::from(self.stream_dvr.max_clip_h) * 3600 {
+            return Ok(plain(
+                StatusCode::BAD_REQUEST,
+                "the range is longer than max_clip_h\n",
+            ));
+        }
+        let from_ms = from_s * 1000;
+        let metas = reader
+            .segments_async(from_ms, from_ms + duration_s * 1000)
+            .await?;
+        let Some(first) = metas.first() else {
+            return Ok(plain(
+                StatusCode::NOT_FOUND,
+                "nothing recorded in this range\n",
+            ));
+        };
+        // The codecs, from the first segment: an MPEG-2 archive has no MP4 form.
+        if let Some(reason) = self
+            .dvr
+            .remuxer
+            .probes(reader, std::slice::from_ref(first))
+            .await?
+            .first()
+            .and_then(|p| p.unsupported.clone())
+        {
+            return Ok(super::fmp4::unsupported(&reason));
+        }
+        if faststart && metas.iter().map(|m| u64::from(m.len)).sum::<u64>() > MAX_FASTSTART_BYTES {
+            return Ok(plain(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the range is too long for a progressive MP4 file; leave out faststart\n",
+            ));
+        }
+        let disposition = format!(
+            "attachment; filename=\"{}-{from_s}-{duration_s}.mp4\"",
+            self.stream
+        );
+        if self.head {
+            return Ok(stream_response(
+                Body::empty(),
+                None,
+                Some(&disposition),
+                MP4_TYPE,
+            ));
+        }
+        let max = self.dvr.config.config().settings.dvr.max_exports;
+        let slot = match self.peer {
+            None => self.dvr.export_slot(max),
+            Some(peer) => self.dvr.peer_export_slot(peer, max),
+        };
+        let Some(slot) = slot else {
+            let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many exports running\n");
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return Ok(r);
+        };
+        let mut opts = Mp4ExportOptions {
+            faststart,
+            max_bytes: MAX_FASTSTART_BYTES,
+            ..Mp4ExportOptions::default()
+        };
+        if faststart {
+            // Room for the temporary file: in `settings.dvr.export_tmp_dir`, within the total
+            // of all exports, with free space left on its disk.
+            let dir = export_tmp_dir(&self.dvr.config);
+            let estimate = metas.iter().map(|m| u64::from(m.len)).sum::<u64>();
+            let at = dir.clone();
+            let reserved = tokio::task::spawn_blocking(move || {
+                gammity_dvr::reserve_temp(&at, estimate, &gammity_dvr::StatvfsFreeSpace)
+            })
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))?;
+            match reserved {
+                Ok(r) => {
+                    opts.temp_dir = dir;
+                    opts.reservation = Some(Arc::new(r));
+                }
+                Err(gammity_dvr::TempRefusal::Busy) => {
+                    let mut r = plain(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "too many progressive MP4 exports are being built\n",
+                    );
+                    r.headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+                    return Ok(r);
+                }
+                Err(gammity_dvr::TempRefusal::NoSpace) => {
+                    return Ok(plain(
+                        StatusCode::INSUFFICIENT_STORAGE,
+                        "not enough free space for a progressive MP4 file; leave out faststart\n",
+                    ));
+                }
+                Err(gammity_dvr::TempRefusal::Dir(e)) => {
+                    tracing::warn!(dir = %dir.display(), error = %e, "the temporary directory of MP4 exports cannot be used");
+                    return Ok(plain(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the temporary directory of MP4 exports cannot be used\n",
+                    ));
+                }
+            }
+        }
+        Ok(self.start(
+            reader.clone(),
+            Feed::Mp4(metas, Box::new(opts)),
+            Some((None, disposition)),
+            Some(slot),
+        ))
+    }
+
     /// For a link peer at its `max_streams` of catch-up TS streams: the `503` to answer.
     fn peer_streams_full(&self) -> Option<Response> {
         let peer = self.peer?;
@@ -183,6 +312,10 @@ impl TsRequest<'_> {
         export: Option<(Option<u64>, String)>,
         slot: Option<ExportSlot>,
     ) -> Response {
+        let content_type = match feed {
+            Feed::Mp4(..) => MP4_TYPE,
+            _ => TS_TYPE,
+        };
         let sessions = match self.peer {
             None => self.state.registry.sessions(),
             Some(_) => &self.dvr.peer_sessions,
@@ -227,6 +360,7 @@ impl TsRequest<'_> {
             // A link peer's paced streams and exports are bounded by its `max_streams` and
             // its export places, not by the request permit (which they would hold for hours).
             let permit = self.peer.is_none().then_some(self.permit);
+            let remuxer = Arc::clone(&self.dvr.remuxer);
             tokio::spawn(async move {
                 // The feed task owns what the client occupies (session, request slot, export
                 // slot), so it is freed when the feed ends, also for a client that stopped
@@ -239,6 +373,9 @@ impl TsRequest<'_> {
                         run_timeshift(&reader, *first, &tx, &cancel, opts).await
                     }
                     Feed::Export(metas) => run_export(&reader, metas, &tx, &cancel, opts).await,
+                    Feed::Mp4(metas, mp4) => {
+                        run_mp4_export(&remuxer, &reader, metas, &tx, &cancel, mp4).await
+                    }
                 };
                 match end {
                     End::Finished => {
@@ -267,7 +404,7 @@ impl TsRequest<'_> {
             Some((length, disposition)) => (length, Some(disposition)),
             None => (None, None),
         };
-        ts_response(
+        stream_response(
             Body::from_stream(TsBody {
                 rx,
                 session,
@@ -276,14 +413,49 @@ impl TsRequest<'_> {
             }),
             length,
             disposition.as_deref(),
+            content_type,
         )
     }
 }
 
+/// `settings.dvr.export_tmp_dir`, resolved: relative to the directory of the config file;
+/// `tmp` inside the data directory by default.
+pub(super) fn export_tmp_dir(store: &gammity_config::ConfigStore) -> std::path::PathBuf {
+    let config = store.config();
+    match config.settings.dvr.export_tmp_dir.as_deref() {
+        Some(dir) if std::path::Path::new(dir).is_absolute() => std::path::PathBuf::from(dir),
+        Some(dir) => store
+            .path()
+            .parent()
+            .map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+            .join(dir),
+        None => gammity_config::history::data_dir(&config, store.path()).join("tmp"),
+    }
+}
+
+/// `Content-Type` of the TS forms.
+const TS_TYPE: &str = "video/mp2t";
+/// `Content-Type` of the MP4 export.
+pub(super) const MP4_TYPE: &str = "video/mp4";
+
 pub(super) fn ts_response(body: Body, length: Option<u64>, disposition: Option<&str>) -> Response {
+    stream_response(body, length, disposition, TS_TYPE)
+}
+
+/// The response of a stream or download: `content_type`, never cached, not buffered by
+/// reverse proxies, with its length and `Content-Disposition` when given.
+pub(super) fn stream_response(
+    body: Body,
+    length: Option<u64>,
+    disposition: Option<&str>,
+    content_type: &'static str,
+) -> Response {
     let mut r = Response::new(body);
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     // Tell reverse proxies not to buffer a stream.
     h.insert("x-accel-buffering", HeaderValue::from_static("no"));

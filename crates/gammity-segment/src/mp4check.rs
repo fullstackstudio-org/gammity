@@ -38,17 +38,23 @@ pub fn parse_boxes(data: &[u8], base: usize) -> Result<Vec<Mp4Box>, String> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < data.len() {
-        let size = be32(data, at)? as usize;
+        let mut size = be32(data, at)? as usize;
+        let mut header = 8;
+        if size == 1 {
+            // A 64-bit `largesize` follows the type.
+            size = usize::try_from(be64(data, at + 8)?).map_err(|_| "box too large")?;
+            header = 16;
+        }
         let kind = data
             .get(at + 4..at + 8)
             .map(|k| String::from_utf8_lossy(k).into_owned())
             .ok_or("truncated box header")?;
-        if size < 8 || at + size > data.len() {
+        if size < header || at + size > data.len() {
             return Err(format!("box {kind} at {} has bad size {size}", base + at));
         }
-        let payload = data[at + 8..at + size].to_vec();
+        let payload = data[at + header..at + size].to_vec();
         let children = if CONTAINERS.contains(&kind.as_str()) {
-            parse_boxes(&payload, base + at + 8)?
+            parse_boxes(&payload, base + at + header)?
         } else {
             Vec::new()
         };
@@ -617,4 +623,246 @@ pub fn check_fragment_protection(data: &[u8], iv_size: u8) -> Result<Vec<ChunkPr
         return Err("no moof".into());
     }
     Ok(out)
+}
+
+/// One track of a whole MP4 file ([`check_file`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTrackInfo {
+    /// `tkhd` track id.
+    pub track_id: u32,
+    /// `hdlr` handler type.
+    pub handler: String,
+    /// `mdhd` timescale.
+    pub timescale: u32,
+    /// The sample entry type.
+    pub sample_entry: String,
+    /// Samples of the track in the file.
+    pub samples: usize,
+    /// Sum of the sample durations (timescale units).
+    pub duration: u64,
+}
+
+/// What a whole MP4 file holds ([`check_file`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    /// The file is fragmented (`mvex`, `moof`/`mdat` pairs).
+    pub fragmented: bool,
+    /// The `moov` comes before the media (always for a fragmented file).
+    pub moov_first: bool,
+    /// `mvhd` duration and its timescale.
+    pub duration: (u64, u32),
+    /// The tracks in `moov` order.
+    pub tracks: Vec<FileTrackInfo>,
+}
+
+/// The version and the payload after version and flags of a full box.
+fn full_payload(b: &Mp4Box) -> (u8, &[u8]) {
+    (
+        b.payload.first().copied().unwrap_or(0),
+        &b.payload[4.min(b.payload.len())..],
+    )
+}
+
+/// Reads the sample tables of a progressive track and checks them against the `mdat`
+/// payload (`[start, end)` in file offsets): returns the samples and their total duration.
+fn progressive_track(
+    stbl: &Mp4Box,
+    track_id: u32,
+    start: u64,
+    end: u64,
+) -> Result<(usize, u64), String> {
+    let stts = child(stbl, "stts")?;
+    let n = be32(&stts.payload, 4)? as usize;
+    let mut count = 0usize;
+    let mut dur = 0u64;
+    for k in 0..n {
+        let c = be32(&stts.payload, 8 + 8 * k)?;
+        let d = be32(&stts.payload, 12 + 8 * k)?;
+        count += c as usize;
+        dur += u64::from(c) * u64::from(d);
+    }
+    let stsz = child(stbl, "stsz")?;
+    let fixed = be32(&stsz.payload, 4)?;
+    let sizes_n = be32(&stsz.payload, 8)? as usize;
+    if sizes_n != count {
+        return Err(format!(
+            "track {track_id}: stts has {count} samples, stsz {sizes_n}"
+        ));
+    }
+    let sizes: Vec<u64> = (0..sizes_n)
+        .map(|k| {
+            if fixed == 0 {
+                be32(&stsz.payload, 12 + 4 * k).map(u64::from)
+            } else {
+                Ok(u64::from(fixed))
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let offsets: Vec<u64> = if let Ok(co) = child(stbl, "co64") {
+        (0..be32(&co.payload, 4)? as usize)
+            .map(|k| be64(&co.payload, 8 + 8 * k))
+            .collect::<Result<_, _>>()?
+    } else {
+        let co = child(stbl, "stco")?;
+        (0..be32(&co.payload, 4)? as usize)
+            .map(|k| be32(&co.payload, 8 + 4 * k).map(u64::from))
+            .collect::<Result<_, _>>()?
+    };
+    let stsc = child(stbl, "stsc")?;
+    let entries: Vec<(u32, u32)> = (0..be32(&stsc.payload, 4)? as usize)
+        .map(|k| {
+            Ok((
+                be32(&stsc.payload, 8 + 12 * k)?,
+                be32(&stsc.payload, 12 + 12 * k)?,
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let mut sample = 0usize;
+    for (c, offset) in offsets.iter().enumerate() {
+        let chunk = u32::try_from(c + 1).unwrap_or(u32::MAX);
+        let per = entries
+            .iter()
+            .rev()
+            .find(|(first, _)| *first <= chunk)
+            .map(|(_, n)| *n as usize)
+            .ok_or("stsc does not cover the first chunk")?;
+        let len: u64 = sizes
+            .get(sample..sample + per)
+            .ok_or("stsc names more samples than stsz")?
+            .iter()
+            .sum();
+        if *offset < start || offset + len > end {
+            return Err(format!("track {track_id}: chunk {chunk} outside the mdat"));
+        }
+        sample += per;
+    }
+    if sample != count {
+        return Err(format!(
+            "track {track_id}: chunks hold {sample} samples, stsz {count}"
+        ));
+    }
+    Ok((count, dur))
+}
+
+/// Checks a whole MP4 file with any number of tracks (the MP4 export of the archive):
+///
+/// - fragmented: `ftyp`, `moov` with one `trak` per track id and an `mvex` with a `trex` for
+///   each, then `moof` + `mdat` pairs, each a valid fragment ([`check_fragment`]) of a known
+///   track whose `tfdt` does not go back;
+/// - progressive: `ftyp`, `moov` with complete sample tables (`stts`, `stsz`, `stsc`,
+///   `stco`/`co64`, whose counts must agree) and an `mdat` that holds every chunk.
+pub fn check_file(data: &[u8]) -> Result<FileInfo, String> {
+    let boxes = parse_boxes(data, 0)?;
+    if boxes.first().map(|b| b.kind.as_str()) != Some("ftyp") {
+        return Err("file must start with ftyp".into());
+    }
+    let moov_at = boxes
+        .iter()
+        .position(|b| b.kind == "moov")
+        .ok_or("no moov")?;
+    let moov = &boxes[moov_at];
+    let (v, p) = full_payload(child(moov, "mvhd")?);
+    let duration = if v == 1 {
+        (be64(p, 20)?, be32(p, 16)?)
+    } else {
+        (u64::from(be32(p, 12)?), be32(p, 8)?)
+    };
+    let fragmented = moov.children.iter().any(|b| b.kind == "mvex");
+    let mut tracks: Vec<FileTrackInfo> = Vec::new();
+    let mut tables = Vec::new();
+    for trak in moov.children.iter().filter(|b| b.kind == "trak") {
+        let (v, p) = full_payload(child(trak, "tkhd")?);
+        let track_id = be32(p, if v == 1 { 16 } else { 8 })?;
+        let (v, p) = full_payload(find(&trak.children, "mdia/mdhd")?);
+        let timescale = be32(p, if v == 1 { 16 } else { 8 })?;
+        if timescale == 0 {
+            return Err(format!("track {track_id}: timescale 0"));
+        }
+        let hdlr = find(&trak.children, "mdia/hdlr")?;
+        let handler =
+            String::from_utf8_lossy(hdlr.payload.get(8..12).ok_or("short hdlr")?).into_owned();
+        let stbl = find(&trak.children, "mdia/minf/stbl")?;
+        let stsd = child(stbl, "stsd")?;
+        let entries = parse_boxes(stsd.payload.get(8..).ok_or("short stsd")?, 0)?;
+        let sample_entry = entries.first().ok_or("no sample entry")?.kind.clone();
+        if tracks.iter().any(|t| t.track_id == track_id) {
+            return Err(format!("track id {track_id} twice"));
+        }
+        tracks.push(FileTrackInfo {
+            track_id,
+            handler,
+            timescale,
+            sample_entry,
+            samples: 0,
+            duration: 0,
+        });
+        tables.push(stbl);
+    }
+    if tracks.is_empty() {
+        return Err("no track".into());
+    }
+    if fragmented {
+        let mvex = child(moov, "mvex")?;
+        for t in &tracks {
+            if !mvex
+                .children
+                .iter()
+                .filter(|b| b.kind == "trex")
+                .any(|b| be32(&b.payload, 4).ok() == Some(t.track_id))
+            {
+                return Err(format!("no trex for track {}", t.track_id));
+            }
+        }
+        let mut last: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+        let rest = &boxes[moov_at + 1..];
+        let mut i = 0;
+        while i < rest.len() {
+            let moof = &rest[i];
+            if moof.kind != "moof" {
+                return Err(format!("{} where a moof was expected", moof.kind));
+            }
+            let mdat = rest
+                .get(i + 1)
+                .filter(|b| b.kind == "mdat")
+                .ok_or("moof without mdat")?;
+            let info = check_fragment(&data[moof.offset..mdat.offset + mdat.size])?;
+            let id = be32(&find(&moof.children, "traf/tfhd")?.payload, 4)?;
+            let t = tracks
+                .iter_mut()
+                .find(|t| t.track_id == id)
+                .ok_or_else(|| format!("fragment of unknown track {id}"))?;
+            if let Some(prev) = last.insert(id, info.base_time)
+                && info.base_time < prev
+            {
+                return Err(format!("track {id}: tfdt goes back"));
+            }
+            t.samples += info.sizes.len();
+            t.duration += info.duration();
+            i += 2;
+        }
+        return Ok(FileInfo {
+            fragmented,
+            moov_first: true,
+            duration,
+            tracks,
+        });
+    }
+    let mdat_at = boxes
+        .iter()
+        .position(|b| b.kind == "mdat")
+        .ok_or("no mdat")?;
+    let mdat = &boxes[mdat_at];
+    let end = (mdat.offset + mdat.size) as u64;
+    let start = end - mdat.payload.len() as u64;
+    for (t, stbl) in tracks.iter_mut().zip(&tables) {
+        let (samples, duration) = progressive_track(stbl, t.track_id, start, end)?;
+        t.samples = samples;
+        t.duration = duration;
+    }
+    Ok(FileInfo {
+        fragmented,
+        moov_first: moov_at < mdat_at,
+        duration,
+        tracks,
+    })
 }

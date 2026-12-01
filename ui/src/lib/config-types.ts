@@ -927,6 +927,11 @@ export interface DvrSettings {
    * disk of its own: a full archive disk must not take anything else down. It must not lie
    * inside `sessions/`, `audit/` or `config-history/`. */
   dir?: string | null;
+  /** Directory for the temporary files of progressive MP4 exports
+   * (`archive-{from}-{duration}.mp4?faststart=1`). A relative path is resolved against the
+   * directory of the config file. Default: `tmp` inside `settings.data_dir`. Leftover files
+   * are removed when gammity starts. Takes effect at once (no restart). */
+  export_tmp_dir?: string | null;
   /** Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to
    * `/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is
    * shadowed. Takes effect at once (no restart). */
@@ -3764,6 +3769,13 @@ export interface StreamCluster {
  * `settings.dvr.max_size_gb` bounds all archives. A change restarts only the recorder, never
  * the stream or its other outputs. See `docs/dvr.md`. */
 export interface StreamDvr {
+  /** Serve the clear forms of the archive (the HLS catch-up with TS segments when
+   * `encryption` is not set, the timeshift and clip TS streams, the MP4 export, and their
+   * relays) although an output of the stream encrypts with `drm`. Default `false`: those
+   * forms then answer 403 `drm_protected`, because anyone who may play the catch-up could
+   * otherwise copy the protected programme in the clear. Turn it on only when every
+   * client that may reach the archive is allowed to have the content unprotected. */
+  allow_clear?: boolean;
   /** Record this stream. A disabled archive keeps its data until retention removes it. */
   enabled?: boolean;
   /** Encrypt archived segments with AES-128 when they are served over HLS. The archive on

@@ -24,6 +24,7 @@
 //!
 //! Key bytes and credentials never reach a log, a metric or the status.
 
+pub mod archive;
 pub mod cpix;
 #[cfg(test)]
 pub(crate) mod fake_kms;
@@ -182,6 +183,8 @@ struct State {
     status: HashMap<String, Arc<ProviderStatus>>,
     /// Live sources by what they fetch.
     sources: HashMap<SourceKey, Weak<ProviderSource>>,
+    /// The exact-key sources of the archive (AD-68), by what they fetch.
+    archive_sources: HashMap<SourceKey, Weak<archive::ArchiveSource>>,
     /// `Some` while the ClearKey endpoint is on: the networks that get keys (empty:
     /// loopback only).
     clearkey: Option<Vec<Cidr>>,
@@ -419,6 +422,50 @@ impl DrmRegistry {
         stream: &str,
         output: &str,
     ) -> Result<Arc<Encryptor>, String> {
+        self.build_encryptor(cfg, stream, output, None)
+    }
+
+    /// The encryptor of the fMP4 forms of the archive of stream `stream` (AD-68), with the
+    /// keys of its output `output` (same provider, content id and key periods as the live
+    /// output) and a constant IV derived from the stream, the output and the provider instead
+    /// of a random one: every node and every restart then makes the same `cbcs` init segments
+    /// and fragments of a recorded segment (a constant IV is public, it is written in `tenc`).
+    /// The `cenc` IVs of archive fragments come from the remux itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::encryptor`].
+    pub fn archive_encryptor(
+        &self,
+        cfg: &OutputDrm,
+        stream: &str,
+        output: &str,
+    ) -> Result<Arc<Encryptor>, String> {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"gammity archive cbcs iv\0");
+        for part in [stream, output, cfg.provider.as_str()] {
+            h.update(part.as_bytes());
+            h.update([0]);
+        }
+        let digest = h.finalize();
+        let mut iv = [0u8; 16];
+        iv.copy_from_slice(&digest[..16]);
+        self.build_encryptor(cfg, stream, output, Some(iv))
+    }
+
+    fn build_encryptor(
+        &self,
+        cfg: &OutputDrm,
+        stream: &str,
+        output: &str,
+        constant_iv: Option<[u8; 16]>,
+    ) -> Result<Arc<Encryptor>, String> {
+        // The archive's encryptor (a given constant IV): 16-byte `cenc` IVs derived per sample.
+        let make = |c: CencConfig| match constant_iv {
+            Some(iv) => Encryptor::with_constant_iv(c, iv).map(Encryptor::with_derived_ivs),
+            None => Encryptor::new(c),
+        };
         let mut s = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let scheme = match cfg.scheme {
             DrmScheme::Cenc => Scheme::Cenc,
@@ -458,7 +505,7 @@ impl DrmRegistry {
                         }
                     }
                 }
-                return Encryptor::new(CencConfig {
+                return make(CencConfig {
                     scheme,
                     keys: keys.keys.clone(),
                     rotate_s: cfg.rotate_s,
@@ -492,6 +539,39 @@ impl DrmRegistry {
             systems: cfg.systems.clone(),
             rotate_s: cfg.rotate_s,
         };
+        if constant_iv.is_some() {
+            // The archive: exact keys of past periods from a source of its own, never the
+            // live source (no stand-in key, no move of its prefetch).
+            let src: Arc<archive::ArchiveSource> =
+                match s.archive_sources.get(&key).and_then(Weak::upgrade) {
+                    Some(src) => src,
+                    None => {
+                        let src = archive::ArchiveSource::new(
+                            archive::ArchiveSourceConfig {
+                                provider: cfg.provider.clone(),
+                                content_id: key.content_id.clone(),
+                                rotate_s: cfg.rotate_s,
+                                scheme,
+                                systems: systems.clone(),
+                            },
+                            Arc::clone(&remote.fetcher),
+                        );
+                        s.archive_sources.retain(|_, w| w.strong_count() > 0);
+                        s.archive_sources.insert(key, Arc::downgrade(&src));
+                        src
+                    }
+                };
+            return make(CencConfig {
+                scheme,
+                keys: Vec::new(),
+                rotate_s: cfg.rotate_s,
+                systems,
+                pssh_data: Vec::new(),
+                source: Some(src),
+            })
+            .map(Arc::new)
+            .map_err(|e| format!("DRM key provider {:?}: {e}", cfg.provider));
+        }
         let source = match s.sources.get(&key).and_then(Weak::upgrade) {
             Some(src) => src,
             None => {
@@ -514,7 +594,7 @@ impl DrmRegistry {
                 src
             }
         };
-        Encryptor::new(CencConfig {
+        make(CencConfig {
             scheme,
             keys: Vec::new(),
             rotate_s: cfg.rotate_s,

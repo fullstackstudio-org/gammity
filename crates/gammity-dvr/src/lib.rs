@@ -41,6 +41,7 @@ pub mod manager;
 pub mod reader;
 pub mod recorder;
 pub mod recover;
+pub mod remux;
 pub mod retention;
 pub mod sync;
 #[cfg(any(test, feature = "test-util"))]
@@ -61,6 +62,10 @@ pub use manager::{
 pub use reader::{ArchiveReader, RangeReader, SegmentMeta, TimeRange};
 pub use recorder::{
     DvrHandle, DvrRecorder, DvrRecorderFactory, RecorderConfig, SystemWall, WallClock,
+};
+pub use remux::{
+    ArchiveRemuxer, Mp4ExportOptions, RemuxFailure, RemuxSettings, TempRefusal, TempReservation,
+    plan_periods, reserve_temp, run_mp4_export, sweep_temp,
 };
 pub use retention::{FreeSpace, RetentionConfig, StatvfsFreeSpace};
 pub use timeshift::{End, FeedOptions, SegmentSource, run_export, run_timeshift};
