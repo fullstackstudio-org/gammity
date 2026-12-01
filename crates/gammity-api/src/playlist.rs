@@ -16,7 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use gammity_config::model::{Config, Output, PlaylistOutput, Stream};
+use gammity_config::model::{Config, Output, PlaylistOutput, Stream, StreamDvr};
 use gammity_core::access::{AccessProtocol, AccessRequest};
 use gammity_core::{OutputId, StreamId};
 
@@ -109,6 +109,12 @@ fn title(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// Days of catch-up the archive offers: its retention in whole days (rounded up, at least 1).
+/// An archive bounded by size only has no fixed retention and advertises the minimum, a day.
+fn catchup_days(dvr: &StreamDvr) -> u32 {
+    dvr.retention_h.map_or(1, |h| h.div_ceil(24).max(1))
+}
+
 /// Renders the playlist. `base` is the scheme and host (`https://tv.example.net`, or empty
 /// for relative URLs), `suffix` the query string to append (`?token=...`, or empty).
 pub(crate) fn render(entries: &[Candidate<'_>], base: &str, suffix: &str) -> String {
@@ -129,6 +135,15 @@ pub(crate) fn render(entries: &[Candidate<'_>], base: &str, suffix: &str) -> Str
         }
         if let Some(category) = &s.category {
             out.push_str(&format!(" group-title=\"{}\"", attr(category)));
+        }
+        if let Some(dvr) = &s.dvr {
+            // Catch-up from the guide of an IPTV player (AD-21): the player fills in the start
+            // (Unix seconds) and the length (seconds) of the programme it wants to replay.
+            out.push_str(&format!(
+                " catchup=\"default\" catchup-days=\"{}\" catchup-source=\"{base}/dvr/{}/index-${{start}}-${{duration}}.m3u8{suffix}\"",
+                catchup_days(dvr),
+                s.id,
+            ));
         }
         out.push(',');
         out.push_str(&title(name));
@@ -371,6 +386,75 @@ mod tests {
              #EXTINF:-1 tvg-id=\"sport.nl\" tvg-name=\"sport\",sport\n\
              https://tv.example.net/live/sport.ts?token=ab\n"
         );
+    }
+
+    const DVR: &str = r#"{ "id": "film", "name": "Film", "tvg_id": "film.nl",
+        "dvr": { "retention_h": 72 },
+        "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+        "outputs": [{ "type": "http_ts", "id": "t" }] }"#;
+    const DVR_SIZE: &str = r#"{ "id": "sized", "dvr": { "max_size_gb": 10 },
+        "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+        "outputs": [{ "type": "http_ts", "id": "t" }] }"#;
+
+    /// Golden: streams without `dvr` render exactly as before the catch-up attributes existed.
+    #[test]
+    fn a_playlist_without_dvr_is_unchanged() {
+        let c = parse(&[A, B]);
+        let text = render(
+            &candidates(&c, Kind::Hls, false),
+            "https://tv.example.net",
+            "",
+        );
+        assert_eq!(
+            text,
+            "#EXTM3U\n\
+             #EXTINF:-1 tvg-id=\"news.nl\" tvg-name=\"News 'One'\" tvg-logo=\"https://img.example.net/n.png\" group-title=\"News\",News \"One\"\n\
+             https://tv.example.net/hls/news/index.m3u8\n\
+             #EXTINF:-1 tvg-id=\"sport.nl\" tvg-name=\"sport\",sport\n\
+             https://tv.example.net/live/sport.ts\n"
+        );
+        assert!(!text.contains("catchup"));
+    }
+
+    #[test]
+    fn dvr_streams_carry_the_catch_up_attributes() {
+        let c = parse(&[A, DVR, DVR_SIZE]);
+        let text = render(
+            &candidates(&c, Kind::Ts, false),
+            "https://tv.example.net",
+            "?token=ab",
+        );
+        assert_eq!(
+            text,
+            "#EXTM3U\n\
+             #EXTINF:-1 tvg-id=\"news.nl\" tvg-name=\"News 'One'\" tvg-logo=\"https://img.example.net/n.png\" group-title=\"News\",News \"One\"\n\
+             https://tv.example.net/play/news?token=ab\n\
+             #EXTINF:-1 tvg-id=\"film.nl\" tvg-name=\"Film\" catchup=\"default\" catchup-days=\"3\" catchup-source=\"https://tv.example.net/dvr/film/index-${start}-${duration}.m3u8?token=ab\",Film\n\
+             https://tv.example.net/play/film?token=ab\n\
+             #EXTINF:-1 tvg-id=\"sized\" tvg-name=\"sized\" catchup=\"default\" catchup-days=\"1\" catchup-source=\"https://tv.example.net/dvr/sized/index-${start}-${duration}.m3u8?token=ab\",sized\n\
+             https://tv.example.net/play/sized?token=ab\n"
+        );
+        // Relative URLs and no token.
+        let text = render(&candidates(&c, Kind::Ts, false)[1..2], "", "");
+        assert!(
+            text.contains("catchup-source=\"/dvr/film/index-${start}-${duration}.m3u8\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn retention_rounds_up_to_whole_days() {
+        let days = |h: Option<u32>| {
+            catchup_days(&StreamDvr {
+                retention_h: h,
+                ..StreamDvr::default()
+            })
+        };
+        assert_eq!(days(Some(1)), 1);
+        assert_eq!(days(Some(24)), 1);
+        assert_eq!(days(Some(25)), 2);
+        assert_eq!(days(Some(168)), 7);
+        assert_eq!(days(None), 1);
     }
 
     #[test]

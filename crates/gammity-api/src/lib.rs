@@ -18,6 +18,7 @@ mod convert;
 pub mod cors;
 pub mod dto;
 pub mod dvr;
+mod dvr_programmes;
 mod epg_http;
 pub mod history;
 pub mod link;

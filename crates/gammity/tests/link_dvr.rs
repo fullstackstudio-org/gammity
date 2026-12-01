@@ -173,6 +173,30 @@ fn probe(file: &Path) -> String {
 fn an_edge_without_an_archive_plays_the_catch_up_of_the_origin() {
     let rig = LinkRig::new("dvr");
     let (pa, pb) = (Ports::new(), Ports::new());
+    // The edge has a guide too: programmes relative to now, so the origin's recording covers
+    // "Rec" completely a little over 40 seconds from now. (The loader keeps programmes that
+    // have not ended, so none of them is from the past.)
+    let t_s = now_s();
+    let guide = rig.root().join("guide.xml");
+    std::fs::write(
+        &guide,
+        format!(
+            "<tv><channel id=\"c1\"><display-name>C1</display-name></channel>\n{}</tv>",
+            [
+                (t_s + 20, t_s + 40, "Rec"),
+                (t_s + 40, t_s + 7200, "Open"),
+                (t_s + 7200, t_s + 10_800, "Later"),
+            ]
+            .iter()
+            .map(|(a, b, t)| format!(
+                "<programme start=\"{}\" stop=\"{}\" channel=\"c1\"><title>{t}</title></programme>\n",
+                xmltv_time(*a),
+                xmltv_time(*b)
+            ))
+            .collect::<String>()
+        ),
+    )
+    .unwrap();
     let a = LinkNode::start_full(
         rig.root(),
         "a",
@@ -195,9 +219,13 @@ fn an_edge_without_an_archive_plays_the_catch_up_of_the_origin() {
         json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
         json!([{ "id": "edge", "inputs": [
             { "type": "gammity", "id": "g", "from": ["a"], "stream": "cam" }
-        ] }]),
+        ], "outputs": [{ "type": "http_ts", "id": "ts" }],
+           "epg": { "source": "guide", "channel": "c1" } }]),
         &json!(["api", "play"]),
-        &json!({}),
+        &json!({
+            "epg": { "sources": [{ "id": "guide", "type": "xmltv", "path": guide }] },
+            "http": { "playlist": { "enabled": true } }
+        }),
         &[],
     );
 
@@ -285,6 +313,65 @@ fn an_edge_without_an_archive_plays_the_catch_up_of_the_origin() {
     assert!(vtt.text().starts_with("WEBVTT"), "{}", vtt.text());
     assert!(vtt.text().contains("-preview.jpg"));
 
+    // Catch-up by programme on the edge, which has no archive of its own: the M3U lists the
+    // catch-up attributes, and the programmes endpoint marks "Rec" recorded from the origin's
+    // range once that covers it.
+    let playlist = fetch(b.api(), "/playlist.m3u8");
+    assert_eq!(playlist.status, 200, "{}", playlist.text());
+    let playlist = playlist.text();
+    assert!(
+        playlist.contains("catchup=\"default\" catchup-days=\"1\" catchup-source=\"")
+            && playlist.contains("/dvr/edge/index-${start}-${duration}.m3u8\""),
+        "{playlist}"
+    );
+    wait_until(
+        "the origin's range covers Rec and reaches into Open",
+        Duration::from_secs(90),
+        || {
+            let r = fetch(b.api(), "/dvr/edge/recording_status.json");
+            let status: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+            ranges(&status)
+                .first()
+                .is_some_and(|(f, t)| *f <= t_s + 20 && *t >= t_s + 46)
+        },
+    );
+    let list = b.data(&format!(
+        "/api/v1/streams/edge/dvr/programmes?from={}&to={}",
+        t_s - 10,
+        t_s + 12_000
+    ));
+    let rows = list["programmes"].as_array().unwrap();
+    let recorded = |title: &str| {
+        rows.iter()
+            .find(|p| p["title"] == title)
+            .unwrap_or_else(|| panic!("no {title}: {list}"))["recorded"]
+            .clone()
+    };
+    assert_eq!(recorded("Rec"), "full", "{list}");
+    assert_eq!(recorded("Open"), "partial", "{list}");
+    assert_eq!(recorded("Later"), "none", "{list}");
+    let rec = rows.iter().find(|p| p["title"] == "Rec").unwrap();
+    let url = rec["url"].as_str().unwrap();
+    assert_eq!(url, format!("/dvr/edge/index-{}-20.m3u8", t_s + 20));
+    // The URL plays (relayed from the origin), and so does the redirect by time.
+    let vod = fetch(b.api(), url);
+    assert_eq!(vod.status, 200, "{}", vod.text());
+    let redirect = fetch(
+        b.api(),
+        &format!("/dvr/edge/programme-{}.m3u8?x=1", t_s + 30),
+    );
+    assert_eq!(redirect.status, 302);
+    assert_eq!(
+        redirect.header("location"),
+        Some(format!("{url}?x=1").as_str())
+    );
+    let clip = fetch(b.api(), &format!("/dvr/edge/programme-{}.ts", t_s + 30));
+    assert_eq!(clip.status, 302);
+    assert_eq!(
+        fetch(b.api(), &format!("/dvr/edge/programme-{}.m3u8", t_s + 7300)).status,
+        404
+    );
+
     // The same through the Flussonic layout of the edge.
     let alias = fetch(b.api(), "/edge/recording_status.json");
     assert_eq!(alias.status, 200);
@@ -357,4 +444,25 @@ fn now_s() -> i64 {
             .as_secs(),
     )
     .unwrap()
+}
+
+/// `YYYYMMDDHHMMSS +0000` without a date library: civil-from-days (Howard Hinnant).
+fn xmltv_time(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}{:02}{:02}{:02} +0000",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
 }

@@ -42,6 +42,8 @@ use crate::auth::AuthState;
 mod dash;
 #[path = "play_dvr.rs"]
 pub(crate) mod dvr;
+#[cfg(test)]
+pub(crate) use dvr::{DvrFile, parse_file as dvr_parse_file};
 #[path = "play_epg.rs"]
 mod epg;
 #[path = "play_hls.rs"]
@@ -66,6 +68,9 @@ pub struct PlayState {
     exports: Option<gammity_epg::ExportManager>,
     /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
+    /// The guide, for `programme-{unix}.m3u8` of the archive routes, see
+    /// [`PlayState::with_epg_store`].
+    epg: Option<gammity_epg::EpgStore>,
     /// `Access-Control-Allow-Origin` of HLS and DASH responses (`None`: no CORS header).
     cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
     /// The DVR catch-up routes (`/dvr/{stream}/...`), see [`PlayState::with_dvr`].
@@ -84,6 +89,7 @@ impl PlayState {
             view,
             auth: None,
             exports: None,
+            epg: None,
             trusted_proxies: Arc::new(ArcSwap::from_pointee(Vec::new())),
             cors_origin: Arc::new(arc_swap::ArcSwapOption::from_pointee(
                 HeaderValue::from_static("*"),
@@ -103,6 +109,15 @@ impl PlayState {
         config: gammity_config::ConfigStore,
     ) -> Self {
         self.dvr = Some(Arc::new(dvr::DvrPlay::new(handle, config)));
+        self
+    }
+
+    /// Lets the archive routes resolve `programme-{unix}.m3u8` and `programme-{unix}.ts`
+    /// through the guide of `store` (AD-21): a redirect to the programme on air at `unix`.
+    /// Without it those names answer `404`.
+    #[must_use]
+    pub fn with_epg_store(mut self, store: gammity_epg::EpgStore) -> Self {
+        self.epg = Some(store);
         self
     }
 

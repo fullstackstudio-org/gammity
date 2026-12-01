@@ -159,6 +159,8 @@ struct Resolved {
     id: Arc<str>,
     /// Days to keep programmes for; `None` when nobody uses the channel.
     days: Option<u32>,
+    /// Days of programmes that have ended to keep as well.
+    past_days: u32,
 }
 
 #[derive(Default)]
@@ -358,6 +360,7 @@ impl State<'_> {
         let r = Resolved {
             id: Arc::from(mapped.as_ref()),
             days: self.opts.demand.days_for(&mapped),
+            past_days: self.opts.demand.past_days_for(&mapped),
         };
         if self.resolved.len() < self.opts.limits.max_channels {
             self.resolved.insert(raw.to_owned(), r.clone());
@@ -515,9 +518,10 @@ impl State<'_> {
         };
         let now = self.opts.now;
         let window_end = now.saturating_add(i64::from(days) * DAY_S);
+        let past_s = i64::from(resolved.past_days) * DAY_S;
         let over = match stop {
-            Some(stop) => stop <= now,
-            None => start < now - MISSING_STOP_GRACE_S,
+            Some(stop) => stop <= now - past_s,
+            None => start < now - MISSING_STOP_GRACE_S.max(past_s),
         };
         if over || start >= window_end {
             return;
@@ -812,6 +816,7 @@ mod tests {
                 demand: Demand {
                     all_days: None,
                     channels: wanted.iter().map(|(c, d)| ((*c).to_owned(), *d)).collect(),
+                    ..Demand::default()
                 },
                 id_map: SourceIdMap::default(),
                 limits: Limits::default(),
@@ -912,6 +917,25 @@ mod tests {
             .filter_map(Programme::primary_title)
             .collect();
         assert_eq!(titles, vec!["running", "last"]);
+    }
+
+    #[test]
+    fn a_past_demand_keeps_ended_programmes_inside_its_days() {
+        let mut f = Fixture::new(&[("c", 1)]);
+        f.now = utc("20260131120000").unwrap();
+        f.demand.past.insert("c".to_owned(), 2);
+        let xml = r#"<tv><channel id="c"/>
+          <programme start="20260128000000" stop="20260128100000" channel="c"><title>too old</title></programme>
+          <programme start="20260129110000" stop="20260129120001" channel="c"><title>two days ago</title></programme>
+          <programme start="20260131000000" stop="20260131110000" channel="c"><title>this morning</title></programme>
+          <programme start="20260131110000" stop="20260131120001" channel="c"><title>running</title></programme>
+        </tv>"#;
+        let parsed = f.parse(xml).unwrap();
+        let titles: Vec<_> = parsed.programmes["c"]
+            .iter()
+            .filter_map(Programme::primary_title)
+            .collect();
+        assert_eq!(titles, vec!["two days ago", "this morning", "running"]);
     }
 
     #[test]

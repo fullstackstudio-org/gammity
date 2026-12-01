@@ -231,6 +231,15 @@ upstream whose guide a stream mirrors (`link` names the upstream, `url` is only 
 loaded like XMLTV sources, but through the signed gammity link, see [link.md](link.md#the-guide-the-epg-of-a-linked-stream).
 A file that sets `link` or an id starting with `_` is refused.
 
+## Catch-up by programme
+
+A stream with `streams[].epg` and a DVR archive can be replayed by programme: the API lists the programmes of its
+channel with what is recorded of each (`GET /streams/{id}/dvr/programmes`), and `programme-{unix}.m3u8` redirects to the
+programme on air at a time. The guide is only read, never copied into the archive; `streams[].dvr.epg_padding_s` widens
+the range on both sides. See [dvr.md](dvr.md#catch-up-by-programme).
+For that, a source keeps the programmes that have already ended of the channels of streams with a DVR archive, for the
+retention of the archive (rounded up to days, at most 14 days; 7 for an archive bounded by size only), across refreshes.
+
 ## XMLTV exports
 
 `epg.exports[]` turns the sources in the store (XMLTV and `eit`, any mix) into one XMLTV document, written to a

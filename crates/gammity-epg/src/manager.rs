@@ -424,6 +424,7 @@ pub async fn test_source(source: &EpgSource, limits: Limits) -> Result<SourceTes
     let demand = Arc::new(Demand {
         all_days: Some(14),
         channels: std::collections::BTreeMap::new(),
+        ..Demand::default()
     });
     let loaded = source::load(
         &client,
@@ -548,6 +549,12 @@ impl SourceTask {
                     );
                     for w in &warnings {
                         tracing::warn!(source = %self.id, "{w}");
+                    }
+                    // Programmes that ended since the last load may be gone from the file:
+                    // keep them for as long as an archive can still be replayed.
+                    let mut data = data;
+                    if let Some(old) = self.store.data(&self.id) {
+                        data.carry_over_past(&old, |c| demand.past_days_for(c), now);
                     }
                     self.store.publish(&self.id, data, warnings, now);
                     validators = Some(new);

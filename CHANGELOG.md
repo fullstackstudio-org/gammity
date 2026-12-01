@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+
+- DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
+  guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs
+  to play it; `programme-{unix}.m3u8` and `.ts` below `/dvr/{stream}/` (and the Flussonic alias) redirect (302, query
+  string kept) to the programme on air at that time, and answer 404 without a guide or a recording.
+  `streams[].dvr.epg_padding_s` (default 0) widens the range on both sides. The M3U playlist adds `catchup`,
+  `catchup-days` and `catchup-source` to streams with a DVR archive; streams without one are listed exactly as
+  before. The guide is only read, never stored with the archive. `EpgStore::programmes_between` is the range query.
+  A stream with `dvr.sync.mode: "proxy"` (no local archive) gets programme catch-up too: the ranges of its link
+  upstreams count as recorded. A source now keeps the programmes that have already ended of the channels of streams
+  with a DVR archive, for the retention of the archive (at most 14 days), across refreshes, so past programmes stay
+  listed.
 - Catch-up over the gammity link (task 15L.8). The publisher answers `GET /link/v1/streams/{id}/dvr/<file>` for
   every catch-up file (playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) to peers
   with the `dvr` share, through the normal archive code in a peer mode: no play policy, no viewer session, never

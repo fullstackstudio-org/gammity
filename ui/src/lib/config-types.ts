@@ -3140,6 +3140,11 @@ export interface StreamDvr {
    * disk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and
    * every segment carries its own IV in the playlist. */
   encryption?: HlsEncryption | null;
+  /** Seconds added on both sides of a programme when the guide offers it for catch-up
+   * (`GET /streams/{id}/dvr/programmes` and `programme-{unix}.m3u8`), so a programme that
+   * starts a little early or runs a little late is still fully inside the range. Needs
+   * `streams[].epg`. */
+  epg_padding_s?: number;
   /** Longest range in hours of a catch-up (VOD) playlist and of a clip export. */
   max_clip_h?: number;
   /** How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,

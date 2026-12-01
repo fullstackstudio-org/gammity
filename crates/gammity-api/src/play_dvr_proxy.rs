@@ -69,7 +69,8 @@ pub(crate) fn render(file: DvrFile) -> Option<String> {
         DvrFile::Event { from_s } => format!("index-{from_s}-now.m3u8"),
         DvrFile::Sliding { delay_s } => format!("timeshift_rel-{delay_s}.m3u8"),
         DvrFile::Segment { start_ms } => format!("{start_ms}.ts"),
-        DvrFile::Key { .. } => return None,
+        // Resolved here from the guide; the redirect target is what gets relayed.
+        DvrFile::Key { .. } | DvrFile::Programme { .. } => return None,
         DvrFile::TsAbs { from_s } => format!("timeshift_abs-{from_s}.ts"),
         DvrFile::TsRel { delay_s } => format!("timeshift_rel-{delay_s}.ts"),
         DvrFile::Export { from_s, duration_s } => format!("archive-{from_s}-{duration_s}.ts"),
@@ -102,7 +103,7 @@ pub(crate) fn window(file: DvrFile, now_ms: i64) -> Option<(i64, i64)> {
             point(at_s * 1000)
         }
         DvrFile::Thumb(ThumbFile::Mp4 { at_s: None }) => point(now_ms),
-        DvrFile::Status | DvrFile::Key { .. } => None,
+        DvrFile::Status | DvrFile::Key { .. } | DvrFile::Programme { .. } => None,
     }
 }
 
@@ -178,7 +179,9 @@ fn local_type(file: DvrFile) -> (&'static str, &'static str) {
         DvrFile::Thumb(ThumbFile::Jpg { .. }) => ("image/jpeg", "private, max-age=3600"),
         DvrFile::Thumb(ThumbFile::Mp4 { .. }) => ("video/mp4", "private, max-age=3600"),
         DvrFile::Thumb(ThumbFile::Vtt { .. }) => ("text/vtt; charset=utf-8", "no-cache"),
-        DvrFile::Status | DvrFile::Key { .. } => ("application/octet-stream", "no-store"),
+        DvrFile::Status | DvrFile::Key { .. } | DvrFile::Programme { .. } => {
+            ("application/octet-stream", "no-store")
+        }
     }
 }
 

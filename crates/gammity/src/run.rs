@@ -159,6 +159,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_auth(api.auth().clone())
         .with_exports(epg.exports().clone())
         .with_dvr(engine.dvr().clone(), store.clone())
+        .with_epg_store(epg.store().clone())
         // Catch-up of streams with `dvr.sync.mode: "proxy"` is relayed from link upstreams.
         .with_dvr_relay(api.link().dvr_proxy())
         // A play request for a stream a mirror rule does not derive yet reads the mirrored

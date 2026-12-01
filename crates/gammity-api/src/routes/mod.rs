@@ -8,6 +8,7 @@ pub(crate) mod cas;
 pub(crate) mod cluster;
 pub(crate) mod config;
 pub(crate) mod dvr;
+pub(crate) mod dvr_programmes;
 pub(crate) mod dvr_urls;
 pub(crate) mod epg;
 pub(crate) mod helpers;

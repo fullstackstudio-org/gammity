@@ -17,7 +17,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use gammity_config::model::EpgSourceType;
 use tokio::sync::watch;
 
-use crate::model::{ChannelSnapshot, NowNext, clean_overlaps};
+use crate::model::{ChannelSnapshot, NowNext, Programme, clean_overlaps};
 use crate::xmltv::Parsed;
 
 /// A channel as seen by watchers: `None` while the source has no such channel.
@@ -80,6 +80,50 @@ impl SourceData {
                 .map(|s| (Arc::clone(&s.channel.id), Arc::new(s)))
                 .collect(),
             events,
+        }
+    }
+
+    /// Keeps the programmes of `old` that have already ended (before `now`, within the days
+    /// `past_days` allows for the channel) in this fresh data, so a refresh of a source whose
+    /// file only lists what is still to come does not forget what an archive can replay.
+    ///
+    /// Only channels with a past demand are touched and only programmes inside that window
+    /// are carried, so the memory stays bounded by `past_days` per demanded channel. A
+    /// programme of the new data wins over an old one that overlaps it.
+    pub fn carry_over_past(&mut self, old: &SourceData, past_days: impl Fn(&str) -> u32, now: i64) {
+        for (id, snapshot) in &mut self.channels {
+            let days = past_days(id);
+            if days == 0 {
+                continue;
+            }
+            let cutoff = now - i64::from(days) * crate::demand::DAY_S;
+            let Some(before) = old.channel(id) else {
+                continue;
+            };
+            let mut merged: Vec<Programme> = before
+                .programmes
+                .iter()
+                .filter(|p| p.stop <= now && p.stop > cutoff)
+                .cloned()
+                .collect();
+            if merged.is_empty() {
+                continue;
+            }
+            // Old first, new after: on a clash the stable sort leaves the new one later, and
+            // the overlap cleaning cuts the old one short.
+            merged.extend(
+                snapshot
+                    .programmes
+                    .iter()
+                    .filter(|p| p.stop > cutoff)
+                    .cloned(),
+            );
+            clean_overlaps(&mut merged);
+            self.events = self.events + merged.len() - snapshot.programmes.len();
+            *snapshot = Arc::new(ChannelSnapshot {
+                channel: snapshot.channel.clone(),
+                programmes: Arc::from(merged),
+            });
         }
     }
 
@@ -462,6 +506,30 @@ impl EpgStore {
         Some(self.channel(source, channel)?.now_next(at))
     }
 
+    /// The data of a source as it is now.
+    #[must_use]
+    pub fn data(&self, id: &str) -> Option<Arc<SourceData>> {
+        self.read().sources.get(id).map(|e| Arc::clone(&e.data))
+    }
+
+    /// The programmes of a channel that overlap `[from, to)` (Unix seconds), in start order, or
+    /// `None` when the source or channel does not exist (yet). Reads the current snapshot; the
+    /// lock is held only to clone it.
+    #[must_use]
+    pub fn programmes_between(
+        &self,
+        source: &str,
+        channel: &str,
+        from: i64,
+        to: i64,
+    ) -> Option<Vec<crate::model::Programme>> {
+        Some(
+            self.channel(source, channel)?
+                .overlapping(from, to)
+                .to_vec(),
+        )
+    }
+
     /// Follows one channel of one source: the receiver holds the channel as it is now (`None`
     /// when the source or channel does not exist yet) and is notified when its data changes.
     ///
@@ -601,5 +669,120 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["b", "a"]
         );
+    }
+
+    fn titles(list: &[crate::model::Programme]) -> Vec<&str> {
+        list.iter().filter_map(|p| p.primary_title()).collect()
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_ended_programmes_inside_the_past_window() {
+        let store = EpgStore::new();
+        store.register(info("a"));
+        let c: Arc<str> = Arc::from("c");
+        let now = 10 * 86_400;
+        let day = 86_400;
+        store.publish(
+            "a",
+            data(
+                "c",
+                vec![
+                    programme(&c, now - 4 * day, now - 4 * day + 100, "four days ago"),
+                    programme(&c, now - 2 * day, now - 2 * day + 100, "two days ago"),
+                    programme(&c, now - 100, now + 100, "running"),
+                ],
+            ),
+            vec![],
+            now - 50,
+        );
+        // The next file only lists what is still to come.
+        let mut fresh = data(
+            "c",
+            vec![
+                programme(&c, now - 100, now + 100, "running"),
+                programme(&c, now + 100, now + 200, "next"),
+            ],
+        );
+        let old = store.data("a").unwrap();
+        fresh.carry_over_past(&old, |_| 3, now);
+        assert_eq!(fresh.event_count(), 3);
+        store.publish("a", fresh, vec![], now);
+        let kept = store.programmes_between("a", "c", 0, now + 1000).unwrap();
+        assert_eq!(titles(&kept), ["two days ago", "running", "next"]);
+        assert_eq!(store.source("a").unwrap().events, 3);
+
+        // Without a past demand nothing is carried over; carrying is repeatable and the
+        // window moves on (the programme of two days ago has left).
+        let mut again = data("c", vec![programme(&c, now + 100, now + 200, "next")]);
+        again.carry_over_past(&store.data("a").unwrap(), |_| 0, now);
+        assert_eq!(again.event_count(), 1);
+        let mut later = data(
+            "c",
+            vec![programme(&c, now + day + 100, now + day + 200, "next day")],
+        );
+        later.carry_over_past(&store.data("a").unwrap(), |_| 3, now + 2 * day);
+        let list = later.channel("c").unwrap();
+        assert_eq!(
+            list.programmes
+                .iter()
+                .filter_map(|p| p.primary_title())
+                .collect::<Vec<_>>(),
+            ["running", "next", "next day"],
+            "{list:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_programme_wins_over_a_carried_one_that_overlaps_it() {
+        let c: Arc<str> = Arc::from("c");
+        let old = data("c", vec![programme(&c, 100, 300, "old")]);
+        let mut fresh = data("c", vec![programme(&c, 200, 600, "new")]);
+        fresh.carry_over_past(&old, |_| 1, 400);
+        let list = fresh.channel("c").unwrap();
+        let got: Vec<_> = list
+            .programmes
+            .iter()
+            .map(|p| (p.primary_title().unwrap(), p.start, p.stop))
+            .collect();
+        assert_eq!(got, [("old", 100, 200), ("new", 200, 600)]);
+    }
+
+    #[test]
+    fn range_query_returns_the_programmes_that_overlap() {
+        let store = EpgStore::new();
+        store.register(info("a"));
+        let c: Arc<str> = Arc::from("c");
+        store.publish(
+            "a",
+            data(
+                "c",
+                vec![
+                    programme(&c, 100, 200, "one"),
+                    programme(&c, 200, 300, "two"),
+                    programme(&c, 400, 500, "three"),
+                ],
+            ),
+            vec![],
+            1,
+        );
+        let q = |from, to| store.programmes_between("a", "c", from, to).unwrap();
+        assert_eq!(titles(&q(0, 1000)), ["one", "two", "three"]);
+        // Inside one programme.
+        assert_eq!(titles(&q(150, 160)), ["one"]);
+        // Touching ends do not overlap: [200, 300) is exactly "two".
+        assert_eq!(titles(&q(200, 300)), ["two"]);
+        assert_eq!(titles(&q(100, 200)), ["one"]);
+        // A gap between programmes, and before or after everything.
+        assert!(q(300, 400).is_empty());
+        assert!(q(0, 100).is_empty());
+        assert!(q(500, 900).is_empty());
+        // One second into the next programme.
+        assert_eq!(titles(&q(199, 201)), ["one", "two"]);
+        // Empty and inverted ranges give nothing.
+        assert!(q(150, 150).is_empty());
+        assert!(q(300, 100).is_empty());
+        // An unknown source or channel is `None`, not an empty list.
+        assert!(store.programmes_between("a", "nope", 0, 10).is_none());
+        assert!(store.programmes_between("nope", "c", 0, 10).is_none());
     }
 }
