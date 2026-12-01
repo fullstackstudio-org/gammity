@@ -37,9 +37,10 @@ other stream keeps running. ffmpeg installed later is found within a minute, or 
   replaced as a whole. `gop_s`/`gop_frames`, `channels`/`layout` and `volume_db`/`volume` are one setting each:
   the pair of the transcoder replaces the pair of the profile.
 - `transcode_profiles[]`: the same fields under an `id`, for reuse by several transcoders.
-- `settings.transcoding`: `max_processes` (default 8), `nice` (default 5) and `gpus[]` (`device`, `enabled`,
-  `max_sessions`, `max_memory_mb`; a GPU without an entry gets 16 sessions and the memory the probe finds; see
-  [GPU manager](#gpu-manager-task-136)).
+- `settings.transcoding`: `max_processes` (default 8), `nice` (default 5), `start_grace_s` (default 30, 1 to 300)
+  and `max_concurrent_starts` (default 4, 1 to 256; see [Cold starts](#cold-starts-start-grace-and-start-pacing))
+  and `gpus[]` (`device`, `enabled`, `max_sessions`, `max_memory_mb`; a GPU without an entry gets 16 sessions and
+  the memory the probe finds; see [GPU manager](#gpu-manager-task-136)).
 - Input `{ "type": "transcode", "transcoder": "<id>", "rendition": "<id>" }`: the rendition as a stream, with
   failover, analyzer, outputs and access like any input. A transcoder must not read a stream that is fed by one
   of its own renditions, directly or through other transcoders (validation refuses the loop).
@@ -384,9 +385,11 @@ input reads it (on air or as a standby input). 5 s after the last reader stopped
 went idle, a removed input) the worker stops. A source stream with `on_demand` is kept running while its transcoder
 needs it, as if the transcoder were a viewer.
 
-**States.** `idle` (no reader), `queued` (`settings.transcoding.max_processes` workers run already), `starting`
+**States.** `idle` (no reader), `queued` (`settings.transcoding.max_processes` workers run already, the GPU is
+full, or other workers are starting on the same device: see [Cold starts](#cold-starts-start-grace-and-start-pacing)), `starting`
 (probing ffmpeg, waiting for the source stream, waiting for ffmpeg to deliver), `running`, `backoff` (the worker
-failed; started again after 1 s, doubling up to 30 s, back to 1 s after 30 s of good running), `failed` (an error a
+failed; started again after 1 s, doubling up to 30 s, back to 1 s after 30 s of good running; each delay is drawn
+between half of that and all of it, so workers that failed together do not restart together), `failed` (an error a
 restart will not fix: the command cannot be built, an encoder or filter is missing, ffmpeg reports a device or
 encoder error before it delivered anything; tried again every 60 s, on a config change and on
 `POST /transcoders/{id}/restart`), `unavailable` (no ffmpeg; the same retries) and `disabled`.
@@ -410,7 +413,7 @@ long that a socket path would not fit the 107 bytes of a unix socket address, th
 **Feeding and reading.** A feeder reads the source stream's bus and queues chunks for ffmpeg's stdin without ever
 waiting: chunks it lagged behind and chunks that do not fit the queue are dropped and counted (`input_lagged`,
 `input_dropped`). A write to stdin that does not finish within 2 s means ffmpeg stopped reading: it is killed
-(`stdin_stalls`). The source's PAT and PMT are written first, so ffmpeg finds the tables at once. Every rendition
+(`stdin_stalls`); during the start grace (see below) a write may wait until the grace is over. The source's PAT and PMT are written first, so ffmpeg finds the tables at once. Every rendition
 socket is read through the TS aligner and published on the rendition bus without copying; the bus of a rendition
 stays across worker restarts and config changes, so the rendition streams keep running (and fail over to a backup
 input while there is no data).
@@ -479,10 +482,48 @@ last messages; `POST /api/v1/transcoders/{id}/restart` restarts the worker now. 
 Tests: `crates/gammity-transcode/tests/manager.rs` drives the state machine with a fake worker (echo, hang, exit,
 slow reader, device error, never connecting, ignoring SIGTERM): demand start, linger stop, crash and backoff, `kill`,
 the output watchdog, a stdin stall, a missing binary, queueing, a config change, the source going off air and back,
-changed source tracks, a contained panic and 100 start/stop cycles without a leaked worker or socket.
+changed source tracks, a contained panic and 100 start/stop cycles without a leaked worker or socket; a herd of 12
+GPU workers that each take 1.2 s to initialise (three times the stall limit) starts without a stall kill, a cold start
+is paced per GPU (never more than `max_concurrent_starts` initialising on a device, starts spaced) and workers that
+fail together get restart delays that are spread. `crates/gammity-transcode/tests/slow_start_real.rs` runs the real
+ffmpeg behind a wrapper that sleeps 4 s before it starts (skipped without ffmpeg): three such workers reach
+`running` without a stall or a restart.
 `crates/gammity/tests/transcode_stream.rs` runs a real ffmpeg (skipped without one): the rendition reaches the
 analyzer without continuity errors and `kill -9` of ffmpeg fails the rendition stream over to its backup while a new
 worker starts.
+
+### Cold starts: start grace and start pacing
+
+When gammity starts, restarts or reloads a config that restarts many transcoders, every worker starts at once. A
+hardware worker first brings up its GPU context (CUDA for NVENC, a VAAPI or QSV device); with dozens of them
+initialising on the same GPUs at the same moment that takes seconds, and while it does, ffmpeg neither reads its
+stdin nor opens its outputs. Before, the 2 s stdin stall killed such workers, the whole herd restarted after
+the same backoff and stalled again: on the office build server (2x GTX 1080 Ti) a cold start of 40 NVENC 1080p
+transcoders levelled off at 22 to 24 running channels whatever the number of GPUs, with the encoders 20 to 80 %
+busy. Three things keep a cold start apart:
+
+- **Start grace.** A worker is in its start phase from its launch until a rendition delivers its first output. During
+  that phase, at most `settings.transcoding.start_grace_s` seconds for a hardware pipeline (default 30) and 5 s for
+  a software one, the stdin stall, the output watchdog (10 s), the source-idle check (10 s) and the accept timeout
+  of the rendition sockets (10 s) wait at least until the grace is over. The first output ends the grace at once:
+  from then on the normal limits apply. A worker that has not delivered when the grace runs out is judged like
+  any other (a stdin write that has blocked since the start counts as a stall then).
+- **Start pacing.** At most `settings.transcoding.max_concurrent_starts` workers (default 4) per GPU are in their
+  start phase at the same time, and two starts on the same device are at least 250 ms apart. A worker that waits
+  for its start is `queued` with the reason "waiting to start: other workers are starting on nvidia:0
+  (settings.transcoding.max_concurrent_starts)"; it holds its process slot and its GPU sessions meanwhile. A
+  worker gives its start back when it delivers, when its start grace is over or when the run ends. A pipeline that
+  decodes on one GPU and encodes on another needs a start on both. Software workers are paced on the CPU with a
+  limit of at least one start per core (`max(max_concurrent_starts, cores)`).
+- **Jittered restarts.** Each restart delay is drawn between half of the backoff delay and all of it (also for the
+  60 s retries of `failed` and `unavailable`), so workers that failed together come back spread out instead of as
+  a herd.
+
+A cold start of 40 NVENC transcoders on two GPUs with the defaults initialises at most 8 at once (4 per GPU), which
+brings every worker to `running` in waves instead of in a kill loop. Raise `max_concurrent_starts` on GPUs whose
+contexts come up quickly, lower it (or raise `start_grace_s`) when workers still need longer than the grace to deliver
+their first output; the time from start to `running` is visible per transcoder (`started_ms` and `since_ms` in the
+status).
 
 ## Fallback picture and video through the transcoder (task 13.12)
 

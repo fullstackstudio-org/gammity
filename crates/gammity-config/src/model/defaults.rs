@@ -77,6 +77,8 @@ default_value!(syslog_app_name: String = "gammity".to_owned());
 // transcoding
 default_value!(transcode_max_processes: u32 = 8);
 default_value!(transcode_nice: u32 = 5);
+default_value!(transcode_start_grace_s: u32 = 30);
+default_value!(transcode_max_concurrent_starts: u32 = 4);
 
 // scte35
 default_value!(scte35_pid: u16 = 500);

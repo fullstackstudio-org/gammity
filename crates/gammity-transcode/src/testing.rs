@@ -75,6 +75,35 @@ pub enum FakeMode {
     },
     /// Prints `line` and exits with code 1 at once (a device that is busy, say).
     Say(&'static str),
+    /// Initialises for `ms` (as ffmpeg does while CUDA comes up: it neither reads its stdin
+    /// nor opens its outputs), then behaves like `Echo`.
+    SlowInit {
+        /// How long the initialisation takes.
+        ms: u64,
+    },
+}
+
+/// One launch of a [`FakeLauncher`] with its times.
+#[derive(Debug, Clone)]
+pub struct LaunchRecord {
+    /// What was launched.
+    pub request: LaunchRequest,
+    /// When it was launched.
+    pub launched: Instant,
+    /// When the worker finished initialising (connected its renditions); `None` before that
+    /// or when it never did.
+    pub ready: Option<Instant>,
+}
+
+impl LaunchRecord {
+    /// The GPU index of a CUDA launch (`cuda=hw:N` in the arguments).
+    #[must_use]
+    pub fn cuda_device(&self) -> Option<String> {
+        self.request
+            .args
+            .iter()
+            .find_map(|a| a.strip_prefix("cuda=hw:").map(str::to_owned))
+    }
 }
 
 /// What a capture worker prints when it has opened its devices (ffmpeg `-loglevel info`).
@@ -100,6 +129,7 @@ struct FakeInner {
     missing: Mutex<bool>,
     live: Arc<AtomicUsize>,
     launches: Mutex<Vec<LaunchRequest>>,
+    history: Mutex<Vec<(LaunchRequest, Instant, Arc<Control>)>>,
     controls: Mutex<Vec<Arc<Control>>>,
     next_pid: AtomicU32,
 }
@@ -146,6 +176,19 @@ impl FakeLauncher {
         lock(&self.inner.launches).clone()
     }
 
+    /// Every launch so far with its launch and ready times.
+    #[must_use]
+    pub fn history(&self) -> Vec<LaunchRecord> {
+        lock(&self.inner.history)
+            .iter()
+            .map(|(request, launched, control)| LaunchRecord {
+                request: request.clone(),
+                launched: *launched,
+                ready: *lock(&control.ready),
+            })
+            .collect()
+    }
+
     /// Kills every running fake worker as `kill -9` would.
     pub fn kill_all(&self) {
         for c in lock(&self.inner.controls).drain(..) {
@@ -169,7 +212,9 @@ impl Launcher for FakeLauncher {
         let control = Arc::new(Control {
             term: CancellationToken::new(),
             kill: CancellationToken::new(),
+            ready: Mutex::new(None),
         });
+        lock(&self.inner.history).push((request.clone(), Instant::now(), Arc::clone(&control)));
         {
             let mut controls = lock(&self.inner.controls);
             controls.retain(|c| !c.kill.is_cancelled());
@@ -201,6 +246,8 @@ impl Launcher for FakeLauncher {
 struct Control {
     term: CancellationToken,
     kill: CancellationToken,
+    /// When the worker finished initialising.
+    ready: Mutex<Option<Instant>>,
 }
 
 struct LiveGuard(Arc<AtomicUsize>);
@@ -299,6 +346,13 @@ async fn run(
 ) -> ExitInfo {
     let stubborn = mode == FakeMode::Stubborn;
     match mode {
+        FakeMode::SlowInit { ms } => {
+            tokio::select! {
+                () = control.kill.cancelled() => return KILLED,
+                () = control.term.cancelled() => return CODE(255),
+                () = tokio::time::sleep(Duration::from_millis(ms)) => {}
+            }
+        }
         FakeMode::Exit(code) => {
             say(stderr, "fake: exiting\n").await;
             return CODE(code);
@@ -329,6 +383,7 @@ async fn run(
             }
         }
     }
+    *lock(&control.ready) = Some(Instant::now());
     let speed = match mode {
         FakeMode::EchoAtSpeed(s) => f64::from(s) / 100.0,
         _ => 1.0,
@@ -339,6 +394,7 @@ async fn run(
             | FakeMode::EchoAtSpeed(_)
             | FakeMode::Stubborn
             | FakeMode::EchoThenFail { .. }
+            | FakeMode::SlowInit { .. }
     );
     let generate = matches!(mode, FakeMode::Capture | FakeMode::CaptureThenFail { .. });
     if generate {

@@ -1140,6 +1140,24 @@ fn settings_transcoding_is_checked() {
         "settings.transcoding.nice",
         "between 0 and 19",
     );
+    assert_valid(&s(
+        json!({ "start_grace_s": 60, "max_concurrent_starts": 2 }),
+    ));
+    assert_error(
+        &s(json!({ "start_grace_s": 0 })),
+        "settings.transcoding.start_grace_s",
+        "between 1 and 300",
+    );
+    assert_error(
+        &s(json!({ "start_grace_s": 301 })),
+        "settings.transcoding.start_grace_s",
+        "between 1 and 300",
+    );
+    assert_error(
+        &s(json!({ "max_concurrent_starts": 0 })),
+        "settings.transcoding.max_concurrent_starts",
+        "between 1 and 256",
+    );
     assert_error(
         &s(json!({ "gpus": [{ "device": "card0" }] })),
         "settings.transcoding.gpus[0].device",

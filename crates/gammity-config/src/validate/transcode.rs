@@ -510,6 +510,18 @@ impl Validator {
             256,
         );
         self.range("settings.transcoding.nice", t.nice.into(), 0, 19);
+        self.range(
+            "settings.transcoding.start_grace_s",
+            t.start_grace_s.into(),
+            1,
+            300,
+        );
+        self.range(
+            "settings.transcoding.max_concurrent_starts",
+            t.max_concurrent_starts.into(),
+            1,
+            256,
+        );
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, g) in t.gpus.iter().enumerate() {
             let base = format!("settings.transcoding.gpus[{i}]");

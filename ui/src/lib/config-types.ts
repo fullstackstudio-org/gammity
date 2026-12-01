@@ -4179,10 +4179,18 @@ export interface TranscoderPlacement {
 export interface TranscodingSettings {
   /** Limits and switches per GPU. A GPU without an entry gets the limits the probe finds. */
   gpus?: GpuLimit[];
+  /** Most workers per GPU in their start phase at once (launched, not delivering yet); on
+   * the CPU at least one per core. A cold start of many transcoders then does not
+   * initialise every GPU context at once. */
+  max_concurrent_starts?: number;
   /** Most ffmpeg processes at the same time on this node. */
   max_processes?: number;
   /** Nice value of the ffmpeg processes (0 to 19; higher gives way to other work). */
   nice?: number;
+  /** How long a hardware worker may take to start, in seconds: until its first output (at
+   * most this long) the stdin stall and the other watchdogs do not fire, so a slow GPU
+   * initialisation is not taken for a hang. Software workers get 5 s. */
+  start_grace_s?: number;
 }
 
 /** OFDM transmission mode. */
