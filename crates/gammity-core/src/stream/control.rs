@@ -77,6 +77,9 @@ pub enum StreamEventKind {
     /// The controller of the cluster changed (the stream is empty; `input` names the new
     /// controller, absent when there is none, `from` the previous one).
     ClusterControllerChanged,
+    /// This node refused the shared config of the cluster and keeps its last good config
+    /// (the stream is empty; `input` names the shared revision, `reason` why).
+    ClusterConfigOutOfSync,
     /// A stable input delivered nothing for longer than its hold time.
     InputStalled,
     /// A mirror of an HLS or HTTP input failed twice in a row and is skipped for a while.
@@ -116,6 +119,7 @@ impl StreamEventKind {
             Self::GpuDegraded => "gpu_degraded",
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
+            Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
         }
     }
 

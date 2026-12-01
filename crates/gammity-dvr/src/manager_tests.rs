@@ -189,7 +189,12 @@ fn full_queue_drops_and_marks_a_gap() {
         .segments(T0, T0 + 100_000)
         .expect("segments");
     assert_eq!(metas.len() as u64, queued + 1);
-    assert!(metas[..queued as usize].iter().all(|m| !m.gap_before));
+    // A drop can fall between two queued segments when the I/O thread takes the first segment
+    // only after the queue was full once, so a gap follows every sequence jump and nothing else.
+    assert!(!metas[0].gap_before);
+    for w in metas.windows(2) {
+        assert_eq!(w[1].gap_before, w[1].sequence != w[0].sequence + 1, "{w:?}");
+    }
     let last = metas.last().expect("last");
     assert!(last.gap_before);
     // The sequence moved on by the number of dropped segments.

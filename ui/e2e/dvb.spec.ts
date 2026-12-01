@@ -62,7 +62,7 @@ test.beforeAll(async ({ playwright }) => {
 
 test('the adapter list shows lock and SNR, and a lost lock appears within seconds', async ({ page }) => {
   await login(page, 'admin');
-  await page.getByRole('link', { name: 'DVB adapters', exact: true }).first().click();
+  await page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'DVB', exact: true }).click();
   const t1 = page.locator('tr[data-adapter="t1"]');
   await expect(t1).toBeVisible();
   await expect(t1.getByText('Locked')).toBeVisible();
@@ -109,18 +109,28 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await expect(page.getByRole('heading', { name: 'Cable demo' })).toBeVisible();
   expect(fileConfig().adapters?.some((a) => a.id === 'c1' && a.tune.system === 'dvbc')).toBe(true);
 
-  // A DVB stream from a service of the terrestrial adapter.
+  // A DVB stream from a service of the terrestrial adapter: the wizard starts at its Outputs step
+  // with the service as the source.
   await page.goto('/#/adapters/t1/services');
   await page.locator('table[data-table="services"] tr', { hasText: 'Demo Radio' }).getByRole('button', { name: 'Create stream' }).click();
-  await expect(page.getByLabel(/^ID/)).toHaveValue('demo-radio');
-  await page.getByRole('button', { name: 'Create stream' }).click();
+  const wizard = page.getByRole('dialog', { name: 'New stream' });
+  const step = wizard.locator('.step:not([hidden])');
+  await expect(step.getByRole('checkbox', { name: /^HTTP-TS/ })).toBeChecked();
+  await wizard.getByRole('button', { name: 'Next' }).click();
+  await expect(step.getByLabel(/^ID/)).toHaveValue('demo-radio');
+  await wizard.getByRole('button', { name: 'Next' }).click();
+  await wizard.getByRole('button', { name: 'Review and create' }).click();
+  const review = page.getByRole('dialog', { name: 'Create stream' });
+  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"adapter": "t1"');
+  await review.getByRole('button', { name: /^Create stream/ }).click();
   await expect(page.getByRole('heading', { name: 'Demo Radio' })).toBeVisible();
   const made = fileConfig().streams?.find((s) => s.id === 'demo-radio');
   expect(made?.inputs[0]).toMatchObject({ type: 'dvb', adapter: 't1', pnr: 103 });
 
-  // The input row of the stream shows the state of its adapter.
-  await page.getByRole('link', { name: 'Input', exact: true }).click();
-  await expect(page.getByRole('link', { name: /Locked/ })).toBeVisible();
+  // The drawer of the input shows the state of its adapter.
+  await page.getByRole('link', { name: 'Inputs', exact: true }).click();
+  await page.getByRole('button', { name: /^Edit input dvb/ }).click();
+  await expect(page.getByRole('dialog').getByRole('link', { name: /Locked/ })).toBeVisible();
 });
 
 test('edit an adapter in place: tuning next to the live signal, filters next to the demux, one save', async ({ page }) => {
@@ -178,10 +188,11 @@ test('the scan wizard creates two streams in one config change and reports a tak
   }
   await expect(page.locator('[data-created]').getByRole('link', { name: 'Demo One' })).toBeVisible();
 
-  // Both streams run: they read their program from the adapter.
+  // Both streams run: they read their program from the adapter (the replayed fixture can show
+  // continuity errors under load, which makes a running stream "Degraded").
   await page.goto('/#/streams');
   for (const name of ['Demo One', 'Demo Two HD']) {
-    await expect(page.getByRole('row').filter({ hasText: name }).getByText('Online')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('row').filter({ hasText: name }).getByText(/^(On air|Degraded)/).first()).toBeVisible({ timeout: 30_000 });
   }
 
   // Scanning again and choosing a service that already has a stream: the id clash is reported

@@ -225,8 +225,14 @@ pub async fn http_get(
 ) -> std::io::Result<HttpResponse> {
     let deadline = Instant::now() + timeout;
     let mut conn = TcpStream::connect(("127.0.0.1", port)).await?;
-    conn.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").as_bytes())
-        .await?;
+    conn.write_all(
+        format!(
+            "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{}\r\n",
+            crate::auth::header_for(path)
+        )
+        .as_bytes(),
+    )
+    .await?;
     let mut raw = Vec::new();
     let mut head_end = None;
     let mut chunk = vec![0u8; 16 * 1024];

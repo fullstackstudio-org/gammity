@@ -5,7 +5,11 @@
   import type { FetchInfo, StableInfo } from '../api-types';
   import { int } from '../format';
 
-  let { stable, fetch }: { stable?: StableInfo | null; fetch?: FetchInfo | null } = $props();
+  let {
+    stable,
+    fetch,
+    inline = false,
+  }: { stable?: StableInfo | null; fetch?: FetchInfo | null; inline?: boolean } = $props();
 
   // Retries per minute from two samples a while apart.
   let last: { at: number; retries: number } | null = null;
@@ -53,7 +57,7 @@
 </script>
 
 {#if stable || (fetch && (fetch.retries > 0 || fetch.mirrors.length > 1))}
-  <div class="stable t-small" {title}>
+  <svelte:element this={inline ? 'span' : 'div'} class="stable t-small" class:inline {title}>
     {#if stable}
       <span class={tone}>
         {#if stable.state === 'filling'}filling {(stable.buffer_ms / 1000).toFixed(1)} of {(stable.delay_ms / 1000).toFixed(0)} s{:else if stable.state === 'holding'}buffer empty, holding{:else}buffer {(stable.buffer_ms / 1000).toFixed(1)} s{/if}
@@ -66,7 +70,7 @@
       {#if mirrorsDown > 0}<span class="warn">· {mirrorsDown} down</span>{/if}
     {/if}
     {#if chosen}<span>· from source {String.fromCharCode(97 + (stable?.chosen ?? 0))}</span>{/if}
-  </div>
+  </svelte:element>
 {/if}
 
 <style>
@@ -76,6 +80,10 @@
     gap: 4px;
     padding: 2px 0 6px;
     color: var(--muted);
+  }
+  .inline {
+    display: inline;
+    padding: 0 0 0 6px;
   }
   .ok {
     color: var(--onair);

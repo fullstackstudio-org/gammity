@@ -16,6 +16,8 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
+  // A rendition of a transcoder (docs/transcoding.md).
+  'Input:transcode': ['id', 'transcoder', 'rendition', 'priority'],
   // A stream of another gammity over the link: the upstreams that provide it first.
   'Input:gammity': ['id', 'from', 'stream', 'priority', 'pnr', 'timeout_s', 'transport', 'mirror'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
@@ -26,10 +28,10 @@ export const PRIMARY: Record<string, string[]> = {
   'Tune:dvbc': ['frequency_mhz', 'symbol_rate', 'modulation', 'annex', 'fec'],
   'Output:udp': ['id', 'address', 'port', 'interface', 'ttl', 'rtp', 'cbr_kbps', 'subtitles'],
   'Output:http_ts': ['id', 'path', 'max_clients', 'subtitles'],
-  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'low_latency', 'subtitles', 'encryption', 'push'],
+  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'low_latency', 'variants', 'subtitles', 'encryption', 'push'],
   HlsEncryption: ['method', 'rotate_s'],
   HlsLowLatency: ['part_ms'],
-  'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles', 'push'],
+  'Output:dash': ['id', 'path', 'segment_s', 'window', 'variants', 'subtitles', 'push'],
   'Output:icecast': ['id', 'path', 'name', 'genre', 'language', 'max_clients'],
   // HTTP push of an HLS or DASH output, and the TS push output.
   HttpPush: ['url', 'method', 'auth', 'headers', 'delete_old', 'timeout_s', 'retries', 'queue'],
@@ -39,7 +41,7 @@ export const PRIMARY: Record<string, string[]> = {
   'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
-  'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
+  'Output:preview': ['id', 'source', 'mode', 'path', 'interval_s', 'width'],
   'Output:link': ['id', 'share', 'peers', 'transports', 'srt_latency_ms'],
   'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
   // Descrambling of an input: the key or the softcams first; secrets are write-only fields.
@@ -74,12 +76,16 @@ export const PRIMARY: Record<string, string[]> = {
   ApiToken: ['name', 'role', 'token_hash'],
   Logging: ['level', 'format', 'stdout', 'file', 'syslog', 'ring_size'],
   Auth: ['play', 'publish', 'backends', 'login_rate_limit', 'session_ttl_s'],
+  // The video and audio of a transcoder rendition (the Transcoders page draws the codec and frame rate itself).
+  VideoEncode: ['codec', 'width', 'height', 'resize', 'rc', 'bitrate_kbps', 'max_bitrate_kbps', 'crf', 'profile', 'preset'],
+  AudioProfile: ['codec', 'bitrate_kbps', 'sample_rate', 'channels', 'layout', 'volume_db'],
+  Burn: ['type', 'name', 'text', 'format', 'timezone', 'track', 'position', 'size', 'color'],
   AdapterCi: ['enabled', 'device', 'ts_node', 'ca_delay_s', 'max_services'],
 };
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'gammity'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'gammity', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
@@ -93,6 +99,7 @@ export const TYPE_LABEL: Record<string, string> = {
   file: 'File',
   dvb: 'DVB adapter',
   gammity: 'Another gammity (link)',
+  transcode: 'Transcoder rendition',
   dvbs: 'DVB-S (satellite)',
   dvbs2: 'DVB-S2 (satellite)',
   dvbt: 'DVB-T (terrestrial)',

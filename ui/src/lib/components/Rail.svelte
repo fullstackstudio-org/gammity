@@ -1,8 +1,11 @@
 <script lang="ts">
-  // The icon rail on the left: the sections of the dashboard as icons (labels as tooltips, or
-  // beside the icons when the rail is expanded with the hamburger), help and the user at the
-  // bottom. On a narrow screen it is a drawer that the hamburger of the page header opens.
+  // The rail on the left: the sections of the dashboard as icons (labels as tooltips, or beside
+  // the icons when the rail is expanded with the hamburger), Settings, Help and the user menu at
+  // the bottom. Its width is a token and never depends on the page. On a narrow screen it is a
+  // drawer that the hamburger of the page header opens.
+  import { api } from '../api';
   import { auth } from '../auth.svelte';
+  import { live } from '../live.svelte';
   import { RAIL, railOf } from '../nav';
   import { router } from '../router.svelte';
   import { servers } from '../servers.svelte';
@@ -15,9 +18,28 @@
 
   let passwordOpen = $state(false);
   let userOpen = $state(false);
+  /** Whether the server reports two-factor support in `GET /auth/me`; null until asked. */
+  let twoFactor = $state<boolean | null>(null);
 
   const current = $derived(railOf(router.path));
-  const items = $derived(RAIL.filter((r) => !r.servers || servers.list.length > 0));
+
+  /** The cluster page only shows when this server is in a cluster or has link peers. */
+  const clustered = $derived.by(() => {
+    const cfg = live.configRaw as { cluster?: unknown; link?: { peers?: unknown[]; upstreams?: unknown[] } } | null;
+    return !!cfg && (!!cfg.cluster || (cfg.link?.peers?.length ?? 0) + (cfg.link?.upstreams?.length ?? 0) > 0);
+  });
+  const visible = $derived(RAIL.filter((r) => (!r.servers || servers.list.length > 0) && (!r.cluster || clustered)));
+  const main = $derived(visible.filter((r) => !r.bottom));
+  const bottom = $derived(visible.filter((r) => r.bottom));
+
+  // The two-factor entry is feature-detected: it shows when /auth/me carries a two-factor field.
+  $effect(() => {
+    if (!userOpen || twoFactor !== null) return;
+    api
+      .get<Record<string, unknown>>('/auth/me')
+      .then((me) => (twoFactor = Object.keys(me).some((k) => /two_?factor|totp|mfa/i.test(k))))
+      .catch(() => (twoFactor = false));
+  });
 
   function onKey(event: KeyboardEvent) {
     if (event.key === 'Escape') {
@@ -49,23 +71,31 @@
     >
       <Icon name="list" size={20} />
     </button>
-    <a href="#/streams" class="brand" aria-label="gammity, go to the streams">
-      <span class="tile"><Brand part="mark" height={22} /></span>
+    <a href="#/overview" class="brand" aria-label="gammity, go to the overview">
+      <Brand part="mark" height={24} />
       <span class="word"><Brand part="word" height={20} /></span>
     </a>
   </div>
 
   <nav aria-label="Main menu">
-    {#each items as item (item.key)}
+  <div class="items">
+    {#each main as item (item.key)}
       {@const active = current === item.key}
       <a href={item.href} class:active aria-current={active ? 'page' : undefined} onclick={() => (shell.drawer = false)}>
         <Icon name={item.icon} size={20} />
         <span class="label">{item.label}</span>
       </a>
     {/each}
-  </nav>
+  </div>
 
   <div class="bottom">
+    {#each bottom as item (item.key)}
+      {@const active = current === item.key}
+      <a href={item.href} class="entry" class:active aria-current={active ? 'page' : undefined} onclick={() => (shell.drawer = false)}>
+        <Icon name={item.icon} size={20} />
+        <span class="label">{item.label}</span>
+      </a>
+    {/each}
     <a href={HELP} target="_blank" rel="noopener noreferrer" class="entry">
       <Icon name="help" size={20} />
       <span class="label">Help</span>
@@ -87,14 +117,18 @@
           <div class="pop" role="menu">
             <div class="who">Signed in as <strong>{auth.user}</strong> <span class="role">{auth.role}</span></div>
             <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Change password</button>
+            {#if twoFactor}
+              <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Two-factor authentication</button>
+            {/if}
             <button type="button" role="menuitem" onclick={() => { userOpen = false; void auth.logout(); }}>
-              <Icon name="logout" size={15} /> Sign out
+              <Icon name="logout" size={16} /> Sign out
             </button>
           </div>
         {/if}
       </div>
     {/if}
   </div>
+  </nav>
 </aside>
 
 <PasswordDialog bind:open={passwordOpen} />
@@ -107,24 +141,28 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    width: 52px;
+    width: var(--rail-w);
+    min-width: var(--rail-w);
     height: 100vh;
     box-sizing: border-box;
     background: var(--rail);
     color: var(--rail-ink);
-    transition: width 0.14s ease-out;
+    border-right: 1px solid var(--rail-line);
+    transition:
+      width 140ms var(--ease-out),
+      min-width 140ms var(--ease-out);
   }
   .rail.wide {
-    width: 196px;
+    width: var(--rail-w-wide);
+    min-width: var(--rail-w-wide);
   }
   .top {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 52px;
-    padding: 0 6px;
+    gap: var(--s-2);
+    height: 56px;
+    padding: 0 var(--s-2);
     flex: none;
-    border-bottom: 1px solid var(--rail-line);
   }
   .rail:not(.wide) .brand {
     display: none;
@@ -138,32 +176,26 @@
     justify-content: center;
     width: 40px;
     height: 36px;
-    border-radius: var(--radius);
+    border-radius: var(--r-control);
     color: var(--rail-ink);
     cursor: pointer;
     flex: none;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
   .burger:hover,
   .entry:hover {
     background: var(--rail-hover);
-    color: #fff;
+    color: var(--ink);
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--s-2);
     min-width: 0;
-    color: #fff;
+    color: var(--ink);
     text-decoration: none;
-  }
-  .tile {
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 7px;
-    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.28);
-    flex: none;
   }
   .word {
     display: inline-flex;
@@ -173,62 +205,61 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+  .items {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
     gap: 2px;
-    padding: 10px 6px;
+    padding: var(--s-2);
   }
   nav a {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--s-3);
     height: 36px;
     padding: 0 10px;
-    border-radius: var(--radius);
+    border-radius: var(--r-control);
     color: var(--rail-ink);
     text-decoration: none;
-    font-size: 14px;
+    font-size: var(--t-body);
     font-weight: 500;
     white-space: nowrap;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
   nav a:hover {
     background: var(--rail-hover);
-    color: #fff;
+    color: var(--ink);
   }
-  nav a.active {
+  nav a.active,
+  .entry.active {
     background: var(--rail-active);
-    color: #fff;
-    box-shadow: inset 0 0 0 1px var(--rail-line);
-  }
-  nav a.active::before {
-    content: '';
-    position: absolute;
-    left: -6px;
-    top: 9px;
-    bottom: 9px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: #8fb2e8;
+    color: var(--navy);
   }
   nav a:focus-visible,
   .burger:focus-visible,
   .entry:focus-visible {
-    outline: 2px solid #fff;
+    outline: 2px solid var(--navy);
     outline-offset: -2px;
   }
   .bottom {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 8px 6px 10px;
+    padding: var(--s-2);
     flex: none;
     border-top: 1px solid var(--rail-line);
   }
   .bottom .entry {
     width: auto;
     justify-content: flex-start;
-    gap: 12px;
+    gap: var(--s-3);
     padding: 0 10px;
-    font-size: 14px;
+    font-size: var(--t-body);
     font-weight: 500;
     white-space: nowrap;
     text-decoration: none;
@@ -258,19 +289,19 @@
   }
   .rail:not(.wide) .label {
     position: absolute;
-    left: calc(100% + 6px);
+    left: calc(100% + var(--s-2));
     top: 50%;
     transform: translateY(-50%);
     z-index: 60;
     padding: 4px 9px;
-    border-radius: 4px;
-    background: #06142a;
-    color: #fff;
-    font-size: 12.5px;
+    border-radius: var(--r-control);
+    background: var(--ink);
+    color: var(--paper);
+    font-size: var(--t-meta);
     font-weight: 500;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.1s;
+    transition: opacity 100ms;
     overflow: visible;
   }
   .rail:not(.wide) a:hover .label,
@@ -282,51 +313,51 @@
 
   .pop {
     position: absolute;
-    left: calc(100% + 6px);
+    left: calc(100% + var(--s-2));
     bottom: 0;
     z-index: 70;
-    min-width: 200px;
-    padding: 4px;
+    min-width: 220px;
+    padding: var(--s-1);
     display: flex;
     flex-direction: column;
-    background: var(--surface);
+    background: var(--paper);
     color: var(--ink);
     border: 1px solid var(--line);
-    border-radius: var(--radius-card);
-    box-shadow: var(--shadow-pop);
+    border-radius: var(--r-dialog);
+    box-shadow: var(--shadow-float);
   }
   .rail.wide .pop {
-    left: 8px;
-    right: 8px;
-    bottom: calc(100% + 4px);
+    left: var(--s-2);
+    right: var(--s-2);
+    bottom: calc(100% + var(--s-1));
     min-width: 0;
   }
   .pop .who {
-    padding: 8px 10px;
+    padding: var(--s-2) 10px;
     border-bottom: 1px solid var(--line);
-    margin-bottom: 4px;
-    font-size: 13px;
-    color: var(--muted);
+    margin-bottom: var(--s-1);
+    font-size: var(--t-meta);
+    color: var(--ink-2);
   }
   .pop .who strong {
     color: var(--ink);
   }
   .role {
-    font-size: 12px;
+    font-size: var(--t-small);
   }
   .pop button {
     all: unset;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    border-radius: 5px;
+    gap: var(--s-2);
+    padding: var(--s-2) 10px;
+    border-radius: var(--r-control);
     cursor: pointer;
-    font-size: 14px;
+    font-size: var(--t-body);
   }
   .pop button:hover,
   .pop button:focus-visible {
-    background: var(--surface-2);
+    background: var(--frame-bg);
   }
   .scrim {
     display: none;
@@ -338,13 +369,14 @@
       left: 0;
       top: 0;
       bottom: 0;
-      width: 196px;
+      width: var(--rail-w-wide);
+      min-width: var(--rail-w-wide);
       transform: translateX(-100%);
-      transition: transform 0.16s ease-out;
+      transition: transform 160ms var(--ease-out);
     }
     .rail.open {
       transform: none;
-      box-shadow: var(--shadow-pop);
+      box-shadow: var(--shadow-float);
     }
     .rail:not(.wide) .brand {
       display: flex;
@@ -354,6 +386,7 @@
       transform: none;
       opacity: 1;
       background: transparent;
+      color: inherit;
       padding: 0;
       pointer-events: auto;
     }
@@ -376,7 +409,7 @@
       inset: 0;
       z-index: 45;
       border: 0;
-      background: rgb(6 20 42 / 0.5);
+      background: var(--scrim);
     }
   }
 </style>

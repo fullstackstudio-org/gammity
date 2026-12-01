@@ -26,6 +26,85 @@ All notable changes to gammity are documented in this file. The format is based 
   it ran dry; `cache_buster` (HLS, off by default) adds a query parameter to a stuck playlist URL without a query.
   Sources without a usable PCR, with a misplaced PCR or with a changed PMT are handled within the memory bound.
   See `docs/inputs.md`, "Unstable internet sources".
+- Catch-up over the gammity link (task 15L.8). The publisher answers `GET /link/v1/streams/{id}/dvr/<file>` for
+  every catch-up file (playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) to peers
+  with the `dvr` share, through the normal archive code in a peer mode: no play policy, no viewer session, never
+  encrypted, no key route, the limits counted per peer. The subscriber gets `streams[].dvr.sync { from, mode }`;
+  `mode: "proxy"` relays what the local archive lacks (everything with `enabled: false`, only the missing ranges
+  when the stream records too) after the local policy, limits and session, sending the upstream nothing of the
+  viewer's request but the re-rendered file name, `Range` and `If-None-Match`, with a hop counter
+  (`X-Gammity-Link-Hops`, at most 4) and bounded memory (64 KiB pieces at the viewer's pace, slow consumers
+  dropped). A stream with a `gammity` input derives `{ enabled: false, sync: { mode: "proxy" } }` when its upstream
+  shares catch-up (`mirror.dvr`, default `proxy`); `recording_status.json` and `GET /streams/{id}/dvr` (new `sync`
+  and `remote_ranges`) merge the upstreams' ranges, and a relaying stream is offered on to the next server.
+  `mirror` and `repair` validate and are refused as not available yet; `encryption` with `proxy` is refused.
+
+- API: test, probe and helper endpoints for the dashboard redesign (task 18.5, B1). "Save & test" for softcams,
+  EPG sources, access backends, link peers and upstreams and monitoring exporters
+  (`POST /softcams/test`, `/epg/sources/test`, `/auth/backends/test`, `/link/peers/test`, `/link/upstreams/test`,
+  `/monitoring/test`), a probe of an input (`POST /inputs/probe`: connect, bit rate, PIDs with codecs, scrambling; a DVB
+  input reports its adapter and is never tuned) and a connection test of push outputs (`POST /outputs/test`). They test the
+  entry of the request body, resolve a `***` to the stored secret of the entry with the same id, never persist anything,
+  and are admin-only and rate limited. Also `GET /streams/{id}/capture` (a `.ts` download of a stream or one of its
+  inputs: at most 60 s and 128 MiB, one per stream), `GET /streams/{id}/ecm` (the ECM and softcam view of a stream with
+  its latest descrambling events), `GET /suggest/multicast` (the next free multicast group) and `GET /system/interfaces`.
+  See [docs/api.md](docs/api.md#tests-and-probes).
+
+- Dashboard: Transcoders (task 13.11). A Transcoders page under Streams with the live list (state, hardware and
+  device, decoder, software hops, fps, speed, restarts, last error, renditions with their readers), a page per
+  transcoder (status, settings grouped as global, video, audio, overlays and advanced with the codec and hardware
+  options flagged by the capability probe, logo upload with a position preview, live burned-in text, ffmpeg log,
+  restart), a profiles editor with "apply to streams", a "Create ladder" helper (transcoder, rendition streams,
+  HLS/DASH outputs and `variants` in one reviewed change), a capabilities panel with refresh, and a GPU panel on
+  System. The Input form offers the Transcoder rendition type and the HLS and DASH forms the `variants` list.
+
+- Default account, forced password change and optional two-factor authentication (task 18.4). A config without users
+  gets the account `admin` / `gammity` at the first start of `gammity run`, written to the config file with
+  `must_change_password: true` (a read-only config gets none: the new password could not be stored; see
+  `docs/operations.md`, "First start"). A flagged session may only read `GET /auth/me`, change its password and log
+  out (403 `password_change_required` otherwise, the dashboard shows a "Set a new password" page); every start warns
+  and the dashboard shows a banner while an account still has the password `gammity`. A password a user chooses
+  needs 12 characters and must not be `gammity`, `admin`, the user name or the current one. Optional TOTP per user
+  (RFC 6238, SHA-1, 6 digits, 30 s, one step of drift): set up under the user menu with a QR code (rendered by the
+  server as SVG) and the secret, confirmed with a code, ten one-time recovery codes shown once and stored as SHA-256;
+  the login takes the code in the same request (`code`, 401 `two_factor_required` / `invalid_code`), a used code is
+  refused within its window, wrong codes share the login rate limit, a used recovery code is removed from the
+  config. `auth.require_2fa: false | "admins" | "all"`; admins reset another user's 2FA (`POST
+  /users/{name}/2fa/reset`). Secrets and recovery code hashes are `***` in every config view. CLI for lock-outs:
+  `gammity user reset-password <name>` (a temporary password, printed once) and `gammity user reset-2fa <name>`.
+  `must_change_password` is also settable when an admin creates a user or sets a password. The default password
+  is only accepted from local networks. Sessions end when the password, the second factor or the forced change of
+  their user changes (the session that made the change stays). After 10 wrong codes in a row an account's codes
+  are refused for 5 minutes; in-session password checks are rate limited; IPv6 clients count per /64 for the
+  login limit. Turning 2FA off needs a code; a config restore keeps the current credentials of existing users (a
+  restored user that was deleted must change its password). The session that changes its own credentials gets a
+  new cookie and CSRF token; a locked account answers like a wrong password. See `docs/api.md`
+  (Authentication).
+
+- Shared configuration through the controller (task 15.3, AD-55 with per-group sync): `cluster.sync` and
+  `cluster.groups[].sync` (`{ "share": [...], "exclude": [...] }`) choose what the nodes share, by section
+  (`auth`, `softcam`, ...), part (`epg.sources`, `settings.failover`, `link.mirrors`), list entries (`streams:tag=news`,
+  `streams:id=npo-*`), `<section>:none` or `defaults`; everything else stays local, and without `sync` nothing is
+  shared. A group's `sync` wins for its members per section; a node in several groups gets all their parts, and two
+  groups sharing the same part for one node is a validation error. Only the controller accepts changes of shared
+  parts (other nodes answer `409 not_controller` with the controller's `id`, `api_url` (new
+  `cluster.nodes[].api_url`) and `url`); it stores each revision `(term, seq)` on a majority of the candidates in two
+  steps (put, commit; `<data_dir>/cluster/shared*.json`, `0600`) before it writes its own file and answers
+  (`503 shared_write_failed` / `shared_write_unknown` otherwise), and a new controller adopts the newest committed
+  revision of a majority before it accepts changes, so an acknowledged change survives a controller change. Every node
+  fetches a new revision (sealed with the cluster secret), writes the shared parts over its own config, validates and
+  applies it as a config version with source `cluster` and an audit record `cluster:<controller>`; a node on which
+  the result does not validate keeps its last good config and reports `config_out_of_sync` (status, alert event
+  `cluster_config_out_of_sync`, metric `gammity_cluster_config_out_of_sync`). Candidates store only for a candidate with the same candidate list, in a
+  term they know, and one node per term; a change committed but not written on the controller answers
+  `503 shared_committed_local_failed`, and a controller that refuses the newest state takes a change that fixes it
+  (`422 shared_base_refused` otherwise). A restore on the controller restores
+  shared parts cluster-wide, elsewhere only local parts (`plan.cluster` says which). `streams[].cluster.nodes` limits
+  a stream to named nodes. `GET /api/v1/cluster/shared` shows the state; the dashboard follows `not_controller`,
+  marks cluster versions and has a Cluster page with the shared parts per group. Property tests for overlay and
+  extract, a deterministic simulation of writes through controller failovers, and multi-node tests. See
+  `docs/cluster.md` (Shared configuration).
+
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
   working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
   that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on
@@ -58,6 +137,19 @@ All notable changes to gammity are documented in this file. The format is based 
   moved and at `refresh_s`. An `epg` section with `present_following` and `schedule` both `false` now generates no EIT
   and leaves the EIT of the input alone (it used to drop it), which is what a stream gets when its upstream already
   carries EIT: the EIT is never generated twice. See `docs/link.md` (The guide) and `docs/epg.md`.
+- Mirrored preview over the gammity link (task 15L.7, AD-72 point 7): the picture of a linked stream is available on
+  the subscriber without ffmpeg and without configuring anything. The publisher serves
+  `GET /link/v1/streams/{id}/preview.jpg` (the picture of the stream's first enabled preview output, in `on_demand`
+  mode made as for a viewer; a JPEG of at most 2 MiB signed over its body, `ETag`/`304`, `Cache-Control: no-store`,
+  `preview` share) and the descriptor's `preview` block says how often it changes. A preview output has a new
+  `source`: `decode` (default, ffmpeg) or `link`, which relays the picture of the stream's `gammity` upstream when a
+  viewer or the dashboard asks (conditional request after the upstream's `interval_s`, at least 2 s; one request for any
+  number of viewers; the last picture is served stale for up to five intervals while the upstream fails, then
+  `preview_unavailable`; a body that is not a JPEG is refused; no polling and no ffmpeg; `mode`, `width` and `quality`
+  are ignored, with a validation warning when set; a `gammity` input is required). For every stream with a `gammity`
+  input (or from a mirror rule) whose upstream has a preview, `mirror.preview` on and no preview output of its own, the
+  effective config gets `{ "type": "preview", "id": "preview", "source": "link" }`, and loses it again when the upstream
+  switches its preview off; nothing restarts. See `docs/link.md` (The preview) and `docs/api.md` (Previews).
 - Ids in the dashboard forms: a new entry of a list (softcams, CA systems, EPG sources, streams, multiplexes,
   adapters, ...) starts with a unique id (`newcamd-1`, `stream-1`) that follows the slug of its name until the id is
   edited by hand. Ids stay editable after creation: renaming one rewrites every reference to it in the same reviewed
@@ -170,6 +262,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Removed
 
+- The anonymous localhost administrator: without users the API used to treat every localhost client as an admin.
+  Every API request now needs a login or an API token; while a config has no users at all, the API and the
+  dashboard additionally stay localhost-only with the DNS-rebinding `Host` check. The last user cannot be deleted
+  any more (409 `last_admin`). `gammity cluster status` needs `--token` (or `GAMMITY_TOKEN`) on localhost too.
 - Access control is now only the IP allow list, a `static` backend (tokens and users) and an `http` backend. A config
   that still uses a removed feature is refused when it is loaded, with an error that names the path and the
   replacement (`docs/auth-backend.md`, "Removed features"). The dashboard forms follow.

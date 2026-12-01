@@ -1,8 +1,20 @@
 <script lang="ts">
-  // Messages that must not be missed: the connection to the server is gone, or the config file
-  // on disk was rejected.
+  // Messages that must not be missed: the connection to the server is gone, the config file
+  // on disk was rejected, or an account still has the default password of the first start.
   import { live } from '../live.svelte';
   import { shortRevision } from '../format';
+  import { api } from '../api';
+  import type { MeInfo } from '../api-types';
+
+  let defaultPassword = $state(false);
+  $effect(() => {
+    // Asked again whenever the config changed (a password change is a config change).
+    void live.configChange.seq;
+    api
+      .get<MeInfo>('/auth/me')
+      .then((me) => (defaultPassword = me.default_password ?? false))
+      .catch(() => undefined);
+  });
 </script>
 
 {#if live.conn !== 'open'}
@@ -23,6 +35,14 @@
     <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
     <strong>The server stopped sending data.</strong>
     <span>The numbers on screen may be out of date.</span>
+  </div>
+{/if}
+
+{#if defaultPassword}
+  <div class="banner caution" role="status">
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
+    <strong>The default password is still in use.</strong>
+    <span>An account (normally admin) can still sign in with the password gammity. Sign in with it and choose a new password, or delete the account under Settings, Users.</span>
   </div>
 {/if}
 
@@ -51,20 +71,20 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 10px;
-    padding: 9px 28px;
+    gap: var(--s-1) 10px;
+    padding: var(--s-2) var(--s-5);
     border-bottom: 1px solid;
-    font-size: 14px;
+    font-size: var(--t-body);
   }
   .banner.alarm {
     color: var(--alarm);
-    border-color: color-mix(in srgb, var(--alarm) 35%, var(--line));
-    background: color-mix(in srgb, var(--alarm) 9%, var(--surface));
+    border-color: var(--alarm-tint);
+    background: var(--alarm-tint);
   }
   .banner.caution {
-    color: var(--caution);
-    border-color: color-mix(in srgb, var(--caution) 35%, var(--line));
-    background: color-mix(in srgb, var(--caution) 9%, var(--surface));
+    color: var(--warn);
+    border-color: var(--warn-tint);
+    background: var(--warn-tint);
   }
   .banner span,
   .banner li {
@@ -77,7 +97,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 10px;
+    gap: var(--s-1) 10px;
   }
   ul {
     margin: 6px 0 0 20px;
@@ -88,6 +108,11 @@
     overflow-wrap: anywhere;
   }
   .where {
-    color: var(--muted);
+    color: var(--ink-2);
+  }
+  @media (max-width: 640px) {
+    .banner {
+      padding-inline: var(--s-4);
+    }
   }
 </style>

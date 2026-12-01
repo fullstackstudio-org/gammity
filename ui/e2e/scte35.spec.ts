@@ -91,8 +91,8 @@ test('an operator starts and ends an ad break, and the cues are listed', async (
   await expect(rows.nth(1).getByText('splice_insert')).toBeVisible();
   await expect(cues.getByText('splice_insert 2')).toBeVisible();
 
-  // The events of the stream list the cues too.
-  await page.goto('/#/streams/ads/inputs');
+  // The events of the stream (on Overview) list the cues too.
+  await page.goto('/#/streams/ads');
   await expect(page.getByRole('region', { name: 'Events' }).getByText('SCTE-35 cue').first()).toBeVisible();
 });
 

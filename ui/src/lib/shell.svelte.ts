@@ -13,6 +13,11 @@ class Shell {
   expanded = $state(read());
   /** Narrow screens: the rail is a drawer. */
   drawer = $state(false);
+  /**
+   * Asks the two-factor enrolment dialog to open (user menu). The dialog itself belongs to the
+   * two-factor package; the menu entry only shows when the server reports two-factor support.
+   */
+  twoFactorOpen = $state(false);
 
   toggle() {
     this.expanded = !this.expanded;

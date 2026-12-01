@@ -7,6 +7,10 @@
 //!   [`LINK`] with the keys of `link.peers`, the `allow` list of the peer (refused exactly
 //!   like an unknown peer or a bad signature) and a rate limit per peer on the small routes.
 //! - [`serve_epg`]: `GET /link/v1/epg.xml.gz`, the guide of the streams a peer may see.
+//! - [`serve_preview`]: `GET /link/v1/streams/{id}/preview.jpg`, the picture of the stream's
+//!   preview output (task 15L.7); [`preview_relay`] is the subscriber's side of it.
+//! - [`serve_dvr`]: `GET /link/v1/streams/{id}/dvr/<file>`, catch-up through the playback
+//!   code in its peer mode (task 15L.8); [`dvr_proxy`] is the subscriber's side of it.
 //! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
 //!   rule of the HTTP-TS output, counted as demand for on-demand streams.
 //! - [`sessions`]: the peer sessions, apart from the viewer sessions.
@@ -26,13 +30,17 @@ pub mod catalogue;
 pub mod client;
 pub mod derive;
 pub mod descriptor;
+pub mod dvr_proxy;
 pub mod facts;
 pub mod generation;
 pub mod grants;
 pub mod guard;
 pub mod mirror_epg;
+pub mod preview_relay;
 pub mod resolver;
+pub mod serve_dvr;
 pub mod serve_epg;
+pub mod serve_preview;
 pub mod serve_ts;
 pub mod sessions;
 pub mod source;
@@ -42,7 +50,7 @@ pub mod watch;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use arc_swap::ArcSwap;
 use axum::extract::State;
@@ -72,7 +80,15 @@ pub const PREFIX: &str = "/link/v1";
 pub const PROTOCOL: u32 = 1;
 
 /// Features this publisher speaks (`hello.features`); a subscriber ignores unknown names.
-pub const FEATURES: &[&str] = &["ts_http", "descriptor", "catalogue", "watch", "epg"];
+pub const FEATURES: &[&str] = &[
+    "ts_http",
+    "descriptor",
+    "catalogue",
+    "watch",
+    "epg",
+    "preview",
+    "dvr",
+];
 
 /// Reason of a session closed by an operator.
 pub const REASON_CLOSED_BY_OPERATOR: &str = "closed_by_operator";
@@ -189,6 +205,13 @@ struct Inner {
     epg_docs: serve_epg::EpgDocs,
     /// The timing of the mirrored guide.
     guide_timings: mirror_epg::GuideTimings,
+    /// The pictures of the upstreams, for preview outputs with `source: "link"` (task
+    /// 15L.7).
+    preview_relay: Arc<preview_relay::PreviewRelay>,
+    /// The catch-up relay of streams with `dvr.sync.mode: "proxy"` (task 15L.8).
+    dvr_proxy: Arc<dvr_proxy::DvrProxy>,
+    /// The play routes, whose archive code answers the peers' catch-up requests.
+    play: OnceLock<crate::PlayState>,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
     events: guard::EventLimiter,
@@ -263,7 +286,8 @@ fn ring_state(config: &Config, lookup: &dyn Fn(&str) -> Option<String>) -> RingS
 /// The route policies of `/link/v1/`: the TS answers as a stream, everything else buffered.
 fn route_policy(method: &Method, path: &str) -> RoutePolicy {
     if method == Method::GET
-        && ((path.starts_with("/streams/") && path.ends_with("/ts")) || path == "/epg.xml.gz")
+        && ((path.starts_with("/streams/") && (path.ends_with("/ts") || path.contains("/dvr/")))
+            || path == "/epg.xml.gz")
     {
         RoutePolicy::STREAM
     } else if method == Method::GET && path == "/watch" {
@@ -312,6 +336,12 @@ impl LinkPublisher {
         let timings = mirror_epg::GuideTimings::from_env();
         Self {
             inner: Arc::new(Inner {
+                preview_relay: Arc::new(preview_relay::PreviewRelay::new(
+                    state.clone(),
+                    store.clone(),
+                )),
+                dvr_proxy: Arc::new(dvr_proxy::DvrProxy::new(state.clone(), store.clone())),
+                play: OnceLock::new(),
                 state: state.clone(),
                 deriver: derive::Deriver::new(store.clone(), state),
                 instance,
@@ -338,6 +368,31 @@ impl LinkPublisher {
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What preview outputs with `source: "link"` fetch their pictures from; hand it to
+    /// [`gammity_output::PreviewRegistry::set_relay`].
+    #[must_use]
+    pub fn preview_relay(&self) -> Arc<dyn gammity_output::PreviewRelay> {
+        Arc::clone(&self.inner.preview_relay) as Arc<dyn gammity_output::PreviewRelay>
+    }
+
+    /// The catch-up relay of the streams whose `dvr.sync.mode` is `proxy`; hand it to
+    /// [`crate::PlayState::with_dvr_relay`].
+    #[must_use]
+    pub fn dvr_proxy(&self) -> Arc<dvr_proxy::DvrProxy> {
+        Arc::clone(&self.inner.dvr_proxy)
+    }
+
+    /// The play routes whose archive code answers catch-up requests of peers. Without it
+    /// `/link/v1/streams/{id}/dvr/...` answers 503. Only the first call counts.
+    pub fn set_play(&self, play: crate::PlayState) {
+        let _ = self.inner.play.set(play);
+    }
+
+    /// The play routes, when set.
+    pub(crate) fn play(&self) -> Option<&crate::PlayState> {
+        self.inner.play.get()
     }
 
     /// The peer sessions.
@@ -485,6 +540,24 @@ impl LinkPublisher {
                 "closed link sessions whose grant was revoked"
             );
         }
+        // Catch-up streams of peers whose grant went the same way.
+        if let Some(play) = self.play() {
+            let ended = play.close_dvr_peer_streams(|peer, stream| {
+                let (Some(peer), Some(stream)) = (config.link.peer(peer), config.stream(stream))
+                else {
+                    return true;
+                };
+                !peer.enabled
+                    || !grants::share(peer, stream, grants::facilities(stream))
+                        .contains(gammity_config::model::LinkShare::Dvr)
+            });
+            if ended > 0 {
+                tracing::info!(
+                    streams = ended,
+                    "closed catch-up streams of link peers whose grant was revoked"
+                );
+            }
+        }
     }
 
     /// Follows the config until `cancel`: every change is applied at once (a removed or
@@ -627,6 +700,8 @@ pub fn peer_router(api: ApiState) -> Router {
     let routes: Router<ApiState> = Router::new()
         .route("/hello", get(hello))
         .route("/streams/{id}/ts", get(serve_ts::serve))
+        .route("/streams/{id}/preview.jpg", get(serve_preview::serve))
+        .route("/streams/{id}/dvr/{*file}", get(serve_dvr::serve))
         .route("/streams/{id}", get(catalogue::describe))
         .route("/catalogue", get(catalogue::catalogue))
         .route("/watch", get(watch::watch))
@@ -742,12 +817,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_ts_route_is_streamed() {
+    fn only_the_ts_and_catch_up_routes_are_streamed() {
         assert_eq!(
             route_policy(&Method::GET, "/streams/ch1/ts"),
             RoutePolicy::STREAM
         );
         assert_eq!(route_policy(&Method::GET, "/hello"), RoutePolicy::GET);
+        assert_eq!(
+            route_policy(&Method::GET, "/streams/ch1/dvr/index-1796040000-60.m3u8"),
+            RoutePolicy::STREAM,
+            "every catch-up answer is signed like a stream, whatever its status"
+        );
         assert_eq!(
             route_policy(&Method::POST, "/streams/ch1/ts"),
             RoutePolicy::CONTROL

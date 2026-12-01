@@ -115,25 +115,39 @@ pub fn visible(peer: &LinkPeer, stream: &Stream) -> bool {
     }
 }
 
+/// The preview output whose picture `stream` offers: the first enabled one that makes
+/// pictures (a decoded preview in mode `disabled` makes none; a relayed one always can).
+#[must_use]
+pub fn offered_preview(stream: &Stream) -> Option<&gammity_config::model::PreviewOutput> {
+    use gammity_config::model::{PreviewMode, PreviewSource};
+    stream.outputs.iter().find_map(|o| match o {
+        Output::Preview(p)
+            if p.enabled
+                && (p.source == PreviewSource::Link || p.mode != PreviewMode::Disabled) =>
+        {
+            Some(p)
+        }
+        _ => None,
+    })
+}
+
 /// The facilities `stream` has: always the TS and the metadata; the guide with an `epg`
-/// section; the picture with an enabled preview output; catch-up and the archive with an
-/// enabled `dvr`.
+/// section; the picture with an enabled preview output; catch-up with a `dvr` that records
+/// or relays from its own upstream (task 15L.8); the raw archive only when it records.
 #[must_use]
 pub fn facilities(stream: &Stream) -> ShareSet {
     let mut set = vec![LinkShare::Ts, LinkShare::Meta];
     if stream.epg.is_some() {
         set.push(LinkShare::Epg);
     }
-    if stream
-        .outputs
-        .iter()
-        .any(|o| matches!(o, Output::Preview(p) if p.enabled))
-    {
+    if offered_preview(stream).is_some() {
         set.push(LinkShare::Preview);
     }
-    if stream.dvr.as_ref().is_some_and(|d| d.enabled) {
+    if let Some(d) = stream.dvr.as_ref().filter(|d| d.serves()) {
         set.push(LinkShare::Dvr);
-        set.push(LinkShare::DvrMirror);
+        if d.enabled {
+            set.push(LinkShare::DvrMirror);
+        }
     }
     ShareSet::of(&set)
 }

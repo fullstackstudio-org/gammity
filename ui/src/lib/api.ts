@@ -4,19 +4,31 @@
 import type { ApiError } from './api-types';
 import { target } from './target.svelte';
 
+/** The cluster controller a node names when it refuses a change of shared config. */
+export interface ControllerRef {
+  id?: string | null;
+  /** Base URL of the controller's dashboard (`cluster.nodes[].api_url`). */
+  api_url?: string | null;
+  /** Its cluster listener. */
+  url?: string | null;
+}
+
 export class ApiFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: NonNullable<ApiError['details']>;
   /** The running revision, when the server names it (a 409 conflict does). */
   readonly revision: string | null;
+  /** For `409 not_controller`: the cluster controller where shared config is changed. */
+  readonly controller: ControllerRef | null;
 
-  constructor(status: number, error: ApiError, revision: string | null = null) {
+  constructor(status: number, error: ApiError, revision: string | null = null, controller: ControllerRef | null = null) {
     super(error.message);
     this.status = status;
     this.code = error.code;
     this.details = error.details ?? [];
     this.revision = revision;
+    this.controller = controller;
   }
 }
 
@@ -81,11 +93,18 @@ async function request<T>(
   } catch {
     // Not JSON (a proxy error page, for example); handled below.
   }
-  const envelope = parsed as { ok?: boolean; data?: T; error?: ApiError; revision?: string } | null;
+  const envelope = parsed as {
+    ok?: boolean;
+    data?: T;
+    error?: ApiError;
+    revision?: string;
+    controller?: ControllerRef;
+  } | null;
   if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '' };
   // A refused remote token does not end the session on this server.
   if (response.status === 401 && !path.startsWith('/auth/') && sameOrigin) onUnauthorized?.();
-  if (envelope?.error) throw new ApiFailure(response.status, envelope.error, envelope.revision ?? null);
+  if (envelope?.error)
+    throw new ApiFailure(response.status, envelope.error, envelope.revision ?? null, envelope.controller ?? null);
   throw new ApiFailure(response.status, {
     code: 'http',
     message: `Unexpected response from the server (HTTP ${response.status}).`,
@@ -96,6 +115,8 @@ export const api = {
   get: async <T>(path: string) => (await request<T>('GET', path)).data,
   post: async <T>(path: string, body?: unknown) => (await request<T>('POST', path, body)).data,
   delete: async <T>(path: string) => (await request<T>('DELETE', path)).data,
+  /** A PUT that is not a config change (no revision): a runtime change such as a burned-in text. */
+  put: async <T>(path: string, body?: unknown) => (await request<T>('PUT', path, body)).data,
   /** GET that also returns the revision of the running config. */
   read: <T>(path: string) => request<T>('GET', path),
   /**
@@ -107,6 +128,9 @@ export const api = {
   /** A POST whose body is raw data (an imported configuration), not JSON. */
   raw: async <T>(path: string, data: Blob, type: string) =>
     (await request<T>('POST', path, undefined, undefined, { data, type })).data,
+  /** A PUT whose body is raw data (a logo file). */
+  putRaw: async <T>(path: string, data: Blob, type: string) =>
+    (await request<T>('PUT', path, undefined, undefined, { data, type })).data,
   /** A config change whose body is a file (a stream picture). */
   upload: <T>(path: string, revision: string, data: Blob, type: string) =>
     request<T>('POST', path, undefined, revision, { data, type }),
@@ -120,7 +144,11 @@ export function fetchBinary(path: string): Promise<Response> {
 
 /** A message for people from any thrown value. */
 export function errorText(e: unknown): string {
-  if (e instanceof ApiFailure) return e.message;
+  if (e instanceof ApiFailure) {
+    // Shared cluster config is changed on the controller: say where it is.
+    if (e.code === 'not_controller' && e.controller?.api_url) return `${e.message} (${e.controller.api_url})`;
+    return e.message;
+  }
   if (e instanceof Error) return e.message;
   return String(e);
 }

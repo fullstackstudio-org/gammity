@@ -507,7 +507,7 @@ impl Upstream {
 }
 
 /// The hint for a clock difference worth mentioning.
-fn skew_hint(skew_ms: i64) -> Option<String> {
+pub(crate) fn skew_hint(skew_ms: i64) -> Option<String> {
     (skew_ms.abs() > SKEW_HINT_MS).then(|| {
         format!(
             "the clocks of the two servers differ by {} s: signatures are refused beyond 30 s, \
@@ -518,7 +518,7 @@ fn skew_hint(skew_ms: i64) -> Option<String> {
 }
 
 /// How a failed request shows in the state of the upstream.
-pub(super) fn classify(e: &FetchError) -> (UpstreamState, String) {
+pub(crate) fn classify(e: &FetchError) -> (UpstreamState, String) {
     match e {
         FetchError::Refused(code) => (
             UpstreamState::Unauthorized,
@@ -671,6 +671,11 @@ impl LinkState {
     #[cfg(test)]
     pub(crate) fn inner_store_config(&self) -> Arc<Config> {
         self.inner.store.config()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inner_store(&self) -> ConfigStore {
+        self.inner.store.clone()
     }
 
     /// The instance id of this server (what `via` lists).
@@ -831,6 +836,16 @@ impl LinkState {
             .and_then(|e| e.stats.upgrade())
             .map(|s| s.info().via)
             .unwrap_or_default()
+    }
+
+    /// The upstream the `gammity` input `input` of `stream` pulls from now (`None` while it
+    /// pulls from none).
+    #[must_use]
+    pub fn active_provider(&self, stream: &str, input: &str) -> Option<String> {
+        lock(&self.inner.inputs)
+            .get(&(stream.to_owned(), input.to_owned()))
+            .and_then(|e| e.stats.upgrade())
+            .and_then(|s| s.info().provider)
     }
 
     /// Every provider of `from` for `stream`, best first (the standalone ranking of AD-72
@@ -1449,7 +1464,7 @@ pub(crate) mod testing {
 
     use super::*;
     use crate::dto::{LinkCataloguePage, LinkWatchAnswer, LinkWatchEntry};
-    use crate::link::client::{EpgDocument, FetchedDescriptor, Hello, TsFeed};
+    use crate::link::client::{DvrAnswer, DvrAsk, EpgDocument, FetchedDescriptor, Hello, TsFeed};
 
     /// One step of a fake TS feed: a chunk, the end of the stream, or an error.
     pub type TsItem = Result<Option<Bytes>, FetchError>;
@@ -1478,6 +1493,55 @@ pub(crate) mod testing {
         pub ts: HashMap<String, VecDeque<Vec<TsItem>>>,
         /// The guide document `open_epg` hands out: its `ETag` and its bytes.
         pub epg: Option<(String, Vec<u8>)>,
+        /// The picture `preview` hands out: its `ETag` and its bytes; `None` answers 404.
+        pub preview: Option<(String, Vec<u8>)>,
+        /// An error `preview` answers instead of the picture.
+        pub preview_error: Option<FetchError>,
+        /// How long `preview` takes to answer.
+        pub preview_delay: Duration,
+        /// What `open_dvr` answers, by file name (`None` for a name: `HTTP 404`).
+        pub dvr: HashMap<String, DvrReply>,
+        /// An error `open_dvr` answers for every file.
+        pub dvr_error: Option<FetchError>,
+    }
+
+    /// The scripted answer of one catch-up file.
+    #[derive(Debug, Clone, Default)]
+    pub struct DvrReply {
+        /// The status.
+        pub status: u16,
+        /// The headers (lower-case names).
+        pub headers: Vec<(&'static str, String)>,
+        /// The body, in chunks.
+        pub chunks: Vec<Bytes>,
+        /// Instead of `chunks`: a body that never ends, counted here.
+        pub endless: Option<Arc<EndlessCounter>>,
+    }
+
+    /// What an endless body was asked for, and whether it was let go.
+    #[derive(Debug, Default)]
+    pub struct EndlessCounter {
+        /// Chunks pulled.
+        pub pulls: AtomicUsize,
+        /// The body was dropped (the upstream connection closed).
+        pub dropped: std::sync::atomic::AtomicBool,
+    }
+
+    /// Chunks of [`crate::link::dvr_proxy::CHUNK`] bytes for ever.
+    struct EndlessFeed(Arc<EndlessCounter>);
+
+    #[async_trait]
+    impl TsFeed for EndlessFeed {
+        async fn next_chunk(&mut self) -> Result<Option<Bytes>, FetchError> {
+            self.0.pulls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(Bytes::from(vec![0x47; crate::link::dvr_proxy::CHUNK])))
+        }
+    }
+
+    impl Drop for EndlessFeed {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::SeqCst);
+        }
     }
 
     /// A fake upstream.
@@ -1493,6 +1557,12 @@ pub(crate) mod testing {
         pub watch_calls: AtomicUsize,
         /// `open_ts` requests.
         pub opens: AtomicUsize,
+        /// `preview` requests.
+        pub preview_calls: AtomicUsize,
+        /// The stream and the `If-None-Match` value of every `preview` request.
+        pub preview_tags: Mutex<Vec<(String, Option<String>)>>,
+        /// The stream, file and ask of every `open_dvr` request.
+        pub dvr_asks: Mutex<Vec<(String, String, DvrAsk)>>,
     }
 
     /// A hello for protocol `protocol` with the publisher clock `skew_ms` ahead.
@@ -1637,6 +1707,75 @@ pub(crate) mod testing {
                     }),
                 })),
             }
+        }
+
+        async fn preview(
+            &self,
+            stream: &str,
+            etag: Option<&str>,
+        ) -> Result<Option<crate::link::client::FetchedPicture>, FetchError> {
+            self.preview_calls.fetch_add(1, Ordering::Relaxed);
+            lock(&self.preview_tags).push((stream.to_owned(), etag.map(str::to_owned)));
+            let (delay, error, picture) = {
+                let script = lock(&self.script);
+                (
+                    script.preview_delay,
+                    script.preview_error.clone(),
+                    script.preview.clone(),
+                )
+            };
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            if let Some(e) = error {
+                return Err(e);
+            }
+            match picture {
+                None => Err(FetchError::Unreachable("HTTP 404".to_owned())),
+                Some((tag, _)) if etag == Some(tag.as_str()) => Ok(None),
+                Some((tag, bytes)) => Ok(Some(crate::link::client::FetchedPicture {
+                    bytes: Bytes::from(bytes),
+                    etag: Some(tag),
+                })),
+            }
+        }
+
+        async fn open_dvr(
+            &self,
+            stream: &str,
+            file: &str,
+            ask: &DvrAsk,
+        ) -> Result<DvrAnswer, FetchError> {
+            lock(&self.dvr_asks).push((stream.to_owned(), file.to_owned(), ask.clone()));
+            let script = lock(&self.script);
+            if let Some(e) = &script.dvr_error {
+                return Err(e.clone());
+            }
+            let Some(reply) = script.dvr.get(file).cloned() else {
+                return Ok(DvrAnswer {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: Box::new(ScriptedFeed {
+                        items: VecDeque::from([Ok(None)]),
+                    }),
+                });
+            };
+            let body: Box<dyn TsFeed> = match reply.endless {
+                Some(counter) => Box::new(EndlessFeed(counter)),
+                None => Box::new(ScriptedFeed {
+                    items: reply
+                        .chunks
+                        .into_iter()
+                        .map(|c| Ok(Some(c)))
+                        .chain([Ok(None)])
+                        .collect(),
+                }),
+            };
+            Ok(DvrAnswer {
+                status: reply.status,
+                headers: reply.headers,
+                body,
+            })
         }
 
         async fn open_ts(

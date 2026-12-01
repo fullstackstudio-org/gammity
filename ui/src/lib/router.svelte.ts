@@ -4,7 +4,8 @@
 // `#/streams/+new` (and the same for multiplexes and adapters) is the page in "create" mode,
 // whose tab is `?tab=`. The old `/edit` addresses redirect to the page.
 
-import { sectionOf, type SectionKey } from './settings';
+import { parseSettingsPath, redirectLegacy, settingsHref } from './nav';
+import type { SectionKey } from './settings';
 
 export interface Route {
   path: string;
@@ -19,61 +20,48 @@ export interface Route {
 }
 
 export const routes: Route[] = [
-  { path: '/streams', label: 'Streams', icon: 'streams' },
   { path: '/overview', label: 'Overview', icon: 'overview' },
-  { path: '/sessions', label: 'Sessions', icon: 'sessions' },
+  { path: '/streams', label: 'Streams', icon: 'streams' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
-  { path: '/adapters', label: 'Adapters', icon: 'adapter' },
-  { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
+  { path: '/transcoders', label: 'Transcoders', icon: 'transcoder' },
+  { path: '/adapters', label: 'DVB', icon: 'adapter' },
+  { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
+  { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
   { path: '/logs', label: 'Logs', icon: 'logs' },
+  { path: '/cluster', label: 'Cluster', icon: 'cluster' },
   { path: '/settings', label: 'Settings', icon: 'gear', hidden: true },
-  // The live state of softcams and CA systems; its settings sit in Config > Integrations.
-  { path: '/cas', label: 'Conditional access', icon: 'key', hidden: true },
   { path: '/servers', label: 'All servers', icon: 'system', servers: true },
 ];
 
-/** Pages that moved into Settings; their old addresses still work. */
-const LEGACY: Record<string, SectionKey> = {
-  '/users': 'users',
-  '/config': 'json',
-  '/system': 'system',
-};
+export { settingsHref };
 
-export function settingsHref(key: SectionKey): string {
-  return `#/settings/${key}`;
-}
+export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'processing' | 'analysis' | 'sessions';
 
-
-export type StreamTab =
-  | 'overview'
-  | 'inputs'
-  | 'processing'
-  | 'outputs'
-  | 'epg'
-  | 'access'
-  | 'cas'
-  | 'dvr'
-  | 'analysis'
-  | 'sessions'
-  | 'logs'
-  | 'advanced';
-
-/** `settings`: the tab holds settings, so it also shows in create mode. */
+/** `settings`: the tab holds settings (it shows the unsaved-changes dot and problem counts). */
 export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[] = [
   { key: 'overview', label: 'Overview', settings: true },
-  { key: 'inputs', label: 'Input', settings: true },
+  { key: 'inputs', label: 'Inputs', settings: true },
+  { key: 'outputs', label: 'Outputs', settings: true },
   { key: 'processing', label: 'Processing', settings: true },
-  { key: 'outputs', label: 'Output', settings: true },
-  { key: 'epg', label: 'EPG', settings: true },
-  { key: 'access', label: 'Auth', settings: true },
-  { key: 'cas', label: 'CAS', settings: true },
-  { key: 'dvr', label: 'DVR', settings: true },
   { key: 'analysis', label: 'Analysis' },
-  { key: 'sessions', label: 'Play sessions' },
-  { key: 'logs', label: 'Logs' },
-  { key: 'advanced', label: 'Advanced' },
+  { key: 'sessions', label: 'Sessions' },
 ];
+
+/**
+ * The tabs of the stream page before the redesign and where their content lives now: the guide,
+ * recording and the raw JSON are in Overview (key settings or Advanced), "who may watch" in
+ * Outputs, scrambling in Processing and the log in Analysis (its Log view).
+ */
+export const MOVED_STREAM_TABS: Record<string, { tab: StreamTab; view?: string }> = {
+  epg: { tab: 'overview' },
+  access: { tab: 'outputs' },
+  cas: { tab: 'processing' },
+  dvr: { tab: 'overview' },
+  logs: { tab: 'analysis', view: 'log' },
+  advanced: { tab: 'overview' },
+  config: { tab: 'overview' },
+};
 
 export type MuxTab = 'overview' | 'services' | 'delivery' | 'outputs' | 'access' | 'sessions' | 'analysis' | 'advanced';
 
@@ -88,19 +76,11 @@ export const muxTabs: { key: MuxTab; label: string; settings?: boolean }[] = [
   { key: 'advanced', label: 'Advanced' },
 ];
 
-/** The tabs of the conditional access page. `/softcams` is the old address of the first one. */
-export type CasTab = 'softcams' | 'systems';
-
-export const casTabs: { key: CasTab; label: string }[] = [
-  { key: 'softcams', label: 'Softcams' },
-  { key: 'systems', label: 'CA systems' },
-];
-
 /** The tabs of the sessions page: who is watching now, and the viewing statistics. */
 export type SessionsTab = 'live' | 'statistics';
 
 export const sessionsTabs: { key: SessionsTab; label: string }[] = [
-  { key: 'live', label: 'Live sessions' },
+  { key: 'live', label: 'Live' },
   { key: 'statistics', label: 'Statistics' },
 ];
 
@@ -120,6 +100,18 @@ export const adapterTabs: { key: AdapterTab; label: string; settings?: boolean }
   { key: 'advanced', label: 'Advanced' },
 ];
 
+/** What the transcoders section shows: the live list, the profiles, the probed capabilities or one transcoder. */
+export type TranscodersView = 'live' | 'profiles' | 'capabilities' | 'detail';
+
+export type TranscoderTab = 'overview' | 'settings' | 'overlays' | 'logs';
+
+export const transcoderTabs: { key: TranscoderTab; label: string }[] = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'settings', label: 'Settings' },
+  { key: 'overlays', label: 'Logo and text' },
+  { key: 'logs', label: 'ffmpeg log' },
+];
+
 /** What the adapters section shows: the list, the devices, one adapter, a new one or its scan wizard. */
 export type AdapterView = 'list' | 'devices' | 'detail' | 'new' | 'scan';
 
@@ -127,6 +119,7 @@ const fallback = routes[0];
 const STREAM_PREFIX = '/streams/';
 const MUX_PREFIX = '/multiplexes/';
 const ADAPTER_PREFIX = '/adapters/';
+const TRANSCODER_PREFIX = '/transcoders/';
 
 /** A page in create mode: a new entity, optionally a copy of `from`. */
 export interface Creating {
@@ -138,6 +131,8 @@ interface Location {
   /** Stream id on the stream page. */
   streamId: string | null;
   tab: StreamTab;
+  /** The view inside a tab (`?view=log` on Analysis). */
+  streamView: string | null;
   creating: Creating | null;
   /** Multiplex id on the multiplex page. */
   muxId: string | null;
@@ -147,9 +142,12 @@ interface Location {
   adapterId: string | null;
   adapterView: AdapterView;
   adapterTab: AdapterTab;
-  casTab: CasTab;
+  settingsSub: string | null;
   sessionsTab: SessionsTab;
   settingsSection: SectionKey;
+  transcodersView: TranscodersView;
+  transcoderId: string | null;
+  transcoderTab: TranscoderTab;
 }
 
 /** Marks the "new" page of a stream, multiplex or adapter; `+` cannot appear in an id. */
@@ -165,14 +163,11 @@ function current(): Location {
   const [pathPart, queryPart = ''] = raw.split('?');
   let path = raw.startsWith('/') ? pathPart : '';
   const query = new URLSearchParams(queryPart);
-  // Logs sat in Settings for a while; it is a page of its own again.
-  if (path === '/settings/logs') {
-    path = '/logs';
-    window.history.replaceState(null, '', `#${path}`);
-  }
-  if (LEGACY[path]) {
-    path = `/settings/${LEGACY[path]}`;
-    window.history.replaceState(null, '', `#${path}`);
+  // Pages and settings that moved (the navigation overhaul, Logs): the old address redirects.
+  const moved = redirectLegacy(path);
+  if (moved) {
+    path = moved;
+    window.history.replaceState(null, '', `#${path}${queryPart ? `?${queryPart}` : ''}`);
   }
   // The separate editors are gone: their addresses open the page of the entity.
   const edit = path.match(/^(\/(?:streams|multiplexes|adapters)\/[^/]+)\/edit$/);
@@ -184,6 +179,7 @@ function current(): Location {
     path: fallback.path,
     streamId: null,
     tab: 'overview',
+    streamView: null,
     creating: null,
     muxId: null,
     muxTab: 'overview',
@@ -191,25 +187,42 @@ function current(): Location {
     adapterId: null,
     adapterView: 'list',
     adapterTab: 'overview',
-    casTab: 'softcams',
+    settingsSub: null,
     sessionsTab: 'live',
     settingsSection: 'general',
+    transcodersView: 'live',
+    transcoderId: null,
+    transcoderTab: 'overview',
   };
-  if (path === '/settings' || path.startsWith('/settings/')) {
-    const key = path.slice('/settings/'.length);
-    return { ...base, path: '/settings', settingsSection: sectionOf(key) ? (key as SectionKey) : 'general' };
+  if (path === '/transcoders' || path.startsWith(TRANSCODER_PREFIX)) {
+    const [first, tab] = path.slice(TRANSCODER_PREFIX.length).split('/');
+    const here = { ...base, path: '/transcoders' };
+    if (first === 'profiles') return { ...here, transcodersView: 'profiles' };
+    if (first === 'capabilities') return { ...here, transcodersView: 'capabilities' };
+    if (!first) return here;
+    return { ...here, transcodersView: 'detail', transcoderId: decodeURIComponent(first), transcoderTab: pick(transcoderTabs, tab) };
   }
+  if (path === '/settings' || path.startsWith('/settings/')) {
+    const { section, sub } = parseSettingsPath(path);
+    return { ...base, path: '/settings', settingsSection: section, settingsSub: sub };
+  }
+  // Component stories for design work: not in the menu, App.svelte shows it to administrators only.
+  if (path === '/dev/components') return { ...base, path: '/dev' };
   if (path === '/sessions/statistics') return { ...base, path: '/sessions', sessionsTab: 'statistics' };
-  if (path === '/softcams') return { ...base, path: '/cas' };
-  if (path === '/cas/systems') return { ...base, path: '/cas', casTab: 'systems' };
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
     const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
     if (id === NEW) {
       const from = tab ? decodeURIComponent(tab) : null;
-      return { ...base, path: '/streams', creating: { from }, tab: pick(streamTabs.filter((t) => t.settings), query.get('tab')) };
+      return { ...base, path: '/streams', creating: { from } };
     }
-    // The old Config tab is Advanced now.
-    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: pick(streamTabs, tab === 'config' ? 'advanced' : tab) };
+    // The tabs that were folded into the six: their addresses open the new home.
+    const moved = tab ? MOVED_STREAM_TABS[tab] : undefined;
+    if (moved) {
+      const there = `#${STREAM_PREFIX}${id}${moved.tab === 'overview' ? '' : `/${moved.tab}`}${moved.view ? `?view=${moved.view}` : ''}`;
+      window.history.replaceState(null, '', there);
+      return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: moved.tab, streamView: moved.view ?? null };
+    }
+    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: pick(streamTabs, tab), streamView: query.get('view') };
   }
   if (path.startsWith(MUX_PREFIX) && path.length > MUX_PREFIX.length) {
     const [id, rest] = path.slice(MUX_PREFIX.length).split('/');
@@ -241,6 +254,7 @@ class RouterState {
   path = $state(fallback.path);
   streamId = $state<string | null>(null);
   tab = $state<StreamTab>('overview');
+  streamView = $state<string | null>(null);
   creating = $state<Creating | null>(null);
   muxId = $state<string | null>(null);
   muxTab = $state<MuxTab>('overview');
@@ -248,9 +262,12 @@ class RouterState {
   adapterId = $state<string | null>(null);
   adapterView = $state<AdapterView>('list');
   adapterTab = $state<AdapterTab>('overview');
-  casTab = $state<CasTab>('softcams');
+  settingsSub = $state<string | null>(null);
   sessionsTab = $state<SessionsTab>('live');
   settingsSection = $state<SectionKey>('general');
+  transcodersView = $state<TranscodersView>('live');
+  transcoderId = $state<string | null>(null);
+  transcoderTab = $state<TranscoderTab>('overview');
 
   private guard: LeaveGuard | null = null;
   private last = window.location.hash;
@@ -273,6 +290,7 @@ class RouterState {
     this.path = here.path;
     this.streamId = here.streamId;
     this.tab = here.tab;
+    this.streamView = here.streamView;
     this.creating = here.creating;
     this.muxId = here.muxId;
     this.muxTab = here.muxTab;
@@ -280,9 +298,12 @@ class RouterState {
     this.adapterId = here.adapterId;
     this.adapterView = here.adapterView;
     this.adapterTab = here.adapterTab;
-    this.casTab = here.casTab;
+    this.settingsSub = here.settingsSub;
     this.sessionsTab = here.sessionsTab;
     this.settingsSection = here.settingsSection;
+    this.transcodersView = here.transcodersView;
+    this.transcoderId = here.transcoderId;
+    this.transcoderTab = here.transcoderTab;
   }
 
   /** Sets the question asked before leaving the page; returns the function that removes it. */
@@ -300,19 +321,19 @@ class RouterState {
 
 export const router = new RouterState();
 
-export function streamHref(id: string, tab?: StreamTab): string {
+export function streamHref(id: string, tab?: StreamTab, view?: string): string {
   const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
-  return `#${STREAM_PREFIX}${encodeURIComponent(id)}${suffix}`;
+  return `#${STREAM_PREFIX}${encodeURIComponent(id)}${suffix}${view ? `?view=${view}` : ''}`;
 }
 
 /** The page in create mode for a new stream, optionally starting from a copy of another one. */
-export function newStreamHref(from?: string, tab?: StreamTab): string {
-  return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}${tab && tab !== 'overview' ? `?tab=${tab}` : ''}`;
+export function newStreamHref(from?: string): string {
+  return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
 }
 
-/** The conditional access page on one of its tabs. */
-export function casHref(tab?: CasTab): string {
-  return tab === 'systems' ? '#/cas/systems' : '#/cas';
+/** Softcams and CA systems live in Settings > DVB & CAS now. */
+export function casHref(_tab?: 'softcams' | 'systems'): string {
+  return settingsHref('dvb');
 }
 
 /** The page of a multiplex, optionally on one of its tabs. */
@@ -345,4 +366,15 @@ export function adapterScanHref(id: string): string {
 /** The list of the DVB devices of this machine. */
 export function adapterDevicesHref(): string {
   return `#${ADAPTER_PREFIX}${DEVICES}`;
+}
+
+/** The transcoders page: the live list (no argument), the profiles or the capabilities. */
+export function transcodersHref(view?: 'profiles' | 'capabilities'): string {
+  return view ? `#${TRANSCODER_PREFIX}${view}` : '#/transcoders';
+}
+
+/** The page of one transcoder, optionally on one of its tabs. */
+export function transcoderHref(id: string, tab?: TranscoderTab): string {
+  const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
+  return `#${TRANSCODER_PREFIX}${encodeURIComponent(id)}${suffix}`;
 }

@@ -84,6 +84,42 @@ pub struct NodeStatus {
     pub catalogue_gen: u64,
     /// Generation of the DVR range table.
     pub dvr_gen: u64,
+    /// The shared config of the cluster on this node (task 15.3).
+    pub shared: SharedSync,
+}
+
+/// A revision of the shared config of the cluster: the term of the controller that wrote it
+/// and a counter within that term. Revisions are ordered by term, then counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SharedRev {
+    /// The term of the controller that wrote it.
+    pub term: u64,
+    /// The counter within the term (from 1).
+    pub seq: u64,
+}
+
+/// The shared config of the cluster as one node has it (AD-55, task 15.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SharedSync {
+    /// Whether this node's cluster section shares any config (`cluster.sync` or a group's).
+    pub enabled: bool,
+    /// On the controller: the newest revision a majority of the candidates committed; the
+    /// other nodes fetch it when it differs from theirs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed: Option<SharedRev>,
+    /// The revision this node applied last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied: Option<SharedRev>,
+    /// This node refused the newest revision (it does not validate here) and runs its last
+    /// good config (`config_out_of_sync`).
+    pub out_of_sync: bool,
+    /// Why, while `out_of_sync`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// The revision that was refused, while `out_of_sync`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<SharedRev>,
 }
 
 /// Controller state as one node sees it.

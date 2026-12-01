@@ -1,30 +1,63 @@
 //! `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gammity_config::model::User;
+use gammity_config::{MutationError, MutationMeta, VersionSource, base32};
 use std::net::SocketAddr;
 
 use super::{
-    ClientIp, Principal, SESSION_COOKIE, Via, active_user, allowed_from, password, user_role,
+    ClientIp, Pending, Principal, SESSION_COOKIE, Via, active_user, allowed_from, password,
+    pending_of, totp, user_role,
 };
 use crate::ApiState;
 use crate::dto::{LoginRequest, MeInfo};
 use crate::router::{fail, ok};
 
-/// Longest accepted user name and password (bytes).
+/// Longest accepted user name, password and code (bytes).
 const MAX_FIELD: usize = 1024;
 
-fn me_info(api: &ApiState, principal: &Principal) -> MeInfo {
+/// The current TOTP step.
+pub(crate) fn now_step() -> u64 {
+    totp::step_of(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    )
+}
+
+async fn me_info(api: &ApiState, principal: &Principal) -> MeInfo {
+    let config = api.auth().config().config();
+    let user = principal
+        .user
+        .as_deref()
+        .filter(|_| matches!(principal.via, Via::Session { .. }))
+        .and_then(|name| active_user(&config, name));
+    let two_factor_enabled = user.is_some_and(|u| u.totp.is_some());
+    let own_name = user.map(|u| u.name.clone());
+    drop(config);
+    // Who still has the default password is for admins; anybody else only learns it about
+    // their own account.
+    let defaults = api.auth().default_password_users().await;
+    let default_password = if principal.role == gammity_config::model::Role::Admin {
+        !defaults.is_empty()
+    } else {
+        own_name.is_some_and(|n| defaults.contains(&n))
+    };
     MeInfo {
         user: principal.user.clone(),
         role: user_role(principal.role),
         csrf_token: principal.csrf().map(str::to_owned),
         auth_enabled: api.auth().enabled(),
+        must_change_password: principal.pending == Some(Pending::PasswordChange),
+        two_factor_setup_required: principal.pending == Some(Pending::TwoFactorSetup),
+        two_factor_enabled,
+        default_password,
     }
 }
 
@@ -39,13 +72,178 @@ pub(crate) async fn me(
     principal: Option<Extension<Principal>>,
 ) -> Response {
     match principal {
-        Some(Extension(p)) => ok(&api, &me_info(&api, &p)),
+        Some(Extension(p)) => ok(&api, &me_info(&api, &p).await),
         None => fail(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "login required",
             &[],
         ),
+    }
+}
+
+/// How the second factor of a login turned out.
+enum SecondFactor {
+    /// Not needed, or a valid code.
+    Passed,
+    /// The user has two-factor authentication and sent no code.
+    Missing,
+    /// A wrong, used or malformed code.
+    Wrong,
+    /// A valid recovery code that could not be crossed out (read-only config).
+    Unavailable,
+}
+
+/// Checks the second factor of `user`: a TOTP code, or a recovery code which is removed from
+/// the config (in a mutation that only succeeds while the code is still stored, so a code
+/// cannot be used twice in parallel).
+async fn second_factor(api: &ApiState, user: &User, code: Option<&str>) -> SecondFactor {
+    let Some(stored) = &user.totp else {
+        return SecondFactor::Passed;
+    };
+    let Some(code) = code.map(str::trim).filter(|c| !c.is_empty()) else {
+        return SecondFactor::Missing;
+    };
+    if totp::looks_like_code(code) {
+        let Some(key) = stored
+            .secret
+            .resolve()
+            .ok()
+            .and_then(|s| base32::decode(&s))
+        else {
+            tracing::warn!(user = %user.name, "the TOTP secret of the user cannot be read");
+            return SecondFactor::Wrong;
+        };
+        return if api.auth().accept_totp(&user.name, &key, code, now_step()) {
+            SecondFactor::Passed
+        } else {
+            SecondFactor::Wrong
+        };
+    }
+    let Some(index) = totp::find_recovery_code(&stored.recovery_codes, code) else {
+        return SecondFactor::Wrong;
+    };
+    let hash = stored.recovery_codes[index].clone();
+    match consume_recovery_code(api, &user.name, &hash).await {
+        Ok(()) => {
+            tracing::info!(user = %user.name, "login with a recovery code");
+            SecondFactor::Passed
+        }
+        Err(MutationError::ReadOnly) => SecondFactor::Unavailable,
+        Err(err) => {
+            tracing::info!(user = %user.name, error = %err, "recovery code not accepted");
+            SecondFactor::Wrong
+        }
+    }
+}
+
+/// Removes the recovery code `hash` of `name`; refused when it is no longer stored. Retries
+/// a few times when an unrelated change got in between.
+pub(crate) async fn consume_recovery_code(
+    api: &ApiState,
+    name: &str,
+    hash: &str,
+) -> Result<(), MutationError> {
+    let store = api.config().clone();
+    let name = name.to_owned();
+    let hash = hash.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let meta = MutationMeta {
+            actor: Some(name.clone()),
+            source: VersionSource::Api,
+            shared: gammity_config::SharedTag::default(),
+        };
+        let mut last = MutationError::Io("not attempted".to_owned());
+        for _ in 0..3 {
+            let revision = store.revision().as_str().to_owned();
+            let result = store.apply_mutation_as(&meta, &revision, |config| {
+                let codes = config
+                    .users
+                    .iter_mut()
+                    .find(|u| u.name == name)
+                    .and_then(|u| u.totp.as_mut())
+                    .map(|t| &mut t.recovery_codes)
+                    .ok_or_else(|| MutationError::rejected(409, "code_used", "no such code"))?;
+                let before = codes.len();
+                codes.retain(|c| !c.eq_ignore_ascii_case(&hash));
+                if codes.len() == before {
+                    return Err(MutationError::rejected(409, "code_used", "no such code"));
+                }
+                Ok(())
+            });
+            match result {
+                Ok(_) => return Ok(()),
+                Err(err @ MutationError::Conflict { .. }) => last = err,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last)
+    })
+    .await
+    .unwrap_or_else(|e| Err(MutationError::Io(e.to_string())))
+}
+
+fn rate_limited(retry: std::time::Duration) -> Response {
+    rate_limited_with(retry, "too many failed logins; try again later")
+}
+
+fn rate_limited_with(retry: std::time::Duration, message: &str) -> Response {
+    let mut r = fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message, &[]);
+    let secs = retry.as_secs().max(1).to_string();
+    if let Ok(v) = HeaderValue::from_str(&secs) {
+        r.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    r
+}
+
+/// The key of the in-session password checks of `user` from `ip`.
+pub(crate) type PasswordCheckKey = (String, std::net::IpAddr);
+
+/// Starts a password (or code) check inside a session: own password change, turning 2FA
+/// off. Limited like logins, per user and address bucket. On success the key and the
+/// reservation, to hand to `failure` or `success` of [`super::AuthState::password_limiter`].
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is a ready HTTP response handed straight back to axum"
+)]
+pub(crate) fn reserve_password_check(
+    api: &ApiState,
+    user: &str,
+    ip: Option<std::net::IpAddr>,
+) -> Result<(PasswordCheckKey, Instant), Response> {
+    let key = (
+        user.to_owned(),
+        super::rate_limit::bucket(
+            ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+        ),
+    );
+    let limit = api.config().config().auth.login_rate_limit;
+    match api
+        .auth()
+        .password_limiter()
+        .reserve(key.clone(), limit, Instant::now())
+    {
+        Ok(at) => Ok((key, at)),
+        Err(retry) => Err(rate_limited_with(
+            retry,
+            "too many wrong passwords or codes; try again later",
+        )),
+    }
+}
+
+/// Ends a check of [`reserve_password_check`]: a failure counts, a success clears the record.
+pub(crate) fn finish_password_check(
+    api: &ApiState,
+    key: PasswordCheckKey,
+    reserved: Instant,
+    passed: bool,
+) {
+    let limiter = api.auth().password_limiter();
+    if passed {
+        limiter.success(&key);
+    } else {
+        let limit = api.config().config().auth.login_rate_limit;
+        limiter.failure(key, limit, reserved, Instant::now());
     }
 }
 
@@ -59,38 +257,19 @@ pub(crate) async fn login(
 ) -> Response {
     let auth = api.auth().clone();
     let config = auth.config().config();
-    if config.users.is_empty() {
-        return fail(
-            StatusCode::CONFLICT,
-            "auth_disabled",
-            "no users are configured; the dashboard is open on localhost",
-            &[],
-        );
-    }
-    // Requests without a known address share one bucket.
-    let key = ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    // Requests without a known address share one bucket; IPv6 counts per /64.
+    let key = super::rate_limit::bucket(
+        ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+    );
     // The attempt counts from here on (see `rate_limit`), so parallel requests cannot all
     // pass while the password checks run.
     let limit = config.auth.login_rate_limit;
-    let reserved = auth.limiter().reserve(key, limit, Instant::now());
-    let reserved = match reserved {
+    let reserved = match auth.limiter().reserve(key, limit, Instant::now()) {
         Ok(at) => at,
-        Err(retry) => {
-            let mut r = fail(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "too many failed logins; try again later",
-                &[],
-            );
-            let secs = retry.as_secs().max(1).to_string();
-            if let Ok(v) = HeaderValue::from_str(&secs) {
-                r.headers_mut().insert(header::RETRY_AFTER, v);
-            }
-            return r;
-        }
+        Err(retry) => return rate_limited(retry),
     };
     let Ok(request) = serde_json::from_slice::<LoginRequest>(&body) else {
-        auth.limiter().release(key, reserved);
+        auth.limiter().release(&key, reserved);
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -98,8 +277,11 @@ pub(crate) async fn login(
             &[],
         );
     };
-    if request.user.len() > MAX_FIELD || request.password.len() > MAX_FIELD {
-        auth.limiter().release(key, reserved);
+    if request.user.len() > MAX_FIELD
+        || request.password.len() > MAX_FIELD
+        || request.code.as_ref().is_some_and(|c| c.len() > MAX_FIELD)
+    {
+        auth.limiter().release(&key, reserved);
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -109,8 +291,19 @@ pub(crate) async fn login(
     }
     let user = active_user(&config, &request.user).filter(|u| allowed_from(&u.allow, ip));
     let hash = user.map(|u| u.password_hash.clone());
+    let default_password = request.password == super::DEFAULT_PASSWORD;
     let verified = password::verify(request.password, hash).await;
-    let Some(user) = user.filter(|_| verified) else {
+    // The default password only counts from a local network: an instance reachable from the
+    // internet must not be taken over with it before its owner changed it.
+    let remote_default = verified && default_password && !ip.is_some_and(super::is_local_network);
+    if remote_default {
+        tracing::warn!(
+            client = ?ip,
+            "login with the default password refused: it is only accepted from local networks \
+             (loopback, private and link-local addresses); change it from there first"
+        );
+    }
+    let Some(user) = user.filter(|_| verified && !remote_default).cloned() else {
         auth.limiter().failure(key, limit, reserved, Instant::now());
         // Neither the name nor the password is logged: users mistype one for the other.
         tracing::info!(client = ?ip, "failed login");
@@ -122,9 +315,82 @@ pub(crate) async fn login(
             &[],
         );
     };
-    auth.limiter().success(key);
+    drop(config);
+    // A locked account answers like a wrong password (no hint that the password was right);
+    // the lock is only logged.
+    if let Some(retry) = auth.codes_locked(&user.name)
+        && user.totp.is_some()
+    {
+        auth.limiter().failure(key, limit, reserved, Instant::now());
+        tracing::warn!(
+            user = %user.name,
+            client = ?ip,
+            retry_s = retry.as_secs(),
+            "failed login: the second-factor codes of the account are locked after too many \
+             wrong ones"
+        );
+        api.audit().login_failed(&user.name, ip);
+        return fail(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "invalid user name or password",
+            &[],
+        );
+    }
+    match second_factor(&api, &user, request.code.as_deref()).await {
+        SecondFactor::Passed => {}
+        SecondFactor::Missing => {
+            // Not a failed attempt: the client asks for the code and sends both again.
+            auth.limiter().release(&key, reserved);
+            return fail(
+                StatusCode::UNAUTHORIZED,
+                "two_factor_required",
+                "enter the code of your authenticator app or a recovery code",
+                &[],
+            );
+        }
+        SecondFactor::Wrong => {
+            auth.limiter().failure(key, limit, reserved, Instant::now());
+            tracing::info!(user = %user.name, client = ?ip, "failed login: wrong second factor");
+            api.audit().login_failed(&user.name, ip);
+            if auth.code_failed(&user.name) {
+                tracing::warn!(
+                    user = %user.name,
+                    client = ?ip,
+                    "too many wrong second-factor codes: the codes of the account are refused \
+                     for {} minutes",
+                    super::CODE_LOCK.as_secs() / 60
+                );
+                api.audit().two_factor_locked(&user.name, ip);
+            }
+            return fail(
+                StatusCode::UNAUTHORIZED,
+                "invalid_code",
+                "the code is not correct or was used already",
+                &[],
+            );
+        }
+        SecondFactor::Unavailable => {
+            auth.limiter().release(&key, reserved);
+            return fail(
+                StatusCode::FORBIDDEN,
+                "config_read_only",
+                "recovery codes cannot be used while the configuration is read-only; use the \
+                 code of the authenticator app or `gammity user reset-2fa`",
+                &[],
+            );
+        }
+    }
+    auth.limiter().success(&key);
+    if user.totp.is_some() {
+        auth.code_passed(&user.name);
+    }
     let ttl = auth.session_ttl();
-    let Some(login) = auth.sessions().create(&user.name, ttl, Instant::now()) else {
+    let fingerprint = super::credential_fingerprint(&user);
+    let Some(login) = auth
+        .sessions()
+        .create(&user.name, fingerprint, ttl, Instant::now())
+    else {
         return fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -135,6 +401,7 @@ pub(crate) async fn login(
     tracing::info!(user = %user.name, client = ?ip, "login");
     api.audit()
         .login(&user.name, crate::audit::record::role_name(user.role), ip);
+    let pending = pending_of(&auth.config().config(), &user);
     let principal = Principal {
         user: Some(user.name.clone()),
         role: user.role,
@@ -142,23 +409,83 @@ pub(crate) async fn login(
             token: login.token.clone(),
             csrf: login.csrf,
         },
+        pending,
     };
-    // `Secure` when the listener speaks TLS itself or a trusted proxy says it did.
-    let secure = if tls.is_some() || auth.forwarded_https(connect.map(|c| c.0.0), &headers) {
-        "; Secure"
-    } else {
-        ""
-    };
-    let mut response = ok(&api, &me_info(&api, &principal));
+    let secure = cookie_secure(&api, tls.is_some(), connect.map(|c| c.0.0), &headers);
+    let mut response = ok(&api, &me_info(&api, &principal).await);
     set_cookie(
         &mut response,
-        &format!(
-            "{SESSION_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
-            login.token,
-            ttl.as_secs()
-        ),
+        &session_cookie_value(&login.token, ttl, secure),
     );
     response
+}
+
+/// Whether the session cookie gets `Secure`: the listener speaks TLS itself or a trusted proxy
+/// says it did.
+pub(crate) fn cookie_secure(
+    api: &ApiState,
+    tls: bool,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    tls || api.auth().forwarded_https(peer, headers)
+}
+
+fn session_cookie_value(token: &str, ttl: std::time::Duration, secure: bool) -> String {
+    format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
+        ttl.as_secs(),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// Completes an own credential change of the session `token` (prepared with
+/// [`super::AuthState::expect_own_change`] inside the mutation): after a successful write the
+/// session is rotated and `response` carries the new cookie (the client reads the new CSRF
+/// token from `GET /auth/me`); after a failure the expectation is dropped.
+pub(crate) fn complete_own_change(
+    api: &ApiState,
+    token: &str,
+    secure: bool,
+    mut response: Response,
+) -> Response {
+    let written = response.status().is_success();
+    if let Some(login) = api.auth().finish_own_change(token, written) {
+        set_cookie(
+            &mut response,
+            &session_cookie_value(&login.token, api.auth().session_ttl(), secure),
+        );
+    }
+    response
+}
+
+/// The facts an own credential change needs from its request: the session token and whether
+/// the new cookie is `Secure`.
+pub(crate) struct OwnSession {
+    /// The cookie value of the calling session.
+    pub(crate) token: String,
+    /// Whether a new cookie gets `Secure`.
+    pub(crate) secure: bool,
+}
+
+impl OwnSession {
+    /// The own session of `principal` (a dashboard session), with the cookie flags of the
+    /// request.
+    pub(crate) fn of(
+        api: &ApiState,
+        principal: &Principal,
+        tls: bool,
+        peer: Option<SocketAddr>,
+        headers: &HeaderMap,
+    ) -> Option<Self> {
+        match &principal.via {
+            Via::Session { token, .. } => Some(Self {
+                token: token.clone(),
+                secure: cookie_secure(api, tls, peer, headers),
+            }),
+            Via::ApiToken => None,
+        }
+    }
 }
 
 pub(crate) async fn logout(

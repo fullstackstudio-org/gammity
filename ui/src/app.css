@@ -1,60 +1,138 @@
 @import 'tailwindcss';
 
 /*
-  gammity design system. Light only: a white page, cool greys (#f4f6f9) for table headers and
-  quiet surfaces, hairline borders, one deep navy ("ink blue", #13315C) for actions, links, focus
-  and the rail (#0F2747). Red is for destructive buttons, green/amber/red for status. Status is
-  never colour alone: every status has a shape and a word (see StatusMark.svelte). Spacing is a
-  4px scale; radii are modest (4px controls, 8px cards).
+  gammity design system (see docs/dashboard.md, "Design system"). Light only: a white page on a
+  cool grey frame, one grotesque (Archivo) with a width axis, navy for actions, links, selection
+  and focus, and colour reserved for status (on air, degraded, waiting, off air), like tally
+  lights. Status is never colour alone: every state has a shape and a word (StatusMark). Nothing
+  at rest has a shadow; boxes only where the thing is a real object (table, dialog, preview).
+  The old token names (--surface, --muted, --accent, ...) stay as aliases so pages that have not
+  moved to the new names yet inherit the new look.
 */
 :root {
+  /* Ground and ink. */
   --paper: #ffffff;
-  --surface: #ffffff;
-  --surface-2: #f4f6f9;
-  --ink: #18202e;
-  --muted: #5a6577;
-  --line: #dde2ea;
-  --line-soft: #eaeef3;
-  --accent: #13315c;
-  --accent-strong: #0d2547;
-  --accent-tint: #e9eff8;
-  --accent-edge: #c3d1e8;
-  --on-accent: #ffffff;
-  --rail: #0f2747;
-  --rail-hover: #17335c;
-  --rail-active: #1f406f;
-  --rail-ink: #dbe4f2;
-  --rail-line: #2b4a78;
-  --radius: 4px;
-  --radius-card: 8px;
-  --onair: #1a9a55;
-  --alarm: #d03a2b;
-  --caution: #b26a00;
-  --idle: #94a0b0;
-  --series2: #52607a;
-  --bar: #ffffff;
-  --frame: #0e1626;
-  --frame-ink: #e5e7eb;
-  --frame-muted: #9ca3af;
-  --shadow-pop: 0 8px 24px rgb(15 39 71 / 0.16), 0 1px 3px rgb(15 39 71 / 0.1);
+  --frame-bg: #f4f6f9;
+  --sunk: #f7f8fa;
+  --ink: #16202e;
+  --ink-2: #566173;
+  --ink-3: #6b7585;
+  --line: #e3e7ed;
+  --line-strong: #cfd5de;
+
+  /* Navy: actions, links, selection, focus. */
+  --navy: #14325e;
+  --navy-hover: #0e2649;
+  --navy-tint: #eaf0f8;
+  --navy-edge: #c2d0e6;
+  --on-navy: #ffffff;
+
+  /* Status (tally) colours: text/mark and the tint behind a row or lamp. */
+  --onair: #14804a;
+  --onair-tint: #e8f5ee;
+  --warn: #a35f00;
+  --warn-tint: #fdf3e3;
+  --wait: #4a6fa5;
+  --wait-tint: #edf2f9;
+  --alarm: #c42f22;
+  --alarm-tint: #fcecea;
+  --off: #8a94a3;
+  --off-tint: #f2f4f7;
+
+  /* Chart series (see Chart.svelte). */
+  --series-1: var(--navy);
+  --series-2: #7c8aa0;
+
+  /* Type scale (2.3): six sizes, weights 400/500/600. */
+  --font-sans: 'Archivo Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --t-title: 22px;
+  --t-section: 16px;
+  --t-body: 14px;
+  --t-meta: 12.5px;
+  --t-figure: 18px;
+  --t-small: 11.5px;
+  --w-narrow: 88%;
+
+  /* Spacing, 4px base (2.4). */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  /* Radius (2.5). */
+  --r-control: 6px;
+  --r-panel: 8px;
+  --r-dialog: 12px;
+  --r-pill: 999px;
+
+  /* Elevation: only what floats (2.7). */
+  --shadow-float: 0 12px 32px rgb(20 50 94 / 0.14), 0 1px 3px rgb(20 50 94 / 0.08);
+  --scrim: rgb(14 22 38 / 0.42);
+
+  /* Motion (2.10). */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Video frames (preview, mosaic, picture): dark on purpose, the picture is the content. */
+  --video: #0e1626;
+  --video-ink: #e5e7eb;
+  --video-muted: #9ca3af;
+
+  /* The light rail: the frame grey, navy only for the active item. */
+  --rail: var(--frame-bg);
+  --rail-hover: #e8ecf2;
+  --rail-active: var(--navy-tint);
+  --rail-ink: var(--ink-2);
+  --rail-line: var(--line);
+  --rail-w: 56px;
+  --rail-w-wide: 208px;
+
+  /* Aliases: names used by pages that have not moved to the new tokens. */
+  --surface: var(--paper);
+  --surface-2: var(--frame-bg);
+  --muted: var(--ink-2);
+  --line-soft: var(--line);
+  --accent: var(--navy);
+  --accent-strong: var(--navy-hover);
+  --accent-tint: var(--navy-tint);
+  --accent-edge: var(--navy-edge);
+  --on-accent: var(--on-navy);
+  --caution: var(--warn);
+  --idle: var(--off);
+  --series2: var(--series-2);
+  --radius: var(--r-control);
+  --radius-card: var(--r-panel);
+  --shadow-pop: var(--shadow-float);
+  --bar: var(--paper);
+  /* Legacy dark video frame (was --frame); --frame itself becomes the light grey in a later package. */
+  --frame: var(--video);
+  --frame-ink: var(--video-ink);
+  --frame-muted: var(--video-muted);
   color-scheme: light;
 }
 
 @theme inline {
   --color-paper: var(--paper);
-  --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
+  --color-surface: var(--paper);
+  --color-surface-2: var(--frame-bg);
+  --color-sunk: var(--sunk);
   --color-ink: var(--ink);
-  --color-muted: var(--muted);
+  --color-muted: var(--ink-2);
   --color-line: var(--line);
-  --color-accent: var(--accent);
-  --color-accent-tint: var(--accent-tint);
+  --color-accent: var(--navy);
+  --color-navy: var(--navy);
+  --color-accent-tint: var(--navy-tint);
   --color-onair: var(--onair);
   --color-alarm: var(--alarm);
-  --color-caution: var(--caution);
-  --color-idle: var(--idle);
-  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --font-display: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --color-caution: var(--warn);
+  --color-warn: var(--warn);
+  --color-wait: var(--wait);
+  --color-idle: var(--off);
+  --font-sans: 'Archivo Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Archivo Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
@@ -68,21 +146,35 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13.5px;
-  line-height: 1.4;
+  font-size: var(--t-body);
+  line-height: 20px;
   -webkit-font-smoothing: antialiased;
-  font-feature-settings: 'tnum' 1;
+  text-rendering: optimizeLegibility;
 }
 
 input[type='checkbox'],
 input[type='radio'] {
-  accent-color: var(--accent);
+  accent-color: var(--navy);
 }
 
+/* Headings: one title per page, one section size; sentence case, no tracking games. */
 h1,
 h2,
 h3 {
   margin: 0;
+}
+h1,
+.t-title {
+  font-size: var(--t-title);
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+h2,
+.t-section {
+  font-size: var(--t-section);
+  line-height: 22px;
+  font-weight: 600;
 }
 
 a {
@@ -90,20 +182,26 @@ a {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--navy);
   outline-offset: 2px;
-  border-radius: var(--radius);
+  border-radius: var(--r-control);
 }
 
-/* Numbers line up in columns. */
+/* Numbers line up in columns and do not jitter when they update. */
 .num {
   font-variant-numeric: tabular-nums;
 }
 
-.display {
-  font-family: var(--font-display);
+/* Semi-condensed width for what is read in tight rows: channel names, table cells, figures. */
+.narrow {
+  font-stretch: var(--w-narrow);
 }
 
+.display {
+  font-family: var(--font-sans);
+}
+
+/* Monospace only for what is code by nature: PIDs, addresses, JSON. */
 .mono {
   font-family: var(--font-mono);
   font-size: 12.5px;
@@ -111,24 +209,50 @@ a {
 
 /* Typographic roles. */
 .t-label {
-  font-size: 13px;
+  font-size: var(--t-meta);
   font-weight: 500;
-  color: var(--muted);
+  line-height: 18px;
+  color: var(--ink-2);
 }
 .t-small {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--t-meta);
+  line-height: 18px;
+  color: var(--ink-2);
+}
+.t-meta {
+  font-size: var(--t-meta);
+  line-height: 18px;
+  color: var(--ink-3);
+}
+.t-figure {
+  font-size: var(--t-figure);
+  line-height: 24px;
+  font-weight: 600;
+  font-stretch: var(--w-narrow);
+  font-variant-numeric: tabular-nums;
+}
+.t-caption {
+  font-size: var(--t-small);
+  line-height: 16px;
+  font-weight: 500;
+  font-stretch: var(--w-narrow);
+  color: var(--ink-2);
 }
 
 /* Page body below the header. */
 .pg {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 28px 0;
+  gap: var(--s-5);
+  padding: var(--s-5) var(--s-5) 0;
 }
 .pg.stale {
   opacity: 0.8;
+}
+@media (max-width: 640px) {
+  .pg {
+    padding: var(--s-4) var(--s-4) 0;
+  }
 }
 
 /*
@@ -154,203 +278,280 @@ a {
   mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 }
 
-/* Panels (cards): white with a 1px border; the head is a quiet grey strip. */
+/*
+  Panels are for real objects (a table, the pipeline, a preview frame), not for every group of
+  fields: a form section is a heading plus space (.section), or a tone step (.sunk).
+*/
 .panel {
-  background: var(--surface);
+  background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-panel);
 }
 .panel-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line-soft);
-  background: var(--surface);
-  border-radius: var(--radius-card) var(--radius-card) 0 0;
-  font-size: 14px;
+  gap: var(--s-3);
+  padding: 10px var(--s-4);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--r-panel) var(--r-panel) 0 0;
+  font-size: var(--t-body);
   font-weight: 600;
-  letter-spacing: -0.005em;
-  color: var(--accent);
+  color: var(--ink);
 }
 
-/* Buttons. */
+/* A form section: heading, space, one hairline above when it follows another section. */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+.section + .section {
+  margin-top: var(--s-6);
+}
+
+/* A grouping surface by tone, not by box: key settings, Advanced, code blocks. */
+.sunk {
+  background: var(--sunk);
+  border-radius: var(--r-panel);
+}
+
+/* Buttons: primary, secondary (the default), ghost, danger. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 30px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
   color: var(--ink);
-  border-radius: var(--radius);
+  border-radius: var(--r-control);
   padding: 4px 12px;
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--t-body);
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 20px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.12s, border-color 0.12s;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
 }
-.btn:hover:not(:disabled) {
-  background: var(--accent-tint);
-  border-color: var(--accent-edge);
-  color: var(--accent);
+@media (hover: hover) {
+  .btn:hover:not(:disabled) {
+    background: var(--navy-tint);
+    border-color: var(--navy-edge);
+    color: var(--navy);
+  }
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 .btn:disabled {
   cursor: default;
   opacity: 0.5;
 }
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--navy);
+  border-color: var(--navy);
+  color: var(--on-navy);
 }
-.btn.primary:hover:not(:disabled) {
-  background: var(--accent-strong);
-  border-color: var(--accent-strong);
-  color: var(--on-accent);
+@media (hover: hover) {
+  .btn.primary:hover:not(:disabled) {
+    background: var(--navy-hover);
+    border-color: var(--navy-hover);
+    color: var(--on-navy);
+  }
 }
 .btn.primary:disabled {
-  background: var(--surface-2);
+  background: var(--frame-bg);
   border-color: var(--line);
-  color: var(--muted);
+  color: var(--ink-3);
   opacity: 1;
 }
+.btn.secondary {
+  /* Explicit name for the default look. */
+  background: var(--paper);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+}
+@media (hover: hover) {
+  .btn.ghost:hover:not(:disabled) {
+    background: var(--frame-bg);
+    border-color: transparent;
+    color: var(--ink);
+  }
+}
 .btn.danger {
-  border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
+  border-color: color-mix(in srgb, var(--alarm) 45%, var(--line-strong));
   color: var(--alarm);
 }
-.btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--alarm) 9%, var(--surface));
+@media (hover: hover) {
+  .btn.danger:hover:not(:disabled) {
+    background: var(--alarm-tint);
+    border-color: color-mix(in srgb, var(--alarm) 55%, var(--line-strong));
+    color: var(--alarm);
+  }
+}
+.btn.danger.solid {
+  background: var(--alarm);
+  border-color: var(--alarm);
+  color: var(--paper);
 }
 .btn.small {
-  min-height: 26px;
-  padding: 1px 9px;
-  font-size: 13px;
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: var(--t-meta);
+}
+/* Icon-only button: square, same height as its row of controls. */
+.btn.icon {
+  padding: 0;
+  width: 32px;
+}
+.btn.icon.small {
+  width: 28px;
 }
 
-/* Text inputs and selects. */
+/* Text inputs and selects: 36px in forms, 32px in toolbars and tables (.field.compact). */
 .field {
-  min-height: 32px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  min-height: 36px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
   color: var(--ink);
-  border-radius: var(--radius);
-  padding: 4px 10px;
+  border-radius: var(--r-control);
+  padding: 5px 10px;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--t-body);
+  line-height: 20px;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.field.compact {
+  min-height: 32px;
+  padding-top: 3px;
+  padding-bottom: 3px;
 }
 .field::placeholder {
-  color: var(--muted);
+  color: var(--ink-3);
 }
-.field:hover {
-  border-color: color-mix(in srgb, var(--line) 50%, var(--muted));
+@media (hover: hover) {
+  .field:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--line-strong) 40%, var(--ink-3));
+  }
 }
 .field:focus-visible {
   outline: 0;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-tint), 0 0 0 1px var(--accent);
+  border-color: var(--navy);
+  box-shadow: 0 0 0 3px var(--navy-tint);
+}
+.field:disabled {
+  background: var(--frame-bg);
+  color: var(--ink-3);
+}
+.field[aria-invalid='true'] {
+  border-color: var(--alarm);
 }
 
-/* Filter chips with counts. */
+/* Filter chips with counts (the filter toggles: they are counts first, controls second). */
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 30px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
   color: var(--ink);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   padding: 2px 12px;
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--t-body);
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
-.chip:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .chip:hover {
+    background: var(--frame-bg);
+  }
 }
 .chip[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
+  border-color: var(--navy);
+  background: var(--navy);
+  color: var(--on-navy);
 }
 .chip .n {
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Segmented control (view switch). */
+/* Segmented control (view switch, Always on / On demand). */
 .seg {
   display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  border-radius: var(--r-control);
+  background: var(--frame-bg);
   padding: 2px;
   gap: 2px;
 }
 .seg button {
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--ink-2);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--t-body);
   font-weight: 500;
   padding: 3px 12px;
-  min-height: 26px;
-  border-radius: 3px;
+  min-height: 28px;
+  border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .seg button[aria-pressed='true'] {
-  background: var(--surface);
-  color: var(--accent);
+  background: var(--paper);
+  color: var(--navy);
   font-weight: 600;
   box-shadow: 0 0 0 1px var(--line);
 }
-.seg button:hover:not([aria-pressed='true']) {
-  color: var(--ink);
+@media (hover: hover) {
+  .seg button:hover:not([aria-pressed='true']) {
+    color: var(--ink);
+  }
 }
 
-/* Small tags (stream tags, input types). */
+/* Tags (stream tags, input types): control radius, not pills. */
 .tag {
   display: inline-block;
-  border-radius: 3px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--frame-bg);
   padding: 0 6px;
-  font-size: 12px;
+  font-size: var(--t-meta);
   line-height: 18px;
-  color: var(--muted);
+  color: var(--ink-2);
   white-space: nowrap;
 }
 .tag.kind {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
   color: var(--ink);
+  font-weight: 500;
 }
 
-/* Data tables. */
+/* Data tables: hairline row rules and no header band; hover is the only tint. */
 .tbl {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: var(--t-body);
 }
 .tbl th {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: var(--t-meta);
+  font-weight: 500;
   text-align: left;
   white-space: nowrap;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-  box-shadow: 0 1px 0 var(--line);
+  padding: 8px var(--s-3);
+  border-bottom: 1px solid var(--line-strong);
 }
 .tbl th button {
   all: unset;
@@ -363,7 +564,7 @@ a {
   color: var(--ink);
 }
 .tbl th button:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--navy);
   outline-offset: 2px;
 }
 .tbl th.r,
@@ -371,15 +572,18 @@ a {
   text-align: right;
 }
 .tbl td {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line-soft);
+  padding: 8px var(--s-3);
+  border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
 .tbl tbody tr:last-child td {
   border-bottom: 0;
 }
 .tbl tbody tr:hover td {
-  background: var(--surface-2);
+  background: var(--frame-bg);
+}
+.tbl.narrow td {
+  font-stretch: var(--w-narrow);
 }
 
 /* Switch (on/off). */
@@ -389,11 +593,12 @@ a {
   width: 36px;
   height: 20px;
   border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  background: var(--frame-bg);
   padding: 0;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .switch::after {
   content: '';
@@ -403,15 +608,15 @@ a {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--idle);
-  transition: transform 0.15s;
+  background: var(--off);
+  transition: transform 150ms var(--ease-out), background-color 120ms ease;
 }
 .switch[aria-checked='true'] {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--navy);
+  border-color: var(--navy);
 }
 .switch[aria-checked='true']::after {
-  background: var(--on-accent);
+  background: var(--on-navy);
   transform: translateX(16px);
 }
 .switch:disabled {
@@ -429,7 +634,20 @@ a {
   white-space: nowrap;
 }
 
-/* An errored tile or row pulses its edge once. */
+/* A state change tints the row or lamp once, then fades (2.10). Rate-limited by the caller. */
+@keyframes state-fade {
+  from {
+    background-color: var(--state-tint, var(--alarm-tint));
+  }
+  to {
+    background-color: transparent;
+  }
+}
+.state-fade {
+  animation: state-fade 1.2s ease-out 1;
+}
+
+/* A new alarm pulses its edge once. */
 @keyframes edge-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--alarm) 55%, transparent);
@@ -442,12 +660,21 @@ a {
   animation: edge-pulse 0.9s ease-out 1;
 }
 
+/* Floating surfaces (listbox, popover, dialog): the only things with a shadow. */
+.float {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-dialog);
+  box-shadow: var(--shadow-float);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-property: color, background-color, border-color, opacity !important;
+    transition-duration: 120ms !important;
   }
 }

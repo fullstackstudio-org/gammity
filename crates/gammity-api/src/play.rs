@@ -41,7 +41,7 @@ use crate::auth::AuthState;
 #[path = "play_dash.rs"]
 mod dash;
 #[path = "play_dvr.rs"]
-mod dvr;
+pub(crate) mod dvr;
 #[path = "play_epg.rs"]
 mod epg;
 #[path = "play_hls.rs"]
@@ -252,7 +252,7 @@ async fn serve_once(
     access.user = state
         .auth
         .as_ref()
-        .and_then(|auth| auth.identify(headers, ip).ok().flatten())
+        .and_then(|auth| auth.identify_for_play(headers, ip))
         .and_then(|p| p.user);
     let decision = state.registry.sessions().access().decide(&access).await;
     if !decision.allow {

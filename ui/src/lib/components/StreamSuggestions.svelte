@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   // The suggestion lists the stream settings offer: EPG sources and channels, the DVB adapters
   // and the services each one sees, the access backends and the PIDs of the outgoing stream. They
   // are filled when the tab that uses them is open and handed to the form's searchable selects.
@@ -16,7 +17,7 @@
   const epgSource = $derived<string>(s.draft?.epg?.source ?? '');
   $effect(() => {
     const source = epgSource;
-    if (tab !== 'epg' || source === '') {
+    if (tab !== 'overview' || source === '') {
       channels = [];
       return;
     }
@@ -33,7 +34,11 @@
   const pidKey = $derived(pids.join(','));
   $effect(() => {
     const key = pidKey;
-    if (s.ctx && tab === 'processing') s.ctx.lists = { ...s.ctx.lists, pids: key === '' ? [] : key.split(',') };
+    if (!s.ctx || tab !== 'processing') return;
+    const ctx = s.ctx;
+    // The lists are read without a dependency: this effect only writes them.
+    const lists = untrack(() => ctx.lists);
+    ctx.lists = { ...lists, pids: key === '' ? [] : key.split(',') };
   });
 
   // DVB inputs: the adapters of the config and the services each one currently sees.

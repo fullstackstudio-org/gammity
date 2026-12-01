@@ -9,13 +9,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test:unit": "node --test test/*.test.ts",
     "test:e2e": "npm run build && playwright test",
     "brand:wordmark": "node ../scripts/brand/generate-wordmark.mjs > /dev/null",
     "brand:icons": "node ../scripts/brand/generate-icons.mjs",
     "brand": "npm run brand:wordmark && npm run brand:icons"
   },
   "devDependencies": {
-    "@fontsource/barlow": "^5.3.0",
+    "@fontsource-variable/archivo": "^5.3.0",
     "@fontsource/barlow-condensed": "^5.3.0",
     "@playwright/test": "1.63.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",

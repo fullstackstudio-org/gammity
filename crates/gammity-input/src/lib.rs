@@ -63,6 +63,7 @@ pub use image::{
     ImageFactory, ImageStats, LOOP_SECONDS, MAX_PICTURE_BYTES, RenderedLoop, find_ffmpeg,
     is_png_or_jpeg,
 };
+pub use net::{NetInterface, list_interfaces};
 pub use rtmp::{
     RtmpCallerFactory, RtmpCallerStats, RtmpFactory, RtmpRegistry, RtmpServer, RtmpServerConfig,
     RtmpServerListener,

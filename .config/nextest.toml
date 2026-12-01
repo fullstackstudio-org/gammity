@@ -20,6 +20,7 @@ default-filter = """
 all()
 - (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix|component_filter)$/))
 - binary_id(gammity::cluster_election)
+- binary_id(gammity::cluster_shared)
 - binary_id(gammity::link_leak)
 - binary_id(gammity::link_filter)
 - binary_id(gammity::abr_ladder_e2e)
@@ -70,7 +71,7 @@ setup = "build-gammity"
 #   is detected too late for the test's wait;
 # - the softcam request tests (gammity-cas ecm_requests) count requests and time key arrival in real time.
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
 retries = 2
 
 # ---------------------------------------------------------------------------------------------------------

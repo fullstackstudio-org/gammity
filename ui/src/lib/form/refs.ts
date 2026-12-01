@@ -31,6 +31,8 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   if (list) {
     if (last === 'cams') return { list: 'softcam-ids', noun: 'softcam', multiple: true };
     if (last === 'streams') return { list: 'stream-ids', noun: 'stream', multiple: true };
+    // The streams of a ladder: the renditions of one transcoder.
+    if (last === 'variants') return { list: 'stream-ids', noun: 'stream', multiple: true };
     if (last === 'sources' && p.includes('exports')) return { list: 'epg-sources', noun: 'EPG source', multiple: true };
     if (last === 'tags') return { list: 'tag-ids', noun: 'tag', multiple: true, creatable: true };
     return null;
@@ -43,6 +45,9 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   if (last === 'multiplex' && ids) return { list: 'mux-ids', noun: 'multiplex' };
   if (last === 'adapter' && ids) return { list: 'dvb-adapters', noun: 'adapter' };
   if (last === 'stream' && ids) return { list: 'stream-ids', noun: 'stream' };
+  if (last === 'source' && p === 'transcoders.source' && ids) return { list: 'stream-ids', noun: 'source stream' };
+  if (last === 'profile' && p === 'transcoders.profile' && ids) return { list: 'transcode-profile-ids', noun: 'profile', clearable: true };
+  if (last === 'transcoder' && p.includes('inputs') && ids) return { list: 'transcoder-ids', noun: 'transcoder' };
   if (p.endsWith('cas.id') && ids) return { list: 'cas-ids', noun: 'CA system' };
   if (last === 'pnr' && p.includes('inputs') && kind === 'integer') return { list: 'dvb-pnrs', noun: 'service', free: true, numeric: true };
   return null;
@@ -71,6 +76,10 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
       return byId((c.epg as Row | undefined)?.sources, epgSourceDetail);
     case 'stream-ids':
       return byId(c.streams, (r) => text(r.name));
+    case 'transcode-profile-ids':
+      return byId(c.transcode_profiles, (r) => text(r.description));
+    case 'transcoder-ids':
+      return byId(c.transcoders, (r) => text(r.source));
     case 'mux-ids':
       return byId(c.multiplexes, (r) => text(r.name));
     case 'dvb-adapters':

@@ -2,27 +2,49 @@
 
 The dashboard is served by the gammity binary itself (`http.listeners` with the `ui` role). It is light only: a white
 page, cool grey surfaces, one deep navy blue (the rail, buttons, links, focus and the active tab), and green, amber and
-red for status only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
+red for status only. There is no dark theme and no theme toggle. Nothing is loaded from another site.
+
+## Design system
+
+The look is defined once, as tokens in `ui/src/app.css`. The typeface is Archivo (SIL OFL 1.1), self-hosted from the
+`@fontsource-variable/archivo` package, with the width axis: width 100 for text and forms, width 88 (semi-condensed) for
+channel names, table cells and figures. Numbers use tabular digits (`.num`) so live values do not jitter. Monospace is
+only for PIDs, addresses and JSON. The type scale has six sizes (22, 16, 14, 12.5, 18 for figures, 11.5 for captions) and
+three weights (400, 500, 600).
+
+Colours: white page (`--paper`), a cool grey frame (`#f4f6f9`), ink `#16202e`, navy `#14325e` for actions, links,
+selection and focus. Status uses tally colours, always with a shape and a word: on air (green, filled dot), degraded
+(amber, half dot), waiting (blue, ring), off air or error (red, square), disabled (grey, dash). Colour goes on data, not
+on chrome. Nothing at rest has a shadow: only dialogs, popovers, select lists and toasts float. A form section is a
+heading and space, not a box; the key settings of an object sit on a quiet tone step, and everything else lives in one
+Advanced area. Radii are 6 px (controls), 8 px (panels) and 12 px (dialogs); only the status pill is round.
+
+The shared components are in `ui/src/lib/components` and `ui/src/lib/form`. A page of stories for all of them is at
+`#/dev/components` (administrators only, not linked from the menu).
 
 ![The streams list](images/dashboard/streams-list.png)
 
 ## Navigation
 
-A narrow icon rail on the left holds the sections. The hamburger at its top expands it to show the labels; the choice
-is remembered in the browser. On a narrow screen the rail is a drawer that the hamburger of the page header opens.
-Help and the signed-in user (change password, sign out) are at the bottom of the rail.
+A narrow light icon rail on the left holds the sections; it is as wide on every page. The hamburger at its top expands
+it to show the labels; the choice is remembered in the browser. On a narrow screen the rail is a drawer that the
+hamburger of the page header opens. Settings, Help and the signed-in user (change password and, when the server
+supports it, two-factor authentication; sign out) are at the bottom of the rail.
+An account that must replace its initial password (the default `admin` / `gammity`) sees a "Set a new password"
+page first; one that must set up two-factor authentication (`auth.require_2fa`) the setup page.
 
 | Rail item | What it holds |
 | --- | --- |
-| Streams (start page) | Tabs: Streams, Multiplexes, DVB adapters. |
-| Statistics | Tabs: Overview, Live sessions, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
-| Config | Tabs: Settings, Auth, Events / webhooks, Integrations, Config editor, Import. |
-| DVB adapters | The adapters and the devices of this machine, see [dvb.md](dvb.md). |
+| Overview (start page) | What is off air or degraded now, fleet health over the last hour. |
+| Streams | Tabs: Streams, Multiplexes, Transcoders. |
+| DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). |
+| Sessions | Tabs: Live, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
+| EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
-| EPG | Sources, exports and what is on now, see [epg.md](epg.md). |
-| CAS | Live state of softcams and CA systems, see [cas.md](cas.md). |
 | Logs | The live server log. |
+| Cluster | Only when the config has a `cluster` or link peers. |
 | Servers | Only when `ui.servers` lists other servers; the server switcher is in the page header. |
+| Settings | Sections in a vertical list, see below. |
 
 Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Output`) and, at the right, the
 status pill: connection, version, streams online of the total, clients, inbound and outbound bit rate, uptime. Under the
@@ -68,12 +90,21 @@ The DVR tab shows the archive of the stream (state, how far it reaches, the reco
 segments, limits), the recording settings as a form (`dvr`) and, for administrators, **Delete before...**, which
 deletes the archive files that end before a chosen time. See [dvr.md](dvr.md).
 
-## Config
+## Settings
 
-Settings and the other tabs show the forms in two-column cards, one card per group of settings, with Save (review
-first), Revert and Download config (the running config, secrets hidden). Network settings carry a warning that a
-wrong change can cut you off. The Config editor edits the whole config as JSON; it can also download the text and
-load a file into the editor (nothing is saved until you press Save and confirm the review).
+Settings has a vertical list of sections and one view per section: General, Network, Stream defaults, DVB & CAS, EPG,
+Access, Link & cluster, Alerts, Storage & DVR, System and Backup & history. Every setting of the config is in exactly
+one of them. A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
+sits next to the setting it belongs to (the users in Access, the softcam state in DVB & CAS, the host in System). The
+save bar is a band at the bottom of the page with Revert and Save (review first); where the server can test what
+you saved (softcams, EPG sources, access backends, exporters, link peers) the primary button is **Save & test**, which
+saves through the review and then shows the test result under the form. Download config (the running config, secrets
+hidden) is at the top of the view. Network settings carry a warning that a wrong change can cut you off. Backup &
+history holds Versions, Audit log, Import and the raw config as JSON, which can also download the text and load a file
+(nothing is saved until you press Save and confirm the review).
+
+Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
+to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.
 
 ![The HTTP settings](images/dashboard/config-settings.png)
 

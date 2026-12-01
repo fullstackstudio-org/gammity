@@ -48,6 +48,8 @@ pub(crate) fn starter_config(password_hash: String, bind: SocketAddr) -> Result<
         role: Role::Admin,
         enabled: true,
         allow: Vec::new(),
+        must_change_password: false,
+        totp: None,
     });
     Ok(config)
 }

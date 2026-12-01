@@ -35,6 +35,7 @@ pub mod component_filter;
 pub mod mux;
 pub mod output;
 pub(crate) mod outputs;
+pub mod probe;
 pub mod psi_snapshot;
 pub mod publisher;
 pub mod registry;
@@ -74,6 +75,7 @@ pub use component_filter::{
 pub use output::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec, OutputStatus,
 };
+pub use probe::{ProbeEnd, probe_source};
 pub use psi_snapshot::PsiSnapshot;
 pub use publisher::{MuxInfo, Publisher, PublisherDirectory};
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};

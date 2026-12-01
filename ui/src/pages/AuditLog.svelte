@@ -250,9 +250,9 @@
                   {#if r.revision_before || r.revision_after}
                     <p class="t-small muted mono">
                       Config revision
-                      {#if r.revision_before && versions.has(r.revision_before)}<a href={`#/settings/versions?rev=${r.revision_before}`} aria-label={`Version ${r.revision_before}`}>{r.revision_before}</a>{:else}{r.revision_before ?? '-'}{/if}
+                      {#if r.revision_before && versions.has(r.revision_before)}<a href={`#/settings/backup/versions?rev=${r.revision_before}`} aria-label={`Version ${r.revision_before}`}>{r.revision_before}</a>{:else}{r.revision_before ?? '-'}{/if}
                       →
-                      {#if r.revision_after && versions.has(r.revision_after)}<a href={`#/settings/versions?rev=${r.revision_after}`} aria-label={`Version ${r.revision_after}`}>{r.revision_after}</a>{:else}{r.revision_after ?? '-'}{/if}
+                      {#if r.revision_after && versions.has(r.revision_after)}<a href={`#/settings/backup/versions?rev=${r.revision_after}`} aria-label={`Version ${r.revision_after}`}>{r.revision_after}</a>{:else}{r.revision_after ?? '-'}{/if}
                     </p>
                   {/if}
                   {#if (r.changes?.length ?? 0) > 0}

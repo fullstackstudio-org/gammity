@@ -303,6 +303,20 @@ impl Controller {
         (p.belief.is_self && p.belief.until.is_some_and(|u| now < u)).then_some(p.belief.term)
     }
 
+    /// The highest term this node knows from the election: the highest controller term seen,
+    /// or the term it granted last (to itself or another candidate), whichever is higher. A
+    /// controller only writes shared config in a term it won, so its voters know that term.
+    pub async fn known_term(&self) -> u64 {
+        let granted = self
+            .inner
+            .machine
+            .lock()
+            .await
+            .as_ref()
+            .map_or(0, |m| m.record().term);
+        self.inner.fence.highest().max(granted)
+    }
+
     /// The highest controller term seen.
     #[must_use]
     pub fn highest_term(&self) -> u64 {

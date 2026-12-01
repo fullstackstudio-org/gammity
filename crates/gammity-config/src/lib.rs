@@ -7,6 +7,7 @@
 //! contains no network or stream runtime code: applying a diff is the runtime's job.
 
 pub mod alert_template;
+pub mod base32;
 pub mod diff;
 pub mod effective;
 pub mod history;
@@ -17,6 +18,7 @@ pub mod removed;
 pub mod rename;
 pub mod schema;
 pub mod secret;
+pub mod shared;
 pub mod store;
 pub mod url_options;
 pub mod validate;
@@ -39,7 +41,7 @@ pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
 pub use store::{
     AppliedMutation, ChangeSource, ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus,
-    ConfigStore, MutationError, MutationMeta, ReloadOutcome, Revision,
+    ConfigStore, MutationError, MutationMeta, ReloadOutcome, Revision, SharedTag,
 };
 pub use validate::{Issue, Severity, has_errors, validate};
 pub use watch::{ConfigWatcher, DEBOUNCE, WatchError};

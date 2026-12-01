@@ -1,20 +1,34 @@
 <script lang="ts">
   import { toasts, type ToastKind } from '../toast.svelte';
+  import Icon from './Icon.svelte';
 
   const color: Record<ToastKind, string> = {
-    info: 'var(--accent)',
+    info: 'var(--navy)',
     ok: 'var(--onair)',
-    warn: 'var(--caution)',
+    warn: 'var(--warn)',
     bad: 'var(--alarm)',
   };
 </script>
 
 <div class="stack" aria-live="polite">
   {#each toasts.items as toast (toast.id)}
-    <div class="toast" style:border-left-color={color[toast.kind]} role="status">
+    <div class="toast" role="status">
+      <!-- The kind is a shape, not a colour stripe: dot, half dot, square, ring. -->
+      <svg class="shape" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style:color={color[toast.kind]}>
+        {#if toast.kind === 'ok'}
+          <circle cx="5" cy="5" r="4.5" fill="currentColor" />
+        {:else if toast.kind === 'warn'}
+          <circle cx="5" cy="5" r="3.9" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="M5 1.1a3.9 3.9 0 0 1 0 7.8z" fill="currentColor" />
+        {:else if toast.kind === 'bad'}
+          <rect x="0.75" y="0.75" width="8.5" height="8.5" fill="currentColor" />
+        {:else}
+          <circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" />
+        {/if}
+      </svg>
       <span class="text">{toast.text}</span>
       <button type="button" aria-label="Close message" onclick={() => toasts.dismiss(toast.id)}>
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+        <Icon name="close" size={14} />
       </button>
     </div>
   {/each}
@@ -23,12 +37,12 @@
 <style>
   .stack {
     position: fixed;
-    right: 20px;
-    bottom: var(--toast-bottom, 20px);
+    right: var(--s-5);
+    bottom: var(--toast-bottom, 24px);
     z-index: 60;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--s-2);
     width: min(26rem, calc(100vw - 2rem));
     pointer-events: none;
   }
@@ -36,14 +50,24 @@
     pointer-events: auto;
     display: flex;
     align-items: flex-start;
-    gap: 12px;
-    padding: 10px 12px 10px 14px;
-    background: var(--surface);
+    gap: var(--s-3);
+    padding: 10px var(--s-3) 10px var(--s-4);
+    background: var(--paper);
     border: 1px solid var(--line);
-    border-left: 4px solid var(--accent);
-    border-radius: 6px;
-    box-shadow: var(--shadow-pop);
-    font-size: 14px;
+    border-radius: var(--r-panel);
+    box-shadow: var(--shadow-float);
+    font-size: var(--t-body);
+    animation: toast-in 160ms var(--ease-out);
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+  .shape {
+    flex-shrink: 0;
+    margin-top: 5px;
   }
   .text {
     flex: 1;
@@ -51,14 +75,17 @@
     overflow-wrap: anywhere;
   }
   button {
+    display: grid;
+    place-items: center;
     border: 0;
     background: transparent;
-    color: var(--muted);
+    color: var(--ink-3);
     cursor: pointer;
-    padding: 4px;
-    border-radius: 4px;
+    padding: 3px;
+    border-radius: var(--r-control);
   }
   button:hover {
     color: var(--ink);
+    background: var(--frame-bg);
   }
 </style>

@@ -102,7 +102,11 @@ async fn wait_picture(port: u16, path: &str, timeout: Duration) -> Reply {
 async fn head(port: u16, path: &str) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     s.write_all(
-        format!("HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").as_bytes(),
+        format!(
+            "HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Connection: close\r\n\r\n",
+            gammity_e2e::auth::header_for(path)
+        )
+        .as_bytes(),
     )
     .await
     .unwrap();

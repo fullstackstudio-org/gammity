@@ -37,6 +37,7 @@
 //! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
 
 pub(crate) mod ad_markers;
+pub mod connect_test;
 pub mod dash;
 pub mod filter;
 pub mod hls;
@@ -85,7 +86,8 @@ pub use icecast::{
 pub use modulator::ModulatorFactory;
 pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
-    PreviewImage, PreviewParams, PreviewRegistry, PreviewReply, PreviewRuntime, PreviewState,
+    PreviewImage, PreviewParams, PreviewRegistry, PreviewRelay, PreviewReply, PreviewRuntime,
+    PreviewState, RelayAnswer,
 };
 pub use push::{PushRegistry, PushStats, PushStatus};
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};

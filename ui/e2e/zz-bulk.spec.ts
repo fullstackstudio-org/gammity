@@ -5,6 +5,7 @@
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { openAdvanced } from './helpers';
 import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,7 +119,7 @@ test('shift-click ticks a range, select-all follows the filter and Escape clears
   await login(page, 'admin');
   await page.goto('/#/streams');
   // Rows that just restarted would move to the top: keep the config order for the range.
-  await page.getByRole('checkbox', { name: 'Errors first' }).uncheck();
+  await page.getByLabel('Sort by').selectOption('config');
   await tick(page, 'Bulk A').click();
   await tick(page, 'Bulk C').click({ modifiers: ['Shift'] });
   await expect(bar(page)).toContainText('3 streams selected');
@@ -127,14 +128,14 @@ test('shift-click ticks a range, select-all follows the filter and Escape clears
   await expect(bar(page)).toHaveCount(0);
 
   // "Select all listed" takes what the search leaves.
-  await page.getByPlaceholder(/Filter by name/).fill('bulk');
+  await page.getByPlaceholder(/Search name/).fill('bulk');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).check();
   await expect(bar(page)).toContainText('3 streams selected');
-  await page.getByPlaceholder(/Filter by name/).fill('bulk-b');
+  await page.getByPlaceholder(/Search name/).fill('bulk-b');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).uncheck();
   await expect(bar(page)).toContainText('2 streams selected');
   await bar(page).getByRole('button', { name: 'Clear selection' }).click();
-  await page.getByPlaceholder(/Filter by name/).fill('');
+  await page.getByPlaceholder(/Search name/).fill('');
 });
 
 test('bulk tags are added in one change', async ({ page }) => {
@@ -217,7 +218,7 @@ test('Logs is in the rail and Config no longer lists it', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   await expect(header.getByRole('link', { name: 'Logs', exact: true })).toHaveAttribute('aria-current', 'page');
   await page.goto('/#/settings/system');
-  await expect(page.getByRole('navigation', { name: 'Settings categories' }).getByRole('link', { name: 'Logs' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Logs' })).toHaveCount(0);
   // The old addresses still lead there.
   await page.goto('/#/settings/logs');
   await expect(page).toHaveURL(/#\/logs$/);
@@ -225,7 +226,8 @@ test('Logs is in the rail and Config no longer lists it', async ({ page }) => {
 
 test('a URL typed into the EPG source becomes a new source, saved in the same change', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/bulk-b/epg');
+  await page.goto('/#/streams/bulk-b');
+  await openAdvanced(page);
   await page.getByLabel('Use EPG for this stream').check();
   const source = page.getByRole('combobox', { name: 'Source' });
   await source.click();
@@ -234,7 +236,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
   await source.fill('http://epg.example.net/guides/npo-1.xml');
   await page.getByRole('option', { name: /Add .* as a new EPG source/ }).click();
   await expect(page.getByText(/New EPG source .*epg-example-net-npo-1.* is added when you save/)).toBeVisible();
-  await page.getByRole('combobox', { name: 'Channel' }).fill('npo1.nl');
+  await page.getByRole('combobox', { name: 'Channel', exact: true }).fill('npo1.nl');
   await page.keyboard.press('Escape');
 
   const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
@@ -262,7 +264,8 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
 
 test('the searchable select works from the keyboard and follows the combobox pattern', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/bulk-a/epg');
+  await page.goto('/#/streams/bulk-a');
+  await openAdvanced(page);
   await page.getByLabel('Use EPG for this stream').check();
   const source = page.getByRole('combobox', { name: 'Source' });
   await source.focus();
@@ -294,6 +297,8 @@ test('the searchable select works from the keyboard and follows the combobox pat
 test('a bad reference shows the plain message with a readable place, and Go to field focuses the field', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-c/advanced');
+  await openAdvanced(page);
+  await page.getByText('Raw JSON of this stream').click();
   const editor = page.locator('.cm-content').first();
   await expect(editor).toBeVisible();
   await editor.click();
@@ -308,14 +313,10 @@ test('a bad reference shows the plain message with a readable place, and Go to f
       epg: { source: 'http://zenders.example.net/epg/npo1.xml', channel: 'npo1' },
     }),
   );
-  // The save bar is on the settings tabs: the draft goes along to the Overview tab.
-  await page.evaluate(() => {
-    window.location.hash = '#/streams/bulk-c';
-  });
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const problem = dialog.getByRole('alert');
-  await expect(problem).toContainText('Stream Bulk C (id bulk-c) → EPG → Source');
+  await expect(problem).toContainText('Stream Bulk C (id bulk-c) → Overview → Source');
   await expect(problem).toContainText('epg.source takes the id of an EPG source, not a URL.');
   await expect(problem).toContainText('Add "http://zenders.example.net/epg/npo1.xml" under Settings → EPG sources and use its id here.');
   // The raw path stays as small text.
@@ -324,14 +325,14 @@ test('a bad reference shows the plain message with a readable place, and Go to f
 
   await problem.getByRole('button', { name: 'Go to field' }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page).toHaveURL(/#\/streams\/bulk-c\/epg$/);
+  await expect(page).toHaveURL(/#\/streams\/bulk-c$/);
   await expect(page.getByRole('combobox', { name: 'Source' })).toBeFocused();
 });
 
 test('bulk delete removes the streams in one reviewed change', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
-  await page.getByPlaceholder(/Filter by name/).fill('bulk');
+  await page.getByPlaceholder(/Search name/).fill('bulk');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).check();
   await expect(bar(page)).toContainText('3 streams selected');
   await bar(page).getByRole('button', { name: 'Delete…' }).click();

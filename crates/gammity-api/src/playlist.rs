@@ -239,9 +239,7 @@ pub(crate) async fn serve(
     let ip: Option<IpAddr> = api.auth().client_ip(peer, headers);
     let user = api
         .auth()
-        .identify(headers, ip)
-        .ok()
-        .flatten()
+        .identify_for_play(headers, ip)
         .and_then(|p| p.user);
     let user_agent = headers
         .get(header::USER_AGENT)

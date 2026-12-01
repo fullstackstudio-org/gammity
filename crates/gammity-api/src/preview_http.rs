@@ -61,6 +61,12 @@ pub(crate) fn failure(reply: &PreviewReply) -> Option<PreviewFailure> {
             why.clone(),
             Some(5),
         ),
+        PreviewReply::Unreachable(why) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "preview_unavailable",
+            why.clone(),
+            Some(5),
+        ),
     };
     Some(PreviewFailure {
         status,

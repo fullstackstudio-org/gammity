@@ -123,6 +123,8 @@ export class EditSession {
   blocked = $state<string | null>(null);
   /** The page shows this tab: set by the page so a problem opens the tab that holds it. */
   goTab: (tab: string) => void = () => undefined;
+  /** A new entity also goes through the review dialog first (the new stream wizard sets this). */
+  reviewNew = false;
 
   // Parameter properties are set before the fields below are initialised.
   constructor(
@@ -213,7 +215,10 @@ export class EditSession {
 
   /** The path of the plan request for the review dialog. */
   get planPath(): string | undefined {
-    if (this.mode === 'new') return undefined;
+    if (this.mode === 'new') {
+      const id = typeof this.mine.id === 'string' ? this.mine.id : '';
+      return this.reviewNew && id !== '' ? `${this.kind.base}/${encodeURIComponent(id)}/plan?action=create` : undefined;
+    }
     const base = `${this.kind.base}/${encodeURIComponent(this.id ?? '')}/plan`;
     return this.renamed ? `${base}?action=rename` : base;
   }
@@ -316,7 +321,7 @@ export class EditSession {
 
   /** Asks first: the diff and what saving does to the running channels. A new entity saves at once. */
   review() {
-    if (this.mode === 'new') {
+    if (this.mode === 'new' && !this.reviewNew) {
       void this.save();
       return;
     }

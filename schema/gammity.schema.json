@@ -629,6 +629,11 @@
           "default": {},
           "description": "Default access policy for senders that publish to SRT listener inputs; an input can\noverride it with its own `publish`. Only `allow` and `backend` apply."
         },
+        "require_2fa": {
+          "$ref": "#/$defs/Require2fa",
+          "default": false,
+          "description": "Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is\nforced; everyone may set it up), `\"admins\"` or `\"all\"`. A user who must but has not\nset it up yet can only set it up after logging in."
+        },
         "session_ttl_s": {
           "default": 43200,
           "description": "Lifetime of a dashboard session in seconds.",
@@ -1456,6 +1461,17 @@
           "$ref": "#/$defs/Secret",
           "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. Changing it needs a restart."
         },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What every node shares through the controller (AD-55, task 15.3): sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.failover\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
+        },
         "tls": {
           "anyOf": [
             {
@@ -1496,6 +1512,17 @@
             "$ref": "#/$defs/ClusterRole"
           },
           "type": "array"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the members share through the controller (see `cluster.sync`). For a section\nit names, this wins over `cluster.sync` for the members. A node in several groups\ngets the parts of all of them; two of its groups sharing the same part is an error."
         }
       },
       "required": [
@@ -1508,6 +1535,13 @@
       "additionalProperties": false,
       "description": "One node of the cluster.",
       "properties": {
+        "api_url": {
+          "description": "Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A\nnode that refuses a change of shared config (`409 not_controller`) names the\ncontroller's `api_url`, so the dashboard can send the operator there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "capacity": {
           "$ref": "#/$defs/NodeCapacity",
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
@@ -1587,6 +1621,27 @@
           "type": "string"
         }
       ]
+    },
+    "ClusterSync": {
+      "additionalProperties": false,
+      "description": "What a cluster or a group shares through the controller (AD-55 as amended).",
+      "properties": {
+        "exclude": {
+          "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "share": {
+          "description": "The shared parts: a section (`\"auth\"`), a part of a section (`\"epg.sources\"`,\n`\"settings.failover\"`, `\"link.mirrors\"`), entries of a list by tag or id pattern\n(`\"streams:tag=news\"`, `\"streams:id=npo-*\"`), `\"<section>:none\"` (local, also when the\nwhole cluster shares it), or `\"defaults\"` (auth, users, api_tokens, epg, monitoring,\nstreams, multiplexes, transcoders, transcode_profiles, softcam and cas).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "ClusterTls": {
       "additionalProperties": false,
@@ -2349,6 +2404,71 @@
         }
       },
       "type": "object"
+    },
+    "DvrSync": {
+      "additionalProperties": false,
+      "description": "`streams[].dvr.sync`: where catch-up the archive lacks comes from, and how.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/DvrSyncFrom",
+          "default": "input",
+          "description": "`\"input\"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids\n(`link.upstreams[]`), best first. Default: `\"input\"`."
+        },
+        "mode": {
+          "$ref": "#/$defs/DvrSyncMode",
+          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive; `repair`: record locally and fill holes from the upstream.\nOnly `proxy` is available in this version."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "DvrSyncFrom": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DvrSyncKeyword",
+          "description": "`\"input\"`."
+        },
+        {
+          "description": "Upstream ids of `link.upstreams`, best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Where [`DvrSync`] takes catch-up from."
+    },
+    "DvrSyncKeyword": {
+      "description": "The keyword of [`DvrSyncFrom`].",
+      "oneOf": [
+        {
+          "const": "input",
+          "description": "The upstreams of the stream's `gammity` inputs.",
+          "type": "string"
+        }
+      ]
+    },
+    "DvrSyncMode": {
+      "description": "How [`DvrSync`] works.",
+      "oneOf": [
+        {
+          "const": "proxy",
+          "description": "Relay catch-up requests to the upstream.",
+          "type": "string"
+        },
+        {
+          "const": "mirror",
+          "description": "Keep a byte-identical copy of the upstream's archive.",
+          "type": "string"
+        },
+        {
+          "const": "repair",
+          "description": "Record locally and fill holes from the upstream.",
+          "type": "string"
+        }
+      ]
     },
     "Ecmg": {
       "additionalProperties": false,
@@ -7907,6 +8027,11 @@
               "minimum": 1,
               "type": "integer"
             },
+            "source": {
+              "$ref": "#/$defs/PreviewSource",
+              "default": "decode",
+              "description": "Where the picture comes from: decoded here (`decode`) or relayed from the gammity\nupstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a\nviewer asks for it)."
+            },
             "type": {
               "const": "preview",
               "type": "string"
@@ -8677,6 +8802,21 @@
         }
       ]
     },
+    "PreviewSource": {
+      "description": "Where the picture of a preview output comes from.",
+      "oneOf": [
+        {
+          "const": "decode",
+          "description": "Decoded here from the stream with ffmpeg.",
+          "type": "string"
+        },
+        {
+          "const": "link",
+          "description": "Relayed from the gammity upstream the stream is pulled from (a `gammity` input over the\nlink): no ffmpeg runs, and `mode`, `width` and `quality` do not apply.",
+          "type": "string"
+        }
+      ]
+    },
     "Processing": {
       "additionalProperties": false,
       "description": "Processing of the transport stream.",
@@ -9083,6 +9223,22 @@
         "video"
       ],
       "type": "object"
+    },
+    "Require2fa": {
+      "anyOf": [
+        {
+          "const": false,
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "admins",
+            "all"
+          ],
+          "type": "string"
+        }
+      ],
+      "description": "Who must use two-factor authentication: `false` (nobody is forced), `\"admins\"` or `\"all\"`."
     },
     "Resize": {
       "description": "How the picture is fitted to `width` x `height`.",
@@ -10286,6 +10442,13 @@
         "filter": {
           "$ref": "#/$defs/ComponentFilter",
           "description": "The components replication copies to other nodes. Absent or empty: the filter of the\nstream's `link` output. A replica cannot serve what the filter removes."
+        },
+        "nodes": {
+          "description": "The cluster nodes that run the stream (AD-55): on any other node it is kept in the\nconfig but not started. Empty: every node that has it. A stream that a node holds\nthrough the shared config can so be limited to the nodes meant to run it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -10362,6 +10525,17 @@
           "maximum": 30,
           "minimum": 1,
           "type": "integer"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Catch-up from another gammity over the link (AD-72 point 7). With `mode: \"proxy\"`\nevery catch-up request this archive cannot answer itself is authorised here and\nrelayed from the upstream: with `enabled: false` the stream keeps no archive at all,\nwith `enabled: true` it records and only the ranges it lacks come from the upstream.\nCannot be combined with `encryption` in `proxy` mode (use `mirror`)."
         }
       },
       "type": "object"
@@ -12058,6 +12232,10 @@
           "description": "Disabled users cannot log in.",
           "type": "boolean"
         },
+        "must_change_password": {
+          "description": "The user has to choose a new password at the next login; until then the session can\nonly change the password. Set for the default `admin` account created at the first\nstart and by `gammity user reset-password`.",
+          "type": "boolean"
+        },
         "name": {
           "description": "Unique user name.",
           "type": "string"
@@ -12069,12 +12247,44 @@
         "role": {
           "$ref": "#/$defs/Role",
           "description": "Role of the user."
+        },
+        "totp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserTotp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Two-factor authentication (TOTP) of the user, set up from the dashboard."
         }
       },
       "required": [
         "name",
         "password_hash",
         "role"
+      ],
+      "type": "object"
+    },
+    "UserTotp": {
+      "additionalProperties": false,
+      "description": "The TOTP second factor of a user (RFC 6238: SHA-1, 6 digits, 30-second steps).",
+      "properties": {
+        "recovery_codes": {
+          "description": "SHA-256 hashes (64 hexadecimal characters) of the unused one-time recovery codes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "The shared secret, base32 (RFC 4648, at least 16 bytes once decoded)."
+        }
+      },
+      "required": [
+        "secret"
       ],
       "type": "object"
     },
@@ -12488,6 +12698,11 @@
         {
           "const": "cluster_controller_changed",
           "description": "The controller of the cluster changed: another node won the election, or there has\nbeen no controller for a lease. The stream is empty, `input` names the new controller\n(absent when there is none), `from` the previous one.",
+          "type": "string"
+        },
+        {
+          "const": "cluster_config_out_of_sync",
+          "description": "This node refused the shared config of the cluster (it does not validate here) and\nkeeps running its last good config. The stream is empty, `input` names the shared\nrevision, `reason` why.",
           "type": "string"
         },
         {

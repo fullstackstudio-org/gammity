@@ -8,21 +8,16 @@
 
 export type SectionKey =
   | 'general'
-  | 'http'
-  | 'rtmp'
-  | 'logging'
-  | 'access'
-  | 'users'
-  | 'tokens'
+  | 'network'
+  | 'defaults'
+  | 'dvb'
   | 'epg'
-  | 'monitoring'
-  | 'cas'
-  | 'servers'
+  | 'access'
+  | 'link'
+  | 'alerts'
+  | 'storage'
   | 'system'
-  | 'import'
-  | 'audit'
-  | 'versions'
-  | 'json';
+  | 'backup';
 
 export interface Group {
   /** Object of the config, `a.b` for a nested one; empty for the top level. */
@@ -31,175 +26,191 @@ export interface Group {
   intro?: string;
   /** The keys to draw; all of them when absent. */
   only?: string[];
+  /** Drawn inside the one Advanced area at the bottom of the view instead of directly. */
+  advanced?: boolean;
 }
+
+/** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
+export type BlockKey = 'users' | 'cas-live' | 'host';
 
 export interface Section {
   key: SectionKey;
   label: string;
-  /** Heading and context line of the page. */
+  /** Heading and context line of the view. */
   title: string;
   context: string;
-  /** `form` pages are drawn from the schema; the others are pages of their own. */
+  /** `form` views are drawn from the schema; `page` views are pages of their own (with `sub`). */
   kind: 'form' | 'page';
-  /** Only administrators see the category. */
+  /** Only administrators see the section. */
   admin?: boolean;
   groups?: Group[];
+  /** Blocks above the form, in order. */
+  blocks?: BlockKey[];
+  /** Top-level config keys the blocks edit (they have no group): they still belong to this section. */
+  owns?: string[];
+  /** Views of a `page` section: one sub-view each, under `#/settings/<key>/<sub>`. */
+  sub?: { key: string; label: string; admin?: boolean }[];
 }
 
+// One place per setting (plan 3.3): the test in e2e/settings.spec.ts checks that every key of the
+// config objects below is claimed by exactly one group of one section, so none gets lost or shows
+// twice. A key that no group names (a setting added to the schema later) falls to the last group
+// of its object (see keysFor), so it shows up by itself until someone files it properly.
 export const MENU: { title: string; sections: Section[] }[] = [
   {
-    title: 'Server',
+    title: 'Settings',
     sections: [
       {
         key: 'general',
         label: 'General',
         title: 'General',
-        context: 'Process-wide settings: buffers, threads, paths and the failover defaults.',
+        context: 'Whether the config can be changed here, and where gammity keeps its data.',
         kind: 'form',
-        groups: [{ path: 'settings' }],
+        groups: [
+          { path: 'settings', title: 'Server', only: ['config_writable', 'data_dir'] },
+          { path: 'settings', title: 'Preview', only: ['preview_concurrency'], advanced: true },
+        ],
       },
       {
-        key: 'http',
-        label: 'HTTP and TLS',
-        title: 'HTTP and TLS',
-        context: 'Where the dashboard, API and playback listen, and who may call them from another origin.',
+        key: 'network',
+        label: 'Network',
+        title: 'Network',
+        context: 'Where the dashboard, API, playback and publishers connect, and who may call them from another origin.',
         kind: 'form',
         groups: [
           { path: 'http', title: 'Listeners', only: ['listeners'] },
-          { path: 'http', title: 'Network', only: ['trusted_proxies', 'cors_origins', 'metrics_public'] },
+          {
+            path: 'rtmp',
+            title: 'RTMP server',
+            intro: 'Without a listener the RTMP server is off. Add TLS for RTMPS; plain RTMP sends the stream key in clear text.',
+            only: ['listeners'],
+          },
           { path: 'http', title: 'Playlist', only: ['playlist'] },
+          { path: 'http', title: 'Cross-origin and proxies', only: ['trusted_proxies', 'cors_origins', 'metrics_public'], advanced: true },
+          { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true },
+          { path: 'settings', title: 'Network tuning', only: ['net', 'udp_flush_ms', 'flush_ms'], advanced: true },
         ],
       },
       {
-        key: 'rtmp',
-        label: 'RTMP server',
-        title: 'RTMP server',
-        context: 'Where publishers (OBS, encoders) send to. Inputs of type RTMP register a publish name on it.',
+        key: 'defaults',
+        label: 'Stream defaults',
+        title: 'Stream defaults',
+        context: 'What every stream does unless it says otherwise: when to fail over, what to watch for.',
         kind: 'form',
         groups: [
-          { path: 'rtmp', title: 'Listeners', intro: 'Without a listener the RTMP server is off. Add TLS for RTMPS; plain RTMP sends the stream key in clear text.', only: ['listeners'] },
-          { path: 'rtmp', title: 'Publishing', only: ['app', 'max_connections', 'max_connections_per_ip'] },
+          { path: 'settings', title: 'Failover', only: ['failover'] },
+          { path: 'settings', title: 'Quality monitoring', only: ['quality'] },
+          { path: 'settings', title: 'Subtitles', only: ['subtitles'], advanced: true },
+          { path: 'settings', title: 'Ad breaks', only: ['manual_ad_breaks'], advanced: true },
         ],
       },
       {
-        key: 'logging',
-        label: 'Logging',
-        title: 'Logging',
-        context: 'What gammity logs and where it goes.',
+        key: 'dvb',
+        label: 'DVB & CAS',
+        title: 'DVB & CAS',
+        context: 'Can the softcams descramble, and what do channels use by default? Live state sits next to each setting.',
         kind: 'form',
-        groups: [{ path: 'logging' }],
-      },
-    ],
-  },
-  {
-    title: 'Access',
-    sections: [
-      {
-        key: 'access',
-        label: 'Access control',
-        title: 'Access control',
-        context: 'Who may watch and publish: addresses that may connect, and the backends (a list of tokens and users, or your own HTTP service) that decide.',
-        kind: 'form',
+        blocks: ['cas-live'],
         groups: [
-          { path: 'auth', title: 'Playback', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
-          { path: 'auth', title: 'Publishing', only: ['publish'] },
-          { path: 'auth', title: 'Access backends', only: ['backends'] },
-          { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'] },
+          {
+            path: '',
+            title: 'Global descrambling',
+            intro: 'Used by every input that sets none of its own (and, for a DVB input, whose adapter sets none). Pick the type here; an input or adapter can follow it, pick another, or choose None.',
+            only: ['descramble'],
+          },
+          { path: '', title: 'Softcams', only: ['softcam'] },
+          { path: '', title: 'CA systems (Simulcrypt)', only: ['cas'], advanced: true },
         ],
       },
-      {
-        key: 'users',
-        label: 'Users',
-        title: 'Users',
-        context: 'Who can sign in to the dashboard.',
-        kind: 'page',
-        admin: true,
-      },
-      {
-        key: 'tokens',
-        label: 'API tokens',
-        title: 'API tokens',
-        context: 'Tokens for scripts and other dashboards. Create one with gammity token create; the config keeps only its hash.',
-        kind: 'form',
-        groups: [{ path: '', only: ['api_tokens'] }],
-      },
-    ],
-  },
-  {
-    title: 'Integrations',
-    sections: [
       {
         key: 'epg',
-        label: 'EPG sources and exports',
-        title: 'EPG sources and exports',
+        label: 'EPG',
+        title: 'EPG',
         context: 'Where programme data comes from and which files and feeds it goes to.',
         kind: 'form',
         groups: [
           { path: 'epg', title: 'Sources', only: ['sources'] },
           { path: 'epg', title: 'Exports', only: ['exports'] },
-          { path: 'epg', title: 'Defaults', only: ['defaults'] },
-          { path: 'epg', title: 'Channel id mapping', only: ['id_map'] },
+          { path: 'epg', title: 'Defaults', only: ['defaults'], advanced: true },
+          { path: 'epg', title: 'Channel id mapping', only: ['id_map'], advanced: true },
         ],
       },
       {
-        key: 'monitoring',
-        label: 'Monitoring',
-        title: 'Monitoring',
+        key: 'access',
+        label: 'Access',
+        title: 'Access',
+        context: 'Who may sign in, watch and publish.',
+        kind: 'form',
+        blocks: ['users'],
+        owns: ['users'],
+        groups: [
+          { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards. The config keeps only the hash of a token.', only: ['api_tokens'] },
+          { path: 'auth', title: 'Sign-in security', intro: 'Require a second factor (an authenticator app) at sign-in.', only: ['require_2fa'] },
+          { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
+          { path: 'auth', title: 'Publishing access', only: ['publish'] },
+          { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
+          { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
+        ],
+      },
+      {
+        key: 'link',
+        label: 'Link & cluster',
+        title: 'Link & cluster',
+        context: 'Share streams with other gammity servers and run several servers as one cluster.',
+        kind: 'form',
+        groups: [
+          { path: 'link', title: 'Link' },
+          { path: 'cluster', title: 'Cluster' },
+        ],
+      },
+      {
+        key: 'alerts',
+        label: 'Alerts',
+        title: 'Alerts',
         context: 'Send metrics to InfluxDB or Zabbix, and alerts to a webhook, Slack, Telegram or e-mail.',
         kind: 'form',
         groups: [{ path: 'monitoring' }],
       },
       {
-        key: 'cas',
-        label: 'Conditional access',
-        title: 'Conditional access',
-        context: 'Softcams descramble inputs. CA systems scramble streams and multiplex services with Simulcrypt.',
+        key: 'storage',
+        label: 'Storage & DVR',
+        title: 'Storage & DVR',
+        context: 'What gammity records and how long it keeps it.',
         kind: 'form',
         groups: [
-          { path: '', title: 'Default descrambling', intro: 'Used by every input that sets none of its own (and, for a DVB input, whose adapter sets none). Pick the type here; an input or adapter can follow it, pick another, or choose None.', only: ['descramble'] },
-          { path: '', title: 'Softcams', only: ['softcam'] },
-          { path: '', title: 'CA systems', only: ['cas'] },
+          { path: 'settings', title: 'DVR', only: ['dvr'] },
+          { path: 'settings', title: 'Session records', only: ['sessions'] },
+          { path: 'settings', title: 'Retention', only: ['config_history', 'audit'], advanced: true },
         ],
       },
       {
-        key: 'servers',
-        label: 'Dashboard servers',
-        title: 'Dashboard servers',
-        context: 'Other gammity servers this dashboard can show.',
+        key: 'system',
+        label: 'System',
+        title: 'System',
+        context: 'The host and the process: logging, updates and transcoding hardware.',
         kind: 'form',
-        groups: [{ path: 'ui' }],
-      },
-    ],
-  },
-  {
-    title: 'Tools',
-    sections: [
-      { key: 'system', label: 'System', title: 'System', context: 'The host, the process and the listeners.', kind: 'page' },
-      {
-        key: 'import',
-        label: 'Import',
-        title: 'Import from Astra',
-        context: 'Convert a Cesbo Astra configuration into gammity streams, adapters and softcams.',
-        kind: 'page',
-        admin: true,
+        blocks: ['host'],
+        groups: [
+          { path: 'logging', title: 'Logging' },
+          { path: 'settings', title: 'Updates', only: ['update', 'update_check'] },
+          { path: 'settings', title: 'Transcoding hardware', only: ['ffmpeg_path', 'transcoding'] },
+          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.' },
+          { path: 'settings', title: 'Performance', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
+        ],
       },
       {
-        key: 'audit',
-        label: 'Audit log',
-        title: 'Audit log',
-        context: 'Who changed what, when and from where.',
+        key: 'backup',
+        label: 'Backup & history',
+        title: 'Backup & history',
+        context: 'The config file and its history.',
         kind: 'page',
-        admin: true,
+        sub: [
+          { key: 'versions', label: 'Versions', admin: true },
+          { key: 'audit', label: 'Audit log', admin: true },
+          { key: 'import', label: 'Import', admin: true },
+          { key: 'json', label: 'Raw config (JSON)' },
+        ],
       },
-      {
-        key: 'versions',
-        label: 'Versions',
-        title: 'Config versions',
-        context: 'Earlier versions of the config, to compare and restore.',
-        kind: 'page',
-        admin: true,
-      },
-      { key: 'json', label: 'Raw JSON', title: 'Raw JSON', context: 'The whole config as JSON, for what the forms do not cover.', kind: 'page' },
     ],
   },
 ];
@@ -235,4 +246,12 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 }
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'link', 'cluster'];
+
+/** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
+export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];
+
+/** The sections whose forms or blocks edit the top-level key `key`. */
+export function homesOfTopLevel(key: string): SectionKey[] {
+  return SECTIONS.filter((s) => (s.owns ?? []).includes(key) || (s.groups ?? []).some((g) => g.path === '' && (g.only ?? []).includes(key))).map((s) => s.key);
+}

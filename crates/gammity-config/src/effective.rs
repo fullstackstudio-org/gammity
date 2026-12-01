@@ -245,10 +245,37 @@ impl Effective {
     }
 }
 
+/// The file config with the placement of `streams[].cluster.nodes` applied (AD-55): a stream
+/// whose `nodes` does not name this node (`cluster.id`) is kept but disabled, so references
+/// to it stay valid and it does not run here. Without such a stream: `file` itself.
+#[must_use]
+pub fn placed(file: &Arc<Config>) -> Arc<Config> {
+    let Some(own) = file.cluster.as_ref().map(|c| c.id.as_str()) else {
+        return Arc::clone(file);
+    };
+    let elsewhere = |s: &Stream| {
+        s.enabled
+            && s.cluster
+                .as_ref()
+                .is_some_and(|c| !c.nodes.is_empty() && !c.nodes.iter().any(|n| n == own))
+    };
+    if !file.streams.iter().any(elsewhere) {
+        return Arc::clone(file);
+    }
+    let mut config = (**file).clone();
+    for s in &mut config.streams {
+        if elsewhere(s) {
+            s.enabled = false;
+        }
+    }
+    Arc::new(config)
+}
+
 /// Merges `overlay` into `file`. Pure. Without derived streams or parts the result is `file`
 /// itself (the same `Arc`, nothing cloned).
 #[must_use]
 pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
+    let base = placed(file);
     let mut markers = Markers {
         warnings: overlay.warnings.clone(),
         ..Markers::default()
@@ -256,11 +283,11 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
     if overlay.is_empty() {
         return Effective {
             file: Arc::clone(file),
-            config: Arc::clone(file),
+            config: Arc::clone(&base),
             markers: Arc::new(markers),
         };
     }
-    let mut config = (**file).clone();
+    let mut config = (*base).clone();
     // Streams and multiplexes share one id space (MUX-AD-2).
     let mut taken: HashSet<String> = config
         .streams
@@ -387,7 +414,7 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
         // Everything derived is shadowed by local config.
         return Effective {
             file: Arc::clone(file),
-            config: Arc::clone(file),
+            config: Arc::clone(&base),
             markers: Arc::new(markers),
         };
     }
@@ -403,6 +430,49 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
 mod tests {
     use super::*;
     use crate::diff::{StreamChange, diff};
+
+    #[test]
+    fn a_stream_placed_on_other_nodes_is_kept_but_disabled() {
+        let file: Arc<Config> = Arc::new(
+            crate::load::parse_value(&serde_json::json!({
+                "version": 1,
+                "cluster": { "id": "a", "secret": "0123456789abcdef0123456789abcdef",
+                    "allow_plaintext": true,
+                    "nodes": [ { "id": "a", "url": "http://127.0.0.1:1" }, { "id": "b", "url": "http://127.0.0.1:2" } ] },
+                "streams": [
+                    { "id": "here", "cluster": { "nodes": ["a"] },
+                      "inputs": [{ "type": "file", "id": "f", "path": "/a.ts" }] },
+                    { "id": "there", "cluster": { "nodes": ["b"] },
+                      "inputs": [{ "type": "file", "id": "f", "path": "/b.ts" }] },
+                    { "id": "anywhere", "inputs": [{ "type": "file", "id": "f", "path": "/c.ts" }] }
+                ]
+            }))
+            .unwrap(),
+        );
+        let e = merge(&file, &Overlay::default());
+        let enabled: Vec<(&str, bool)> = e
+            .config
+            .streams
+            .iter()
+            .map(|s| (s.id.as_str(), s.enabled))
+            .collect();
+        assert_eq!(
+            enabled,
+            [("here", true), ("there", false), ("anywhere", true)]
+        );
+        assert!(
+            e.file.streams.iter().all(|s| s.enabled),
+            "the file stays as it is"
+        );
+        // Without such a stream the effective config is the file itself.
+        let mut plain = (*file).clone();
+        plain.streams.remove(1);
+        let plain = Arc::new(plain);
+        assert!(Arc::ptr_eq(
+            &merge(&plain, &Overlay::default()).config,
+            &plain
+        ));
+    }
 
     fn config(json: &str) -> Arc<Config> {
         Arc::new(crate::load::load_str(json).unwrap().config)

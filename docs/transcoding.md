@@ -829,3 +829,42 @@ equal segment boundaries, sequence numbers and program date times in every media
 throttling in hls.js and Shaka is checked by hand: open the master playlist in the hls.js demo page and the manifest
 in the Shaka demo, throttle the browser's network to a rate between two renditions and watch the level switch
 without a stall.
+
+## Dashboard (task 13.11)
+
+The dashboard has a **Transcoders** page (Streams, tab Transcoders; `#/transcoders`) with three views:
+
+- **Transcoders**: every transcoder with its state, pipeline (hardware and device), decoder and software hops, fps,
+  speed, restarts, last error, and its renditions with the streams that read them. A transcoder opens a page with
+  the live state, the settings, the logo and live text, and the last ffmpeg lines. Restart is on the list and on the
+  page. The status is polled every two seconds.
+- **Profiles**: edit `transcode_profiles`, copy and delete them, point transcoders at a profile, and apply a profile
+  to streams (the ladder helper with the profile's renditions).
+- **Capabilities and GPUs**: ffmpeg, the encoder tests per device, the AV1-in-TS check, and the GPU table (sessions,
+  memory, use, degraded mark). The GPU table is also on System. "Probe again" refreshes the probe.
+
+The settings form groups the fields as Global, Video tracks, Audio tracks, Overlays and Advanced. The hardware, device
+and codec choices are checked against the probe: an option that cannot work on this node is marked "not available
+here" with the reason. Every write (settings, profiles, a ladder) is added to one draft and shown in the review
+dialog with the diff and the plan of what it restarts; nothing is written before you confirm. The one exception is the
+live text change (`PUT /transcoders/{id}/burn/{name}`), which writes nothing to the config.
+
+**Create ladder** makes, per source stream you pick, a transcoder, one stream per rendition (1080p, 720p, 480p, 360p
+presets with both sizes and `resize: fit`, or the renditions of a profile) and HLS and/or DASH outputs, where the
+highest rendition lists the others as `variants`.
+
+### Testing transcoding from the dashboard
+
+1. Make a looping test file: `ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440 -t 120
+   -c:v libx264 -g 50 -c:a aac -f mpegts test.ts`.
+2. Start gammity with a config that has one stream with a `file` input (`"loop": true`) and open the dashboard.
+3. Streams, tab Transcoders: check the summary line (ffmpeg version, encoders). Capabilities and GPUs shows what
+   works here; hardware families without a passed test are flagged.
+4. Create ladder, pick the stream and the renditions, Add to changes and review, read the diff and Save.
+5. The transcoder goes Starting, then Running with speed close to 1.00x. A speed below 1 means this machine is too
+   slow for the ladder (the cell turns amber). Open it for the ffmpeg command and log.
+6. Play `/hls/<stream>_<top rendition>/index.m3u8` in a player (hls.js demo, VLC) and switch renditions.
+7. Add a Burn-in of type text with a name under Settings, save, then change its text on the Logo and text tab
+   while it runs. Upload a PNG logo there and set its position.
+8. Restart to see the worker come back; with a GPU, pick Hardware and Device in Settings and check Pipeline and
+   Decoder on the list.

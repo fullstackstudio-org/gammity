@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use gammity_config::model::{
     Component, ComponentFilter, Config, EpgCharset, LinkShare, LinkTransport, Output, PidSelector,
-    PsiMode, Stream, StreamEpg, TableKind, TdtMode,
+    PreviewMode, PreviewSource, PsiMode, Stream, StreamEpg, TableKind, TdtMode,
 };
 
 use super::grants::{self, ShareSet};
@@ -162,7 +162,7 @@ pub struct FixedFacts {
     pub epg: Option<FixedEpg>,
     /// The preview, when the stream has an enabled preview output.
     pub preview: Option<FixedPreview>,
-    /// The archive, when the stream records.
+    /// The archive, when the stream records or relays catch-up from its own upstream.
     pub dvr: Option<FixedDvr>,
     /// Segment target of the first enabled HLS output.
     pub hls_segment_s: Option<u32>,
@@ -192,17 +192,23 @@ impl FixedFacts {
             srt_port,
             srt_latency_ms: link.map_or(DEFAULT_SRT_LATENCY_MS, |o| o.srt_latency_ms),
             epg: stream.epg.as_ref().map(|e| fixed_epg(config, stream, e)),
-            preview: stream.outputs.iter().find_map(|o| match o {
-                Output::Preview(p) if p.enabled => Some(FixedPreview {
-                    interval_s: p.interval_s,
-                    width: p.width,
+            preview: grants::offered_preview(stream).map(|p| FixedPreview {
+                // How long a picture stays current: the interval of the timer, or the cache
+                // time of a picture made on request.
+                interval_s: match p.mode {
+                    PreviewMode::OnDemand if p.source == PreviewSource::Decode => p.cache_s,
+                    _ => p.interval_s,
+                },
+                width: p.width,
+            }),
+            dvr: stream
+                .dvr
+                .as_ref()
+                .filter(|d| d.serves())
+                .map(|d| FixedDvr {
+                    retention_h: d.retention_h,
+                    segment_s: d.segment_s,
                 }),
-                _ => None,
-            }),
-            dvr: stream.dvr.as_ref().filter(|d| d.enabled).map(|d| FixedDvr {
-                retention_h: d.retention_h,
-                segment_s: d.segment_s,
-            }),
             hls_segment_s: stream.outputs.iter().find_map(|o| match o {
                 Output::Hls(h) if h.enabled => Some(h.segment_s),
                 _ => None,

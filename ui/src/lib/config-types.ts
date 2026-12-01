@@ -182,6 +182,10 @@ export interface Auth {
   /** Default access policy for senders that publish to SRT listener inputs; an input can
    * override it with its own `publish`. Only `allow` and `backend` apply. */
   publish?: PlayPolicy;
+  /** Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is
+   * forced; everyone may set it up), `"admins"` or `"all"`. A user who must but has not
+   * set it up yet can only set it up after logging in. */
+  require_2fa?: Require2fa;
   /** Lifetime of a dashboard session in seconds. */
   session_ttl_s?: number;
 }
@@ -415,6 +419,12 @@ export interface Cluster {
    * has full access to the cluster, so treat it like a root credential. At least 32
    * characters. Changing it needs a restart. */
   secret: Secret;
+  /** What every node shares through the controller (AD-55, task 15.3): sections and
+   * selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
+   * `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
+   * local to the node. A group's `sync` wins for its members, section by section. Absent
+   * here and on every group: nothing is shared. */
+  sync?: ClusterSync | null;
   /** Mutual TLS for the cluster listeners and the cluster client: listeners with the
    * `cluster` role present `cert` and require a client certificate that chains to `ca`;
    * the client presents the same certificate and verifies peers against `ca`. */
@@ -429,10 +439,18 @@ export interface ClusterGroup {
   nodes: string[];
   /** The roles the group shares; every member must hold each of them. */
   roles?: ClusterRole[];
+  /** What the members share through the controller (see `cluster.sync`). For a section
+   * it names, this wins over `cluster.sync` for the members. A node in several groups
+   * gets the parts of all of them; two of its groups sharing the same part is an error. */
+  sync?: ClusterSync | null;
 }
 
 /** One node of the cluster. */
 export interface ClusterNode {
+  /** Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A
+   * node that refuses a change of shared config (`409 not_controller`) names the
+   * controller's `api_url`, so the dashboard can send the operator there. */
+  api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
   /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
@@ -451,6 +469,19 @@ export interface ClusterNode {
 /** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
  * them. */
 export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
+
+/** What a cluster or a group shares through the controller (AD-55 as amended). */
+export interface ClusterSync {
+  /** Parts of what `share` names that stay local: a part of a shared section
+   * (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`). */
+  exclude?: string[];
+  /** The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
+   * `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
+   * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
+   * whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
+   * streams, multiplexes, transcoders, transcode_profiles, softcam and cas). */
+  share?: string[];
+}
 
 /** Mutual TLS material for the cluster (PEM files). */
 export interface ClusterTls {
@@ -675,6 +706,26 @@ export interface DvrSettings {
   /** What happens when the disk is full and nothing is old enough to delete. */
   on_full?: DvrOnFull;
 }
+
+/** `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how. */
+export interface DvrSync {
+  /** `"input"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids
+   * (`link.upstreams[]`), best first. Default: `"input"`. */
+  from?: DvrSyncFrom;
+  /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
+   * of the upstream's archive; `repair`: record locally and fill holes from the upstream.
+   * Only `proxy` is available in this version. */
+  mode: DvrSyncMode;
+}
+
+/** Where [`DvrSync`] takes catch-up from. */
+export type DvrSyncFrom = DvrSyncKeyword | string[];
+
+/** The keyword of [`DvrSyncFrom`]. */
+export type DvrSyncKeyword = "input";
+
+/** How [`DvrSync`] works. */
+export type DvrSyncMode = "proxy" | "mirror" | "repair";
 
 /** The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS. */
 export interface Ecmg {
@@ -2364,6 +2415,10 @@ export type Output = {
   path?: string | null;
   /** JPEG quality as an ffmpeg `-q:v` value (1 best, 31 worst). */
   quality?: number;
+  /** Where the picture comes from: decoded here (`decode`) or relayed from the gammity
+   * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
+   * viewer asks for it). */
+  source?: PreviewSource;
   type: "preview";
   /** Image width in pixels. */
   width?: number;
@@ -2583,6 +2638,9 @@ export type Position = "top_left" | "top" | "top_right" | "left" | "center" | "r
 /** When preview images are produced. */
 export type PreviewMode = "disabled" | "on_demand" | "enabled";
 
+/** Where the picture of a preview output comes from. */
+export type PreviewSource = "decode" | "link";
+
 /** Processing of the transport stream. */
 export interface Processing {
   /** CA signalling: `auto` strips it when the input on air has `descramble` and passes it
@@ -2711,6 +2769,9 @@ export interface Rendition {
   /** The video: `"copy"` or an encoder setup. */
   video: Video;
 }
+
+/** Who must use two-factor authentication: `false` (nobody is forced), `"admins"` or `"all"`. */
+export type Require2fa = false | ("admins" | "all");
 
 /** How the picture is fitted to `width` x `height`. */
 export type Resize = "scale" | "fit" | "crop";
@@ -3117,6 +3178,10 @@ export interface StreamCluster {
   /** The components replication copies to other nodes. Absent or empty: the filter of the
    * stream's `link` output. A replica cannot serve what the filter removes. */
   filter?: ComponentFilter;
+  /** The cluster nodes that run the stream (AD-55): on any other node it is kept in the
+   * config but not started. Empty: every node that has it. A stream that a node holds
+   * through the shared config can so be limited to the nodes meant to run it. */
+  nodes?: string[];
 }
 
 /** `streams[].dvr`: record the outgoing TS of the stream into an archive.
@@ -3149,6 +3214,12 @@ export interface StreamDvr {
   /** Target length of an archived segment in seconds. Segments end at a keyframe, so they
    * can be longer. */
   segment_s?: number;
+  /** Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
+   * every catch-up request this archive cannot answer itself is authorised here and
+   * relayed from the upstream: with `enabled: false` the stream keeps no archive at all,
+   * with `enabled: true` it records and only the ranges it lacks come from the upstream.
+   * Cannot be combined with `encryption` in `proxy` mode (use `mirror`). */
+  sync?: DvrSync | null;
 }
 
 /** Per-stream EPG settings; unset fields fall back to `epg.defaults`, then to built-in values. */
@@ -3619,12 +3690,26 @@ export interface User {
   allow?: IpRule[];
   /** Disabled users cannot log in. */
   enabled?: boolean;
+  /** The user has to choose a new password at the next login; until then the session can
+   * only change the password. Set for the default `admin` account created at the first
+   * start and by `gammity user reset-password`. */
+  must_change_password?: boolean;
   /** Unique user name. */
   name: string;
   /** Argon2id hash in PHC format; create one with `gammity hash-password`. */
   password_hash: string;
   /** Role of the user. */
   role: Role;
+  /** Two-factor authentication (TOTP) of the user, set up from the dashboard. */
+  totp?: UserTotp | null;
+}
+
+/** The TOTP second factor of a user (RFC 6238: SHA-1, 6 digits, 30-second steps). */
+export interface UserTotp {
+  /** SHA-256 hashes (64 hexadecimal characters) of the unused one-time recovery codes. */
+  recovery_codes?: string[];
+  /** The shared secret, base32 (RFC 4648, at least 16 bytes once decoded). */
+  secret: Secret;
 }
 
 /** Video of one rendition: `"copy"` or an encoder setup. */
@@ -3693,7 +3778,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "input_stalled" | "mirror_down" | "buffer_underrun";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "input_stalled" | "mirror_down" | "buffer_underrun";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

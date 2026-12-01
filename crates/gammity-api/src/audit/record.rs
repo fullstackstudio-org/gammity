@@ -18,12 +18,16 @@ pub enum AuditActor {
     User,
     /// An API token.
     Token,
-    /// The anonymous localhost administrator of the no-users mode.
+    /// The anonymous localhost administrator of the former no-users mode (only in records
+    /// of older versions; there is no anonymous access any more).
     Loopback,
     /// An edit of the config file itself (editor, deployment tool, `SIGHUP`).
     File,
     /// gammity itself.
     System,
+    /// The shared config of the cluster, applied on this node (AD-55); `actor_name` is
+    /// `cluster:<controller id>`, the original actor is in `detail`.
+    Cluster,
 }
 
 impl AuditActor {
@@ -36,6 +40,7 @@ impl AuditActor {
             Self::Loopback => "loopback",
             Self::File => "file",
             Self::System => "system",
+            Self::Cluster => "cluster",
         }
     }
 }
@@ -158,7 +163,6 @@ impl Who {
         match principal {
             Some(p) => Self {
                 actor: match p.via {
-                    Via::Loopback => AuditActor::Loopback,
                     Via::Session { .. } => AuditActor::User,
                     Via::ApiToken => AuditActor::Token,
                 },

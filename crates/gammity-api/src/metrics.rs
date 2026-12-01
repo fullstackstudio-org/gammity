@@ -397,6 +397,7 @@ pub fn render(api: &ApiState) -> String {
     if let Some(cluster) = api.cluster() {
         render_cluster(&cluster.view(), &mut out);
         render_controller(&cluster.controller().view(), &mut out);
+        render_shared(&cluster.shared().status(&api.config().config()), &mut out);
     }
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
@@ -529,6 +530,28 @@ fn render_controller(view: &crate::dto::ControllerView, out: &mut String) {
     }
     term.add(&[], view.term);
     for family in [&controller, &term] {
+        family.render(out);
+    }
+}
+
+/// Shared config families (task 15.3).
+fn render_shared(status: &crate::dto::SharedSync, out: &mut String) {
+    let mut out_of_sync = gauge(
+        "gammity_cluster_config_out_of_sync",
+        "1 while this node refuses the newest shared config of the cluster and runs its last good config.",
+    );
+    let mut term = gauge(
+        "gammity_cluster_shared_term",
+        "Term of the shared config revision this node applied last (0: none).",
+    );
+    let mut seq = gauge(
+        "gammity_cluster_shared_seq",
+        "Counter of the shared config revision this node applied last (0: none).",
+    );
+    out_of_sync.add(&[], flag(status.out_of_sync));
+    term.add(&[], status.applied.map_or(0, |r| r.term));
+    seq.add(&[], status.applied.map_or(0, |r| r.seq));
+    for family in [&out_of_sync, &term, &seq] {
         family.render(out);
     }
 }

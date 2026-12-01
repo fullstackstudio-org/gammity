@@ -67,6 +67,8 @@ pub enum VersionSource {
     File,
     /// An earlier version was restored.
     Restore,
+    /// The shared config of the cluster was applied (AD-55, task 15.3).
+    Cluster,
     /// Found as a file without index line (the index was rebuilt).
     Unknown,
 }
@@ -80,6 +82,7 @@ impl VersionSource {
             Self::Api => "api",
             Self::File => "file",
             Self::Restore => "restore",
+            Self::Cluster => "cluster",
             Self::Unknown => "unknown",
         }
     }
@@ -134,6 +137,10 @@ pub struct Version {
     /// versions found without an index line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<VersionSummary>,
+    /// The revision of the shared cluster config (`<term>.<seq>`) the version carries, when
+    /// it came from the cluster (AD-55) or changed shared config on the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
 }
 
 impl Version {
@@ -153,6 +160,8 @@ pub struct NewVersion {
     pub actor: Option<String>,
     /// What changed.
     pub summary: Option<VersionSummary>,
+    /// The revision of the shared cluster config, when the change carried one.
+    pub shared: Option<String>,
 }
 
 /// The versions in one directory. Cheap to build; every call reads the directory (a few dozen
@@ -237,6 +246,7 @@ impl ConfigHistory {
             source: new.source,
             actor: new.actor,
             summary: new.summary,
+            shared: new.shared,
         };
         while self.dir.join(version.file_name()).exists() {
             version.time += 1;
@@ -281,6 +291,7 @@ impl ConfigHistory {
                         source: VersionSource::Unknown,
                         actor: None,
                         summary: None,
+                        shared: None,
                     });
                 }
             }
@@ -471,6 +482,7 @@ mod tests {
                 streams: 1,
                 ..VersionSummary::default()
             }),
+            shared: None,
         }
     }
 

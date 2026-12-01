@@ -825,6 +825,46 @@ fn users_need_unique_names_and_argon2id_hashes() {
 }
 
 #[test]
+fn totp_secrets_recovery_codes_and_require_2fa_are_checked() {
+    let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g";
+    let mut c = base();
+    c["users"] = json!([
+        { "name": "a", "password_hash": hash, "role": "admin",
+          "totp": { "secret": "not base32!", "recovery_codes": ["abc"] } },
+        { "name": "b", "password_hash": hash, "role": "admin",
+          "totp": { "secret": "MZXW6" } }
+    ]);
+    assert_error(&c, "users[0].totp.secret", "base32");
+    assert_error(&c, "users[0].totp.recovery_codes[0]", "SHA-256");
+    assert_error(&c, "users[1].totp.secret", "16 bytes");
+    c["users"] = json!([
+        { "name": "a", "password_hash": hash, "role": "admin",
+          "totp": { "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "recovery_codes": ["a".repeat(64)] } },
+        { "name": "o", "password_hash": hash, "role": "operator" },
+        { "name": "v", "password_hash": hash, "role": "stream" }
+    ]);
+    assert_valid(&c);
+    // A read-only config cannot store the 2FA that require_2fa asks for: a warning naming the
+    // users concerned (never the stream role).
+    c["auth"] = json!({ "require_2fa": "all" });
+    c["settings"] = json!({ "config_writable": false });
+    assert_warning(&c, "auth.require_2fa", "o");
+    let w = warnings(&c);
+    let text = &w
+        .iter()
+        .find(|i| i.path == "auth.require_2fa")
+        .unwrap()
+        .message;
+    assert_eq!(text.rsplit(": ").next(), Some("o"), "{text}");
+    c["auth"] = json!({ "require_2fa": true });
+    let text = c.to_string();
+    assert!(
+        gammity_config::load_str(&text).is_err(),
+        "true is not a value of require_2fa"
+    );
+}
+
+#[test]
 fn api_tokens_need_a_sha256_hex_hash() {
     let mut c = base();
     c["api_tokens"] = json!([{ "name": "ci", "token_hash": "abc", "role": "observer" }]);
@@ -877,6 +917,48 @@ fn preview_settings_for_the_wrong_mode_warn() {
         warnings(&c)
             .iter()
             .all(|w| w.path != "streams[0].outputs[0].interval_s")
+    );
+}
+
+#[test]
+fn a_relayed_preview_needs_a_gammity_input_and_ignores_the_decoder_settings() {
+    let gammity = json!({ "id": "g", "type": "gammity", "from": ["hq"] });
+    let upstream = json!({ "id": "hq", "url": "https://hq.example.net", "peer": "edge",
+        "key": "0123456789abcdef0123456789abcdef" });
+    // Without a `gammity` input there is no upstream to take the picture from.
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "source": "link" }]);
+    assert_error(
+        &c,
+        "streams[0].outputs[0].source",
+        "needs a `gammity` input",
+    );
+    // With one it is valid, and the settings that only the decoder uses warn when set.
+    let mut c = base();
+    c["link"] = json!({ "upstreams": [upstream] });
+    c["streams"][0]["inputs"] = json!([gammity]);
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "source": "link" }]);
+    assert_valid(&c);
+    assert!(
+        warnings(&c)
+            .iter()
+            .all(|w| !w.path.starts_with("streams[0].outputs[0]")),
+        "the defaults do not warn"
+    );
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "source": "link",
+        "mode": "on_demand", "width": 640, "quality": 2 }]);
+    assert_valid(&c);
+    assert_warning(&c, "streams[0].outputs[0].mode", "source \"link\"");
+    assert_warning(&c, "streams[0].outputs[0].width", "source \"link\"");
+    assert_warning(&c, "streams[0].outputs[0].quality", "source \"link\"");
+    // The same settings are normal for a decoded picture.
+    c["streams"][0]["outputs"] =
+        json!([{ "id": "p", "type": "preview", "mode": "on_demand", "width": 640, "quality": 2 }]);
+    assert_valid(&c);
+    assert!(
+        warnings(&c)
+            .iter()
+            .all(|w| !w.path.starts_with("streams[0].outputs[0]"))
     );
 }
 

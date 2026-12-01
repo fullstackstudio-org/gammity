@@ -38,7 +38,7 @@ pub use adapter::{
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
-    PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
+    PlayRequire, Require2fa, Role, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,
@@ -48,10 +48,12 @@ pub use cas::{
     effective_descramble, hex_bytes,
 };
 pub use cluster::{
-    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, MAX_LEASE_MS,
-    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity,
+    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, MAX_CLUSTER_NODES,
+    MAX_LEASE_MS, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity,
 };
-pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
+pub use dvr::{
+    DvrOnFull, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode, StreamDvr,
+};
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,
@@ -84,9 +86,9 @@ pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
     ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
-    RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput, SubtitleConfig, SubtitleFormat,
-    SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput,
-    check_packetfilter, parse_hhmm,
+    PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput, SubtitleConfig,
+    SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
+    TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};

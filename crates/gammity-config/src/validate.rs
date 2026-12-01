@@ -14,10 +14,10 @@ use crate::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
         EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
         HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
-        PlayRequire, PreviewMode, Processing, PsiMode, RtmpOutputMode, RtspInput, RtspTransport,
-        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StableMode, StaticAuthBackend,
-        Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks,
-        Subtitles, UdpInput, UdpOutput,
+        PlayRequire, PreviewMode, PreviewSource, Processing, PsiMode, RtmpOutputMode, RtspInput,
+        RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StableMode,
+        StaticAuthBackend, Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack,
+        SubtitleTracks, Subtitles, UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -484,6 +484,59 @@ impl Validator {
                 self.error(
                     &format!("{base}.password_hash"),
                     "not a valid argon2id hash, create one with `gammity hash-password`",
+                );
+            }
+            if let Some(totp) = &u.totp {
+                match totp.secret.kind() {
+                    crate::SecretKind::Literal => {
+                        if crate::base32::decode(totp.secret.raw())
+                            .is_none_or(|key| key.len() < crate::base32::MIN_TOTP_KEY)
+                        {
+                            self.error(
+                                &format!("{base}.totp.secret"),
+                                "must be base32 (RFC 4648) of at least 16 bytes",
+                            );
+                        }
+                    }
+                    crate::SecretKind::Env(_) => {}
+                    crate::SecretKind::Invalid => self.error(
+                        &format!("{base}.totp.secret"),
+                        crate::SecretError::InvalidReference.to_string(),
+                    ),
+                }
+                for (j, code) in totp.recovery_codes.iter().enumerate() {
+                    if code.len() != 64 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        self.error(
+                            &format!("{base}.totp.recovery_codes[{j}]"),
+                            "must be a SHA-256 of 64 hexadecimal characters",
+                        );
+                    }
+                }
+            }
+        }
+
+        // Users who must set up 2FA store it in the config: impossible while it is read-only.
+        if !c.settings.config_writable {
+            let missing: Vec<&str> = c
+                .users
+                .iter()
+                .filter(|u| {
+                    u.enabled
+                        && u.totp.is_none()
+                        && u.role != crate::model::Role::Stream
+                        && a.require_2fa.applies_to(u.role)
+                })
+                .map(|u| u.name.as_str())
+                .collect();
+            if !missing.is_empty() {
+                self.warn(
+                    "auth.require_2fa",
+                    format!(
+                        "the configuration is read-only (settings.config_writable: false), so \
+                         these users cannot set up the two-factor authentication they need and \
+                         can only log in to set it up: {}",
+                        missing.join(", ")
+                    ),
                 );
             }
         }
@@ -1114,6 +1167,16 @@ impl Validator {
                 );
             }
             self.output(&obase, &s.id, output);
+            if let Output::Preview(o) = output
+                && o.source == PreviewSource::Link
+                && !s.inputs.iter().any(|i| matches!(i, Input::Gammity(_)))
+            {
+                self.error(
+                    &format!("{obase}.source"),
+                    "\"link\" relays the picture of the gammity upstream: the stream needs a \
+                     `gammity` input",
+                );
+            }
             if let Output::Hls(o) = output
                 && o.encryption.is_some()
             {
@@ -1725,6 +1788,27 @@ impl Validator {
                 self.min(&format!("{base}.interval_s"), o.interval_s, 1);
                 self.range(&format!("{base}.width"), o.width.into(), 16, 4096);
                 self.range(&format!("{base}.quality"), o.quality.into(), 1, 31);
+                if o.source == PreviewSource::Link {
+                    // The picture is the upstream's: nothing is decoded here.
+                    if o.mode != PreviewMode::default() {
+                        self.warn(
+                            &format!("{base}.mode"),
+                            "is ignored with source \"link\": the picture is fetched from the upstream when a viewer asks for it",
+                        );
+                    }
+                    if o.width != 480 {
+                        self.warn(
+                            &format!("{base}.width"),
+                            "is ignored with source \"link\": the picture has the size the upstream makes it",
+                        );
+                    }
+                    if o.quality != 5 {
+                        self.warn(
+                            &format!("{base}.quality"),
+                            "is ignored with source \"link\": the picture has the quality the upstream makes it",
+                        );
+                    }
+                }
                 if o.mode != PreviewMode::Enabled && o.interval_s != 30 {
                     self.warn(
                         &format!("{base}.interval_s"),

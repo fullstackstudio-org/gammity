@@ -140,7 +140,51 @@ pub async fn stream_info(
         retention_h: dvr.and_then(|d| d.retention_h),
         max_size_gb: dvr.and_then(|d| d.max_size_gb),
         segment_s: dvr.map(|d| d.segment_s),
+        sync: None,
+        remote_ranges: Vec::new(),
     })
+}
+
+/// Adds the catch-up a stream relays from its link upstreams (`remote`) to `info`: the
+/// `sync` block and the upstreams' ranges, merged into `ranges` (task 15L.8).
+pub fn add_remote(
+    info: &mut StreamDvrInfo,
+    dvr: &gammity_config::model::StreamDvr,
+    remote: &crate::link::dvr_proxy::RemoteArchive,
+) {
+    let Some(sync) = &dvr.sync else { return };
+    info.sync = Some(crate::dto::DvrSyncInfo {
+        mode: sync.mode.as_str().to_owned(),
+        provider: remote.provider.clone(),
+    });
+    if !dvr.proxies() {
+        return;
+    }
+    info.remote_ranges = remote
+        .ranges
+        .iter()
+        .map(|(from_ms, to_ms)| DvrRange {
+            from_ms: *from_ms,
+            to_ms: *to_ms,
+        })
+        .collect();
+    let all = info
+        .ranges
+        .iter()
+        .map(|r| (r.from_ms, r.to_ms))
+        .chain(remote.ranges.iter().copied())
+        .collect();
+    info.ranges = crate::link::dvr_proxy::merge(all)
+        .into_iter()
+        .map(|(from_ms, to_ms)| DvrRange { from_ms, to_ms })
+        .collect();
+    info.from_ms = info.ranges.first().map(|r| r.from_ms);
+    info.to_ms = info.ranges.last().map(|r| r.to_ms);
+    info.seconds = info
+        .ranges
+        .iter()
+        .map(|r| (r.to_ms - r.from_ms) as f64 / 1000.0)
+        .sum();
 }
 
 /// The answer of `GET /dvr`.

@@ -31,10 +31,10 @@ test('config versions: compare with the running config and restore a version', a
   writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`);
   await expect.poll(async () => (await versions(page)).some((v) => v.source === 'file' && v.current), { timeout: 15_000 }).toBe(true);
 
-  await page.goto('/#/settings/versions');
+  await page.goto('/#/settings/backup/versions');
   await expect(page.getByRole('heading', { name: 'Config versions' })).toBeVisible();
-  // It is a tab of the Config section.
-  await expect(page.getByRole('navigation', { name: 'Config sections' }).getByRole('link', { name: 'Versions' })).toHaveAttribute('aria-current', 'page');
+  // It is a tab of Backup & history.
+  await expect(page.getByRole('navigation', { name: 'Backup and history sections' }).getByRole('link', { name: 'Versions' })).toHaveAttribute('aria-current', 'page');
 
   const table = page.getByRole('region', { name: 'Config versions' });
   const fileRow = table.getByRole('row').filter({ hasText: 'File edit' }).first();
@@ -77,7 +77,7 @@ test('config versions: compare with the running config and restore a version', a
 
 test('config versions: the audit log links a revision to its version', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/settings/audit');
+  await page.goto('/#/settings/backup/audit');
   const rows = page.getByRole('region', { name: 'Audit records' });
   await rows.getByRole('button', { name: 'Details of config.restore' }).first().click();
   const link = rows.getByRole('link', { name: /^Version / }).last();
@@ -90,11 +90,11 @@ test('config versions: the audit log links a revision to its version', async ({ 
 
 test('config versions: only administrators have the tab and the data', async ({ page }) => {
   await login(page, 'operator');
-  await page.goto('/#/settings/general');
-  const tabs = page.getByRole('navigation', { name: 'Config sections' });
+  await page.goto('/#/settings/backup');
+  const tabs = page.getByRole('navigation', { name: 'Backup and history sections' });
   await expect(tabs).toBeVisible();
   await expect(tabs.getByRole('link', { name: 'Versions' })).toHaveCount(0);
-  await page.goto('/#/settings/versions');
+  await page.goto('/#/settings/backup/versions');
   await expect(page.getByText('only shown to administrators')).toBeVisible();
   const status = await page.evaluate(async () => (await fetch('/api/v1/config/history')).status);
   expect(status).toBe(403);

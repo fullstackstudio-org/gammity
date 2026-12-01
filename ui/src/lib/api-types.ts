@@ -412,7 +412,7 @@ export interface ApiUpdateInfo {
 }
 
 /** Who or what caused an audited event. */
-export type AuditActor = "user" | "token" | "loopback" | "file" | "system";
+export type AuditActor = "user" | "token" | "loopback" | "file" | "system" | "cluster";
 
 /** One change of the configuration: a path and the values before and after. Secrets are
  * shown as `***`; a secret that changed has `changed: true` because both sides look equal. */
@@ -654,6 +654,9 @@ export interface ChangePasswordRequest {
 export interface ChangePlan {
   /** The short revision the plan was computed against (for a write: the revision before it). */
   base_revision: string;
+  /** What the change means for the shared config of the cluster (task 15.3); absent on a
+   * node that shares no config. */
+  cluster?: PlanCluster | null;
   /** What happens, most severe first. */
   items: PlanItem[];
   /** The largest severity of the items (`none` without items). */
@@ -829,7 +832,9 @@ export interface ConfigVersion {
   current: boolean;
   /** The short revision of the version (the id in the paths of the version routes). */
   revision: string;
-  /** What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file
+  /** The revision of the shared cluster config (`<term>.<seq>`) the version carries. */
+  shared?: string | null;
+  /** What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file
    * without index line). */
   source: string;
   /** What changed compared with the version before it. */
@@ -968,6 +973,8 @@ export interface CreateUserRequest {
   allow?: IpRule[] | null;
   /** Default `true`. */
   enabled?: boolean | null;
+  /** The user must choose a new password at the first login. Default `false`. */
+  must_change_password?: boolean | null;
   /** User name (1 to 128 characters). */
   name: string;
   /** Plain password; hashed with argon2id, never stored. */
@@ -1213,6 +1220,14 @@ export interface DvrStatus {
   state: DvrState;
   /** End of the newest recorded data, Unix milliseconds. */
   to_ms?: number | null;
+}
+
+/** Catch-up of a stream from link upstreams (`streams[].dvr.sync`). */
+export interface DvrSyncInfo {
+  /** `proxy`, `mirror` or `repair`. */
+  mode: string;
+  /** The upstream catch-up comes from now, when one offers it. */
+  provider?: string | null;
 }
 
 /** One set of catch-up URLs (paths relative to a play listener). */
@@ -2485,6 +2500,10 @@ export interface LogLine {
 
 /** `POST /auth/login` request body. */
 export interface LoginRequest {
+  /** The second factor of a user with two-factor authentication: the 6-digit code of the
+   * authenticator app or one of the recovery codes. Without it such a login answers
+   * `401 two_factor_required` (only when the password is right). */
+  code?: string | null;
   /** Password. */
   password: string;
   /** User name. */
@@ -2509,14 +2528,23 @@ export interface LufsSeries {
 
 /** `GET /auth/me` and `POST /auth/login`: who the client is. */
 export interface MeInfo {
-  /** Whether login is in effect (false: no users configured, localhost only). */
+  /** Whether the config has users (always true once the default account exists). */
   auth_enabled: boolean;
   /** Token to send in `X-CSRF-Token` on mutating requests (session logins only). */
   csrf_token?: string | null;
+  /** An account still has the initial password of the first start (`admin` / `gammity`). */
+  default_password?: boolean;
+  /** The session must set a new password first (`POST /auth/password`); every other route
+   * answers `403 password_change_required` until then. */
+  must_change_password?: boolean;
   /** Role. */
   role: UserRole;
-  /** User (or API token) name; `None` for the anonymous localhost administrator when no
-   * users are configured. */
+  /** The logged-in user has two-factor authentication. */
+  two_factor_enabled?: boolean;
+  /** The session must set up two-factor authentication first (`auth.require_2fa`); every
+   * other route answers `403 two_factor_setup_required` until then. */
+  two_factor_setup_required?: boolean;
+  /** User (or API token) name. */
   user?: string | null;
 }
 
@@ -2540,6 +2568,44 @@ export interface MirrorInfo {
 export interface MonitoringStatus {
   /** The exporters of the config, in file order. */
   exporters: ExporterStatus[];
+}
+
+/** A group:port that the config already uses. */
+export interface MulticastClash {
+  /** The group address. */
+  address: string;
+  /** The input or output id. */
+  entry: string;
+  /** The port. */
+  port: number;
+  /** Who uses it: `input` or `output`. */
+  role: string;
+  /** The stream (or multiplex) that has it. */
+  stream: string;
+}
+
+/** A multicast address and port that is free in the config. */
+export interface MulticastFree {
+  /** The group address. */
+  address: string;
+  /** The port. */
+  port: number;
+}
+
+/** Answer of `GET /suggest/multicast`. */
+export interface MulticastSuggestion {
+  /** When `check` was asked: the uses of exactly that group:port. */
+  clashes: MulticastClash[];
+  /** Up to ten free group:ports in the range. */
+  free: MulticastFree[];
+  /** The first free group:port in the range, in order; `None` when the range is full. */
+  next?: MulticastFree | null;
+  /** The port the suggestion is for. */
+  port: number;
+  /** The range that was searched, as asked (`239.255.0.0/24`). */
+  range: string;
+  /** Every use of a group in the range (for the same or another port). */
+  used: MulticastClash[];
 }
 
 /** Counters of the multiplexer. */
@@ -2804,6 +2870,28 @@ export interface MuxesUpdate {
   seq: number;
 }
 
+/** A network interface of this machine. */
+export interface NetInterfaceInfo {
+  /** IPv4 addresses. */
+  ipv4: string[];
+  /** IPv6 addresses. */
+  ipv6: string[];
+  /** Loopback. */
+  loopback: boolean;
+  /** Can carry multicast. */
+  multicast: boolean;
+  /** Name (`eth0`), what `interface` settings take. */
+  name: string;
+  /** Administratively up. */
+  up: boolean;
+}
+
+/** Answer of `GET /system/interfaces`. */
+export interface NetInterfaces {
+  /** The interfaces, by name. */
+  interfaces: NetInterfaceInfo[];
+}
+
 /** Network interface rates. */
 export interface NetRate {
   /** Interface name. */
@@ -2916,6 +3004,8 @@ export interface NodeStatus {
   protocol?: string;
   /** Roles of the node (from its config). */
   roles?: ClusterRole[];
+  /** The shared config of the cluster on this node (task 15.3). */
+  shared?: SharedSync;
   /** Seconds since the node started. */
   uptime_s?: number;
   /** Usage per resource. */
@@ -3113,6 +3203,19 @@ export interface PidsResponse {
 /** Pilot symbols. */
 export type Pilot = "auto" | "on" | "off";
 
+/** What a change means for the shared config of the cluster. */
+export interface PlanCluster {
+  /** The controller this node knows, when there is one. */
+  controller?: string | null;
+  /** Refused on this node: shared config is changed on the controller. */
+  not_controller: boolean;
+  /** Where it takes effect: `cluster` (the controller distributes it to every node that
+   * shares the parts) or `local` (this node only). */
+  scope: string;
+  /** The change touches shared config. */
+  shared: boolean;
+}
+
 /** One thing a config change does at runtime. */
 export interface PlanItem {
   /** The action of the config diff: for streams `update_meta`, `reconcile_outputs`,
@@ -3218,6 +3321,27 @@ export type PreviewMode = "disabled" | "on_demand" | "enabled";
 
 /** How the preview of a stream is doing. */
 export type PreviewState = "disabled" | "unavailable" | "waiting" | "ready" | "error";
+
+/** Answer of `POST /inputs/probe`: the test answer plus what the signal looked like. */
+export interface ProbeResponse {
+  /** The analysis of what arrived: bit rate, PIDs with types and codecs, scrambling, the
+   * PAT/PMT model. Absent when no transport stream data arrived. */
+  analyzer?: AnalyzerInfo | null;
+  /** Transport stream bytes received during the probe. */
+  bytes: number;
+  /** Facts behind the headline. */
+  details?: TestDetail[];
+  /** Seconds from the start to the first data (`None`: no data arrived). */
+  first_data_ms?: number | null;
+  /** The input type that was probed. */
+  kind: string;
+  /** How long the test took, in milliseconds. */
+  latency_ms: number;
+  /** The test passed. */
+  ok: boolean;
+  /** One sentence: what was found, or why it failed. Never holds a secret. */
+  summary: string;
+}
 
 /** One program of the PAT with its PMT (when received). */
 export interface ProgramRow {
@@ -4058,8 +4182,37 @@ export interface SessionsUpdate {
 
 /** `POST /users/{name}/password` request body. */
 export interface SetPasswordRequest {
+  /** The user must replace it at the next login (a temporary password). Default `false`. */
+  must_change_password?: boolean | null;
   /** New plain password. */
   password: string;
+}
+
+/** A revision of the shared config of the cluster: the term of the controller that wrote it
+ * and a counter within that term. Revisions are ordered by term, then counter. */
+export interface SharedRev {
+  /** The counter within the term (from 1). */
+  seq: number;
+  /** The term of the controller that wrote it. */
+  term: number;
+}
+
+/** The shared config of the cluster as one node has it (AD-55, task 15.3). */
+export interface SharedSync {
+  /** The revision this node applied last. */
+  applied?: SharedRev | null;
+  /** On the controller: the newest revision a majority of the candidates committed; the
+   * other nodes fetch it when it differs from theirs. */
+  committed?: SharedRev | null;
+  /** Whether this node's cluster section shares any config (`cluster.sync` or a group's). */
+  enabled?: boolean;
+  /** This node refused the newest revision (it does not validate here) and runs its last
+   * good config (`config_out_of_sync`). */
+  out_of_sync?: boolean;
+  /** Why, while `out_of_sync`. */
+  problems?: string[];
+  /** The revision that was refused, while `out_of_sync`. */
+  refused?: SharedRev | null;
 }
 
 /** ECM numbers of a softcam (all its connections). */
@@ -4257,6 +4410,8 @@ export interface StreamDvrInfo {
   queue_depth: number;
   /** The recorded ranges, oldest first; a gap between two of them is time without data. */
   ranges: DvrRange[];
+  /** The ranges the upstreams have recorded, oldest first (already merged into `ranges`). */
+  remote_ranges?: DvrRange[];
   /** Retention in hours (`dvr.retention_h`). */
   retention_h?: number | null;
   /** Seconds of recorded data (the ranges added up). */
@@ -4267,8 +4422,32 @@ export interface StreamDvrInfo {
   state: DvrState;
   /** Stream id. */
   stream: string;
+  /** Catch-up from link upstreams (`dvr.sync`), when configured. */
+  sync?: DvrSyncInfo | null;
   /** End of the newest recorded data, Unix milliseconds. */
   to_ms?: number | null;
+}
+
+/** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
+ * events only; control words, ECM content and credentials never appear. */
+export interface StreamEcm {
+  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
+   * `cam_down`, ...), oldest first, at most 50. */
+  events: StreamEventInfo[];
+  /** The inputs of the stream that descramble, in config order. */
+  inputs: StreamEcmInput[];
+  /** The softcams those inputs name, with their connection state and ECM numbers. */
+  softcams: SoftcamInfo[];
+  /** Stream id. */
+  stream: string;
+}
+
+/** One input of a stream in `GET /streams/{id}/ecm`. */
+export interface StreamEcmInput {
+  /** The descrambling of the input: counters, the ECM numbers, the softcam in charge. */
+  descramble: DescrambleInfo;
+  /** Input id. */
+  input: string;
 }
 
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
@@ -4683,6 +4862,30 @@ export interface T2miPlp {
 /** Modulation of a terrestrial channel. */
 export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
 
+/** One fact a test found, for the result line of the dashboard. The labels of one answer are
+ * unique (the dashboard keys its list on them). */
+export interface TestDetail {
+  /** What it is ("Card", "Clock skew"). */
+  label: string;
+  /** The value, as text. */
+  value: string;
+}
+
+/** The answer of every `POST .../test` endpoint: `ok` says whether the thing works, `summary`
+ * is the headline. A test that ran and failed is an ordinary `200` with `ok: false`; the
+ * HTTP status is an error only when the request could not be run at all (malformed body,
+ * unknown stream, a secret placeholder without a stored value, rate limit). */
+export interface TestResponse {
+  /** Facts behind the headline. */
+  details?: TestDetail[];
+  /** How long the test took, in milliseconds. */
+  latency_ms: number;
+  /** The test passed. */
+  ok: boolean;
+  /** One sentence: what was found, or why it failed. Never holds a secret. */
+  summary: string;
+}
+
 /** The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`). */
 export interface TotInfo {
   /** Descriptors (local time offsets). */
@@ -4800,6 +5003,45 @@ export type Tune = {
   system: "dvbc";
 };
 
+/** `POST /auth/2fa/confirm` request body. */
+export interface TwoFactorConfirmRequest {
+  /** A current code of the authenticator app. */
+  code: string;
+}
+
+/** `POST /auth/2fa/confirm`: two-factor authentication is on. */
+export interface TwoFactorConfirmed {
+  /** The user name. */
+  name: string;
+  /** The one-time recovery codes, shown only now (the server keeps their hashes). */
+  recovery_codes: string[];
+  /** The new short revision. */
+  revision: string;
+}
+
+/** `POST /auth/2fa/disable` request body. */
+export interface TwoFactorDisableRequest {
+  /** A current code of the authenticator app, or a recovery code. */
+  code: string;
+  /** The current password. */
+  password: string;
+}
+
+/** `POST /auth/2fa/setup`: what the authenticator app needs. Nothing is stored before
+ * `POST /auth/2fa/confirm`. */
+export interface TwoFactorSetupInfo {
+  /** Digits of a code. */
+  digits: number;
+  /** The `otpauth://totp/...` URI (the content of the QR code). */
+  otpauth_uri: string;
+  /** Seconds per code. */
+  period_s: number;
+  /** The QR code of the URI as an SVG document. */
+  qr_svg?: string | null;
+  /** The secret in base32, for typing it into the app. */
+  secret: string;
+}
+
 /** One entry of `GET /servers`: another gammity instance of `ui.servers`. */
 export interface UiServerInfo {
   /** Whether the config holds an API token for it. */
@@ -4881,6 +5123,8 @@ export interface UpdateUserRequest {
   allow?: IpRule[] | null;
   /** Enable or disable the user. */
   enabled?: boolean | null;
+  /** Require (or stop requiring) a new password at the next login. */
+  must_change_password?: boolean | null;
   /** New plain password. */
   password?: string | null;
   /** New role. */
@@ -4893,10 +5137,14 @@ export interface UserInfo {
   allow: IpRule[];
   /** Disabled users cannot log in. */
   enabled: boolean;
+  /** The user must choose a new password at the next login. */
+  must_change_password: boolean;
   /** User name. */
   name: string;
   /** Role. */
   role: Role;
+  /** The user has two-factor authentication (TOTP). */
+  two_factor: boolean;
 }
 
 /** Role of a dashboard user or API token. */

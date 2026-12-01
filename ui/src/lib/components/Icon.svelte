@@ -48,7 +48,41 @@
     chevron: 'M9 6l6 6-6 6',
     save: 'M5 4h12l3 3v13H5zM8 4v5h8V4M8 20v-6h8v6',
     expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+    transcoder: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4',
+    cluster: 'M9 3h6v6H9zM2 15h6v6H2zM16 15h6v6h-6zM12 9v3M5 15v-3h14v3',
+    'calendar-clock': 'M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5M16 2v4M8 2v4M3 10h5M17.5 17.5L16 16.3V14M22 16a6 6 0 1 1-12 0 6 6 0 0 1 12 0z',
+    power: 'M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0',
+    filter: 'M21 4H3l7 8.5V19l4 2v-8.5z',
+    download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+    scan: 'M12 11.5a1.5 1.5 0 1 0 0 .01M12 13l-3.5 8.5M12 13l3.5 8.5M9.5 18h5M5.2 8.2a7.5 7.5 0 0 0 0 5M18.8 8.2a7.5 7.5 0 0 1 0 5M8 9.5a3.8 3.8 0 0 0 0 2.5M16 9.5a3.8 3.8 0 0 1 0 2.5',
+    'key-round': 'M2.6 17.4A2 2 0 0 0 2 18.8V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.2a2 2 0 0 0 1.4-.6l.8-.8a6.5 6.5 0 1 0-4-4zM16.5 7.5h.01',
+    test: 'M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4zM2 22l3-3M7.5 13.5L10 11M10.5 16.5L13 14M18 3l-3 3h6l-3 3',
+    drawer: 'M4 4h16v16H4zM14 4v16',
+    steps: 'M5 6h4M5 12h8M5 18h12M17 6h2M17 12h2',
   };
+
+  // Names from the design plan that map onto a drawing above.
+  const alias: Record<string, string> = {
+    tv: 'streams',
+    layers: 'multiplex',
+    film: 'transcoder',
+    dish: 'adapter',
+    'layout-grid': 'grid',
+    'scroll-text': 'logs',
+    network: 'cluster',
+    settings: 'gear',
+    'circle-help': 'help',
+    'rotate-ccw': 'restart',
+    'external-link': 'external',
+    'chevron-down': 'down',
+    'chevron-up': 'up',
+    'more-horizontal': 'more',
+    x: 'close',
+    'alert-triangle': 'warn',
+    'radio-tower': 'scan',
+    'plug-zap': 'test',
+  };
+  const d = $derived(paths[name] ?? paths[alias[name]] ?? '');
 </script>
 
 <svg
@@ -63,5 +97,5 @@
   aria-hidden="true"
   class="block shrink-0"
 >
-  <path d={paths[name] ?? ''} />
+  <path {d} />
 </svg>
