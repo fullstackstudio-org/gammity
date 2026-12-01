@@ -4325,6 +4325,7 @@
           "type": "integer"
         },
         "warm_on_degraded": {
+          "default": false,
           "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching, so a failure that follows is switched\nseamlessly. Costs the bandwidth and CPU of one more input while it runs. Off by\ndefault: backups then start only once the input on air is actually failing.",
           "type": "boolean"
         },
@@ -4966,6 +4967,7 @@
           "description": "Authentication. Default: none."
         },
         "delete_old": {
+          "default": false,
           "description": "Delete (`DELETE`) segments from the destination once they left the window. Default:\noff (leave that to a lifecycle rule of the store).",
           "type": "boolean"
         },

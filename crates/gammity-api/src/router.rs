@@ -137,6 +137,10 @@ pub fn router_with_api(
                 .route("/config", get(get_config).put(routes::config::put))
                 .route("/config/schema", get(get_schema))
                 .route("/config/reload", post(reload_config))
+                .route(
+                    "/config/changed-defaults",
+                    get(routes::config::changed_defaults),
+                )
                 .route("/config/validate", post(routes::config::validate))
                 .route("/config/plan", post(routes::config::plan))
                 .route("/config/rename-id", post(routes::config::rename_id))

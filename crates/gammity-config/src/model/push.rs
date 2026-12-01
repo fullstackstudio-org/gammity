@@ -107,6 +107,7 @@ pub struct HttpPush {
     /// Delete (`DELETE`) segments from the destination once they left the window. Default:
     /// off (leave that to a lifecycle rule of the store).
     #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub delete_old: bool,
     /// Timeout of one request in seconds. Default: 10.
     #[serde(

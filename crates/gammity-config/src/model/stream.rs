@@ -302,6 +302,7 @@ pub struct Failover {
     /// seamlessly. Costs the bandwidth and CPU of one more input while it runs. Off by
     /// default: backups then start only once the input on air is actually failing.
     #[serde(skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub warm_on_degraded: bool,
     /// Seconds a standby input started for a degraded input keeps running after it recovered.
     #[serde(skip_serializing_if = "d::failover_warm_grace_s::is")]

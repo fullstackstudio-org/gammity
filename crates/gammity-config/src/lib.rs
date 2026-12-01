@@ -8,6 +8,7 @@
 
 pub mod alert_template;
 pub mod base32;
+pub mod changed_defaults;
 pub mod diff;
 pub mod effective;
 pub mod extra_args;

@@ -54,6 +54,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "a directory inside `settings.data_dir`, computed from it",
     ),
     (
+        "TransportRule.latency_ms",
+        "falls back to `cluster.srt_latency_ms`, else what the providing node offers",
+    ),
+    (
         "VideoEncode.rc",
         "depends on which of `bitrate_kbps` and `crf` is set",
     ),
@@ -69,6 +73,9 @@ const EXEMPT: &[(&str, &str)] = &[
 
 /// The literal a description claims as the default of the field, when it claims one.
 fn claimed_default(description: &str, boolean: bool) -> Option<String> {
+    // Doc comments wrap lines anywhere: "Off by\ndefault".
+    let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let description = description.as_str();
     let lower = description.to_lowercase();
     if boolean && (lower.contains("off by default") || lower.contains("default: off")) {
         return Some("false".to_owned());
@@ -176,6 +183,56 @@ fn exemptions_still_exist() {
         assert!(
             text.contains(&format!("\"{field}\"")),
             "exemption {path} names a field that no longer exists"
+        );
+    }
+}
+
+/// The schema node of a dotted path (`settings.update.api`), following `$ref` and `anyOf`.
+fn node_at<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut node = schema;
+    for key in path.split('.') {
+        let key = key.trim_end_matches("[]");
+        node = resolve(schema, node);
+        node = node.get("properties")?.get(key)?;
+        if let Some(items) = node.get("items") {
+            node = items;
+        }
+    }
+    Some(node)
+}
+
+fn resolve<'a>(schema: &'a Value, node: &'a Value) -> &'a Value {
+    if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+        let name = r.trim_start_matches("#/$defs/");
+        return resolve(schema, &schema["$defs"][name]);
+    }
+    if let Some(list) = node.get("anyOf").and_then(Value::as_array)
+        && let Some(inner) = list
+            .iter()
+            .find(|n| n.get("type") != Some(&Value::String("null".into())))
+    {
+        return resolve(schema, inner);
+    }
+    node
+}
+
+/// Every line of the changed-defaults table names a real setting, whose schema default is the new
+/// one, so the table cannot drift away from the model.
+#[test]
+fn changed_defaults_table_matches_the_schema() {
+    let schema = json_schema();
+    for c in gammity_config::changed_defaults::CHANGED_DEFAULTS {
+        let node =
+            node_at(&schema, c.path).unwrap_or_else(|| panic!("{}: no such setting", c.path));
+        assert_ne!(c.from, c.to, "{}: from and to are the same", c.path);
+        let default = node
+            .get("default")
+            .unwrap_or_else(|| panic!("{}: the schema has no default", c.path));
+        assert_eq!(
+            default.to_string(),
+            c.to,
+            "{}: the schema default is not `to`",
+            c.path
         );
     }
 }

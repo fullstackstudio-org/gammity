@@ -72,6 +72,7 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
     }
 
     configure_ocr(&config, config_path);
+    warn_changed_defaults(&config, config_path);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads)
@@ -84,6 +85,46 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
     runtime.shutdown_background();
     tracing::info!("stopped");
     result
+}
+
+/// Warns about every setting the config file leaves out although its default changed in a
+/// release newer than the one that ran before this start (task 18.7), with how to keep the old
+/// value. The version that ran last is kept in `<data_dir>/last-version`; without it every change
+/// counts. The same findings, without that limit, are on the Settings pages
+/// (`GET /api/v1/config/changed-defaults`).
+fn warn_changed_defaults(config: &Config, config_path: &Path) {
+    let version = env!("CARGO_PKG_VERSION");
+    let file = gammity_api::data_dir(config, config_path).join("last-version");
+    let previous = std::fs::read_to_string(&file)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    if previous.as_deref() != Some(version) {
+        // Best effort: a read-only data directory only means the next start warns again.
+        let _ = std::fs::create_dir_all(file.parent().unwrap_or_else(|| Path::new(".")));
+        let _ = std::fs::write(&file, format!("{version}\n"));
+    }
+    let Ok(text) = std::fs::read_to_string(config_path) else {
+        return;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let findings = gammity_config::changed_defaults::findings_since(&root, previous.as_deref());
+    // The same version as last time changed nothing since.
+    if previous.as_deref() == Some(version) {
+        return;
+    }
+    for finding in findings {
+        tracing::warn!(
+            setting = %finding.path,
+            from = finding.change.from,
+            to = finding.change.to,
+            since = finding.change.since,
+            "{}",
+            finding.message()
+        );
+    }
 }
 
 /// OCR of DVB subtitles: where the models are, how many workers, and whether `auto`
