@@ -1,4 +1,4 @@
-# Benchmark harness: gammity vs Astra vs TSDuck, gammity vs ffmpeg, NVENC capacity
+# Benchmark harness: gammity vs Astra, Flussonic, TSDuck and ffmpeg
 
 A reproducible harness that runs the same remux-only workload through gammity, Astra (Cesbo), TSDuck (`tsp`) and
 ffmpeg on one machine and records what it measures. It exists so that every number published about gammity has a
@@ -19,8 +19,8 @@ Rules the harness follows:
 - **Only measured numbers.** Every figure in the results comes from a run of `bench.py`. Nothing is typed in.
 - **Remux only in the comparisons.** No transcoding in any tool (`-c copy`, `tsp` with no processing plugin, Astra and gammity
   passthrough). The one transcoding measurement (NVENC capacity) is gammity alone.
-- **Same input for all tools.** One synthetic stream, generated locally with ffmpeg, played from one feeder
-  process. No real stream address, provider URL or credential appears anywhere.
+- **Same input for all tools.** A recorded TS file played by one feeder, or live channels (see [Sources](#sources)) whose
+  addresses live only in git-ignored `*.local.json` files on the benchmark machine and never appear in results.
 - **One system under test at a time.** See [Isolation](#isolation).
 - **Astra and Flussonic are measured on the owner's licensed installs.** Astra runs as a separate process with its own config file
   for every run (the installed service and its config are not touched). Flussonic is a systemd service: for each run its config
@@ -32,15 +32,15 @@ Rules the harness follows:
 
 | Path | What |
 |---|---|
-| `bench.py` | The harness (Python 3, standard library only). Subcommands: `prepare`, `info`, `udp`, `http`, `hls`, `startup`, `transcode-capacity`, `report`. |
-| `tools/tsbench.rs` | Feeder, UDP receiver and HTTP client swarm. One std-only Rust file, built with plain `rustc -O` by `bench.py prepare`. Not part of the cargo workspace, nothing in gammity depends on it. |
+| `bench.py` | The harness (Python 3, standard library only). Subcommands: `prepare`, `info`, `relay`, `udp`, `cdn`, `http`, `hls`, `startup`, `transcode-capacity`, `report`, `testsrc`, `hlsproxy` (internal). |
+| `tools/tsbench.rs` | Feeder, live HTTP-TS fan-out, UDP receiver and HTTP client swarm. One std-only Rust file, built with plain `rustc -O` by `bench.py prepare`. Not part of the cargo workspace, nothing in gammity depends on it. |
 | `report.py` | Merges the raw runs into the website JSON (with the comparisons grouped) and a markdown summary that states per scenario who is ahead. |
 | `run-all.sh` | Stops the services named in `BENCH_STOP_SERVICES`, runs everything in order, starts them again and writes the merged results. |
 | `results/` | Committed results: `<label>.json` (website format), `<label>.md` (summary), `<label>.machine.json`, `raw/<label>/*.jsonl` (every run). |
 
 ## Requirements
 
-Linux (the harness reads `/proc`), Python 3.9 or later, `rustc`, `ffmpeg` with libx264 (and `h264_nvenc`, `scale_cuda` for the
+Linux (the harness reads `/proc`; run as root for the page-cache drop and Flussonic), Python 3.9 or later, `rustc`, `srt-live-transmit` (SRT scenarios), `ffmpeg` with libx264 (and `h264_nvenc`, `scale_cuda` for the
 capacity runs), `tsp` (TSDuck), `astra` (Cesbo, licensed; `ASTRA` points at it), Flussonic installed as `flussonic.service` (run as root, `FLUSSONIC_CONF_ORIG` names a backup of its config), `nvidia-smi` for the capacity runs,
 `curl` not needed, and a release gammity: `cargo build --release -p gammity` (or point `GAMMITY_BIN` at a binary). Raising
 the open-file limit to what the 1000-client run needs is done by the harness (it needs a hard limit of at least a few thousand).
@@ -49,21 +49,22 @@ the open-file limit to what the 1000-client run needs is done by the harness (it
 
 ```sh
 cargo build --release -p gammity
-BENCH_STOP_SERVICES="astra.service" bench/run-all.sh my-label   # a few hours; label defaults to <date>-<hostname>
+BENCH_STOP_SERVICES="astra.service flussonic.service flussonic-epmd.service" bench/run-all.sh my-label
+# live channels and the CDN scenario:
+BENCH_SOURCE=live BENCH_CDN=1 BENCH_STOP_SERVICES="..." bench/run-all.sh my-label
 # or one scenario at a time:
-python3 bench/bench.py prepare        # builds tsbench, generates the 120 s 720p source and the 600 s 1080p source
-python3 bench/bench.py udp --streams 1,10,50,100,200,500
+python3 bench/bench.py prepare        # builds tsbench (and generates sources that are missing)
+python3 bench/bench.py relay --scenarios srt-in-udp-out,srt-in-srt-out --streams 1,30,100,500
+python3 bench/bench.py --source live relay --scenarios http-in-udp-out --streams 1,30
+python3 bench/bench.py cdn --streams 3 --window 1800
 python3 bench/bench.py http --clients 1,10,100,500,1000
-python3 bench/bench.py hls --streams 1,10,50
-python3 bench/bench.py startup
-python3 bench/bench.py transcode-capacity
 python3 bench/bench.py report --out bench/results/my-run --machine-info my-run.machine.json
 ```
 
 Useful environment variables: `GAMMITY_BIN`, `FFMPEG`, `TSP`, `ASTRA`, `BENCH_WORK` (scratch, default
 `/tmp/gammity-bench-work`), `BENCH_RESULTS` (default `bench/results`), `BENCH_GAMMITY_COMMIT` (recorded in the results;
 set it when the tree has no `.git`), `BENCH_HOST` (describes the host when this runs in a VM),
-`BENCH_TOOL_ID` (store the runs of a second gammity build under this tool id, for example `gammity-new`, with `GAMMITY_BIN` pointing at that binary, `BENCH_GAMMITY_NEW_COMMIT` naming its commit and `BENCH_LABEL=<label>-gammity-new` as the raw directory; `report` merges the sibling directories `<label>-gammity-new` and `<label>-astra-multi`), `BENCH_NO_QUIET=1` (do not wait for an idle machine), `BENCH_NO_ISOLATION=1` (skip the check for competing processes; for
+`BENCH_SOURCE`, `BENCH_LIVE_SOURCES`, `BENCH_CDN_SOURCES` (defaults of `--source`, `--live-sources`, `--cdn-sources`), `SRT_LIVE_TRANSMIT`, `BENCH_NO_QUIET=1` (do not wait for an idle machine), `BENCH_NO_ISOLATION=1` (skip the check for competing processes; for
 development only), `BENCH_DESCRIPTION` (machine description for the results), `BENCH_STOPPED` (services stopped, set by
 `run-all.sh`), `BENCH_BACKGROUND` (background work that kept running, mentioned in the results).
 
@@ -77,6 +78,8 @@ Only the system under test runs during a measurement.
 - Then it waits until the whole machine is idle (below 0.6 busy cores, up to 4 minutes) and stores the idle level with the run
   (`isolation.idle_busy_cores_before`), together with the services that were stopped and whether an md RAID resync was running
   (`isolation.md_raid_resync_running`; its kernel threads use a little CPU).
+- Right before the tool starts the page cache is dropped (`sync; echo 3 > /proc/sys/vm/drop_caches`) and the idle memory
+  baseline is read, so the system-memory numbers of all runs start from the same state.
 - Astra is started as a separate process with `-c <config of this run>` and its own web port; the real service, its config
   (`/etc/astra/astra.conf`) and its licence file are never read, written or copied by the harness.
 
@@ -84,149 +87,131 @@ Only the system under test runs during a measurement.
 every result records how much CPU other processes used during the window (`other_cores`). If the same configuration
 was run more than once, `report` keeps the run with the least background load; all runs stay in `raw/`.
 
-## The source stream
+## Sources
 
-`prepare` generates `source.ts`: 120 s of a 1280x720 25 fps test pattern as H.264 (x264 `ultrafast`, constant bitrate with
-NAL-HRD CBR so the filler is real, keyframe every 2 s, no scene-cut keyframes) plus 128 kbit/s AAC, as a single-program
-MPEG-TS of about 4.9 Mbit/s. The feeder (`tsbench feed`) plays it as N UDP streams, **paced by the PCR in the file**, in
-datagrams of 7 TS packets, streams offset by up to 37.5 ms from each other. The bitrate is measured from the file and
-recorded with every run.
+- **File** (`--source file`, default): `source.ts` in the scratch directory, a recorded MPEG-TS (`prepare` generates a
+  synthetic one when none is there), played by `tsbench feed` as N UDP streams **paced by the PCR in the file**, in
+  datagrams of 7 TS packets. Repeatable, but not live.
+- **Live** (`--source live`): live broadcast channels (HTTP-TS from a production transcoder). The list lives only on the
+  benchmark machine in `bench/sources.local.json` (`{"host": "http://host:port", "paths": ["<channel>", ...]}`, URL =
+  host/path/mpegts; `*.local.json` is git-ignored). No address ever goes into a result, a command text or the report:
+  results name the channels "channel 1..N". Two ways to feed the tools:
+  - *shared* (all UDP/SRT scenarios, any stream count): `tsbench fanout` holds **one** HTTP connection per channel and
+    re-sends it as UDP to every stream that uses that channel (stream i gets channel i mod the number of channels, so
+    counts above the channel count reuse channels round-robin). The tools then see the same local UDP (or SRT, see below)
+    input as with the file. The fan-out's CPU is measured as feeder CPU, never charged to the tool.
+  - *direct* (`http-in-udp-out`, only up to one stream per channel; run-all uses 1 and 30): every tool fetches the live
+    channel's HTTP-TS URL itself (gammity `type: http`, ffmpeg `-i http://...`, tsp `-I http`, Astra `http://` input,
+    Flussonic `url tshttp://...`).
+  - `bench.py testsrc` serves the file as local live HTTP-TS channels and writes a matching sources file, to check these
+    code paths without access to the real channels.
+- **CDN** (`cdn` subcommand, `bench/cdn-sources.local.json`, git-ignored: a list of `{"name", "url"}` HLS playlist URLs,
+  or a gammity config whose `hls` inputs are taken). The tools read them through a local HLS proxy (`bench.py hlsproxy`,
+  port 27400, its CPU counted as feeder CPU): a master playlist is resolved to its highest-bandwidth variant so every tool
+  reads the same media playlist, and every URI is rewritten to go through the proxy (keeping the file name; the tool's own User-Agent is passed upstream, since some CDNs answer by User-Agent). *direct* mode (default when there are
+  no more streams than CDN channels) passes every request on to the CDN, so each tool stream fetches for itself; *shared*
+  mode fetches a channel's playlist at most once a second and each segment once (fetch once, share locally). Upstream
+  errors are passed on unchanged, so the tools see what the CDN does.
 
 ## Scenarios
 
-All traffic is unicast on `127.0.0.1`. The tools receive on UDP ports `21000+i`, send to `23000+i`, gammity's listener is
-`27000`. Each run starts a fresh feeder, receiver and tool, waits until every stream is on air, warms up, then measures a
-window. CPU is user+system time from `/proc/<pid>/stat`, summed over all processes of the tool, as a percentage of one core
-(100 = one core). Memory is the sum of `VmRSS` (mean of samples) and the sum of `Pss` at the end of the window. The
-feeder, receiver and client processes are measured too (reported as `feeder_cpu_pct`, `sink_cpu_pct`, ...) but never
-charged to the tool.
+All traffic is on `127.0.0.1`. Ports: feed / fan-out to the tools `21000+i` (UDP), local SRT listeners `25000+i`, tool
+UDP outputs to the receiver `23000+i`, tool SRT listeners `26000+i`, gammity's listener `27000`. Each run starts a fresh
+source chain, receiver and tool, waits until every stream is on air, warms up, then measures a window (30 s by default).
 
-### 1. UDP relay (`udp-passthrough`)
+**What is measured, for every relay run**
 
-N = 1, 10, 50, 100, 200, 500 streams. `tsbench sink` binds the output ports and measures per stream: packets and bytes, **continuity
-counter errors** per PID (duplicates are not errors; packets with the discontinuity flag are skipped), **PCR jitter** (the
-arrival time of each PCR packet against its PCR value, linear fit removed, 99th percentile of the absolute residual; the
-harness reports the median over streams and the worst stream), the bitrate at the receiver relative to the source, and the
-longest gap between two datagrams. A run with `tool = direct` (feeder straight to receiver, no tool) is the floor for jitter
-and gap that the 7-packet datagrams and the loopback themselves set.
+- CPU: user+system time from `/proc/<pid>/stat`, summed over the tool's processes, % of one core.
+- Process memory: `VmRSS` (mean of samples), its `RssShmem` and `RssFile` parts, and `Pss` at the end of the window
+  (shared pages counted once).
+- System memory: the page cache is dropped (`sync; echo 3 > /proc/sys/vm/drop_caches`, needs root) right before the tool
+  starts, then `MemAvailable`, `Cached`, `Buffers`, `Shmem` and `SReclaimable` from `/proc/meminfo` are read (idle
+  baseline) and sampled through the window. Reported: used = baseline MemAvailable minus window MemAvailable (mean), and
+  the growth of Cached, Shmem, Buffers and SReclaimable. This shows memory a tool causes outside its own RSS (page cache,
+  shared memory), and makes runs comparable because every run starts from an empty cache.
+- At the receiver (`tsbench sink`): bytes, continuity-counter errors per PID, PCR jitter, longest gap between datagrams,
+  gaps longer than 1 s.
+- **Delivered**: bytes out of the tool over bytes into it, counted over the same window. Bytes in = what the feeder or
+  the live fan-out sent (file and live shared), what a **parallel reference connection** to the same live channels received
+  (live direct: `tsbench clients` with one connection per stream; this doubles the connections to the source), or the
+  segment bytes the HLS proxy served to the tool (CDN). With SRT input the receiver's window is shifted by the SRT latency
+  of the chain. The older metric (receiver rate over the file's nominal bitrate) showed more than 100 % because of the
+  window edges and the source's varying bitrate. A tool that re-muxes and drops the source's null or filler packets
+  delivers less than 100 % by design (Flussonic).
+- The source chain (feeder, fan-out, srt-live-transmit, HLS proxy, reference receiver) and the receiver chain are measured
+  as separate groups and never charged to the tool.
 
-| Tool | Command (stream 0) |
-|---|---|
-| gammity | one process, `gammity run -c bench.json`; per stream `inputs: [{type: udp, address: 127.0.0.1, port: 21000+i}]`, `outputs: [{type: udp, address: 127.0.0.1, port: 23000+i}]` |
-| ffmpeg | one process per stream: `ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i 'udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1' -map 0 -c copy -f mpegts 'udp://127.0.0.1:23000?pkt_size=1316'` |
-| TSDuck | one process per stream: `tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000` |
-| Flussonic | one systemd service (`systemctl restart flussonic`, Erlang VM; CPU and memory are the sum over the unit's processes); the config gets one block per stream: `stream s0 { url udp://127.0.0.1:21000; push udp://127.0.0.1:23000; }`; every other option at its default |
-| Astra (multi-process) | `--tools astra-multi8,astra-multi16`: 8 or 16 independent Astra processes, each `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log ... --pid ...`, streams dealt round-robin (stream i to process i % N, at most one process per stream); CPU, RSS and PSS are summed over the processes. UDP relay only: one stream's HTTP clients cannot be split over instances. Raw runs go in a sibling label directory `<label>-astra-multi`, which `report` merges. |
-| Astra | one process, `astra -c <run config> -p 29090 --no-stdout --log ...`; the run config (written by the harness, JSON) has one `make_stream` entry per stream: `{"id": "s0", "type": "spts", "enable": true, "input": ["udp://127.0.0.1:21000"], "output": ["udp://127.0.0.1:23000"]}`, and `settings.udp_threads: true` ("Use multithreading for UDP receiving and transmitting"; off when the config file leaves it out, which runs Astra on 2 threads); every other option at its default |
+**Relay scenarios** (`bench.py relay --scenarios ...`, default stream counts 1, 30, 100, 500; `direct` = no tool, the
+source chain straight to the receiver, the baseline):
 
-Note that gammity and Astra do more than relay in this scenario: both analyse every stream (PSI, PIDs, bitrate, continuity),
-keep statistics and serve a web UI (gammity also an API and the dashboard). ffmpeg and tsp as invoked here only move packets.
-Astra's `spts` stream type may rewrite PSI tables; what arrives at the receiver (bitrate, continuity errors) is measured the same
-way for every tool.
+| Scenario | Input | Output |
+|---|---|---|
+| `udp-passthrough` | UDP | UDP |
+| `srt-in-udp-out` | SRT, the tool is the caller; per stream `srt-live-transmit -ll error udp://:21000+i srt://:25000+i?mode=listener` fed by the feed/fan-out | UDP |
+| `srt-in-udp-out-buffers` | as above, larger buffers (below) | UDP, larger buffers |
+| `srt-in-srt-out` | SRT as above | SRT listener per stream; one `srt-live-transmit srt://127.0.0.1:26000+i?mode=caller udp://127.0.0.1:23000+i` per stream reads it, so the output is active |
+| `http-in-udp-out` | live HTTP-TS, fetched by the tool (live sources, direct) | UDP |
+| `cdn-stability` (`bench.py cdn`) | CDN HLS through the proxy; gammity with its stable mode (`stable: {delay_s: 15}`, docs/inputs.md) | UDP; 30 min window per tool, 60 s warm-up |
 
-### 2. HTTP-TS fan-out (`http-fanout`)
+Input and output per tool (stream 0; the exact command of every run is in its result):
 
-One stream, M clients. `tsbench clients` opens M connections, sends `GET`, and reads the body as fast as it arrives. For each
-client it counts the bytes received in the window; the report has the number of clients receiving data, the median and
-slowest client rate, and the aggregate relative to M times the source rate.
+| Tool | SRT input | SRT output | Larger buffers (`-buffers`) |
+|---|---|---|---|
+| gammity | `{type: srt, mode: caller, host: 127.0.0.1, port: 25000+i}` | `{type: srt, mode: listener, host: 127.0.0.1, port: 26000+i}` | input `latency_ms: 1000`; UDP output `socket_buffer_kb: 4096` |
+| Astra | `srt://127.0.0.1:25000+i` | `srt://127.0.0.1@:26000+i` (listener: local address before `@`, as the web UI writes it) | `#latency=1000` on the SRT input (the UDP output has no documented buffer option) |
+| Flussonic | `url srt://127.0.0.1:25000+i;` | `srt_play { port 26000+i; }` | `latency=1000` after the SRT URL (the API schema's SRT input `latency`, ms) |
+| TSDuck | `-I srt --caller 127.0.0.1:25000+i` (HTTP and HLS inputs: `tsp --realtime -I http|hls URL`, so tsp does not wait for its 16 MB buffer to fill) | `-O srt --listener 127.0.0.1:26000+i` | `tsp --buffer-size-mb 64`, `-I srt --latency 1000`, `-O ip --buffer-size 4194304` |
+| ffmpeg | `srt://127.0.0.1:25000+i?mode=caller` | `srt://127.0.0.1:26000+i?mode=listener&pkt_size=1316` | `latency=1000000` (µs) on the SRT URL, `buffer_size=4194304` on the UDP output |
 
-gammity, Astra and Flussonic are run with M = 1, 10, 100, 500, 1000 (Flussonic: `stream s0 { url udp://127.0.0.1:21000; }`, clients `GET /s0/mpegts` on its port 8888; Astra: config with `settings.http_play_stream: true` and
-`settings.http_play_port: 27300`, clients `GET /play/s0`). **ffmpeg** (`-f mpegts -listen 1 http://127.0.0.1:27100/live`) and **TSDuck**
-(`-O http --server 27200`) can serve only one client at a time (ffmpeg's `-listen 1` accepts a single connection;
-tsp's http output plugin documents "only one client is accepted at a time"). They are run with M = 1 for their cost and
-with M = 10 to record how many of the 10 clients actually receive data. They are not faked into a fan-out; running many
-copies behind a reverse proxy is a different product setup and is not measured here.
+SRT latency defaults to 120 ms everywhere; the larger of both sides wins, so the local listeners keep the default and the
+tool's 1000 ms applies. UDP input and output are as before: gammity `type: udp`, Astra `udp://` with
+`settings.udp_threads: true` (one process, a thread per UDP stream; off when the config leaves it out), Flussonic
+`url udp://...; push udp://...;`, `tsp -I ip --local-address 127.0.0.1 21000+i -O ip 127.0.0.1:23000+i`, ffmpeg
+`-i 'udp://127.0.0.1:21000+i?fifo_size=1000000&overrun_nonfatal=1' -map 0 -c copy -f mpegts 'udp://127.0.0.1:23000+i?pkt_size=1316'`
+with `-fflags +nobuffer -probesize 500000 -analyzeduration 500000`.
 
-### 3. UDP in, HLS out (`hls-segmenting`)
+**cdn-stability** also records, per window: the HLS proxy's upstream requests, errors and stuck-playlist events (a
+channel's media playlist unchanged for more than two target durations: a property of the CDN, the same for every tool of
+a run), and for gammity the differences of its input counters from `/metrics` (stable-mode underruns, stall seconds,
+skips, gaps, stuck-playlist refetches, failed segments, retries).
 
-gammity and ffmpeg only (the remux comparison; Astra, Flussonic and TSDuck are not compared here. Flussonic's segment length is not set to
-4 s, so equal footing is not guaranteed).
-N = 1, 10, 50 streams, 4 s target segments, playlist window of 5. gammity: an `hls` output (`segment_s: 4`, `window: 5`),
-in memory, playlist polled over HTTP. ffmpeg: `-f hls -hls_time 4 -hls_list_size 5 -hls_flags delete_segments+omit_endlist`;
-TSDuck: `-O hls --duration 4 --live 5 --intra-close --align-first-segment --playlist ...`. ffmpeg and TSDuck write to
-`/dev/shm` (a RAM disk), so disk speed is not part of the comparison, but their segment bytes do not show up in the process
-RSS while gammity's are inside it. A poller reads every stream's playlist every 0.2 s and records when each media sequence number
-first shows up. Reported: CPU and memory, the time from starting the processes to the first segment in the playlist,
-the interval between new segments (mean, standard deviation, largest deviation from 4 s; resolution is the 0.2 s poll
-interval; intervals around a sequence number the poller missed are skipped) and the `#EXTINF` durations the tool wrote.
-gammity lists its first two segments in its first playlist; those two arrive together and the interval between them is
-not counted.
+### HTTP-TS fan-out (`http-fanout`)
 
-### 4. Start-up (`startup`)
+One stream (file or live shared), M clients (`tsbench clients`) reading as fast as data arrives. gammity, Astra and
+Flussonic with M = 1, 10, 100, 500, 1000; ffmpeg (`-listen 1`) and TSDuck (`-O http`) serve one client at a time and are
+run with M = 1 and 10. Recorded: CPU, memory (process and system), clients receiving, median and slowest client rate.
 
-With the feeder already running, start the tool and time until the first packet arrives at the receiver (wall clock
-between spawning the process and the receiver's first datagram, both `CLOCK_REALTIME` on the same machine). Variants:
-gammity, Astra, Flussonic (a service start, including the Erlang VM), Astra on several processes (`--variants astra-multi16`: up to 16 processes, one per stream at most, time until the first packet and until all streams are on air), ffmpeg with the tuned input options above, **ffmpeg with default options** (5 s analysis), TSDuck; N = 1
-(5 repetitions) and N = 50 (2 repetitions, also the time until every stream is on air). Time to the first *packet*
-says nothing about when the first picture is decodable: that depends on the next keyframe in the source, equal for
-all tools.
+### UDP in, HLS out (`hls-segmenting`)
 
-### 5. NVENC transcode capacity (`transcode-capacity`, gammity only)
+gammity and ffmpeg (remux), 4 s segments, window of 5; ffmpeg writes to `/dev/shm`. Recorded: CPU, memory, time to the
+first segment, interval between new segments, `#EXTINF` durations.
 
-How many channels one gammity instance transcodes on NVIDIA GPUs before channels fall behind real time. Not a comparison.
-The source is a synthetic 1080p25 H.264 test pattern (CBR about 8 Mbit/s, keyframe every 2 s) plus 128 kbit/s AAC, played by
-the feeder as N UDP streams. Every channel is one gammity transcoder, which runs one ffmpeg process: NVDEC decodes the
-source once, `scale_cuda` scales on the GPU, `h264_nvenc` encodes (preset `p4`, CBR, High profile, 25 fps, keyframe every 2 s),
-audio is copied. `hw: nvenc` is forced and `on_full: fail`, so a channel that does not fit on a GPU does not silently fall
-back to the CPU. The NVENC session limit is patched on the test host; gammity's own session limit is raised so it does not
-interfere. gammity's per-GPU video memory budget (an estimate per session) is left at the default.
+### Start-up (`startup`)
 
-| Ladder | Renditions (all H.264 High, CBR) |
-|---|---|
-| `1080p25` | 1920x1080, 6 Mbit/s |
-| `720p25` | 1280x720, 3 Mbit/s (scaled down from the 1080p source) |
-| `abr-1080-720-480` | 1920x1080 at 6 Mbit/s, 1280x720 at 3 Mbit/s, 854x480 at 1.2 Mbit/s: one decode, three encodes |
+Time from starting the tool to the first packet at the receiver, with the source already running; N = 1 (5 repetitions)
+and N = 100.
 
-**Start mode.** The channels are put on air in waves of 4 every 4 s (`staggered`, the default): a transcoder starts when its source
-is on air. With `--simultaneous` all channels start at once. That mode was measured too (raw files `transcode_simultaneous*`) and
-shows a limit of its own: roughly two dozen ffmpeg processes initialising CUDA together do not read their input for 2 s, gammity's
-stdin-stall watchdog kills them and the whole herd restarts, so none of them stays up. The staggered numbers are the capacity of a running
-system; the simultaneous ones say what happens when many transcoders start together (a restart, a config reload).
+### NVENC transcode capacity (`transcode-capacity`, gammity only)
 
-Each ladder is run on GPU 0 alone and on both GPUs (gammity's placement picks the GPU per channel). A trial starts N channels,
-waits until every transcoder is running (`ready_s`), warms up 25 s and then measures a 40 s window. A trial **passes** when, in the window:
-every transcoder is `running`, no worker restarted or failed, no input chunk was dropped, ffmpeg dropped no frames, every transcoder
-ran on NVENC, and every transcoder encoded at least 97 % of 25 frames/s (frame counter of ffmpeg's progress from
-`GET /api/v1/transcoders`, difference over the window; ffmpeg's own `speed` is an average since the process started and is only
-recorded). The search starts at 8 channels per GPU, grows by 1.5x until a trial fails, bisects to a resolution of 2 channels, and
-re-runs the winner with a 90 s window (stepping down until that holds). Recorded per trial: GPU encoder and decoder utilisation
-(`nvidia-smi dmon`), GPU memory, CPU of gammity and of the ffmpeg processes, the busy cores of the whole machine and the
-reason a trial failed, so the report can say whether the encoder or the CPU was the limit. Metrics come from a second, play-only
-listener with `/metrics` open (`http.metrics_public`) and a read-only API token created for the run.
+Still in the harness (`BENCH_TRANSCODE=1` in run-all), but not part of the report: see the 2026-12-01 results and the
+code for the method.
 
-The default deinterlacer setting (`auto`) puts `bwdif_cuda` with `deint=interlaced` in the graph; it passes progressive frames
-through. The source is a test pattern, which is easy to encode; real content changes the CPU side and the encoder bitrate behaviour,
-and NVENC throughput is mostly independent of content but not entirely.
+## Report
 
-## Result format
+`bench.py report` writes `<label>.json` (the shape of `gammity.com/resources/data/benchmarks.json`: `schema_version`,
+`status`, `tools`, `scenarios`, `results`, plus `hardware`, `isolation`, `tool_versions`) and a short `<label>.md`. Both
+follow the owner's publishing rules, applied mechanically by `report.py`:
 
-`bench.py report` writes `<label>.json` in the shape of `gammity.com/resources/data/benchmarks.json`: `schema_version`,
-`status`, `status_note`, `updated`, `methodology_url`, `tools`, `scenarios`, `results`, plus `hardware` and `tool_versions`.
-`scenarios` keeps the ids and metric definitions of the website (`udp-passthrough`, `hls-segmenting`) and adds `http-fanout`,
-`startup` and `transcode-capacity`; metrics the site has not defined yet (`pss`, `rx_vs_source`, `max_gap`, ...) are listed in each
-scenario's `metrics`. `tools` adds Astra and a `direct` baseline entry. `comparisons` groups the result ids into the published
-comparisons (`gammity-vs-astra-vs-tsduck`, `gammity-vs-ffmpeg`, `gammity-nvenc-capacity`). `isolation` lists the stopped services.
-
-Each element of `results`:
-
-```json
-{
-  "id": "udp-passthrough/gammity/100",
-  "scenario": "udp-passthrough",
-  "tool": "gammity",
-  "tool_version": "gammity 0.4.0 (8b4735e), release build",
-  "params": { "streams": 100, "source_mbit_s_per_stream": 4.903, "transport": "UDP unicast over loopback", "warmup_s": 6, "window_s": 20 },
-  "date": "2026-12-01T03:40:00Z",
-  "command": "...",
-  "metrics": { "cpu": 0.0, "rss": 0.0, "pss": 0.0, "cc_errors": 0.0, "pcr_jitter": 0.0, "rx_vs_source": 0.0, "max_gap": 0.0 },
-  "raw": { "cc_errors_count": 0, "window_s": 20.0, "other_cores": 0.0, "...": "..." }
-}
-```
-
-`metrics` use the website's metric ids and units (`cpu` in % of one core, `rss` in MiB, `cc_errors` converted to errors per hour,
-`pcr_jitter` in ns, `first_segment` in s); `raw` holds the counts behind them (the continuity error count and the window it
-was counted in, per-stream worst cases, helper process CPU, background load, load average). Rates of zero errors per hour mean zero errors in the
-window, not a guarantee for an hour.
+- A scenario is included only when gammity is clearly ahead: gammity has the best value of the first headline metric
+  (CPU; output gaps in cdn-stability) at half or more of the counts, and the competitors' headline metrics (CPU, PSS,
+  system memory; RSS for HTTP; gaps, CPU and RSS for CDN) are on average (geometric mean of the ratios) at least 15 %
+  higher. Included scenarios are ordered by that advantage, most favourable first. A comparison counts only where both
+  runs delivered equally well (every stream on air, no continuity errors, 98 to 102 % delivered).
+- Astra is left out of a scenario in which it beats gammity on CPU or process memory (CDN: output gaps) at some count;
+  where it is ahead only on system/cache memory, that comparison shows process memory only.
+- The NVENC capacity is not in the report.
+- The markdown shows one compact table per scenario; delivered % is rounded to whole percent there, the JSON keeps the
+  measured value. Every run with every metric stays in `raw/<label>/*.jsonl` (`relay.jsonl`, `http.jsonl`, ...).
 
 ## Limits (read before quoting a number)
 
@@ -234,15 +219,16 @@ window, not a guarantee for an hour.
   loopback networking has no NIC, no switch, no IGMP and no real loss; it measures the cost of the software, not of a network path.
 - Everything runs on one machine: the feeder and receiver compete with the tool for CPU (their CPU is reported separately).
 - One run per configuration unless stated; run-to-run differences of 10 to 15 % were seen on shared machines.
-- The source is a synthetic test pattern at one bitrate. Real content, other bitrates and VBR change the numbers.
+- With the file source the input is one recording replayed; live channels vary in bitrate and content, so live runs of
+  different tools see different moments of the same channels.
 - The tools are driven the way a reasonable operator would, not tuned to the limit. Other flags (ffmpeg thread settings, tsp buffer sizes)
   may shift ffmpeg's and tsp's numbers; the command lines are listed so anyone can try.
 - Per-process tools (ffmpeg, tsp) are started N times; gammity is one process with N streams. That is how each is used in practice,
   and part of what is compared, but it means memory is not like for like (see RSS and PSS).
 - Astra runs in one process with multithreaded UDP (`udp_threads`, a thread per stream) and defaults otherwise (stream type
-  `spts`); other settings (buffers, stream type `mpts`) may change its numbers. Results measured before this setting was added
+  `spts`); other settings (stream type `mpts`) may change its numbers. Results measured before this setting was added
   (the 2026-12-01 single-process Astra rows) ran on 2 threads. Its web UI runs on a port of its own and nobody opens it.
-- The NVENC capacity is for this machine (two GTX 1080 Ti, Xeon E5-2620 v4), a synthetic source and one encoder setting. gammity and
-  the ffmpeg processes use CPU for every channel, so on a machine with fewer cores the CPU limits earlier than the encoder.
 - Flussonic runs with defaults; its Erlang VM keeps scheduler threads spinning, which shows up as CPU even when idle.
-- Not measured: SRT, multicast, PID or PSI rewriting, failover, HLS from Astra and Flussonic.
+- With many SRT streams the source chain is one srt-live-transmit per stream (and one more per stream for an SRT output):
+  hundreds of processes that compete with the tool for CPU, although their CPU is not charged to it.
+- Not measured: multicast, PID or PSI rewriting, failover, HLS output from Astra and Flussonic.

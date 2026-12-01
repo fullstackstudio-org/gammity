@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""gammity benchmark harness: gammity vs Astra vs TSDuck vs ffmpeg (remux only), same machine, plus NVENC capacity.
+"""gammity benchmark harness: gammity vs Astra, Flussonic, TSDuck and ffmpeg (remux only), same machine.
 
 Linux only (reads /proc). Python standard library only. See bench/README.md.
 
-  bench.py prepare                 build tools/tsbench, generate the synthetic source stream
-  bench.py info                    machine and tool versions (JSON)
-  bench.py udp [--streams 1,10,..] scenario 1: UDP relay, N SPTS streams in, N UDP outputs
-  bench.py http [--clients ...]    scenario 2: HTTP-TS fan-out to M clients
-  bench.py hls [--streams ...]     scenario 3: UDP in, HLS out
-  bench.py startup                 scenario 4: start-up time to the first output packet
-  bench.py transcode-capacity      gammity only: NVENC channels per GPU before real time is lost
-  bench.py report --out PREFIX     merge the raw results into PREFIX.json and PREFIX.md
+  bench.py [--source file|live] [--live-sources F] [--cdn-sources F] <command>
+  bench.py prepare                       build tools/tsbench, generate missing sources
+  bench.py info                          machine and tool versions (JSON)
+  bench.py relay [--scenarios ..]        relay scenarios: udp-passthrough, srt-in-udp-out, srt-in-udp-out-buffers,
+                                         srt-in-srt-out, http-in-udp-out (live, each tool fetches)
+  bench.py udp                           relay --scenarios udp-passthrough
+  bench.py cdn                           cdn-stability: CDN HLS in (through the local HLS proxy), UDP out, long window
+  bench.py http [--clients ...]          HTTP-TS fan-out to M clients
+  bench.py hls [--streams ...]           UDP in, HLS out
+  bench.py startup                       start-up time to the first output packet
+  bench.py transcode-capacity            gammity only: NVENC channels per GPU (not in the report)
+  bench.py testsrc                       serve the file as local live HTTP-TS channels (checks the live code paths)
+  bench.py report --out PREFIX           merge the raw results into PREFIX.json and PREFIX.md
 
 Raw results are appended to $BENCH_RESULTS/raw/$BENCH_LABEL/<scenario>.jsonl (default bench/results/raw; run-all.sh sets
 BENCH_LABEL, and `report` reads raw/<label of --out> when BENCH_LABEL is not set).
@@ -29,6 +34,12 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.error
+import urllib.request
+import base64
+import socketserver
+import http.server
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(ROOT)
@@ -55,8 +66,20 @@ ASTRA_HTTP_PORT = 27300   # Astra's HTTP play port (http_play_port)
 ASTRA_WEB_PORT = 29090    # Astra's web UI (-p); the real service uses 9090, which is left alone
 METRICS_PORT = 27001      # gammity play-only listener with public /metrics (transcode capacity runs)
 ASTRA_CONF = os.path.join(WORK, "bench-astra.conf")
-ASTRA_MULTI_WEB_BASE = 29100   # web UI port of process k of the multi-process Astra run is 29100+k
-ASTRA_MULTI_MAX = 16
+# SRT: the local listeners that offer the source to the tools (one srt-live-transmit per stream, fed by the feeder over
+# UDP on IN_PORT+i) listen on SRT_SRC_PORT+i; tools with an SRT output listen on SRT_OUT_PORT+i; a reference receiver
+# of a real source (see --sources) delivers to REF_PORT+i.
+SRT_SRC_PORT = 25000
+SRT_OUT_PORT = 26000
+REF_PORT = 24000
+SRT_LIVE = os.environ.get("SRT_LIVE_TRANSMIT", "srt-live-transmit")
+# The "higher buffers" variant: SRT receive latency of every tool (the SRT default is 120 ms; the effective latency is
+# the larger of both sides, the local listeners keep the default) plus each tool's own documented buffer options.
+HIGH_SRT_LATENCY_MS = 1000
+HIGH_UDP_SOCKET_BYTES = 4 << 20
+HIGH_TSP_BUFFER_MB = 64
+HLS_PROXY_PORT = 27400     # local HLS proxy in front of the CDN sources (cdn-stability)
+CDN_STABLE_DELAY_S = 15    # gammity's stable-mode delay in cdn-stability (the documented default)
 # Flussonic is a systemd service (flussonic.service); its config file is swapped for the duration of a run and put back
 # byte for byte afterwards. Its HTTP port comes from the config (`http 8888;`).
 FLUSSONIC_UNIT = "flussonic.service"
@@ -65,6 +88,7 @@ FLUSSONIC_CONF_ORIG = os.environ.get("FLUSSONIC_CONF_ORIG", os.path.join(WORK, "
 FLUSSONIC_PORT = 8888
 
 SOURCE_SECONDS = 120
+STREAM_COUNTS = [1, 30, 100, 500]   # default stream counts of the UDP/SRT/live scenarios
 FEED_SECONDS = 110
 HZ = os.sysconf("SC_CLK_TCK")
 NCPU = os.cpu_count() or 1
@@ -162,7 +186,7 @@ class Feeder:
         self.p = subprocess.Popen(
             [TSBENCH, "feed", "--file", source or SOURCE, "--port", str(port), "--count", str(count),
              "--threads", str(min(4, max(1, count // 25 + 1))), "--duration", str(duration or FEED_SECONDS)],
-            stdout=subprocess.PIPE, stderr=open(os.path.join(WORK, "logs", "feeder.err"), "ab"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(os.path.join(WORK, "logs", "feeder.err"), "ab"),
             text=True, start_new_session=True)
         info = json.loads(self.p.stdout.readline())
         self.rate_bps = info["rate_bps"]
@@ -170,6 +194,13 @@ class Feeder:
     @property
     def pid(self):
         return self.p.pid
+
+    def cmd(self, c):
+        """`reset` starts a window; `report` returns {"bytes_sent", "elapsed_s"} since the last reset."""
+        self.p.stdin.write(c + "\n")
+        self.p.stdin.flush()
+        if c == "report":
+            return json.loads(self.p.stdout.readline())
 
     def close(self):
         try:
@@ -228,26 +259,75 @@ def sys_busy_ticks():
     return total - idle, total
 
 
+MEMINFO_KEYS = ("MemAvailable", "Cached", "Buffers", "Shmem", "SReclaimable")
+
+
+def sys_mem():
+    """System-wide memory from /proc/meminfo, MiB."""
+    out = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            k, v = line.split(":", 1)
+            if k in MEMINFO_KEYS:
+                out[k] = round(int(v.split()[0]) / 1024, 1)
+    return out
+
+
+def drop_caches():
+    """Empty the page cache so the system-memory baseline of every run starts from the same state (root only)."""
+    try:
+        os.sync()
+        with open("/proc/sys/vm/drop_caches", "w") as f:
+            f.write("3\n")
+        return True
+    except OSError:
+        return False
+
+
+def mem_baseline():
+    """Idle baseline right before a tool starts: page cache dropped, then /proc/meminfo."""
+    dropped = drop_caches()
+    time.sleep(2)
+    return {"page_cache_dropped": dropped, **sys_mem()}
+
+
+def mem_delta(baseline, window):
+    """used = baseline MemAvailable - window MemAvailable (mean over the window); the other keys: window - baseline."""
+    if not baseline or not window:
+        return None
+    d = {"used_mib": round(baseline["MemAvailable"] - window["MemAvailable"], 1)}
+    for k in ("Cached", "Buffers", "Shmem", "SReclaimable"):
+        d[f"{k.lower()}_delta_mib"] = round(window[k] - baseline[k], 1)
+    return d
+
+
 def measure(groups, seconds, interval=2.0):
     """Measure CPU and memory of groups {role: [pid, ...]} over a window.
 
     CPU is user+system time as a percentage of one core (100 = one full core). Memory: VmRSS summed
-    over the group's processes (mean and max of samples), PSS at the end (shared pages counted once).
+    over the group's processes (mean and max of samples), its RssShmem and RssFile parts (means), PSS at the end
+    (shared pages counted once). System-wide /proc/meminfo is sampled too (`system_mem`, means over the window).
     """
     t0 = time.monotonic()
     ticks0 = {r: {p: read_ticks(p) for p in pids} for r, pids in groups.items()}
     sb0, st0 = sys_busy_ticks()
     load0 = open("/proc/loadavg").read().split()[:3]
     rss = {r: [] for r in groups}
+    shm = {r: [] for r in groups}
+    rfile = {r: [] for r in groups}
+    sysm = []
     while time.monotonic() - t0 < seconds:
         time.sleep(min(interval, max(0.0, seconds - (time.monotonic() - t0))))
         for r, pids in groups.items():
-            vals = [read_status(p, "VmRSS") for p in pids]
-            rss[r].append(sum(v for v in vals if v) / 1024)
+            for key, acc in (("VmRSS", rss), ("RssShmem", shm), ("RssFile", rfile)):
+                vals = [read_status(p, key) for p in pids]
+                acc[r].append(sum(v for v in vals if v) / 1024)
+        sysm.append(sys_mem())
     el = time.monotonic() - t0
     sb1, st1 = sys_busy_ticks()
     out = {"window_s": round(el, 2), "loadavg_before": load0}
     known = 0.0
+    mean = lambda v: round(sum(v) / len(v), 1) if v else None
     for r, pids in groups.items():
         ticks1 = {p: read_ticks(p) for p in pids}
         alive = [p for p in pids if ticks1[p] is not None]
@@ -258,8 +338,9 @@ def measure(groups, seconds, interval=2.0):
         out[r] = {
             "processes": len(pids), "processes_alive": len(alive),
             "cpu_pct": round(cpu, 1),
-            "rss_mib_mean": round(sum(rss[r]) / len(rss[r]), 1) if rss[r] else None,
+            "rss_mib_mean": mean(rss[r]),
             "rss_mib_max": round(max(rss[r]), 1) if rss[r] else None,
+            "rss_shmem_mib_mean": mean(shm[r]), "rss_file_mib_mean": mean(rfile[r]),
             "pss_mib": round(sum(x for x in pss if x) / 1024, 1) if pss else None,
             "threads": sum(thread_count(p) for p in alive),
         }
@@ -268,6 +349,8 @@ def measure(groups, seconds, interval=2.0):
     # CPU burned by everything that is not one of the measured groups (the harness itself and
     # anything else on the machine). Tick accounting differs slightly from /proc/stat, so approximate.
     out["other_cores"] = round(max(0.0, busy_cores - known / 100), 2)
+    if sysm:
+        out["system_mem"] = {k: mean([m[k] for m in sysm if k in m]) for k in MEMINFO_KEYS}
     return out
 
 
@@ -329,48 +412,170 @@ def wait_quiet(max_wait=240, thresh=0.6):
         log(f"machine busy ({cores:.1f} cores of other load), waiting")
 
 
-def gammity_cfg(path, streams, outputs):
+# ---- relay variants: where the input comes from, what the output is, which buffers
+
+class Relay:
+    """One relay configuration. inp: `udp` (UDP on IN_PORT+i from the feeder, or from the live fan-out), `srt` (caller
+    to a local SRT listener per stream, an srt-live-transmit fed over UDP on IN_PORT+i) or `http` (each tool fetches
+    the live channel's HTTP-TS URL itself: live sources, direct mode). out: `udp` (to OUT_PORT+i) or `srt` (a listener
+    on SRT_OUT_PORT+i, read by one srt-live-transmit caller per stream). high: the higher-buffers variant."""
+
+    def __init__(self, inp="udp", out="udp", high=False):
+        self.inp, self.out, self.high = inp, out, high
+
+    def src(self, i):
+        """The local SRT listener of stream i."""
+        return {"host": "127.0.0.1", "port": SRT_SRC_PORT + i}
+
+    def url(self, i):
+        """inp `http`: HTTP-TS URL of the live channel of stream i (round-robin over the channels). inp `hls`: the
+        playlist of stream i on the local HLS proxy (see HlsProxy)."""
+        if self.inp == "hls":
+            return f"http://127.0.0.1:{HLS_PROXY_PORT}/s/{i}/index.m3u8"
+        return live_url(i)
+
+
+UDP_RELAY = Relay()
+
+# Live sources (--source live): {"host": "http://host:port", "paths": ["<channel path>", ...]} in a local file that is
+# never committed (`*.local.json` is git-ignored); URL of channel k = host + "/" + paths[k] + "/mpegts". The addresses
+# never go into a result: results name the channels "channel 1..N" only.
+LIVE = None   # modes: `shared` (UDP/SRT scenarios: one connection per channel, re-sent locally by tsbench fanout)
+              # and `direct` (http-in-udp-out: every tool fetches the channel's URL itself, at most one stream per channel)
+
+
+def load_live(path):
+    d = json.load(open(path))
+    host = d["host"].rstrip("/")
+    if not host.startswith("http://"):
+        sys.exit(f"{path}: host must be a plain http:// URL (the fan-out speaks plain HTTP only)")
+    if not d.get("paths"):
+        sys.exit(f"{path}: no paths")
+    return {"host": host, "hostport": host[len("http://"):].split("/")[0], "paths": [p.strip("/") for p in d["paths"]]}
+
+
+def live_channel(i):
+    return i % len(LIVE["paths"])
+
+
+def live_url(i):
+    return f"{LIVE['host']}/{LIVE['paths'][live_channel(i)]}/mpegts"
+
+
+def live_paths_file(count):
+    """The request path of every stream (line i = stream i), in the scratch directory only."""
+    p = os.path.join(WORK, "live-paths.txt")
+    with open(p, "w") as f:
+        for i in range(count):
+            f.write(f"/{LIVE['paths'][live_channel(i)]}/mpegts\n")
+    return p
+
+
+def gammity_input(i, relay):
+    if relay.inp == "udp":
+        return {"id": "in", "type": "udp", "address": "127.0.0.1", "port": IN_PORT + i}
+    if relay.inp == "http":
+        return {"id": "in", "type": "http", "url": relay.url(i)}
+    if relay.inp == "hls":
+        # gammity's stability mode for unstable CDN sources (docs/inputs.md, "Unstable internet sources").
+        return {"id": "in", "type": "hls", "url": relay.url(i), "stable": {"delay_s": CDN_STABLE_DELAY_S}}
+    s = relay.src(i)
+    inp = {"id": "in", "type": "srt", "mode": "caller", "host": s["host"], "port": s["port"]}
+    if relay.high:
+        inp["latency_ms"] = HIGH_SRT_LATENCY_MS
+    return inp
+
+
+def gammity_cfg(path, streams, outputs, relay=UDP_RELAY):
     cfg = {
         "version": 1,
         "http": {"listeners": [{"bind": f"127.0.0.1:{HTTP_PORT}", "roles": ["api", "play"]}]},
-        "streams": [
-            {"id": f"s{i}",
-             "inputs": [{"id": "in", "type": "udp", "address": "127.0.0.1", "port": IN_PORT + i}],
-             "outputs": outputs(i)}
-            for i in range(streams)],
+        "streams": [{"id": f"s{i}", "inputs": [gammity_input(i, relay)], "outputs": outputs(i)} for i in range(streams)],
     }
     with open(path, "w") as f:
         json.dump(cfg, f)
     return cfg
 
 
-def start_gammity(kind, n):
+def start_gammity(kind, n, relay=UDP_RELAY):
     d = os.path.join(WORK, "gammity-run")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     cfgp = os.path.join(d, "bench.json")
-    if kind == "udp":
-        outs = lambda i: [{"id": "u", "type": "udp", "address": "127.0.0.1", "port": OUT_PORT + i}]
+    if kind == "udp" and relay.out == "srt":
+        outs = lambda i: [{"id": "o", "type": "srt", "mode": "listener", "host": "127.0.0.1", "port": SRT_OUT_PORT + i}]
+    elif kind == "udp":
+        def outs(i):
+            o = {"id": "u", "type": "udp", "address": "127.0.0.1", "port": OUT_PORT + i}
+            if relay.high:
+                o["socket_buffer_kb"] = HIGH_UDP_SOCKET_BYTES // 1024
+            return [o]
     elif kind == "http":
         outs = lambda i: [{"id": "h", "type": "http_ts"}]
     else:
         outs = lambda i: [{"id": "h", "type": "hls", "segment_s": 4, "window": 5}]
-    gammity_cfg(cfgp, n, outs)
+    gammity_cfg(cfgp, n, outs, relay)
     return [Proc([GAMMITY, "run", "-c", cfgp], "gammity", cwd=d)]
 
 
-def ffmpeg_udp_argv(i, tuned=True):
-    src = f"udp://127.0.0.1:{IN_PORT + i}?fifo_size=1000000&overrun_nonfatal=1"
-    return ([FFMPEG] + FF_COMMON + (FF_INPUT_TUNED if tuned else []) + ["-i", src, "-map", "0", "-c", "copy",
-            "-f", "mpegts", f"udp://127.0.0.1:{OUT_PORT + i}?pkt_size=1316"])
+def ffmpeg_input_url(i, relay):
+    if relay.inp == "udp":
+        return f"udp://127.0.0.1:{IN_PORT + i}?fifo_size=1000000&overrun_nonfatal=1"
+    if relay.inp in ("http", "hls"):
+        return relay.url(i)
+    s = relay.src(i)
+    q = "mode=caller"
+    if relay.high:
+        q += f"&latency={HIGH_SRT_LATENCY_MS * 1000}"   # ffmpeg's srt latency is in microseconds
+    return f"srt://{s['host']}:{s['port']}?{q}"
 
 
-def tsp_udp_argv(i):
-    # Unicast input: tsp takes a bare port (an address:port pair means a multicast group).
-    return [TSP, "-I", "ip", "--local-address", "127.0.0.1", str(IN_PORT + i), "-O", "ip", f"127.0.0.1:{OUT_PORT + i}"]
+def ffmpeg_udp_argv(i, tuned=True, relay=UDP_RELAY):
+    if relay.out == "srt":
+        out = f"srt://127.0.0.1:{SRT_OUT_PORT + i}?mode=listener&pkt_size=1316"
+    else:
+        out = f"udp://127.0.0.1:{OUT_PORT + i}?pkt_size=1316" + (f"&buffer_size={HIGH_UDP_SOCKET_BYTES}" if relay.high else "")
+    return ([FFMPEG] + FF_COMMON + (FF_INPUT_TUNED if tuned else []) + ["-i", ffmpeg_input_url(i, relay), "-map", "0",
+            "-c", "copy", "-f", "mpegts", out])
 
 
-def astra_cfg(path, kind, n):
+def tsp_udp_argv(i, relay=UDP_RELAY):
+    a = [TSP] + (["--buffer-size-mb", str(HIGH_TSP_BUFFER_MB)] if relay.high else [])
+    if relay.inp == "udp":
+        # Unicast input: tsp takes a bare port (an address:port pair means a multicast group).
+        a += ["-I", "ip", "--local-address", "127.0.0.1", str(IN_PORT + i)]
+    elif relay.inp in ("http", "hls"):
+        # Neither input plugin prefers real-time, so tsp would use its offline defaults (fill the 16 MB buffer before
+        # the first output); --realtime enforces the real-time defaults, as with the ip and srt inputs.
+        a[1:1] = ["--realtime"]
+        a += ["-I", relay.inp, relay.url(i)]
+    else:
+        s = relay.src(i)
+        a += ["-I", "srt", "--caller", f"{s['host']}:{s['port']}"]
+        if relay.high:
+            a += ["--latency", str(HIGH_SRT_LATENCY_MS)]
+    if relay.out == "srt":
+        a += ["-O", "srt", "--listener", f"127.0.0.1:{SRT_OUT_PORT + i}"]
+    else:
+        a += ["-O", "ip"] + (["--buffer-size", str(HIGH_UDP_SOCKET_BYTES)] if relay.high else []) + [f"127.0.0.1:{OUT_PORT + i}"]
+    return a
+
+
+def astra_input_url(i, relay):
+    if relay.inp == "udp":
+        return f"udp://127.0.0.1:{IN_PORT + i}"
+    if relay.inp in ("http", "hls"):
+        return relay.url(i)   # Astra's HTTP/HLS input takes both
+    s = relay.src(i)
+    return f"srt://{s['host']}:{s['port']}" + (f"#latency={HIGH_SRT_LATENCY_MS}" if relay.high else "")
+
+
+def astra_output_url(i, relay):
+    # An SRT listener is written with a local address before `@` (the web UI's makeUrl: localaddr + "@" + ":" + port).
+    return f"srt://127.0.0.1@:{SRT_OUT_PORT + i}" if relay.out == "srt" else f"udp://127.0.0.1:{OUT_PORT + i}"
+
+
+def astra_cfg(path, kind, n, relay=UDP_RELAY):
     """Astra config for one run, written to a file of its own: the real /etc/astra/astra.conf is never read or
     written. Astra's JSON config: `make_stream` entries (type spts, defaults for everything else) and
     `settings.udp_threads` on (one process, multithreaded UDP); for the HTTP
@@ -378,10 +583,9 @@ def astra_cfg(path, kind, n):
     not used and listens on a port of its own (`-p`)."""
     streams = []
     for i in range(n):
-        st = {"id": f"s{i}", "name": f"s{i}", "type": "spts", "enable": True,
-              "input": [f"udp://127.0.0.1:{IN_PORT + i}"]}
+        st = {"id": f"s{i}", "name": f"s{i}", "type": "spts", "enable": True, "input": [astra_input_url(i, relay)]}
         if kind == "udp":
-            st["output"] = [f"udp://127.0.0.1:{OUT_PORT + i}"]
+            st["output"] = [astra_output_url(i, relay)]
         streams.append(st)
     # `udp_threads` is the "Use multithreading for UDP receiving and transmitting" setting. It is off when the
     # config file does not set it (one process then runs 2 threads); on, Astra runs a thread per UDP stream.
@@ -398,58 +602,17 @@ def astra_argv(path=ASTRA_CONF):
             "--log", os.path.join(WORK, "logs", "astra.log")]
 
 
-def start_astra(kind, n):
+def start_astra(kind, n, relay=UDP_RELAY):
     os.makedirs(os.path.join(WORK, "logs"), exist_ok=True)
     try:
         os.remove(os.path.join(WORK, "logs", "astra.log"))
     except FileNotFoundError:
         pass
-    astra_cfg(ASTRA_CONF, kind, n)
+    astra_cfg(ASTRA_CONF, kind, n, relay)
     d = os.path.join(WORK, "astra-run")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     return [Proc(astra_argv(), "astra", cwd=d)]
-
-
-def astra_multi_procs(label):
-    """`astra-multi8` / `astra-multi16` -> number of processes (8 = physical cores, 16 = hardware threads)."""
-    return int(label.replace("astra-multi", ""))
-
-
-def astra_multi_split(n, procs):
-    """Streams are dealt round-robin over the processes (stream i goes to process i % procs) so every process gets
-    n/procs streams (+-1). With fewer streams than processes only n processes are started (one stream each)."""
-    k = min(procs, n)
-    return [[i for i in range(n) if i % k == j] for j in range(k)]
-
-
-def astra_multi_cfg(path, ids):
-    streams = [{"id": f"s{i}", "name": f"s{i}", "type": "spts", "enable": True,
-                "input": [f"udp://127.0.0.1:{IN_PORT + i}"], "output": [f"udp://127.0.0.1:{OUT_PORT + i}"]}
-               for i in ids]
-    with open(path, "w") as f:
-        json.dump({"make_stream": streams}, f)
-
-
-def astra_multi_argv(j, cfg=None, log=None, pid=None):
-    """One Astra process of the multi-process deployment: own config, own web port (-p), own log and pidfile
-    (--pid), all documented command-line options. No CPU pinning: the kernel scheduler places the processes."""
-    d = os.path.join(WORK, "astra-multi")
-    return [ASTRA, "-c", cfg or os.path.join(d, f"astra-{j}.conf"), "-p", str(ASTRA_MULTI_WEB_BASE + j), "--no-stdout",
-            "--log", log or os.path.join(d, f"astra-{j}.log"), "--pid", pid or os.path.join(d, f"astra-{j}.pid")]
-
-
-def start_astra_multi(label, n):
-    d = os.path.join(WORK, "astra-multi")
-    shutil.rmtree(d, ignore_errors=True)
-    os.makedirs(d)
-    procs = []
-    for j, ids in enumerate(astra_multi_split(n, astra_multi_procs(label))):
-        astra_multi_cfg(os.path.join(d, f"astra-{j}.conf"), ids)
-        wd = os.path.join(d, f"run-{j}")
-        os.makedirs(wd)
-        procs.append(Proc(astra_multi_argv(j), f"astra-multi-{j}", cwd=wd))
-    return procs
 
 
 class SvcProc:
@@ -479,15 +642,30 @@ def restore_flussonic_conf():
         shutil.copy2(FLUSSONIC_CONF_ORIG, FLUSSONIC_CONF)
 
 
-def flussonic_cfg_text(kind, n):
+def flussonic_input(i, relay):
+    if relay.inp == "udp":
+        return f"udp://127.0.0.1:{IN_PORT + i}"
+    if relay.inp == "http":
+        return "tshttp://" + relay.url(i)[len("http://"):]   # Flussonic's scheme for MPEG-TS over HTTP
+    if relay.inp == "hls":
+        return "hls://" + relay.url(i)[len("http://"):]
+    s = relay.src(i)
+    # Input options follow the URL as key=value (the API schema's srt input `latency`, ms, default 120).
+    return f"srt://{s['host']}:{s['port']}" + (f" latency={HIGH_SRT_LATENCY_MS}" if relay.high else "")
+
+
+def flussonic_cfg_text(kind, n, relay=UDP_RELAY):
     """The original config (its auth and licence lines are never read by the harness, only copied as bytes) plus one
-    stream block per stream: `url` takes the UDP input; for the UDP run `push` sends it on unchanged."""
+    stream block per stream: `url` takes the input; for the relay runs `push` sends it on over UDP, or `srt_play`
+    offers it on an SRT listener port of its own."""
     if not os.path.exists(FLUSSONIC_CONF_ORIG):
         shutil.copy2(FLUSSONIC_CONF, FLUSSONIC_CONF_ORIG)
     text = open(FLUSSONIC_CONF_ORIG).read().rstrip("\n") + "\n\n# --- benchmark streams ---\n"
     for i in range(n):
-        text += f"stream s{i} {{\n  url udp://127.0.0.1:{IN_PORT + i};\n"
-        if kind == "udp":
+        text += f"stream s{i} {{\n  url {flussonic_input(i, relay)};\n"
+        if kind == "udp" and relay.out == "srt":
+            text += f"  srt_play {{ port {SRT_OUT_PORT + i}; }}\n"
+        elif kind == "udp":
             text += f"  push udp://127.0.0.1:{OUT_PORT + i};\n"
         text += "}\n"
     return text
@@ -500,11 +678,11 @@ def cgroup_pids(unit):
         return []
 
 
-def start_flussonic(kind, n):
+def start_flussonic(kind, n, relay=UDP_RELAY):
     if not os.path.exists(FLUSSONIC_CONF_ORIG):
         shutil.copy2(FLUSSONIC_CONF, FLUSSONIC_CONF_ORIG)
     with open(FLUSSONIC_CONF, "w") as f:
-        f.write(flussonic_cfg_text(kind, n))
+        f.write(flussonic_cfg_text(kind, n, relay))
     SvcProc.state["stopped"] = False
     subprocess.run(["systemctl", "restart", FLUSSONIC_UNIT], check=True)
     pids = wait_for(lambda: cgroup_pids(FLUSSONIC_UNIT), 30, 0.2) or []
@@ -513,19 +691,17 @@ def start_flussonic(kind, n):
     return [SvcProc(p, FLUSSONIC_UNIT) for p in pids]
 
 
-def start_udp_tool(tool, n, ffmpeg_tuned=True):
+def start_udp_tool(tool, n, ffmpeg_tuned=True, relay=UDP_RELAY):
     if tool == "gammity":
-        return start_gammity("udp", n)
+        return start_gammity("udp", n, relay)
     if tool == "flussonic":
-        return start_flussonic("udp", n)
+        return start_flussonic("udp", n, relay)
     if tool == "astra":
-        return start_astra("udp", n)
-    if tool.startswith("astra-multi"):
-        return start_astra_multi(tool, n)
+        return start_astra("udp", n, relay)
     if tool == "ffmpeg":
-        return [Proc(ffmpeg_udp_argv(i, ffmpeg_tuned), f"ffmpeg-{i}") for i in range(n)]
+        return [Proc(ffmpeg_udp_argv(i, ffmpeg_tuned, relay), f"ffmpeg-{i}") for i in range(n)]
     if tool == "tsduck":
-        return [Proc(tsp_udp_argv(i), f"tsp-{i}") for i in range(n)]
+        return [Proc(tsp_udp_argv(i, relay), f"tsp-{i}") for i in range(n)]
     raise ValueError(tool)
 
 
@@ -559,21 +735,48 @@ def start_hls_tool(tool, n):
     return [Proc(tsp_hls_argv(i), f"tsp-hls-{i}") for i in range(n)]
 
 
-def command_text(tool, scenario):
-    """Command lines for the report (stream 0 shown; N copies run, one per stream, for ffmpeg/tsp)."""
-    q = lambda a: " ".join(a)
-    if scenario == "udp-passthrough":
-        return {"gammity": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
-                "ffmpeg": q(ffmpeg_udp_argv(0)) + "  (one process per stream)",
-                "tsduck": q(tsp_udp_argv(0)) + "  (one process per stream)",
-                "astra": q(astra_argv("bench-astra.conf")) + "  (one process; config: settings.udp_threads true (multithreaded UDP), make_stream[] per stream, type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i)",
-                "astra-multi8": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
-                "astra-multi16": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
-                "flussonic": "systemctl restart flussonic  (one service; config: per stream `stream s<i> { url udp://127.0.0.1:21000+i; push udp://127.0.0.1:23000+i; }`)"}[tool]
+class _ShownRelay(Relay):
+    """The relay as shown in the results: live channel addresses never go into a result."""
+
+    def __init__(self, relay):
+        super().__init__(relay.inp, relay.out, relay.high)
+
+    def url(self, i):
+        return "http://<live channel 1+i>/mpegts"
+
+
+def command_text(tool, scenario, relay=UDP_RELAY):
+    """Command lines for the report: stream 0 shown (with +i for the per-stream ports); one process per stream for
+    ffmpeg and tsp. Generated from the same functions that start the tools, so every option used is in the text."""
+    q = lambda a: " ".join(str(x) for x in a)
     if scenario == "hls-segmenting":
         return {"gammity": "gammity run -c bench.json  (one process; each stream: output {type: hls, segment_s: 4, window: 5}; playlist at /hls/s<i>/index.m3u8)",
                 "ffmpeg": q(ffmpeg_hls_argv(0)) + "  (one process per stream)",
                 "tsduck": q(tsp_hls_argv(0)) + "  (one process per stream)"}[tool]
+    if scenario not in RELAY_SCENARIOS:
+        return ""
+    r = _ShownRelay(relay)
+    note = "; the live channel addresses are not published" if r.inp == "http" else ""
+    if tool == "gammity":
+        def capture(i):
+            if r.out == "srt":
+                return [{"id": "o", "type": "srt", "mode": "listener", "host": "127.0.0.1", "port": SRT_OUT_PORT + i}]
+            o = {"id": "u", "type": "udp", "address": "127.0.0.1", "port": OUT_PORT + i}
+            if r.high:
+                o["socket_buffer_kb"] = HIGH_UDP_SOCKET_BYTES // 1024
+            return [o]
+        st = {"id": "s0", "inputs": [gammity_input(0, r)], "outputs": capture(0)}
+        return f"gammity run -c bench.json  (one process; per stream i, ports +i: {json.dumps(st)}{note})"
+    if tool == "ffmpeg":
+        return q(ffmpeg_udp_argv(0, True, r)) + f"  (one process per stream, ports +i{note})"
+    if tool == "tsduck":
+        return q(tsp_udp_argv(0, r)) + f"  (one process per stream, ports +i{note})"
+    if tool == "astra":
+        return (q(astra_argv("bench-astra.conf")) + "  (one process; config: settings.udp_threads true (multithreaded UDP), "
+                f"make_stream[] per stream, type spts, input {astra_input_url(0, r)}, output {astra_output_url(0, r)}, ports +i{note})")
+    if tool == "flussonic":
+        out = f"srt_play {{ port {SRT_OUT_PORT}; }}" if r.out == "srt" else f"push udp://127.0.0.1:{OUT_PORT};"
+        return f"systemctl restart flussonic  (one service; config per stream, ports +i: `stream s<i> {{ url {flussonic_input(0, r)}; {out} }}`{note})"
     return ""
 
 
@@ -646,8 +849,8 @@ def save_raw(scenario, rec):
 def check_ports_free():
     check_isolation()
     r = subprocess.run(["ss", "-H", "-lntu"], capture_output=True, text=True).stdout
-    for p in (IN_PORT, OUT_PORT, HTTP_PORT, FF_HTTP_PORT, TSP_HTTP_PORT, ASTRA_HTTP_PORT, ASTRA_WEB_PORT, METRICS_PORT, FLUSSONIC_PORT,
-              *range(ASTRA_MULTI_WEB_BASE, ASTRA_MULTI_WEB_BASE + ASTRA_MULTI_MAX)):
+    for p in (IN_PORT, OUT_PORT, REF_PORT, SRT_SRC_PORT, SRT_OUT_PORT, HTTP_PORT, FF_HTTP_PORT, TSP_HTTP_PORT, ASTRA_HTTP_PORT,
+              ASTRA_WEB_PORT, METRICS_PORT, FLUSSONIC_PORT, HLS_PROXY_PORT):
         if re.search(rf":{p}\b", r):
             sys.exit(f"port {p} is in use; stop whatever uses it")
 
@@ -668,57 +871,483 @@ def wait_for(cond, timeout, step=0.3):
     return None
 
 
-# ---------------------------------------------------------------- scenario 1: UDP relay
+# ---------------------------------------------------------------- relay scenarios (UDP / SRT / live HTTP-TS / CDN HLS)
 
-def run_udp(tool, n, warm, win):
-    """tool: gammity | ffmpeg | tsduck | direct (feeder straight to the sink: the baseline)."""
+# scenario id -> relay. `http-in-udp-out` needs live sources in direct mode, `cdn-stability` the CDN sources.
+RELAY_SCENARIOS = {
+    "udp-passthrough": Relay("udp", "udp"),
+    "srt-in-udp-out": Relay("srt", "udp"),
+    "srt-in-udp-out-buffers": Relay("srt", "udp", high=True),
+    "srt-in-srt-out": Relay("srt", "srt"),
+    "http-in-udp-out": Relay("http", "udp"),
+    "cdn-stability": Relay("hls", "udp"),
+}
+
+
+class Fanout(Feeder):
+    """Live sources, shared mode: `tsbench fanout` holds one HTTP-TS connection per live channel and re-sends it to
+    IN_PORT+i for every stream (round-robin over the channels). Same stdin protocol as the feeder."""
+
+    def __init__(self, port, count):
+        os.makedirs(os.path.join(WORK, "logs"), exist_ok=True)
+        chans = os.path.join(WORK, "live-channels.txt")
+        with open(chans, "w") as f:
+            f.writelines(f"/{p}/mpegts\n" for p in LIVE["paths"])
+        self.p = subprocess.Popen(
+            [TSBENCH, "fanout", "--host", LIVE["hostport"], "--paths-file", chans, "--port", str(port), "--count", str(count)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(os.path.join(WORK, "logs", "fanout.err"), "ab"),
+            text=True, start_new_session=True)
+        info = json.loads(self.p.stdout.readline())
+        self.rate_bps = None
+        self.channels = info.get("channels")
+
+
+def make_feed(port, count, duration=None, source=None):
+    """The UDP input of the tools on port..port+count-1: the file feeder, or with live sources (shared mode) the fan-out."""
+    if LIVE and source is None:
+        return Fanout(port, count)
+    return Feeder(port, count, source=source, duration=duration)
+
+
+def source_record(relay=UDP_RELAY):
+    """What fed the run, without any address (results name live channels only by number)."""
+    if LIVE:
+        return {"kind": "live", "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+                "channels": len(LIVE["paths"]), "mode": "direct" if relay.inp == "http" else "shared"}
+    return {"kind": "file", "description": "recorded MPEG-TS file replayed by tsbench feed at its PCR rate"}
+
+
+def srt_listeners(n):
+    """The local SRT source per stream: srt-live-transmit from the UDP feed (IN_PORT+i) to a listener on SRT_SRC_PORT+i
+    (default latency; a tool asking for more gets more, the larger side wins)."""
+    return [Proc([SRT_LIVE, "-ll", "error", f"udp://:{IN_PORT + i}", f"srt://:{SRT_SRC_PORT + i}?mode=listener"],
+                 f"slt-src-{i}") for i in range(n)]
+
+
+def srt_receivers(n, base):
+    """One srt-live-transmit caller per stream from an SRT listener on base+i to the sink (OUT_PORT+i)."""
+    return [Proc([SRT_LIVE, "-ll", "error", f"srt://127.0.0.1:{base + i}?mode=caller", f"udp://127.0.0.1:{OUT_PORT + i}"],
+                 f"slt-rx-{i}") for i in range(n)]
+
+
+def gammity_metrics_listener(cfg_path):
+    """Adds the public /metrics listener to a gammity config written by start_gammity (cdn-stability)."""
+    cfg = json.load(open(cfg_path))
+    cfg["http"]["listeners"].append({"bind": f"127.0.0.1:{METRICS_PORT}", "roles": ["play"]})
+    cfg["http"]["metrics_public"] = True
+    json.dump(cfg, open(cfg_path, "w"))
+
+
+GAMMITY_INPUT_COUNTERS = ("gammity_input_stable_underruns_total", "gammity_input_stable_stall_seconds_total",
+                          "gammity_input_stable_skips_total", "gammity_input_stable_gaps_total",
+                          "gammity_input_fetch_refetches_total", "gammity_input_fetch_segment_failures_total",
+                          "gammity_input_fetch_retries_total", "gammity_input_cc_errors_total")
+
+
+def chain_lag_s(tool, relay):
+    """Approximate delay from the feed to the sink, so the sink's window is the feed's window shifted by it: the SRT
+    latency of every SRT hop (the tool's own buffering is not known and not included)."""
+    if relay.inp != "srt":
+        return 0.0
+    lat = (HIGH_SRT_LATENCY_MS if relay.high else 120) / 1000
+    return lat + (0.12 if relay.out == "srt" and tool != "direct" else 0.0)
+
+
+def run_relay(scenario, tool, n, warm, win, cdn_mode=None):
+    """One relay run. tool: gammity | astra | flussonic | tsduck | ffmpeg | direct (no tool: the feed straight to the
+    sink, through the SRT chain when the input is SRT; the baseline of the chain)."""
+    relay = RELAY_SCENARIOS[scenario]
+    if relay.inp == "http" and not LIVE:
+        sys.exit(f"{scenario} needs live sources (--source live, direct mode)")
+    if relay.inp == "hls" and not CDN:
+        sys.exit(f"{scenario} needs CDN sources (--cdn-sources)")
     check_ports_free()
     wait_quiet()
     sink = Helper(["sink", "--port", str(OUT_PORT), "--count", str(n)], "sink")
-    feeder = Feeder(OUT_PORT if tool == "direct" else IN_PORT, n)
-    procs = []
+    feed, chain, outchain, procs, ref, proxy = None, [], [], [], None, None
+    mbefore = mafter = None
     try:
+        if relay.inp in ("udp", "srt"):
+            feed = make_feed(OUT_PORT if (tool == "direct" and relay.inp == "udp") else IN_PORT, n)
+        if relay.inp == "srt":
+            chain = srt_listeners(n)
+        if relay.inp == "http":
+            # Reference receiver: a second connection to every live channel, counting what the source delivers.
+            ref = Helper(["clients", "--host", LIVE["hostport"], "--paths-file", live_paths_file(n), "--count", str(n)],
+                         "reference")
+        if relay.inp == "hls":
+            cdn_mode = cdn_mode or ("direct" if n <= len(CDN) else "shared")
+            proxy = HlsProxyProc(n, cdn_mode == "shared")
+        baseline = mem_baseline()
         t_start = time.monotonic()
-        if tool != "direct":
-            procs = start_udp_tool(tool, n)
-        ok = wait_for(lambda: sink.cmd("report")["ports_with_data"] >= n, 60 + n * 0.5)
+        if tool == "direct":
+            procs = srt_receivers(n, SRT_SRC_PORT) if relay.inp == "srt" else []
+        else:
+            procs = start_udp_tool(tool, n, relay=relay)
+            if relay.out == "srt":
+                outchain = srt_receivers(n, SRT_OUT_PORT)
+        ok = wait_for(lambda: sink.cmd("report")["ports_with_data"] >= n, 90 + n * 0.5)
         ready_s = time.monotonic() - t_start
         if not ok:
             log("warning: not all streams produced output within the wait")
         time.sleep(warm)
+        lag = chain_lag_s(tool, relay)
+        sent = {}
+        upstream = feed or ref or proxy
+        upstream.cmd("reset")
+        t0 = time.monotonic()
+        if lag:
+            time.sleep(lag)
         sink.cmd("reset")
-        groups = {"tool": [p.pid for p in procs], "feeder": [feeder.pid], "sink": [sink.pid]} if procs else \
-                 {"feeder": [feeder.pid], "sink": [sink.pid]}
+        timer = threading.Timer(max(0.0, win - (time.monotonic() - t0)), lambda: sent.update(upstream.cmd("report")))
+        timer.start()
+        if tool == "gammity" and relay.inp == "hls":
+            mbefore = scrape_metrics() or {}
+        groups = {"tool": [p.pid for p in procs]} if procs else {}
+        groups["feeder"] = ([feed.pid] if feed else []) + [p.pid for p in chain] + ([proxy.pid] if proxy else [])
+        groups["sink"] = [sink.pid] + [p.pid for p in outchain]
+        if ref:
+            groups["reference"] = [ref.pid]
+        groups = {k: v for k, v in groups.items() if v}
         m = measure(groups, win)
+        timer.join()
         rep = sink.cmd("report")
+        if mbefore is not None:
+            mafter = scrape_metrics() or {}
     finally:
-        stop_all(procs)
-        feeder.close()
+        stop_all(procs + outchain + chain)
+        for h in (feed, ref, proxy):
+            if h:
+                h.close()
         sink.close()
-    src_mbps = feeder.rate_bps / 1e6
-    got_mbps = rep["bytes_total"] * 8 / rep["elapsed_s"] / 1e6 / n
+    # Delivered: bytes out of the tool over bytes into it, both over the same window. The reference for the bytes in:
+    # what the feeder / fan-out sent (file, live shared), what a parallel reference connection to the same live
+    # channels received (live direct), or the segment bytes the HLS proxy served to the tool (cdn-stability).
+    if relay.inp == "http":
+        basis, in_bytes = "reference receiver of the same live channels", sent.get("bytes_total")
+    elif relay.inp == "hls":
+        basis, in_bytes = "segment bytes the HLS proxy served to the tool", sent.get("served_segment_bytes")
+    else:
+        basis, in_bytes = "bytes the feeder sent" if not LIVE else "bytes the live fan-out sent", sent.get("bytes_sent")
     rec = {
-        "scenario": "udp-passthrough", "tool": tool,
-        "params": {"streams": n, "source_mbit_s_per_stream": round(src_mbps, 3), "transport": "UDP unicast over loopback",
-                   "warmup_s": warm, "window_s": win},
-        "command": command_text(tool, "udp-passthrough") if tool != "direct" else "tsbench feed -> tsbench sink (no tool)",
+        "scenario": scenario, "tool": tool,
+        "params": {"streams": n, "input": relay.inp, "output": relay.out, "buffers": "higher" if relay.high else "default",
+                   "transport": "loopback", "warmup_s": warm, "window_s": win, "sink_window_lag_s": lag,
+                   **({"cdn_mode": cdn_mode} if relay.inp == "hls" else {})},
+        "source": source_record(relay) if relay.inp != "hls" else
+                  {"kind": "cdn", "description": "live CDN HLS channels through a local proxy", "channels": len(CDN)},
+        "command": command_text(tool, scenario, relay) if tool != "direct" else direct_text(relay),
         "ready_s": round(ready_s, 1),
         "measured": m,
+        "system_mem_baseline": baseline,
+        "system_mem_delta": mem_delta(baseline, m.get("system_mem")),
         "receiver": rep,
-        "receiver_mbit_s_per_stream": round(got_mbps, 3),
-        "receiver_vs_source_pct": round(got_mbps / src_mbps * 100, 2),
+        "upstream": sent,
+        "delivered_basis": basis,
+        "delivered_pct": round(rep["bytes_total"] / in_bytes * 100, 2) if in_bytes else None,
     }
-    save_raw("udp", rec)
+    if relay.inp in ("udp", "srt") and not LIVE:
+        rec["delivered_vs_sent_pct"] = rec["delivered_pct"]
+        src_mbps = feed.rate_bps / 1e6
+        got_mbps = rep["bytes_total"] * 8 / rep["elapsed_s"] / 1e6 / n
+        rec["params"]["source_mbit_s_per_stream"] = round(src_mbps, 3)
+        rec["receiver_mbit_s_per_stream"] = round(got_mbps, 3)
+        rec["receiver_vs_source_pct"] = round(got_mbps / src_mbps * 100, 2)
+    if mafter is not None:
+        rec["gammity_input_counters"] = {k: round(total(mafter, k) - total(mbefore, k), 3) for k in GAMMITY_INPUT_COUNTERS}
+    if not in_bytes:
+        rec["note"] = "no input bytes counted in the window (source not reachable?); delivered not computed"
+    elif rep["ports_with_data"] < n:
+        rec["note"] = f"only {rep['ports_with_data']} of {n} streams produced output"
+    save_raw("relay", rec)
     return rec
 
 
-def cmd_udp(a):
+def direct_text(relay):
+    if relay.inp == "srt":
+        return (f"no tool: tsbench feed -> {SRT_LIVE} udp://:21000+i srt://:25000+i?mode=listener -> "
+                f"{SRT_LIVE} srt://127.0.0.1:25000+i?mode=caller udp://127.0.0.1:23000+i -> tsbench sink")
+    return "no tool: " + ("tsbench fanout" if LIVE else "tsbench feed") + " -> tsbench sink"
+
+
+def cmd_relay(a):
+    prepare_check()
+    raise_nofile()
+    for scenario in a.scenarios:
+        relay = RELAY_SCENARIOS[scenario]
+        tools = [t for t in a.tools if not (t == "direct" and relay.inp in ("http", "hls"))]
+        for n in a.streams:
+            if relay.inp == "http" and n > len(LIVE["paths"]):
+                log(f"{scenario}: {n} streams > {len(LIVE['paths'])} live channels, direct mode skipped")
+                continue
+            for tool in tools:
+                run_relay(scenario, tool, n, a.warmup, a.window)
+                time.sleep(2)
+
+
+def cmd_cdn(a):
     prepare_check()
     raise_nofile()
     for n in a.streams:
         for tool in a.tools:
-            run_udp(tool, n, a.warmup, a.window)
-            time.sleep(2)
+            run_relay("cdn-stability", tool, n, a.warmup, a.window, a.mode)
+            time.sleep(5)
+
+
+# ---------------------------------------------------------------- HLS proxy in front of the CDN sources
+
+CDN = None   # [{"name", "url"}] from --cdn-sources (a local, git-ignored file)
+
+
+def load_cdn(path):
+    d = json.load(open(path))
+    if isinstance(d, dict) and "streams" in d:   # a gammity config: take the url of every hls input
+        d = [{"name": s["id"], "url": i["url"]} for s in d["streams"] for i in s.get("inputs", []) if i.get("type") == "hls"]
+    out = [({"url": e} if isinstance(e, str) else e) for e in d]
+    if not out:
+        sys.exit(f"{path}: no CDN sources")
+    return out
+
+
+class HlsProxyProc(Helper):
+    """The local HLS proxy (`bench.py hlsproxy`) as a helper process with the reset / report protocol."""
+
+    def __init__(self, n, cache):
+        self.p = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--cdn-sources", CDN_PATH, "hlsproxy", "--count", str(n),
+             "--port", str(HLS_PROXY_PORT)] + (["--cache"] if cache else []),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=open(os.path.join(WORK, "logs", "hlsproxy.err"), "wb"), text=True, start_new_session=True)
+        line = self.p.stdout.readline()
+        if '"ready"' not in line:
+            raise RuntimeError(f"hlsproxy did not start: {line!r}")
+
+
+CDN_PATH = None
+
+
+def cmd_hlsproxy(a):
+    """Serves stream i (channel i % K) at /s/<i>/index.m3u8. A master playlist is resolved to its highest-bandwidth
+    variant, so every tool reads the same media playlist; every URI in a playlist is rewritten to /s/<i>/o/<base64 of
+    the absolute upstream URL>. Without --cache every request goes upstream (each tool stream fetches for itself);
+    with --cache a channel's playlist is fetched at most once a second and every segment once (fetch once, share
+    locally). Upstream failures are passed on (status 502 or the upstream status), so the tools see what the CDN
+    does. Counts per window: segment bytes served to the tools, upstream bytes and requests, upstream errors, and
+    stuck-playlist events (a channel's media playlist unchanged for more than two target durations)."""
+    cdn = load_cdn(a.cdn_sources)
+    lock = threading.Lock()
+    cnt = {"served_segment_bytes": 0, "served_playlists": 0, "upstream_bytes": 0, "upstream_requests": 0,
+           "upstream_errors": 0, "stuck_events": 0}
+    cache, inflight = {}, {}
+    variant = {}
+    stuck = {}
+    t0 = [time.monotonic()]
+
+    def add(k, v=1):
+        with lock:
+            cnt[k] += v
+
+    def upstream(url, ttl, ua=None):
+        if a.cache and ttl:
+            with lock:
+                hit = cache.get(url)
+                if hit and time.monotonic() - hit[0] < ttl:
+                    return hit[1], hit[2], hit[3]
+                ev = inflight.get(url)
+                mine = ev is None
+                if mine:
+                    ev = inflight[url] = threading.Event()
+            if not mine:
+                ev.wait(30)
+                with lock:
+                    hit = cache.get(url)
+                if hit:
+                    return hit[1], hit[2], hit[3]
+        try:
+            # The tool's own User-Agent goes upstream (some CDNs answer by User-Agent), so each tool meets the CDN as it
+            # would without the proxy.
+            req = urllib.request.Request(url, headers={"User-Agent": ua or "gammity-bench-hlsproxy"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                # After a redirect, relative URIs in a playlist resolve against the final URL.
+                status, body, final = r.status, r.read(), r.geturl()
+        except urllib.error.HTTPError as e:
+            status, body, final = e.code, b"", url
+        except Exception:
+            status, body, final = 502, b"", url
+        add("upstream_requests")
+        add("upstream_bytes", len(body))
+        if status != 200:
+            add("upstream_errors")
+        if a.cache and ttl:
+            with lock:
+                if status == 200:
+                    cache[url] = (time.monotonic(), status, body, final)
+                    if len(cache) > 4000:
+                        old = sorted(cache, key=lambda k: cache[k][0])[:2000]
+                        for k in old:
+                            cache.pop(k, None)
+                inflight.pop(url).set()
+        return status, body, final
+
+    def rewrite(text, base, i):
+        def enc(u):
+            # The upstream file name is kept at the end (some tools check the segment extension).
+            absu = urllib.parse.urljoin(base, u)
+            name = os.path.basename(urllib.parse.urlsplit(absu).path) or "x"
+            return f"/s/{i}/o/" + base64.urlsafe_b64encode(absu.encode()).decode() + "/" + urllib.parse.quote(name)
+        out = []
+        for line in text.splitlines():
+            if line and not line.startswith("#"):
+                line = enc(line.strip())
+            elif 'URI="' in line:
+                line = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{enc(m.group(1))}"', line)
+            out.append(line)
+        return "\n".join(out) + "\n"
+
+    def media_playlist(k, ua):
+        url = variant.get(k, cdn[k]["url"])
+        st, body, final = upstream(url, 1.0, ua)
+        if st != 200 and k in variant:
+            # A variant URL can expire (session tokens): resolve it again from the master playlist.
+            del variant[k]
+            url = cdn[k]["url"]
+            st, body, final = upstream(url, 1.0, ua)
+        text = body.decode("utf-8", "replace")
+        if st == 200 and "#EXT-X-STREAM-INF" in text:
+            best, bw = None, -1
+            lines = text.splitlines()
+            for j, line in enumerate(lines):
+                if line.startswith("#EXT-X-STREAM-INF"):
+                    m = re.search(r"BANDWIDTH=(\d+)", line)
+                    b = int(m.group(1)) if m else 0
+                    nxt = next((x for x in lines[j + 1:] if x and not x.startswith("#")), None)
+                    if nxt and b > bw:
+                        best, bw = nxt.strip(), b
+            if best:
+                variant[k] = urllib.parse.urljoin(final, best)
+                url = variant[k]
+                st, body, final = upstream(url, 1.0, ua)
+                text = body.decode("utf-8", "replace")
+        if st == 200:
+            m = re.search(r"#EXT-X-MEDIA-SEQUENCE:(\d+)", text)
+            td = re.search(r"#EXT-X-TARGETDURATION:(\d+)", text)
+            key = (m.group(1) if m else None, text.count("#EXTINF"))
+            now = time.monotonic()
+            with lock:
+                prev = stuck.get(k)
+                if not prev or prev[0] != key:
+                    stuck[k] = [key, now, False]
+                elif not prev[2] and now - prev[1] > 2 * (int(td.group(1)) if td else 6):
+                    prev[2] = True
+                    cnt["stuck_events"] += 1
+        return st, text, final
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *x):
+            pass
+
+        def send(self, st, body, ctype):
+            self.send_response(st)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            m = re.match(r"/s/(\d+)/(index\.m3u8|o/([A-Za-z0-9_=-]+)(/[^/?]*)?)$", self.path)
+            if not m or int(m.group(1)) >= a.count:
+                return self.send(404, b"", "text/plain")
+            i = int(m.group(1))
+            k = i % len(cdn)
+            if m.group(2) == "index.m3u8":
+                st, text, url = media_playlist(k, self.headers.get("User-Agent"))
+                add("served_playlists")
+                body = rewrite(text, url, i).encode() if st == 200 else b""
+                return self.send(st, body, "application/vnd.apple.mpegurl")
+            url = base64.urlsafe_b64decode(m.group(3)).decode()
+            is_pl = ".m3u8" in url.split("?")[0]
+            st, body, final = upstream(url, 1.0 if is_pl else 120.0, self.headers.get("User-Agent"))
+            if st == 200 and is_pl:
+                add("served_playlists")
+                return self.send(st, rewrite(body.decode("utf-8", "replace"), final, i).encode(), "application/vnd.apple.mpegurl")
+            if st == 200:
+                add("served_segment_bytes", len(body))
+            self.send(st, body if st == 200 else b"", "video/mp2t")
+
+    class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        request_queue_size = 1024
+
+    srv = S(("127.0.0.1", a.port), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print(json.dumps({"ready": True, "channels": len(cdn)}), flush=True)
+    for line in sys.stdin:
+        c = line.strip()
+        if c == "reset":
+            with lock:
+                for k in cnt:
+                    cnt[k] = 0
+                t0[0] = time.monotonic()
+        elif c == "report":
+            with lock:
+                print(json.dumps(dict(cnt, elapsed_s=round(time.monotonic() - t0[0], 3))), flush=True)
+        elif c == "quit":
+            break
+    srv.shutdown()
+
+
+# ---------------------------------------------------------------- test source: HTTP-TS server for the file source
+
+def cmd_testsrc(a):
+    """Serves the file source as N live HTTP-TS channels (/ch<k>/mpegts, any number of clients, paced at the file's
+    average bit rate, looping) on 127.0.0.1:<port>, and writes a matching live-sources file. Only for checking the
+    live-source code paths without access to the real channels."""
+    data = open(a.file or SOURCE, "rb").read()
+    data = data[:len(data) // 188 * 188]
+    bps = float(a.rate_bps)
+    chunk = 7 * 188 * 10
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *x):
+            pass
+
+        def do_GET(self):
+            if not re.match(r"/ch\d+/mpegts$", self.path):
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.end_headers()
+            pos, t0, sent = 0, time.monotonic(), 0
+            try:
+                while True:
+                    b = data[pos:pos + chunk]
+                    if len(b) < chunk:
+                        pos = 0
+                        continue
+                    self.wfile.write(b)
+                    pos += chunk
+                    sent += len(b)
+                    ahead = sent * 8 / bps - (time.monotonic() - t0)
+                    if ahead > 0:
+                        time.sleep(ahead)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+    class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        request_queue_size = 1024
+
+    json.dump({"host": f"http://127.0.0.1:{a.port}", "paths": [f"ch{k}" for k in range(a.channels)]}, open(a.out, "w"))
+    log(f"test HTTP-TS source on 127.0.0.1:{a.port}, {a.channels} channels; sources file {a.out}")
+    S(("127.0.0.1", a.port), H).serve_forever()
 
 
 # ---------------------------------------------------------------- scenario 2: HTTP-TS fan-out
@@ -744,7 +1373,8 @@ def http_tool(tool):
 def run_http(tool, m, warm, win):
     check_ports_free()
     wait_quiet()
-    feeder = Feeder(IN_PORT, 1)
+    feeder = make_feed(IN_PORT, 1)
+    baseline = mem_baseline()
     procs, port, path = http_tool(tool)
     clients = None
     try:
@@ -776,7 +1406,9 @@ def run_http(tool, m, warm, win):
         feeder.close()
     rec = {
         "scenario": "http-fanout", "tool": tool,
-        "params": {"clients": m, "source_mbit_s": round(feeder.rate_bps / 1e6, 3), "warmup_s": warm, "window_s": win},
+        "params": {"clients": m, "source_mbit_s": round(feeder.rate_bps / 1e6, 3) if feeder.rate_bps else None,
+                   "warmup_s": warm, "window_s": win},
+        "source": source_record(),
         "command": {"gammity": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
                     "ffmpeg": " ".join([FFMPEG] + FF_COMMON + FF_INPUT_TUNED + ["-i", "udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1", "-map", "0", "-c", "copy", "-f", "mpegts", "-listen", "1", "http://127.0.0.1:27100/live"]),
                     "tsduck": f"{TSP} -I ip --local-address 127.0.0.1 21000 -O http --server 27200",
@@ -784,7 +1416,9 @@ def run_http(tool, m, warm, win):
                     "astra": " ".join(astra_argv("bench-astra.conf")) + "  (config: make_stream s0 type spts, input udp://127.0.0.1:21000; settings.udp_threads true, settings.http_play_stream true, http_play_port 27300; clients GET /play/s0)"}[tool],
         "measured": meas,
         "clients": rep,
-        "aggregate_vs_expected_pct": round(rep["total_mbps"] / (feeder.rate_bps / 1e6 * m) * 100, 1),
+        "system_mem_baseline": baseline,
+        "system_mem_delta": mem_delta(baseline, meas.get("system_mem")),
+        "aggregate_vs_expected_pct": round(rep["total_mbps"] / (feeder.rate_bps / 1e6 * m) * 100, 1) if feeder.rate_bps else None,
     }
     save_raw("http", rec)
     return rec
@@ -880,7 +1514,7 @@ def stats(v):
 def run_hls(tool, n, warm, win):
     check_ports_free()
     wait_quiet()
-    feeder = Feeder(IN_PORT, n)
+    feeder = make_feed(IN_PORT, n)
     procs = []
     poller = None
     try:
@@ -921,7 +1555,8 @@ def run_hls(tool, n, warm, win):
         extinf += [s[k][1] for k in ks[1:]]  # skip the first (it may be a partial segment)
     rec = {
         "scenario": "hls-segmenting", "tool": tool,
-        "params": {"streams": n, "source_mbit_s_per_stream": round(feeder.rate_bps / 1e6, 3), "segment_target_s": 4,
+        "source": source_record(),
+        "params": {"streams": n, "source_mbit_s_per_stream": round(feeder.rate_bps / 1e6, 3) if feeder.rate_bps else None, "segment_target_s": 4,
                    "playlist_window": 5, "poll_interval_s": 0.2, "warmup_s": warm, "window_s": win},
         "command": command_text(tool, "hls-segmenting"),
         "measured": meas,
@@ -951,7 +1586,7 @@ def run_startup(variant, n, reps):
     check_ports_free()
     wait_quiet()
     first, last = [], []
-    feeder = Feeder(IN_PORT, n)
+    feeder = make_feed(IN_PORT, n)
     try:
         time.sleep(1)
         for r in range(reps):
@@ -990,8 +1625,6 @@ def run_startup(variant, n, reps):
                     "ffmpeg-default": " ".join(ffmpeg_udp_argv(0, False)),
                     "tsduck": " ".join(tsp_udp_argv(0)),
                 "astra": " ".join(astra_argv("bench-astra.conf")),
-                "astra-multi8": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
-                "astra-multi16": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
                 "flussonic": "systemctl restart flussonic (config as in scenario 1)"}[variant],
         "first_packet_s": first,
         "all_streams_s": [x for x in last if x is not None],
@@ -1556,16 +2189,43 @@ def cmd_report(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--source", choices=["file", "live"], default=os.environ.get("BENCH_SOURCE", "file"),
+                    help="file: the recorded TS file replayed by tsbench feed; live: the live channels of --live-sources")
+    ap.add_argument("--live-sources", default=os.environ.get("BENCH_LIVE_SOURCES", os.path.join(ROOT, "sources.local.json")))
+    ap.add_argument("--cdn-sources", default=os.environ.get("BENCH_CDN_SOURCES", os.path.join(ROOT, "cdn-sources.local.json")))
     sp = ap.add_subparsers(dest="cmd", required=True)
     ints = lambda s: [int(x) for x in s.split(",")]
     strs = lambda s: s.split(",")
     p = sp.add_parser("prepare"); p.add_argument("--force", action="store_true"); p.set_defaults(f=cmd_prepare)
     p = sp.add_parser("info"); p.set_defaults(f=cmd_info)
-    p = sp.add_parser("udp")
-    p.add_argument("--streams", type=ints, default=[1, 10, 50, 100, 200, 500])
+    p = sp.add_parser("relay", help="relay scenarios (see RELAY_SCENARIOS)")
+    p.add_argument("--scenarios", type=strs, default=["udp-passthrough", "srt-in-udp-out", "srt-in-udp-out-buffers", "srt-in-srt-out"])
+    p.add_argument("--streams", type=ints, default=STREAM_COUNTS)
     p.add_argument("--tools", type=strs, default=["gammity", "astra", "flussonic", "tsduck", "ffmpeg", "direct"])
-    p.add_argument("--warmup", type=float, default=6); p.add_argument("--window", type=float, default=20)
-    p.set_defaults(f=cmd_udp)
+    p.add_argument("--warmup", type=float, default=6); p.add_argument("--window", type=float, default=30)
+    p.set_defaults(f=cmd_relay)
+    p = sp.add_parser("udp", help="relay --scenarios udp-passthrough")
+    p.add_argument("--streams", type=ints, default=STREAM_COUNTS)
+    p.add_argument("--tools", type=strs, default=["gammity", "astra", "flussonic", "tsduck", "ffmpeg", "direct"])
+    p.add_argument("--warmup", type=float, default=6); p.add_argument("--window", type=float, default=30)
+    p.set_defaults(f=cmd_relay, scenarios=["udp-passthrough"])
+    p = sp.add_parser("cdn", help="cdn-stability: CDN HLS sources in, UDP out (needs --cdn-sources)")
+    p.add_argument("--streams", type=ints, default=[3])
+    p.add_argument("--tools", type=strs, default=["gammity", "astra", "flussonic", "tsduck", "ffmpeg"])
+    p.add_argument("--mode", choices=["direct", "shared"], default=None,
+                   help="direct: every request goes to the CDN; shared: fetch once, share locally (default: shared when "
+                        "there are more streams than CDN channels)")
+    p.add_argument("--warmup", type=float, default=60); p.add_argument("--window", type=float, default=1800)
+    p.set_defaults(f=cmd_cdn)
+    p = sp.add_parser("hlsproxy", help="internal: the local HLS proxy of cdn-stability")
+    p.add_argument("--count", type=int, required=True); p.add_argument("--port", type=int, default=HLS_PROXY_PORT)
+    p.add_argument("--cache", action="store_true")
+    p.set_defaults(f=cmd_hlsproxy)
+    p = sp.add_parser("testsrc", help="serve the file source as local live HTTP-TS channels (to check the live code paths)")
+    p.add_argument("--port", type=int, default=28000); p.add_argument("--channels", type=int, default=4)
+    p.add_argument("--rate-bps", type=float, default=5e6); p.add_argument("--file", default=None)
+    p.add_argument("--out", default=os.path.join(WORK, "testsrc.local.json"))
+    p.set_defaults(f=cmd_testsrc)
     p = sp.add_parser("http")
     p.add_argument("--clients", type=ints, default=[1, 10, 100, 500, 1000])
     p.add_argument("--single-clients", type=ints, default=[1, 10], help="client counts for ffmpeg and tsp")
@@ -1573,12 +2233,12 @@ def main():
     p.add_argument("--warmup", type=float, default=4); p.add_argument("--window", type=float, default=20)
     p.set_defaults(f=cmd_http)
     p = sp.add_parser("hls")
-    p.add_argument("--streams", type=ints, default=[1, 10, 50])
+    p.add_argument("--streams", type=ints, default=STREAM_COUNTS)
     p.add_argument("--tools", type=strs, default=["gammity", "ffmpeg"], help="hls: gammity and ffmpeg (Astra and TSDuck are not compared here)")
     p.add_argument("--warmup", type=float, default=6); p.add_argument("--window", type=float, default=28)
     p.set_defaults(f=cmd_hls)
     p = sp.add_parser("startup")
-    p.add_argument("--reps", type=int, default=5); p.add_argument("--many", type=int, default=50)
+    p.add_argument("--reps", type=int, default=5); p.add_argument("--many", type=int, default=100)
     p.add_argument("--variants", type=strs, default=["gammity", "astra", "flussonic", "tsduck", "ffmpeg", "ffmpeg-default"])
     p.set_defaults(f=cmd_startup)
     p = sp.add_parser("transcode-capacity")
@@ -1596,6 +2256,11 @@ def main():
     p.add_argument("--out", required=True); p.add_argument("--machine-info", default=None)
     p.set_defaults(f=cmd_report)
     a = ap.parse_args()
+    global LIVE, CDN, CDN_PATH
+    if a.source == "live" and a.cmd not in ("report", "info", "testsrc", "hlsproxy"):
+        LIVE = load_live(a.live_sources)
+    if a.cmd == "cdn":
+        CDN, CDN_PATH = load_cdn(a.cdn_sources), a.cdn_sources
     sys.path.insert(0, ROOT)
     os.makedirs(os.path.join(WORK, "logs"), exist_ok=True)
     a.f(a)

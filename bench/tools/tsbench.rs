@@ -12,12 +12,19 @@
 //       Binds UDP ports P .. P+N-1 and analyses what arrives: packets, bytes, continuity-counter
 //       errors per PID, PCR jitter, longest gap, first-packet time.
 //
-//   tsbench clients --host H:PORT --path /x --count M
-//       Opens M HTTP clients that GET the path and read the body as fast as it comes, per client
-//       byte counts.
+//   tsbench clients --host H:PORT (--path /x | --paths-file F) --count M
+//       Opens M HTTP clients that GET the path (client i: line i % lines of F) and read the body as
+//       fast as it comes, per client byte counts (chunked bodies are decoded, framing not counted).
+//
+//   tsbench fanout  --host H:PORT --paths-file F --port P --count N
+//       Fetch once, share locally: one HTTP-TS connection per line of F (a path on H, plain HTTP),
+//       re-sent as 7-packet UDP datagrams to 127.0.0.1:P+i for every stream i with i % lines == line
+//       (round-robin when N is larger than the number of lines). Reconnects after a second when a
+//       connection drops. Counts the bytes it sent like `feed`.
 //
 // `sink` and `clients` are driven over stdin: `reset` (start a measuring window), `report` (print one
-// JSON line for the window so far), `quit`. They print {"ready":true} once they are set up.
+// JSON line for the window so far), `quit`. They print {"ready":true} once they are set up. `feed` and
+// `fanout` answer `reset` and `report` (bytes sent since the reset) on stdin as well.
 
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpStream, UdpSocket};
@@ -137,10 +144,13 @@ fn feed(args: &[String]) {
     let ndg = npk / per;
     let due: Arc<Vec<f64>> = Arc::new((0..ndg).map(|d| t[d * per + per - 1] - base).collect());
     let data = Arc::new(data);
+    // Bytes handed to the kernel, so the harness can compare what came out of a tool with what went in over the
+    // same window (stdin: `reset` starts a window, `report` prints the bytes sent since).
+    let sent = Arc::new(AtomicU64::new(0));
     let start = Instant::now();
     let mut hs = Vec::new();
     for tid in 0..threads {
-        let (data, due, host) = (data.clone(), due.clone(), host.clone());
+        let (data, due, host, sent) = (data.clone(), due.clone(), host.clone(), sent.clone());
         hs.push(std::thread::spawn(move || {
             let sock = UdpSocket::bind("0.0.0.0:0").unwrap();
             set_buf(&sock, 7, 4 << 20);
@@ -159,7 +169,9 @@ fn feed(args: &[String]) {
                     let mut burst = 0;
                     while next[k] < ndg && due[next[k]] + offs[k] <= now && burst < 64 {
                         let d = next[k];
-                        let _ = sock.send_to(&data[d * per * PKT..(d + 1) * per * PKT], &dests[k]);
+                        if let Ok(b) = sock.send_to(&data[d * per * PKT..(d + 1) * per * PKT], &dests[k]) {
+                            sent.fetch_add(b as u64, Ordering::Relaxed);
+                        }
                         next[k] += 1;
                         burst += 1;
                     }
@@ -183,8 +195,191 @@ fn feed(args: &[String]) {
     }
     println!("{{\"ready\":true,\"rate_bps\":{:.0},\"file_s\":{:.2}}}", rate, file_s);
     std::io::stdout().flush().unwrap();
+    sent_reporter(sent, Arc::new(AtomicU64::new(0)));
     for h in hs {
         let _ = h.join();
+    }
+}
+
+/// Answers `reset` / `report` on stdin with the bytes sent (and reconnects) since the last reset.
+fn sent_reporter(sent: Arc<AtomicU64>, reconnects: Arc<AtomicU64>) {
+    std::thread::spawn(move || {
+        let (mut base, mut rbase, mut t0) = (0u64, 0u64, Instant::now());
+        for line in std::io::stdin().lock().lines() {
+            match line.unwrap_or_default().trim() {
+                "reset" => {
+                    base = sent.load(Ordering::Relaxed);
+                    rbase = reconnects.load(Ordering::Relaxed);
+                    t0 = Instant::now();
+                }
+                "report" => {
+                    println!(
+                        "{{\"bytes_sent\":{},\"reconnects\":{},\"elapsed_s\":{:.3}}}",
+                        sent.load(Ordering::Relaxed) - base,
+                        reconnects.load(Ordering::Relaxed) - rbase,
+                        t0.elapsed().as_secs_f64()
+                    );
+                    std::io::stdout().flush().unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------- HTTP body reading
+
+/// Decodes an HTTP/1.1 body: plain (`chunked == false`) or chunked transfer coding.
+struct Body {
+    chunked: bool,
+    left: usize,      // bytes left in the current chunk
+    line: Vec<u8>,    // chunk-size line being collected
+    skip_crlf: usize, // CRLF after a chunk's data
+}
+
+impl Body {
+    fn new(chunked: bool) -> Self {
+        Body { chunked, left: 0, line: Vec::new(), skip_crlf: 0 }
+    }
+    /// Appends the payload in `inp` to `out`.
+    fn feed(&mut self, mut inp: &[u8], out: &mut Vec<u8>) {
+        if !self.chunked {
+            out.extend_from_slice(inp);
+            return;
+        }
+        while !inp.is_empty() {
+            if self.skip_crlf > 0 {
+                let n = self.skip_crlf.min(inp.len());
+                self.skip_crlf -= n;
+                inp = &inp[n..];
+            } else if self.left > 0 {
+                let n = self.left.min(inp.len());
+                out.extend_from_slice(&inp[..n]);
+                self.left -= n;
+                inp = &inp[n..];
+                if self.left == 0 {
+                    self.skip_crlf = 2;
+                }
+            } else {
+                let c = inp[0];
+                inp = &inp[1..];
+                if c == b'\n' {
+                    let txt = String::from_utf8_lossy(&self.line).to_string();
+                    let hex = txt.trim().split(';').next().unwrap_or("").trim().to_string();
+                    self.line.clear();
+                    if !hex.is_empty() {
+                        self.left = usize::from_str_radix(&hex, 16).unwrap_or(0);
+                    }
+                } else {
+                    self.line.push(c);
+                }
+            }
+        }
+    }
+}
+
+/// Splits a response head into (status code, chunked?).
+fn parse_head(head: &[u8]) -> (u32, bool) {
+    let txt = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let code = txt.lines().next().and_then(|l| l.split(' ').nth(1)).and_then(|c| c.parse().ok()).unwrap_or(1);
+    let chunked = txt.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked"));
+    (code, chunked)
+}
+
+// ---------------------------------------------------------------- fanout
+
+fn read_lines(path: &str) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .expect("read paths file")
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn fanout(args: &[String]) {
+    let host = arg(args, "--host").expect("--host");
+    let paths = read_lines(&arg(args, "--paths-file").expect("--paths-file"));
+    let port: u16 = arg_or(args, "--port", 20000);
+    let count: usize = arg_or(args, "--count", 1);
+    let sent = Arc::new(AtomicU64::new(0));
+    let reconnects = Arc::new(AtomicU64::new(0));
+    let k = paths.len().min(count);
+    for (ch, path) in paths.into_iter().take(k).enumerate() {
+        let dests: Vec<String> = (0..count).filter(|i| i % k == ch).map(|i| format!("127.0.0.1:{}", port as usize + i)).collect();
+        let (host, sent, reconnects) = (host.clone(), sent.clone(), reconnects.clone());
+        std::thread::spawn(move || {
+            let sock = UdpSocket::bind("0.0.0.0:0").unwrap();
+            set_buf(&sock, 7, 4 << 20);
+            let mut first = true;
+            loop {
+                if !first {
+                    reconnects.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                first = false;
+                let mut s = match TcpStream::connect(&host) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("fanout: channel {}: connect: {}", ch + 1, e);
+                        continue;
+                    }
+                };
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: tsbench\r\nConnection: close\r\n\r\n", path, host);
+                if s.write_all(req.as_bytes()).is_err() {
+                    continue;
+                }
+                let mut buf = vec![0u8; 65536];
+                let mut head: Vec<u8> = Vec::new();
+                let mut body: Option<Body> = None;
+                let mut ts: Vec<u8> = Vec::new();
+                loop {
+                    let n = match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let mut payload = Vec::new();
+                    match body.as_mut() {
+                        Some(b) => b.feed(&buf[..n], &mut payload),
+                        None => {
+                            head.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let (code, chunked) = parse_head(&head[..pos]);
+                                if code != 200 {
+                                    eprintln!("fanout: channel {}: HTTP {}", ch + 1, code);
+                                    break;
+                                }
+                                let mut b = Body::new(chunked);
+                                b.feed(&head[pos + 4..], &mut payload);
+                                body = Some(b);
+                            }
+                        }
+                    }
+                    ts.extend_from_slice(&payload);
+                    // Resynchronise on the sync byte, then send whole 7-packet datagrams.
+                    while !ts.is_empty() && ts[0] != 0x47 {
+                        ts.remove(0);
+                    }
+                    let whole = ts.len() / (7 * PKT) * (7 * PKT);
+                    for dg in ts[..whole].chunks(7 * PKT) {
+                        for d in &dests {
+                            if let Ok(b) = sock.send_to(dg, d) {
+                                sent.fetch_add(b as u64, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    ts.drain(..whole);
+                }
+                eprintln!("fanout: channel {}: connection ended, reconnecting", ch + 1);
+            }
+        });
+    }
+    println!("{{\"ready\":true,\"rate_bps\":0,\"channels\":{}}}", k);
+    std::io::stdout().flush().unwrap();
+    sent_reporter(sent, reconnects);
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
     }
 }
 
@@ -202,6 +397,7 @@ struct Port {
     first_ns: u64,
     last_ns: u64,
     max_gap_ns: u64,
+    gaps_1s: u64,
     last_cc: Vec<i16>,
     pcr_pid: i32,
     wraps: u64,
@@ -213,13 +409,13 @@ impl Port {
     fn new() -> Self {
         Port {
             dgrams: 0, pkts: 0, bytes: 0, cc_err: 0, cc_checked: 0, cc_dup: 0, sync_err: 0, malformed: 0,
-            first_ns: 0, last_ns: 0, max_gap_ns: 0, last_cc: vec![-1; 8192], pcr_pid: -1, wraps: 0,
+            first_ns: 0, last_ns: 0, max_gap_ns: 0, gaps_1s: 0, last_cc: vec![-1; 8192], pcr_pid: -1, wraps: 0,
             last_raw: 0, pcr: Vec::new(),
         }
     }
     fn reset(&mut self) {
         self.dgrams = 0; self.pkts = 0; self.bytes = 0; self.cc_err = 0; self.cc_checked = 0;
-        self.cc_dup = 0; self.sync_err = 0; self.malformed = 0; self.max_gap_ns = 0; self.last_ns = 0;
+        self.cc_dup = 0; self.sync_err = 0; self.malformed = 0; self.max_gap_ns = 0; self.gaps_1s = 0; self.last_ns = 0;
         self.pcr.clear();
     }
     fn feed(&mut self, buf: &[u8], at: u64) {
@@ -233,6 +429,9 @@ impl Port {
             let g = at.saturating_sub(self.last_ns);
             if g > self.max_gap_ns {
                 self.max_gap_ns = g;
+            }
+            if g > 1_000_000_000 {
+                self.gaps_1s += 1;
             }
         }
         self.last_ns = at;
@@ -346,7 +545,7 @@ fn sink(args: &[String]) {
             "report" => {
                 let elapsed = t0.elapsed().as_secs_f64();
                 let (mut pk, mut by, mut cce, mut ccc, mut ccd, mut sy, mut mf) = (vec![], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-                let (mut with_data, mut with_cc) = (0, 0);
+                let (mut with_data, mut with_cc, mut g1) = (0, 0, 0u64);
                 let (mut p99, mut sd, mut dr, mut gaps, mut firsts) = (vec![], vec![], vec![], vec![], vec![]);
                 for p in &ports {
                     let p = p.lock().unwrap();
@@ -356,6 +555,7 @@ fn sink(args: &[String]) {
                     if p.cc_err > 0 { with_cc += 1; }
                     if let Some((a, b, c)) = p.jitter() { p99.push(a); sd.push(b); dr.push(c); }
                     gaps.push(p.max_gap_ns as f64 / 1e6);
+                    g1 += p.gaps_1s;
                     firsts.push(p.first_ns.to_string());
                 }
                 let pkt_total: f64 = pk.iter().sum();
@@ -364,10 +564,10 @@ fn sink(args: &[String]) {
                 let p99max = p99.iter().cloned().fold(f64::NAN, f64::max);
                 let gmax = gaps.iter().cloned().fold(0.0, f64::max);
                 println!(
-                    "{{\"ports\":{},\"ports_with_data\":{},\"elapsed_s\":{:.3},\"pkts_total\":{},\"bytes_total\":{},\"pkts_min\":{},\"pkts_median\":{},\"pkts_max\":{},\"cc_errors\":{},\"cc_checked\":{},\"cc_dups\":{},\"ports_with_cc_errors\":{},\"sync_errors\":{},\"malformed_datagrams\":{},\"pcr_streams\":{},\"pcr_p99_abs_ns_median\":{},\"pcr_p99_abs_ns_max\":{},\"pcr_std_ns_median\":{},\"pcr_drift_ppm_median\":{},\"max_gap_ms_median\":{},\"max_gap_ms_max\":{:.3},\"first_ns\":[{}]}}",
+                    "{{\"ports\":{},\"ports_with_data\":{},\"elapsed_s\":{:.3},\"pkts_total\":{},\"bytes_total\":{},\"pkts_min\":{},\"pkts_median\":{},\"pkts_max\":{},\"cc_errors\":{},\"cc_checked\":{},\"cc_dups\":{},\"ports_with_cc_errors\":{},\"sync_errors\":{},\"malformed_datagrams\":{},\"pcr_streams\":{},\"pcr_p99_abs_ns_median\":{},\"pcr_p99_abs_ns_max\":{},\"pcr_std_ns_median\":{},\"pcr_drift_ppm_median\":{},\"max_gap_ms_median\":{},\"max_gap_ms_max\":{:.3},\"gaps_over_1s\":{},\"first_ns\":[{}]}}",
                     count, with_data, elapsed, pkt_total as u64, by, pmin as u64, jf(pmed), pmax as u64, cce, ccc, ccd, with_cc, sy, mf,
                     p99.len(), jf(median(&mut p99.clone())), jf(Some(p99max)), jf(median(&mut sd)), jf(median(&mut dr)),
-                    jf(median(&mut gaps)), gmax, firsts.join(",")
+                    jf(median(&mut gaps)), gmax, g1, firsts.join(",")
                 );
                 std::io::stdout().flush().unwrap();
             }
@@ -386,12 +586,13 @@ fn sink(args: &[String]) {
 fn clients(args: &[String]) {
     let host = arg_or(args, "--host", "127.0.0.1:8000".to_string());
     let path = arg_or(args, "--path", "/".to_string());
+    let paths: Vec<String> = arg(args, "--paths-file").map(|f| read_lines(&f)).unwrap_or_else(|| vec![path]);
     let count: usize = arg_or(args, "--count", 1);
     let bytes: Arc<Vec<AtomicU64>> = Arc::new((0..count).map(|_| AtomicU64::new(0)).collect());
     let status: Arc<Vec<AtomicU32>> = Arc::new((0..count).map(|_| AtomicU32::new(0)).collect());
     let quit = Arc::new(AtomicBool::new(false));
     for i in 0..count {
-        let (bytes, status, quit, host, path) = (bytes.clone(), status.clone(), quit.clone(), host.clone(), path.clone());
+        let (bytes, status, quit, host, path) = (bytes.clone(), status.clone(), quit.clone(), host.clone(), paths[i % paths.len()].clone());
         std::thread::Builder::new().stack_size(128 << 10).spawn(move || {
             std::thread::sleep(Duration::from_micros(1500 * i as u64));
             let mut s = match TcpStream::connect(&host) {
@@ -402,23 +603,26 @@ fn clients(args: &[String]) {
             let _ = s.write_all(format!("GET {} HTTP/1.1\r\nHost: bench\r\nConnection: close\r\n\r\n", path).as_bytes());
             let mut buf = vec![0u8; 65536];
             let mut head: Vec<u8> = Vec::new();
-            let mut in_body = false;
+            let mut body: Option<Body> = None;
+            let mut payload = Vec::new();
             while !quit.load(Ordering::Relaxed) {
                 match s.read(&mut buf) {
                     Ok(0) => return,
                     Ok(n) => {
-                        if in_body {
-                            bytes[i].fetch_add(n as u64, Ordering::Relaxed);
+                        payload.clear();
+                        if let Some(b) = body.as_mut() {
+                            b.feed(&buf[..n], &mut payload);
                         } else {
                             head.extend_from_slice(&buf[..n]);
                             if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-                                let line = String::from_utf8_lossy(&head[..head.iter().position(|&c| c == b'\r').unwrap_or(0)]).to_string();
-                                let code = line.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(1);
+                                let (code, chunked) = parse_head(&head[..pos]);
                                 status[i].store(code, Ordering::Relaxed);
-                                in_body = true;
-                                bytes[i].fetch_add((head.len() - pos - 4) as u64, Ordering::Relaxed);
+                                let mut b = Body::new(chunked);
+                                b.feed(&head[pos + 4..], &mut payload);
+                                body = Some(b);
                             }
                         }
+                        bytes[i].fetch_add(payload.len() as u64, Ordering::Relaxed);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
                     Err(_) => return,
@@ -446,13 +650,14 @@ fn clients(args: &[String]) {
                     .map(|i| (bytes[i].load(Ordering::Relaxed) - base[i]) as f64 * 8.0 / el / 1e6)
                     .collect();
                 let total: f64 = mb.iter().sum();
+                let total_bytes: u64 = (0..count).map(|i| bytes[i].load(Ordering::Relaxed) - base[i]).sum();
                 mb.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 let med = pct(&mb, 0.5).unwrap_or(0.0);
                 let starved = mb.iter().filter(|&&x| x < med * 0.5).count();
                 let receiving = mb.iter().filter(|&&x| x > 0.1).count();
                 println!(
-                    "{{\"clients\":{},\"connected\":{},\"http_200\":{},\"receiving\":{},\"starved\":{},\"elapsed_s\":{:.3},\"total_mbps\":{:.2},\"min_mbps\":{},\"p5_mbps\":{},\"median_mbps\":{},\"max_mbps\":{}}}",
-                    count, connected, ok200, receiving, starved, el, total, jf(pct(&mb, 0.0)), jf(pct(&mb, 0.05)), jf(Some(med)), jf(pct(&mb, 1.0))
+                    "{{\"clients\":{},\"connected\":{},\"http_200\":{},\"receiving\":{},\"starved\":{},\"elapsed_s\":{:.3},\"bytes_total\":{},\"total_mbps\":{:.2},\"min_mbps\":{},\"p5_mbps\":{},\"median_mbps\":{},\"max_mbps\":{}}}",
+                    count, connected, ok200, receiving, starved, el, total_bytes, total, jf(pct(&mb, 0.0)), jf(pct(&mb, 0.05)), jf(Some(med)), jf(pct(&mb, 1.0))
                 );
                 std::io::stdout().flush().unwrap();
             }
@@ -469,8 +674,9 @@ fn main() {
         Some("feed") => feed(&args[2..]),
         Some("sink") => sink(&args[2..]),
         Some("clients") => clients(&args[2..]),
+        Some("fanout") => fanout(&args[2..]),
         _ => {
-            eprintln!("usage: tsbench feed|sink|clients ... (see the header of tsbench.rs)");
+            eprintln!("usage: tsbench feed|sink|clients|fanout ... (see the header of tsbench.rs)");
             std::process::exit(2);
         }
     }
