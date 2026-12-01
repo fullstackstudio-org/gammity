@@ -280,6 +280,8 @@ pub fn router_with_api(
                 .route("/cas", get(routes::cas::systems))
                 .route("/cas/{id}", get(routes::cas::system))
                 .route("/monitoring", get(routes::monitoring::get))
+                .route("/drm/providers", get(routes::drm::list))
+                .route("/drm/providers/{id}/test", post(routes::drm::test))
                 .route(
                     "/monitoring/exporters/{id}/test",
                     post(routes::monitoring::test),

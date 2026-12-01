@@ -310,6 +310,7 @@ fn encryptor(scheme: Scheme, keys: usize, rotate_s: u32) -> Encryptor {
             rotate_s,
             systems: vec![DrmSystem::ClearKey],
             pssh_data: Vec::new(),
+            source: None,
         },
         [0x11; 16],
     )
@@ -323,7 +324,9 @@ fn encrypt_then_decrypt_gives_the_sample_back() {
         let plain = avc_sample(5000);
         let mut data = plain.clone();
         let mut counter = 7;
-        let aux = enc.encrypt_sample(0, SampleCodec::Avc, &mut data, &mut counter, None);
+        let aux = enc
+            .encrypt_sample(0, SampleCodec::Avc, &mut data, &mut counter, None)
+            .unwrap();
         assert_ne!(data, plain, "{scheme:?}");
         // Headers stay clear (the fallback margin: there are no parameter sets).
         assert_eq!(
@@ -336,7 +339,9 @@ fn encrypt_then_decrypt_gives_the_sample_back() {
         assert_eq!(back, plain, "{scheme:?}");
         let audio: Vec<u8> = (0..371).map(|i| i as u8).collect();
         let mut a = audio.clone();
-        let aux = enc.encrypt_sample(0, SampleCodec::Audio, &mut a, &mut counter, None);
+        let aux = enc
+            .encrypt_sample(0, SampleCodec::Audio, &mut a, &mut counter, None)
+            .unwrap();
         assert!(aux.subsamples.is_empty());
         assert_ne!(a, audio);
         if scheme == Scheme::Cbcs {
@@ -354,7 +359,9 @@ fn cenc_ivs_count_up_per_sample() {
     let enc = encryptor(Scheme::Cenc, 1, 0);
     let mut counter = u64::MAX;
     let mut samples = vec![vec![1u8; 40], vec![2u8; 40]];
-    let p = enc.protect(0, SampleCodec::Audio, &mut samples, &mut counter, None);
+    let p = enc
+        .protect(0, SampleCodec::Audio, &mut samples, &mut counter, None)
+        .unwrap();
     assert_eq!(p.aux[0].iv, u64::MAX.to_be_bytes());
     assert_eq!(p.aux[1].iv, 0u64.to_be_bytes());
     assert_eq!(counter, 1);
@@ -368,10 +375,12 @@ fn rotation_picks_keys_by_media_time() {
     let ninety = crate::cutter::PTS_HZ;
     assert_eq!(enc.key_period(9 * ninety), 0);
     assert_eq!(enc.key_period(25 * ninety), 2);
-    assert_eq!(enc.kid(2), [3; 16]);
-    assert_eq!(enc.kid(4), [2; 16]);
+    assert_eq!(enc.kid(2), Some([3; 16]));
+    assert_eq!(enc.kid(4), Some([2; 16]));
     let mut samples = vec![avc_sample(300)];
-    let p = enc.protect(4, SampleCodec::Avc, &mut samples, &mut 0, None);
+    let p = enc
+        .protect(4, SampleCodec::Avc, &mut samples, &mut 0, None)
+        .unwrap();
     let seig = p.seig.unwrap();
     assert_eq!(seig.kid, [2; 16]);
     assert_eq!(seig.pattern, (1, 9));
@@ -403,9 +412,135 @@ fn keys_never_show_in_debug() {
                 rotate_s: 0,
                 systems: vec![],
                 pssh_data: vec![],
+                source: None,
             },
             [0; 16]
         )
         .is_err()
     );
+}
+
+fn period_key(n: u8, iv: Option<[u8; 16]>) -> PeriodKey {
+    PeriodKey::new(
+        ContentKey::new([n; 16], [n.wrapping_mul(0x11); 16]),
+        vec![(
+            DrmSystem::Widevine,
+            pssh_box(&WIDEVINE_SYSTEM_ID, &[[n; 16]], &[0x08, n]),
+        )],
+        vec![(DrmSystem::FairPlay, format!("skd://keys.example/{n}"))],
+        iv,
+    )
+}
+
+/// Keys from a key provider: nothing is known (or encrypted) for a period before it was
+/// prepared; a period without a key cannot be prepared (fail closed); the first answer of a
+/// period is pinned.
+#[test]
+fn source_keys_are_prepared_pinned_and_fail_closed() {
+    let src = MapSource::new(vec![
+        (4, period_key(4, None)),
+        (5, period_key(5, Some([9; 16]))),
+    ]);
+    let enc = source_encryptor(
+        Scheme::Cbcs,
+        10,
+        vec![DrmSystem::Widevine, DrmSystem::FairPlay],
+        src.clone(),
+        [0x11; 16],
+    );
+    assert!(enc.rotates() && enc.has_source());
+    assert_eq!(enc.kid(4), None, "not prepared yet");
+    let mut s = vec![vec![1u8; 64]];
+    assert!(
+        enc.protect(4, SampleCodec::Audio, &mut s, &mut 0, None)
+            .is_none()
+    );
+    assert_eq!(s, vec![vec![1u8; 64]], "nothing encrypted without a key");
+    assert!(enc.init_protection(SampleCodec::Audio, 4).is_none());
+    let e = enc.prepare(6).unwrap_err();
+    assert!(e.contains('6'), "{e}");
+    enc.prepare(4).unwrap();
+    enc.prepare(5).unwrap();
+    // The source changes its mind: the pinned key stays.
+    src.keys
+        .lock()
+        .unwrap()
+        .insert(4, Arc::new(period_key(7, None)));
+    enc.prepare(4).unwrap();
+    assert_eq!(enc.kid(4), Some([4; 16]));
+    assert_eq!(src.asked.lock().unwrap().as_slice(), &[6, 4, 5]);
+    // Per-key data: pssh box as given (version 1 with the key id), URIs, explicit IV.
+    assert_eq!(
+        enc.pssh(DrmSystem::Widevine, 5).unwrap(),
+        pssh_box(&WIDEVINE_SYSTEM_ID, &[[5; 16]], &[0x08, 5])
+    );
+    assert_eq!(enc.system_data(DrmSystem::Widevine, 5), Some(vec![0x08, 5]));
+    assert_eq!(
+        enc.pssh(DrmSystem::FairPlay, 5),
+        None,
+        "FairPlay has no pssh"
+    );
+    assert_eq!(
+        enc.key_uri(DrmSystem::FairPlay, 5).as_deref(),
+        Some("skd://keys.example/5")
+    );
+    // cbcs takes the provider's IV as the constant IV of that key, else its own.
+    assert_eq!(
+        enc.init_protection(SampleCodec::Avc, 5)
+            .unwrap()
+            .constant_iv,
+        Some([9; 16])
+    );
+    assert_eq!(
+        enc.init_protection(SampleCodec::Avc, 4)
+            .unwrap()
+            .constant_iv,
+        Some([0x11; 16])
+    );
+    let plain: Vec<u8> = (0..96).map(|i| i as u8).collect();
+    let mut s = vec![plain.clone()];
+    let p = enc
+        .protect(5, SampleCodec::Audio, &mut s, &mut 0, None)
+        .unwrap();
+    assert_eq!(p.seig.unwrap().constant_iv, Some([9; 16]));
+    assert_eq!(
+        decrypt_sample(Scheme::Cbcs, &[0x55; 16], &[9; 16], &p.aux[0], &s[0], false),
+        plain
+    );
+    assert!(enc.key_by_kid(&[5; 16]).is_some());
+    assert!(enc.key_by_kid(&[6; 16]).is_none());
+}
+
+#[test]
+fn pssh_boxes_parse_back() {
+    use super::super::boxes::parse_pssh;
+    let v0 = pssh_box(&WIDEVINE_SYSTEM_ID, &[], b"data");
+    let p = parse_pssh(&v0).unwrap();
+    assert_eq!(p.system_id, WIDEVINE_SYSTEM_ID);
+    assert!(p.kids.is_empty());
+    assert_eq!(p.data, b"data");
+    let v1 = pssh_box(&PLAYREADY_SYSTEM_ID, &[[1; 16], [2; 16]], b"");
+    let p = parse_pssh(&v1).unwrap();
+    assert_eq!(p.kids, vec![[1; 16], [2; 16]]);
+    assert!(p.data.is_empty());
+    // The W3C common format example (one key id, no data).
+    let w3c = unhex(
+        "00000034 70737368 01000000 1077efec c0b24d02 ace33c1e 52e2fb4b 00000001
+         01234567 89abcdef 01234567 89abcdef 00000000",
+    );
+    let p = parse_pssh(&w3c).unwrap();
+    assert_eq!(p.system_id, COMMON_SYSTEM_ID);
+    assert_eq!(p.kids, vec![arr16("0123456789abcdef0123456789abcdef")]);
+    // Broken boxes.
+    assert!(parse_pssh(&v0[..v0.len() - 1]).is_none());
+    let mut long = v0.clone();
+    long.push(0);
+    assert!(parse_pssh(&long).is_none());
+    let mut wrong = v0;
+    wrong[4..8].copy_from_slice(b"moov");
+    assert!(parse_pssh(&wrong).is_none());
+    let mut huge = v1;
+    huge[28..32].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(parse_pssh(&huge).is_none());
+    assert!(parse_pssh(&[]).is_none());
 }

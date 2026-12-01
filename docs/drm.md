@@ -2,8 +2,10 @@
 
 gammity can encrypt the CMAF segments of its HLS (fMP4) and DASH outputs with common encryption
 (ISO/IEC 23001-7) and signal the protection in the manifest and the playlists. gammity encrypts; it never issues
-licences. The keys come from a **key provider**; this version has the `static` provider (keys in the
-configuration). Key servers of DRM services (CPIX/SPEKE, Widevine, PlayReady, FairPlay) follow in a later version.
+licences. The keys come from a **key provider**: `static` (keys in the configuration), `cpix` (the key server of a
+DRM service over CPIX 2.3 or SPEKE v2: BuyDRM KeyOS, Axinom, EZDRM, DRMtoday and others; Widevine, PlayReady and
+FairPlay), `widevine` (the Widevine key API) or `playready` (a PlayReady key seed). See
+[Key providers](#key-providers) and [BuyDRM setup](#buydrm-setup).
 
 For a simple protection without a DRM service, the built-in AES-128 encryption of HLS (`encryption`, see
 [hls.md](hls.md#aes-128-encryption)) is still there. The two do not combine on one output.
@@ -52,12 +54,14 @@ For a simple protection without a DRM service, the built-in AES-128 encryption o
 | --- | --- | --- |
 | `provider` | The key provider. | (required) |
 | `scheme` | `cenc` (AES-128-CTR) or `cbcs` (AES-128-CBC, pattern 1:9). | `cenc` |
-| `systems` | `clearkey`, `widevine`, `playready` (`fairplay` needs a provider that returns `skd://` key URIs, which the static provider cannot). | `["clearkey"]` |
-| `rotate_s` | A new key every `rotate_s` seconds of media; needs a provider with more than one key. 0 keeps one key. | 0 |
+| `systems` | `clearkey` (static keys only), `widevine`, `playready`, `fairplay` (a `cpix` provider and `cbcs`). | `["clearkey"]` |
+| `rotate_s` | A new key every `rotate_s` seconds of media (a static provider needs more than one key; a key server is asked for a new key per period). 0 keeps one key. | 0 |
 
 
-Validation: an unknown provider, a system without the provider's `pssh` data, `fairplay`, a system listed
-twice, HLS with TS segments and `drm` together with `encryption` are errors. A key id or key that is not 32 hex
+Validation: an unknown provider, a system the provider cannot give (a static provider without its `pssh` data,
+`fairplay` without a `cpix` provider or without `cbcs`, `clearkey` with anything but static keys), a system listed
+twice, a key server address that is not `https://` (or carries credentials), a BuyDRM provider without `token`,
+unknown placeholders in `content_id`, HLS with TS segments and `drm` together with `encryption` are errors. A key id or key that is not 32 hex
 digits and `pssh` data that is not base64 are errors. **The members of an ABR ladder (`variants`) must have the
 same `drm`** (provider, scheme, systems, `rotate_s`): a member without it would be a clear rendition of a protected
 ladder, so a mismatch is an error. Warnings: `rotate_s` with a single key, `clearkey` while the ClearKey endpoint is
@@ -65,9 +69,188 @@ off, the ClearKey endpoint without `http.trusted_proxies` or with an allow list 
 **every output of a protected stream that has no `drm`** (an HTTP-TS, UDP or SRT output, or an HLS output without
 `drm`, gives the same pictures in the clear and is a way around the protection).
 
-Keys are read when an output is built. A changed or removed provider (also a key that comes from a changed
+Static keys are read when an output is built; key servers are asked as described under
+[Key providers](#key-providers). A changed or removed provider (also a key or credential that comes from a changed
 `${env:...}` variable) restarts the HLS and DASH outputs that use it; the review of a config change lists their
 streams. `settings.clearkey_licence` changes apply at once.
+
+## Key providers
+
+`static` keys are fine for tests and for a DRM service that was given the same keys by hand. With a DRM service
+gammity asks the service's **key server** for the keys instead:
+
+| Type | Talks to | Systems | Key ids made by |
+| --- | --- | --- | --- |
+| `cpix` | A CPIX 2.3 key server over HTTPS: `preset` `speke` (SPEKE v2), `buydrm` (BuyDRM KeyOS) or `cpix` (plain CPIX) | `widevine`, `playready`, `fairplay` | gammity |
+| `widevine` | The Widevine Common Encryption key API (signed JSON requests) | `widevine` | Widevine |
+| `playready` | Nothing: keys are derived from a PlayReady key seed | `playready` | gammity |
+
+Vendors known to accept CPIX/SPEKE v2 requests (check the details with your vendor): BuyDRM KeyOS, Axinom DRM,
+EZDRM, castLabs DRMtoday, PallyCon (DoveRunner), Irdeto, Verimatrix, Intertrust ExpressPlay and the AWS SPEKE
+reference server. Most of them hand out Widevine, PlayReady and
+FairPlay from one CPIX answer.
+
+### How keys are fetched
+
+- **Key ids** are made by gammity: the first 16 bytes of `SHA-256("gammity-drm-kid\0" provider "\0" content_id "\0"
+  key_period)`. They are the same after a restart, for every output with the same content id and on every node, so a
+  key server that keeps its keys per key id answers the same key again (CPIX key servers do).
+- `content_id` (default `{stream}`) is what the key server sees as the content (its licence policies are usually set
+  per content id); `{stream}` and `{output}` are replaced.
+- **Ahead of time**: a background task asks for the key of the first key period before the output's first segment,
+  and with `rotate_s` for the next two periods as soon as a period starts, so the packager never waits on the network.
+  Outputs with the same provider, content id, scheme, systems and `rotate_s` share one cache and one request. Keys
+  live in memory only (never on disk, never in the API, the logs or the metrics).
+- **Failures**: every request has a timeout (`timeout_s`, default 10) and is retried after connection errors,
+  timeouts, `408`, `429` and `5xx` (`retries`, default 2, with a growing pause). A refused credential (`401`, `403`) is
+  not retried. Redirects are never followed and answers are limited to 1 MiB. After a failed round the task tries
+  again with a growing pause (at most 30 s).
+- **Stale keys**: when a new key period starts and its key is not there, the newest key the provider gave is used for
+  it, but only while the provider's last answer is at most `max_stale_s` old (default 600). The period keeps that key
+  for good (every output and every playlist agrees on it).
+- **Fail closed**: past `max_stale_s`, or before the provider ever answered, there is no key and **the output publishes
+  nothing**: the segment is dropped (never sent in the clear), the playlists and the manifest answer an error, and the
+  output status is `failed` with the reason (the dashboard shows it), and the log has an error line. The first answer of the provider brings the output back.
+- Only HTTPS (rustls): the system trust store, or `tls.ca` (a PEM file) for a private CA; `tls.cert` and `tls.key` add a
+  client certificate (mutual TLS). Keys are taken in plain over TLS: a key server that encrypts the keys of its answer
+  (CPIX document keys) is refused with a clear error.
+- `GET /api/v1/drm/providers` shows every provider with its state (`idle`, `ok`, `error`, `invalid`), the last error,
+  the last answer and counters; `POST /api/v1/drm/providers/{id}/test` asks the provider once for a key for the
+  content id `gammity-test` and says whether a usable key and which signalling data came back (never the key). Both
+  are for admins.
+
+Common fields of `cpix` and `widevine`: `timeout_s`, `retries`, `max_stale_s`.
+
+### `cpix`
+
+```json
+{ "id": "drm", "type": "cpix", "url": "https://kms.example.com/speke/v2",
+  "content_id": "{stream}", "token": "${env:KMS_TOKEN}" }
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `preset` | `speke` (sends `X-Speke-Version: 2.0`), `buydrm`, or `cpix` (no SPEKE header). | `speke` |
+| `url` | The key server endpoint, `https://` only. | the preset's (BuyDRM); required otherwise |
+| `content_id` | Content id template (`{stream}`, `{output}`). | `{stream}` |
+| `token` | BuyDRM: the `auth-token` query parameter; otherwise `Authorization: Bearer`. Secret (`***` in the API). | none |
+| `username`, `password` | HTTP basic authentication. | none |
+| `headers` | Extra headers (an API key, ...); values are secrets. | none |
+| `tls` | `ca`, `cert`, `key`: PEM files (private CA, mutual TLS). | system trust store |
+
+What gammity sends: a CPIX 2.3 document with one `ContentKey` (with `commonEncryptionScheme`) per key period, one
+`DRMSystem` per key and signalled system (Widevine and PlayReady: `PSSH` and `ContentProtectionData`; FairPlay:
+`URIExtXKey` and `HLSSignalingData`), with rotation a `ContentKeyPeriod` per key (`index` = gammity's key period) and
+usage rules with a `KeyPeriodFilter`. What it takes from the answer: the key (`pskc:PlainValue`), `explicitIV` (with
+`cbcs`: the constant IV of that key), the `pssh` boxes as they came (the MPD `cenc:pssh`, the init segment, the HLS
+`data:` URIs; PlayReady's object also as `mspr:pro`), a `URIExtXKey` as the HLS key URI of its system, and for
+FairPlay the `skd://` URI (`URIExtXKey`, or the URI of the `HLSSignalingData` line).
+
+### `widevine`
+
+```json
+{ "id": "wv", "type": "widevine",
+  "url": "https://license.uat.widevine.com/cenc/getcontentkey/widevine_test",
+  "signer": "widevine_test", "signing_key": "${env:WV_KEY}", "signing_iv": "${env:WV_IV}" }
+```
+
+The request is signed as the key API defines it: AES-CBC (PKCS#7) of the SHA-1 of the request JSON with
+`signing_key` (32 or 64 hex digits) and `signing_iv` (32 hex digits). Widevine makes the key ids; with `rotate_s` the
+request names the crypto periods. The packager encrypts every track of an output with one key, so one track type is
+asked for: `track_type` (`SD`, `HD`, `UHD1`, `UHD2`, `AUDIO`; default `SD`, which every device may decrypt). `policy`
+names a licence policy. RSA request signing is not supported.
+
+### `playready`
+
+```json
+{ "id": "pr", "type": "playready", "key_seed": "${env:PR_KEY_SEED}",
+  "la_url": "https://playready.example.com/rightsmanager.asmx" }
+```
+
+The content key of a key id follows from the key seed (base64, at least 30 bytes) with the PlayReady key seed
+algorithm, so the licence server derives the same key from the key id in the header. gammity writes the PlayReady
+object itself: a `WRMHEADER` 4.0 (`AESCTR`, with the key checksum) for `cenc` or 4.3 (`AESCBC`) for `cbcs`, with the
+key id and `la_url`. No network is involved, so `max_stale_s` does not apply. A PlayReady *key service* (keys from a
+server) is a `cpix` provider.
+
+### FairPlay
+
+FairPlay works with a `cpix` provider and `scheme: "cbcs"` on HLS (fMP4): the media playlists get, per key period,
+
+```
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fps.example.com/key/1",KEYID=0x...,KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"
+```
+
+with `IV=0x...` after the URI when the key server fixed an IV for the key, and the multivariant playlist the same as
+`EXT-X-SESSION-KEY`. FairPlay has no `pssh` and no DASH signalling. The player needs the FairPlay certificate and the
+licence URL of your DRM service (player configuration, not gammity's).
+
+### Clear keys only from static providers
+
+`clearkey` is only allowed with a `static` provider: the ClearKey endpoint would hand the keys of a DRM service to any
+player in its allow list. The validation refuses it, and the endpoint never answers for an output that does not signal
+ClearKey.
+
+## BuyDRM setup
+
+BuyDRM KeyOS hands out keys over its CPIX API (`https://cpix.keyos.com/api/v4/getKeysNoEncryption`) and authenticates
+the request with a **JSON web token** (`auth-token`) that you make in the KeyOS account. The integration was built and
+tested against a local fake key server that speaks the same CPIX dialect; the first run against a real KeyOS account
+is a manual step. What you need from BuyDRM:
+
+1. A KeyOS account with **CPIX key exchange** (packager integration) enabled, and the DRM systems you want
+   (Widevine, PlayReady, FairPlay) switched on for it.
+2. The **authentication token** for the CPIX API (a JSON web token, made as KeyOS describes with their public x509
+   certificate). It goes into `token`, preferably as `${env:BUYDRM_TOKEN}`. It expires: make a new one in time.
+3. The **endpoint**: leave `url` out for the default above, or set the address BuyDRM gave you.
+4. Whether your account wants a **client certificate** (mutual TLS): if so, put the certificate and key (PEM) in
+   files and name them in `tls.cert` and `tls.key`.
+5. For FairPlay: the FairPlay certificate (`.cer`) and the licence server URL for the player. For Widevine and
+   PlayReady: the KeyOS licence URLs and the `x-keyos-authorization` header the player sends with each licence
+   request (your business logic makes it per viewer; gammity has nothing to do with licences).
+
+```json
+{
+  "drm": {
+    "providers": [
+      { "id": "buydrm", "type": "cpix", "preset": "buydrm",
+        "token": "${env:BUYDRM_TOKEN}", "content_id": "{stream}", "max_stale_s": 600 }
+    ]
+  },
+  "streams": [
+    { "id": "tv1", "outputs": [
+      { "type": "dash", "id": "dash",
+        "drm": { "provider": "buydrm", "systems": ["widevine", "playready"], "rotate_s": 3600 } },
+      { "type": "hls", "id": "hls", "container": "fmp4",
+        "drm": { "provider": "buydrm", "scheme": "cbcs", "systems": ["fairplay", "widevine", "playready"],
+                 "rotate_s": 3600 } }
+    ] }
+  ]
+}
+```
+
+Then check it:
+
+```sh
+export BUYDRM_TOKEN='eyJ...'        # in the environment of the gammity service
+curl -s -u admin -X POST http://127.0.0.1:8000/api/v1/drm/providers/buydrm/test
+# {"ok":true,"message":"the provider answered a usable key","duration_ms":180,
+#  "key_id":"...","systems":["widevine","playready"]}
+curl -s -u admin -X POST http://127.0.0.1:8000/api/v1/drm/providers/buydrm/test \
+  -H 'content-type: application/json' -d '{"systems":["fairplay"]}'
+curl -s -u admin http://127.0.0.1:8000/api/v1/drm/providers
+curl -s http://127.0.0.1:8000/dash/tv1/manifest.mpd | grep -A3 ContentProtection
+curl -s http://127.0.0.1:8000/hls/tv1/index.m3u8 | grep SESSION-KEY   # skd:// for FairPlay
+```
+
+A `401`/`403` in the test means the token is wrong or expired. Playback itself is the manual test: a player with the
+KeyOS licence URLs (Shaka Player or the BuyDRM player for Widevine/PlayReady in Chrome and Edge, AVPlayer or Safari for
+FairPlay) plays the outputs above. BuyDRM's own documentation is authoritative for the token and the licence
+headers; the CPIX dialect gammity uses (an `id`/`contentId` attribute, one `DRMSystem` per key and system, plain keys)
+follows the CPIX example BuyDRM publishes for packagers.
+
+Not covered: encrypted key delivery (CPIX document keys), XML signatures on the CPIX request, Widevine RSA request
+signing, and keys per track type (one key encrypts all tracks of an output).
 
 ## What the packager does
 
@@ -209,8 +392,21 @@ It needs ffmpeg (libx264, AAC) and takes about two minutes. It is not part of `c
 - Golden tests of the MPD `ContentProtection` elements and the HLS key tags; an HTTP test of the DASH and HLS routes
   with the ClearKey endpoint behind a token policy.
 - The browser test above.
+- Key providers (all against fake key servers on loopback, over HTTPS with a test CA, never the network):
+  golden CPIX requests (one key; rotation with FairPlay), a response in the shape of the DASH-IF CPIX 2.3 examples
+  (default namespace, whitespace in base64, a version 1 PlayReady `pssh`, FairPlay HLS signalling data), unusable
+  answers (missing keys, a `pssh` of another system, encrypted keys, cut-short XML); SPEKE headers and bearer token,
+  the BuyDRM `auth-token` over mutual TLS (and a refused handshake without the client certificate), no retry after
+  `401`, retries after `503`, timeouts, refused redirects; rotation with keys fetched ahead, the stale limit, fail
+  closed and recovery, a provider that never answered; the whole path from a configured BuyDRM provider to two
+  outputs sharing one request, the provider status and the test action. The packager publishes no segment and no
+  LL-HLS part of a key period without a key, and the ones it publishes decrypt. The Widevine signature is checked
+  by decrypting it with an independent CBC decryptor; the PlayReady key seed algorithm against values computed with
+  Python's `hashlib` from the specification's reference algorithm (no published test vector was found). Golden HLS
+  playlists with FairPlay (`skd://`, `IV`), and an MPD golden with the provider's Widevine and PlayReady boxes.
 
-Not covered: a byte comparison with files from an independent packager. Shaka Packager and Bento4 are not built
+Not covered: real Widevine, PlayReady and FairPlay playback (it needs a licence service: see
+[BuyDRM setup](#buydrm-setup) for the manual test), and a byte comparison with files from an independent packager. Shaka Packager and Bento4 are not built
 here and their binaries are not downloaded, so the hash comparison of the plan is skipped. The CENC specification's
 sample-layout examples are not available in a form that can be derived locally; the NIST vectors, the W3C `pssh`
 example, ffmpeg and Chromium's ClearKey CDM stand in for them.

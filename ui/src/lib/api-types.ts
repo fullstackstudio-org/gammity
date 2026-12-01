@@ -1325,6 +1325,65 @@ export interface DeviceTest {
 /** What a device test checked. */
 export type DeviceTestKind = "decode" | "filter";
 
+/** One key provider and how it is doing. */
+export interface DrmProviderInfo {
+  /** The last failure, or why the provider cannot be set up. */
+  error?: string | null;
+  /** When the last failure happened, Unix milliseconds. */
+  error_ms?: number | null;
+  /** Failed requests (after their retries). */
+  failures: number;
+  /** The provider id. */
+  id: string;
+  /** Keys received. */
+  keys: number;
+  /** When the provider last answered, Unix milliseconds. */
+  last_success_ms?: number | null;
+  /** Requests sent. */
+  requests: number;
+  /** Content ids being fetched for running outputs. */
+  sources: number;
+  /** Key periods that went on with the previous key because the provider was late
+   * (within `max_stale_s`). */
+  stale_uses: number;
+  /** `idle` (not asked yet), `ok` (the last request succeeded), `error` (the last request
+   * failed), or `invalid` (the provider cannot be set up: `error` says why). */
+  state: string;
+  /** `static`, `cpix`, `widevine` or `playready`. */
+  type: string;
+}
+
+/** Body of `POST /drm/providers/{id}/test` (optional). */
+export interface DrmProviderTestRequest {
+  /** The systems to ask signalling data for (`widevine`, `playready`, `fairplay`).
+   * Default: every system of the provider except FairPlay. */
+  systems?: DrmSystem[];
+}
+
+/** Answer of `POST /drm/providers/{id}/test`: one key request for the content id
+ * `gammity-test`. The key itself is never shown. */
+export interface DrmProviderTestResult {
+  /** How long it took, milliseconds. */
+  duration_ms: number;
+  /** The key id of the answer. */
+  key_id?: string | null;
+  /** What happened, for people. */
+  message: string;
+  /** The provider answered a usable key. */
+  ok: boolean;
+  /** The systems whose signalling data (pssh, key URI) came back. */
+  systems: string[];
+}
+
+/** Answer of `GET /drm/providers`. */
+export interface DrmProviders {
+  /** The providers, in configuration order. */
+  providers: DrmProviderInfo[];
+}
+
+/** A DRM system that an output signals. */
+export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
+
 /** One archive in `GET /dvr`. */
 export interface DvrArchiveEntry {
   /** Bytes on disk. */

@@ -100,6 +100,8 @@ struct Inner {
     previews: OnceLock<PreviewRegistry>,
     /// The HTTP pushes of the outputs, once the server has set them up.
     pushes: OnceLock<gammity_output::PushRegistry>,
+    /// The DRM key providers (AD-67), once the server has set them up.
+    drm: OnceLock<gammity_output::drm::DrmRegistry>,
     /// The running HLS outputs, once the server has set them up (low-latency figures).
     hls: OnceLock<HlsRegistry>,
     /// Conditional access, once the server has set it up.
@@ -140,6 +142,7 @@ impl StatsHub {
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
                 pushes: OnceLock::new(),
+                drm: OnceLock::new(),
                 hls: OnceLock::new(),
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
@@ -162,6 +165,18 @@ impl StatsHub {
     /// counts.
     pub fn set_pushes(&self, pushes: gammity_output::PushRegistry) {
         let _ = self.inner.pushes.set(pushes);
+    }
+
+    /// Lets `GET /drm/providers` and the provider test reach the DRM key providers. Only
+    /// the first registry set counts.
+    pub fn set_drm(&self, drm: gammity_output::drm::DrmRegistry) {
+        let _ = self.inner.drm.set(drm);
+    }
+
+    /// The DRM key providers, once set.
+    #[must_use]
+    pub fn drm(&self) -> Option<&gammity_output::drm::DrmRegistry> {
+        self.inner.drm.get()
     }
 
     /// Lets the stream status show the low-latency figures of running HLS outputs. Only the

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod cas;
 mod cluster;
+mod drm;
 mod dvr;
 mod link;
 mod link_wire;
@@ -21,6 +22,7 @@ mod stats;
 mod testing;
 pub use cas::*;
 pub use cluster::*;
+pub use drm::*;
 pub use dvr::*;
 pub use link::*;
 pub use link_wire::*;
@@ -3542,6 +3544,9 @@ struct ApiTypes {
     dvr_programmes: DvrProgrammes,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
+    drm_providers: DrmProviders,
+    drm_provider_test_request: DrmProviderTestRequest,
+    drm_provider_test: DrmProviderTestResult,
     test_response: TestResponse,
     probe_response: ProbeResponse,
     stream_ecm: StreamEcm,

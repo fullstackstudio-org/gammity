@@ -461,11 +461,13 @@ impl CmafStore {
             super::boxes::SampleEntry::Hevc(_) => super::encrypt::SampleCodec::Hevc,
             super::boxes::SampleEntry::Audio { .. } => super::encrypt::SampleCodec::Audio,
         };
+        // A key period whose key is not known has no init segment (never a clear one).
+        let protection = enc.init_protection(codec, drm_period)?;
         Some(Bytes::from(super::boxes::init_segment_protected(
             &t.entry,
             t.timescale,
             t.language.as_deref(),
-            Some(&enc.init_protection(codec, drm_period)),
+            Some(&protection),
         )))
     }
 

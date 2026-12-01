@@ -179,6 +179,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_dvr(engine.dvr().clone())
         .with_transcoders(engine.transcoders().clone());
     api.hub().set_pushes(engine.play().pushes().clone());
+    api.hub().set_drm(engine.play().drm().clone());
     // One capability probe for the API and the workers: a refresh there is what they use.
     engine
         .transcoders()

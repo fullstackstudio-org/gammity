@@ -4183,6 +4183,184 @@
         }
       ]
     },
+    "DrmProviderInfo": {
+      "description": "One key provider and how it is doing.",
+      "properties": {
+        "error": {
+          "description": "The last failure, or why the provider cannot be set up.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_ms": {
+          "description": "When the last failure happened, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failures": {
+          "description": "Failed requests (after their retries).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "The provider id.",
+          "type": "string"
+        },
+        "keys": {
+          "description": "Keys received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_success_ms": {
+          "description": "When the provider last answered, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "requests": {
+          "description": "Requests sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sources": {
+          "description": "Content ids being fetched for running outputs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stale_uses": {
+          "description": "Key periods that went on with the previous key because the provider was late\n(within `max_stale_s`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`idle` (not asked yet), `ok` (the last request succeeded), `error` (the last request\nfailed), or `invalid` (the provider cannot be set up: `error` says why).",
+          "type": "string"
+        },
+        "type": {
+          "description": "`static`, `cpix`, `widevine` or `playready`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "state",
+        "requests",
+        "failures",
+        "keys",
+        "stale_uses",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "DrmProviderTestRequest": {
+      "description": "Body of `POST /drm/providers/{id}/test` (optional).",
+      "properties": {
+        "systems": {
+          "default": [],
+          "description": "The systems to ask signalling data for (`widevine`, `playready`, `fairplay`).\nDefault: every system of the provider except FairPlay.",
+          "items": {
+            "$ref": "#/$defs/DrmSystem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "DrmProviderTestResult": {
+      "description": "Answer of `POST /drm/providers/{id}/test`: one key request for the content id\n`gammity-test`. The key itself is never shown.",
+      "properties": {
+        "duration_ms": {
+          "description": "How long it took, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key_id": {
+          "description": "The key id of the answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "The provider answered a usable key.",
+          "type": "boolean"
+        },
+        "systems": {
+          "description": "The systems whose signalling data (pssh, key URI) came back.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "message",
+        "duration_ms",
+        "systems"
+      ],
+      "type": "object"
+    },
+    "DrmProviders": {
+      "description": "Answer of `GET /drm/providers`.",
+      "properties": {
+        "providers": {
+          "description": "The providers, in configuration order.",
+          "items": {
+            "$ref": "#/$defs/DrmProviderInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "providers"
+      ],
+      "type": "object"
+    },
+    "DrmSystem": {
+      "description": "A DRM system that an output signals.",
+      "oneOf": [
+        {
+          "const": "clearkey",
+          "description": "W3C ClearKey: the key itself from the ClearKey licence endpoint\n(`settings.clearkey_licence`). For tests.",
+          "type": "string"
+        },
+        {
+          "const": "widevine",
+          "description": "Google Widevine (needs the provider's Widevine `pssh` data).",
+          "type": "string"
+        },
+        {
+          "const": "playready",
+          "description": "Microsoft PlayReady (needs the provider's PlayReady object).",
+          "type": "string"
+        },
+        {
+          "const": "fairplay",
+          "description": "Apple FairPlay (needs a `cpix` key provider that returns `skd://` key URIs, and the\n`cbcs` scheme).",
+          "type": "string"
+        }
+      ]
+    },
     "DvrArchiveEntry": {
       "description": "One archive in `GET /dvr`.",
       "properties": {
@@ -18212,6 +18390,15 @@
     "create_user": {
       "$ref": "#/$defs/CreateUserRequest"
     },
+    "drm_provider_test": {
+      "$ref": "#/$defs/DrmProviderTestResult"
+    },
+    "drm_provider_test_request": {
+      "$ref": "#/$defs/DrmProviderTestRequest"
+    },
+    "drm_providers": {
+      "$ref": "#/$defs/DrmProviders"
+    },
     "dvr_deleted": {
       "$ref": "#/$defs/DvrDeleted"
     },
@@ -18517,6 +18704,9 @@
     "dvr_programmes",
     "monitoring_status",
     "exporter_test",
+    "drm_providers",
+    "drm_provider_test_request",
+    "drm_provider_test",
     "test_response",
     "probe_response",
     "stream_ecm",

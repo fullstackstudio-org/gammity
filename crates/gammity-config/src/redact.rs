@@ -6,7 +6,8 @@
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
 //!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`, `secret`,
-//!   `previous_secret`, `next_secret`, `previous_key`, the `secret` and `recovery_codes` of a
+//!   `previous_secret`, `next_secret`, `previous_key`, `signing_key`, `signing_iv`,
+//!   `key_seed`, the `secret` and `recovery_codes` of a
 //!   user's `totp`), and every element of a list under such a key (`token_deny`,
 //!   `recovery_codes`); a `tls` object holds no secrets (its `key` is a file path),
 //! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
@@ -69,6 +70,11 @@ pub const SECRET_KEYS: &[&str] = &[
     "access_key",
     "secret_key",
     "session_token",
+    // DRM key providers (AD-67): the Widevine request signing key and IV, the PlayReady key
+    // seed.
+    "signing_key",
+    "signing_iv",
+    "key_seed",
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with
@@ -1071,6 +1077,51 @@ mod tests {
         assert_eq!(ex[2]["url"], "https://hooks.example.com/in?token=***");
         assert_eq!(ex[3]["url"], "${env:SLACK_URL}");
         assert_eq!(placeholders(&v).len(), 3, "{:?}", placeholders(&v));
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v, original);
+    }
+
+    /// DRM key provider credentials (AD-67): the BuyDRM token, a basic password, header
+    /// values, the Widevine signing key and IV and the PlayReady key seed are redacted and put
+    /// back; the TLS file paths, the URL and the signer stay visible.
+    #[test]
+    fn drm_provider_credentials_are_redacted_and_restored() {
+        let original = json!({
+            "drm": { "providers": [
+                { "id": "buydrm", "type": "cpix", "preset": "buydrm", "token": "eyJhbGciOi.jwt.sig",
+                  "tls": { "ca": "/etc/ca.pem", "cert": "/etc/c.pem", "key": "/etc/c.key" } },
+                { "id": "speke", "type": "cpix", "url": "https://kms.example/speke?tenant=abc",
+                  "username": "u", "password": "pw-123456", "headers": { "X-Api-Key": "api-key-789" } },
+                { "id": "wv", "type": "widevine", "url": "https://wv.example/", "signer": "studio",
+                  "signing_key": "1ae8ccd0e7985cc0b6203a55855a1034", "signing_iv": "d58ce954203b7c9a9a9d467f59839249" },
+                { "id": "pr", "type": "playready", "key_seed": "XVBovsmzhP9gRIZxWfFta3VVRPzVEWmJsazEJ46I",
+                  "la_url": "https://pr.example/" }
+            ] }
+        });
+        let mut v = original.clone();
+        redact(&mut v);
+        let p = &v["drm"]["providers"];
+        assert_eq!(p[0]["token"], REDACTED);
+        assert_eq!(p[0]["tls"]["key"], "/etc/c.key");
+        assert_eq!(p[1]["password"], REDACTED);
+        assert_eq!(p[1]["headers"]["X-Api-Key"], REDACTED);
+        assert_eq!(p[1]["url"], "https://kms.example/speke?tenant=***");
+        assert_eq!(p[2]["signing_key"], REDACTED);
+        assert_eq!(p[2]["signing_iv"], REDACTED);
+        assert_eq!(p[2]["signer"], "studio");
+        assert_eq!(p[3]["key_seed"], REDACTED);
+        let text = v.to_string();
+        for secret in [
+            "eyJhbG",
+            "pw-123456",
+            "api-key-789",
+            "1ae8ccd0",
+            "d58ce954",
+            "XVBovsmz",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
         let issues = restore(&mut v, &original, "");
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(v, original);

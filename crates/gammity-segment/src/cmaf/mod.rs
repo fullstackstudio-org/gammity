@@ -74,7 +74,8 @@ const MAX_AUDIO_TRACKS: usize = 8;
 /// Decode time of the first segment on the timeline. Leaves room for audio that starts
 /// before the video: broadcast multiplexes carry audio up to a few seconds ahead of the
 /// pictures it belongs with, so the first segment's audio can start that much earlier.
-const TIMELINE_START: u64 = 10 * PTS_HZ;
+/// (A key provider prefetches the key of its key period before the first segment.)
+pub const TIMELINE_START: u64 = 10 * PTS_HZ;
 /// A timeline that moves more than this ahead of where the previous segment ended is
 /// treated as a discontinuity even when the cutter did not flag one.
 const MAX_GAP_90K: i64 = 5 * PTS_HZ as i64;
@@ -264,6 +265,9 @@ pub enum Packaged {
     Unsupported(String),
     /// Not enough known yet (no PMT, no parameter sets): nothing to publish for this segment.
     Pending,
+    /// The DRM key of the segment's key period is not available (AD-67): nothing is
+    /// published for it (fail closed); the reason is for the output status.
+    KeyUnavailable(String),
 }
 
 /// One CMAF chunk (`moof` + `mdat`) of a track: its samples in one part (LL-HLS, AD-28).
@@ -329,6 +333,9 @@ pub enum PartOutcome {
     /// Nothing to publish for this part (no PMT or parameter sets yet, or its segment could
     /// not start).
     Pending,
+    /// The DRM key of the segment's key period is not available (AD-67): the segment is not
+    /// started and nothing is published (fail closed); the reason.
+    KeyUnavailable(String),
 }
 
 /// The result of [`Packager::push_part`].
@@ -1261,10 +1268,11 @@ impl Packager {
             .map(|(i, entry)| {
                 let t = &self.tracks[*i];
                 let timescale = t.timescale();
+                // The key period was prepared before (`prepare_key`): its key is known.
                 let protection = self
                     .drm
                     .as_ref()
-                    .map(|e| e.init_protection(t.codec(), drm_period));
+                    .and_then(|e| e.init_protection(t.codec(), drm_period));
                 TrackInfo {
                     name: t.name.clone(),
                     key: format!("{}_{sequence}", t.name),
@@ -1340,6 +1348,9 @@ impl Packager {
         let start_90k = rescale(runs[anchor_index].1.base, ts, PTS_HZ as u32);
         let duration_90k = rescale(runs[anchor_index].1.duration, ts, PTS_HZ as u32);
         let drm_period = self.drm_period(start_90k);
+        if let Err(reason) = self.prepare_key(drm_period) {
+            return Packaged::KeyUnavailable(reason);
+        }
         let fragments: Vec<TrackFragment> = runs
             .into_iter()
             .map(|(i, mut run)| {
@@ -1364,6 +1375,15 @@ impl Packager {
             key_period: None,
             drm_period,
         })
+    }
+
+    /// Makes sure the key of `drm_period` is known (with keys from a key provider: pinned)
+    /// before anything of a segment is encrypted or published.
+    fn prepare_key(&self, drm_period: Option<u64>) -> Result<(), String> {
+        match (&self.drm, drm_period) {
+            (Some(enc), Some(period)) => enc.prepare(period),
+            _ => Ok(()),
+        }
     }
 
     /// Encrypts the samples of `run` (of track `i`) in place with the key of `drm_period`
@@ -1392,6 +1412,19 @@ impl Packager {
             &mut self.iv_counter,
             params.as_deref(),
         );
+        let Some(protection) = protection else {
+            // The key period was not prepared (cannot happen: segments prepare their key
+            // first). Never publish the clear samples of a protected output.
+            tracing::error!(
+                period,
+                "DRM: no key for a prepared key period; samples dropped"
+            );
+            for (s, mut d) in run.samples.iter_mut().zip(data) {
+                d.fill(0);
+                s.data = d;
+            }
+            return None;
+        };
         for (s, d) in run.samples.iter_mut().zip(data) {
             s.data = d;
         }
@@ -1606,7 +1639,10 @@ impl Packager {
         } else {
             self.first_part(sequence, span, keyframe, now)
         };
-        if matches!(outcome, PartOutcome::Pending) {
+        if matches!(
+            outcome,
+            PartOutcome::Pending | PartOutcome::KeyUnavailable(_)
+        ) {
             self.clear_samples();
         }
         PartPackaged {
@@ -1729,6 +1765,9 @@ impl Packager {
         let ts = self.tracks[anchor].timescale();
         let start_90k = rescale(anchor_run.base, ts, PTS_HZ as u32);
         let drm_period = self.drm_period(start_90k);
+        if let Err(reason) = self.prepare_key(drm_period) {
+            return PartOutcome::KeyUnavailable(reason);
+        }
         let anchor_chunk = self.finish_chunk(anchor, &mut anchor_run, 0, drm_period);
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,

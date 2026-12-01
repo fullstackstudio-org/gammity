@@ -297,10 +297,9 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
     let key_period = enc.key_period(period.start_90k);
     // With rotating keys the manifest names no key: the key of each fragment is in its `seig`
     // group and `pssh` (players that read key ids from the manifest would not follow).
-    let default_kid = if enc.rotates() {
-        String::new()
-    } else {
-        format!(" cenc:default_KID=\"{}\"", uuid(&enc.kid(key_period)))
+    let default_kid = match enc.kid(key_period) {
+        Some(kid) if !enc.rotates() => format!(" cenc:default_KID=\"{}\"", uuid(&kid)),
+        _ => String::new(),
     };
     let _ = writeln!(
         out,
@@ -335,11 +334,11 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
                 }
             }
             DrmSystem::PlayReady => {
-                if let Some(pro) = enc.system_data(system) {
-                    let _ = writeln!(out, "        <mspr:pro>{}</mspr:pro>", base64(pro));
+                if let Some(pro) = enc.system_data(system, key_period) {
+                    let _ = writeln!(out, "        <mspr:pro>{}</mspr:pro>", base64(&pro));
                 }
             }
-            DrmSystem::Widevine => {}
+            DrmSystem::Widevine | DrmSystem::FairPlay => {}
         }
         out.push_str("      </ContentProtection>\n");
     }
@@ -766,5 +765,64 @@ mod tests {
         // A clear manifest is unchanged: no namespaces, no protection.
         let xml = render(&[segment(&audio_period(None))], &opts(Some("clearkey")));
         assert!(!xml.contains("cenc") && !xml.contains("ContentProtection"));
+    }
+
+    /// Keys from a key provider (CPIX): the provider's `pssh` boxes as they came (PlayReady
+    /// version 1 with the key id), the PlayReady object from the PlayReady box, and nothing
+    /// for FairPlay (an HLS-only system).
+    #[test]
+    fn provider_keys_signal_widevine_and_playready_golden() {
+        use crate::cmaf::boxes::pssh_box;
+        use crate::cmaf::encrypt::{
+            ContentKey, DrmSystem, MapSource, PLAYREADY_SYSTEM_ID, PeriodKey, Scheme,
+            WIDEVINE_SYSTEM_ID, source_encryptor,
+        };
+        let key = PeriodKey::new(
+            ContentKey::new([3; 16], [4; 16]),
+            vec![
+                (
+                    DrmSystem::Widevine,
+                    pssh_box(&WIDEVINE_SYSTEM_ID, &[], &[0x12, 3]),
+                ),
+                (
+                    DrmSystem::PlayReady,
+                    pssh_box(&PLAYREADY_SYSTEM_ID, &[[3; 16]], &[0xaa, 3]),
+                ),
+            ],
+            vec![(DrmSystem::FairPlay, "skd://x/3".into())],
+            None,
+        );
+        let enc = source_encryptor(
+            Scheme::Cbcs,
+            0,
+            vec![
+                DrmSystem::Widevine,
+                DrmSystem::PlayReady,
+                DrmSystem::FairPlay,
+            ],
+            MapSource::new(vec![(0, key)]),
+            [0; 16],
+        );
+        enc.prepare(0).unwrap();
+        let p = audio_period(Some(enc));
+        let xml = render(&[segment(&p)], &opts(None));
+        well_formed(&xml);
+        let expected = "      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" \
+             value=\"cbcs\" cenc:default_KID=\"03030303-0303-0303-0303-030303030303\"/>\n\
+             \x20     <ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\" \
+             value=\"Widevine\">\n\
+             \x20       <cenc:pssh>AAAAInBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAAISAw==</cenc:pssh>\n\
+             \x20     </ContentProtection>\n\
+             \x20     <ContentProtection schemeIdUri=\"urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95\" \
+             value=\"MSPR 2.0\">\n\
+             \x20       <cenc:pssh>AAAANnBzc2gBAAAAmgTweZhAQoarkuZb4IhflQAAAAEDAwMDAwMDAwMDAwMDAwMDAAAAAqoD</cenc:pssh>\n\
+             \x20       <mspr:pro>qgM=</mspr:pro>\n\
+             \x20     </ContentProtection>\n\
+             \x20     <Representation id=\"audio0_100\"";
+        assert!(xml.contains(expected), "{xml}");
+        assert!(
+            !xml.contains("FairPlay") && !xml.contains("94ce86fb"),
+            "{xml}"
+        );
     }
 }

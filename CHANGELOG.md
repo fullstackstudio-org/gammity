@@ -9,6 +9,21 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DRM key providers (task 16.4, AD-67): HLS (fMP4) and DASH outputs with `drm` take their keys from the key server of
+  a DRM service. `drm.providers[]` gets the types `cpix` (CPIX 2.3 over HTTPS with the presets `speke` for SPEKE v2,
+  `buydrm` for BuyDRM KeyOS with its `auth-token`, and plain `cpix`; token, basic or header authentication, a private
+  CA and mutual TLS), `widevine` (the Widevine key API with AES-signed requests) and `playready` (keys from a key seed,
+  with a PlayReady header written by gammity). Widevine and PlayReady `pssh` boxes, `ContentProtectionData` and key
+  URIs come from the provider's answer; FairPlay is signalled in HLS with the provider's `skd://` URI,
+  `KEYFORMAT="com.apple.streamingkeydelivery"` and its IV (`cbcs` only). Keys are fetched ahead of rotation, cached in
+  memory only and shared by outputs with the same content id; a provider failure keeps the last key for at most
+  `max_stale_s` (default 600 s), then the output publishes nothing and is `failed` until the provider answers again
+  (fail closed, never clear). HTTPS via rustls only, no redirects, bounded answers, timeouts and retries. Credentials
+  are secrets (`***` in the API, put back on save). `GET /api/v1/drm/providers` shows the state and last error of every
+  provider and `POST /api/v1/drm/providers/{id}/test` asks one for a test key. ClearKey is now refused with keys of a
+  DRM service. Tested against fake key servers only; docs/drm.md has the BuyDRM setup the operator completes with a
+  KeyOS account.
+
 - `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
   the qdiscs over rtnetlink) without root and reports, per check, a severity, what it found, the recommended value, why
   it matters and the command that fixes it: `rmem_max`/`wmem_max`/`netdev_max_backlog`, packets dropped in the input

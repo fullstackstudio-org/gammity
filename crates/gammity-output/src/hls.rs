@@ -1853,7 +1853,7 @@ impl HlsFactory {
                 Some(
                     registry
                         .drm()
-                        .encryptor(d)
+                        .encryptor(d, stream_id, &cfg.id)
                         .map_err(OutputBuildError::Invalid)?,
                 )
             }

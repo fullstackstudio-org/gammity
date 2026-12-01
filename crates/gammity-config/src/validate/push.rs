@@ -25,7 +25,7 @@ const MAX_RETRIES: u64 = 20;
 const MAX_QUEUE: u64 = 4096;
 
 /// Whether `name` is a valid HTTP header name (RFC 9110 token).
-fn is_header_name(name: &str) -> bool {
+pub(super) fn is_header_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()

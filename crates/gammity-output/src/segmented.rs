@@ -813,6 +813,7 @@ impl CmafPipeline {
                 self.store.push_part_at(p, now);
             }
             PartOutcome::Unsupported(reason) => self.set_unsupported(Some(reason), status),
+            PartOutcome::KeyUnavailable(reason) => self.set_key_unavailable(reason, status),
             PartOutcome::Pending => {}
         }
     }
@@ -848,11 +849,31 @@ impl CmafPipeline {
                 self.store.push_at(s, now);
             }
             Packaged::Unsupported(reason) => self.set_unsupported(Some(reason), status),
+            Packaged::KeyUnavailable(reason) => self.set_key_unavailable(reason, status),
             Packaged::Pending => {}
         }
         if let Some(subs) = &mut self.subtitles {
             subs.push(segment, sequence, window);
         }
+    }
+
+    /// No DRM key for the segment's key period (AD-67): fail closed. The output stops
+    /// serving (its segments are dropped, playlists and manifests answer the reason) and its
+    /// status is `failed` until the key provider answers again.
+    fn set_key_unavailable(&self, reason: String, status: &watch::Sender<OutputStatus>) {
+        let mut current = self
+            .unsupported
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if current.as_deref() == Some(reason.as_str()) {
+            return;
+        }
+        tracing::error!(reason = %reason, "output stops publishing: no DRM key (fail closed)");
+        self.store.clear();
+        status.send_replace(OutputStatus::Failed {
+            reason: reason.clone(),
+        });
+        *current = Some(reason);
     }
 
     fn set_unsupported(&self, reason: Option<String>, status: &watch::Sender<OutputStatus>) {
