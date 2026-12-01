@@ -77,7 +77,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 ## Documentation
 
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
-- [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation, the streams list, the stream page, the config section.
+- [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation and names, the overview, the streams list, the new stream wizard, the stream page, DVB, settings.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
