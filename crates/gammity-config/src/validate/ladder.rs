@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use super::Validator;
-use crate::model::{Config, HlsContainer, Input, Output, Stream};
+use crate::model::{Config, HlsContainer, Input, Output, OutputDrm, Stream};
 
 /// The transcoder that feeds `stream`: the one of its first enabled input by priority, when
 /// that is a `transcode` input (the outputs of such a stream cut on the ladder's grid).
@@ -39,15 +39,36 @@ impl Kind {
         }
     }
 
-    /// `(segment_s, split_at_cues)` of the first enabled output of `stream` of this kind.
-    fn matching(self, stream: &Stream) -> Option<(u32, bool)> {
+    /// `(segment_s, split_at_cues, drm)` of the first enabled output of `stream` of this kind
+    /// (the one a ladder serves as the variant).
+    fn matching(self, stream: &Stream) -> Option<(u32, bool, Option<&OutputDrm>)> {
         stream.outputs.iter().find_map(|o| match (o, self) {
             (Output::Hls(h), Self::Hls(c)) if h.enabled && h.container == c => {
-                Some((h.segment_s, h.split_at_cues))
+                Some((h.segment_s, h.split_at_cues, h.drm.as_ref()))
             }
-            (Output::Dash(d), Self::Dash) if d.enabled => Some((d.segment_s, d.split_at_cues)),
+            (Output::Dash(d), Self::Dash) if d.enabled => {
+                Some((d.segment_s, d.split_at_cues, d.drm.as_ref()))
+            }
             _ => None,
         })
+    }
+}
+
+/// A `drm` for a message.
+fn describe_drm(drm: Option<&OutputDrm>) -> String {
+    match drm {
+        None => "no drm".to_owned(),
+        Some(d) => format!(
+            "drm {{ provider {:?}, scheme {}, systems [{}], rotate_s {} }}",
+            d.provider,
+            d.scheme.as_str(),
+            d.systems
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            d.rotate_s
+        ),
     }
 }
 
@@ -58,14 +79,21 @@ impl Validator {
         let mut ladder_transcoders: HashSet<&str> = HashSet::new();
         for (si, s) in c.streams.iter().enumerate() {
             for (oi, o) in s.outputs.iter().enumerate() {
-                let (kind, variants, segment_s, split) = match o {
+                let (kind, variants, segment_s, split, drm) = match o {
                     Output::Hls(h) => (
                         Kind::Hls(h.container),
                         &h.variants,
                         h.segment_s,
                         h.split_at_cues,
+                        h.drm.as_ref(),
                     ),
-                    Output::Dash(d) => (Kind::Dash, &d.variants, d.segment_s, d.split_at_cues),
+                    Output::Dash(d) => (
+                        Kind::Dash,
+                        &d.variants,
+                        d.segment_s,
+                        d.split_at_cues,
+                        d.drm.as_ref(),
+                    ),
                     _ => continue,
                 };
                 if variants.is_empty() {
@@ -102,13 +130,27 @@ impl Validator {
                         self.error(&path, message);
                         continue;
                     };
-                    let Some((their_segment_s, their_split)) = kind.matching(vs) else {
+                    let Some((their_segment_s, their_split, their_drm)) = kind.matching(vs) else {
                         self.error(
                             &path,
                             format!("stream {v:?} has no enabled {}", kind.label()),
                         );
                         continue;
                     };
+                    if their_drm != drm {
+                        // A member without the same protection is a clear (or differently
+                        // keyed) rendition inside a protected ladder.
+                        self.error(
+                            &path,
+                            format!(
+                                "the {} of stream {v:?} has {}, this output {}: ladder members \
+                                 must use the same drm (provider, scheme, systems, rotate_s)",
+                                kind.label(),
+                                describe_drm(their_drm),
+                                describe_drm(drm)
+                            ),
+                        );
+                    }
                     let theirs = ladder_transcoder(vs);
                     if let Some(t) = theirs {
                         ladder_transcoders.insert(t);

@@ -104,6 +104,40 @@ fn ladder_members_must_share_the_segment_length() {
     assert_warning(&c, "streams[1].outputs[0].variants[0]", "segment_s 3");
 }
 
+/// AD-67: a member without the same `drm` would be a clear (or differently keyed)
+/// rendition of a protected ladder.
+#[test]
+fn ladder_members_must_use_the_same_drm() {
+    let drm = json!({ "provider": "p", "systems": ["clearkey"] });
+    let mut c = config();
+    c["drm"] = json!({ "providers": [
+        { "id": "p", "type": "static", "keys": [
+            { "key_id": "0123456789abcdef0123456789abcdef", "key": "00112233445566778899aabbccddeeff" },
+            { "key_id": "fedcba9876543210fedcba9876543210", "key": "ffeeddccbbaa99887766554433221100" }
+        ] }
+    ] });
+    c["settings"] = json!({ "clearkey_licence": {} });
+    for s in 1..=2 {
+        c["streams"][s]["outputs"][1]["drm"] = drm.clone();
+    }
+    // `sd` and `ld` have the same drm on their DASH outputs; `ld` has none.
+    assert_error(&c, "streams[1].outputs[1].variants[1]", "no drm");
+    // Another scheme on a member.
+    c["streams"][3]["outputs"][1]["drm"] = json!({ "provider": "p", "scheme": "cbcs" });
+    assert_error(&c, "streams[1].outputs[1].variants[1]", "scheme cbcs");
+    c["streams"][3]["outputs"][1]["drm"] = json!({ "provider": "p", "rotate_s": 60 });
+    assert_error(&c, "streams[1].outputs[1].variants[1]", "rotate_s 60");
+    // All the same: no ladder error.
+    c["streams"][3]["outputs"][1]["drm"] = drm.clone();
+    let issues: Vec<_> = gammity_config::validate::validate(
+        &serde_json::from_value::<gammity_config::model::Config>(c).unwrap(),
+    )
+    .into_iter()
+    .filter(|i| i.path.contains("variants"))
+    .collect();
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
 #[test]
 fn ladder_members_should_agree_on_split_at_cues() {
     let mut c = config();
