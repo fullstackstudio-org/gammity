@@ -1230,6 +1230,12 @@ impl Ctx<'_> {
                 item.description =
                     "Monitoring exporters change live; streams are not affected.".to_owned();
             }
+            (Section::Drm, _) => {
+                item.description = format!(
+                    "{fields} change: the HLS and DASH outputs that encrypt with them restart \
+                     with the new keys (listed with their streams)."
+                );
+            }
             _ => {
                 item.description = format!("Applies {fields} live; nothing restarts.");
             }

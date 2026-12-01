@@ -214,6 +214,28 @@ pub fn output_fingerprint(output: &Output) -> u64 {
     h.finish()
 }
 
+/// [`output_fingerprint`] of an output of a stream, with the key generation of its DRM key
+/// provider (AD-67): an output that encrypts restarts when its keys change, even when its own
+/// config did not.
+#[must_use]
+pub fn stream_output_fingerprint(output: &Output, play: &PlayRegistry) -> u64 {
+    let drm = match output {
+        Output::Hls(o) => o.drm.as_ref(),
+        Output::Dash(o) => o.drm.as_ref(),
+        _ => None,
+    };
+    let base = output_fingerprint(output);
+    match drm {
+        None => base,
+        Some(d) => {
+            let mut h = DefaultHasher::new();
+            base.hash(&mut h);
+            play.drm().generation(&d.provider).hash(&mut h);
+            h.finish()
+        }
+    }
+}
+
 /// Fingerprint of the recording part of the `dvr` section: a change restarts the recorder (and
 /// only the recorder). The play-side settings (`play`, `max_clip_h`, `max_event_h`,
 /// `epg_padding_s`, `encryption`, `sync`) are read per request and never restart it.
@@ -618,7 +640,7 @@ pub fn build_stream(
         {
             Ok(factory) => outputs.push(OutputSpec {
                 id: OutputId::new(output.id()),
-                fingerprint: output_fingerprint(output),
+                fingerprint: stream_output_fingerprint(output, ctx.play),
                 factory,
             }),
             Err(reason) => output_problems.push(OutputProblem {
@@ -1367,5 +1389,40 @@ mod tests {
         let fa = output_fingerprint(&a.outputs[0]);
         assert_eq!(fa, output_fingerprint(&a.outputs[0].clone()));
         assert_ne!(fa, output_fingerprint(&a.outputs[1]));
+    }
+
+    /// A new key of the provider changes the fingerprint of an encrypting output (it
+    /// restarts with the new key), not of the others.
+    #[test]
+    fn a_new_drm_key_changes_the_fingerprint_of_the_encrypting_outputs() {
+        let a: gammity_config::model::Stream = serde_json::from_str(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+                 "outputs": [{ "type": "dash", "id": "d", "drm": { "provider": "p" } },
+                             { "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
+        )
+        .unwrap();
+        let config = |key: &str| -> gammity_config::model::Config {
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "drm": { "providers": [{ "id": "p", "type": "static",
+                    "keys": [{ "key_id": "0123456789abcdef0123456789abcdef", "key": key }] }] }
+            }))
+            .unwrap()
+        };
+        let play = PlayRegistry::default();
+        play.drm()
+            .configure(&config("00112233445566778899aabbccddeeff"));
+        let (d1, u1) = (
+            stream_output_fingerprint(&a.outputs[0], &play),
+            stream_output_fingerprint(&a.outputs[1], &play),
+        );
+        // The same keys again: unchanged.
+        play.drm()
+            .configure(&config("00112233445566778899aabbccddeeff"));
+        assert_eq!(d1, stream_output_fingerprint(&a.outputs[0], &play));
+        play.drm()
+            .configure(&config("ffeeddccbbaa99887766554433221100"));
+        assert_ne!(d1, stream_output_fingerprint(&a.outputs[0], &play));
+        assert_eq!(u1, stream_output_fingerprint(&a.outputs[1], &play));
     }
 }

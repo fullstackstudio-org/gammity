@@ -34,7 +34,7 @@ pub const CLEARKEY_DIR: &str = "drm";
 pub const MAX_LICENCE_REQUEST: usize = 8 * 1024;
 
 /// The keys of one provider, resolved from the configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderKeys {
     /// The content keys, in order.
     pub keys: Vec<ContentKey>,
@@ -78,6 +78,8 @@ impl ProviderKeys {
 #[derive(Debug, Default)]
 struct State {
     providers: HashMap<String, Result<ProviderKeys, String>>,
+    /// Per provider id: counts the changes of its resolved keys ([`DrmRegistry::generation`]).
+    generations: HashMap<String, u64>,
     /// `Some` while the ClearKey endpoint is on: the networks that get keys (empty:
     /// loopback only).
     clearkey: Option<Vec<Cidr>>,
@@ -99,8 +101,24 @@ impl DrmRegistry {
         clearkey: Option<Vec<Cidr>>,
     ) {
         let mut s = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        s.providers = providers.into_iter().collect();
+        let providers: HashMap<String, Result<ProviderKeys, String>> =
+            providers.into_iter().collect();
+        for (id, keys) in &providers {
+            if s.providers.get(id) != Some(keys) {
+                *s.generations.entry(id.clone()).or_insert(0) += 1;
+            }
+        }
+        s.providers = providers;
         s.clearkey = clearkey;
+    }
+
+    /// How often the resolved keys of `provider` changed (0 when it never existed): part of
+    /// the fingerprint of an output that names it, so a new key (also one that comes from a
+    /// changed environment variable) restarts the output.
+    #[must_use]
+    pub fn generation(&self, provider: &str) -> u64 {
+        let s = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        s.generations.get(provider).copied().unwrap_or(0)
     }
 
     /// Sets the providers and the ClearKey policy from `config`.

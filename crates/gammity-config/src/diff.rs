@@ -195,6 +195,9 @@ pub enum Section {
     Cluster,
     /// `link`: peers and grants are live (AD-72).
     Link,
+    /// `drm`: the key providers (AD-67). The outputs that name a changed or removed
+    /// provider restart (their streams are listed with [`StreamChange::ReconcileOutputs`]).
+    Drm,
 }
 
 impl Section {
@@ -217,6 +220,7 @@ impl Section {
             Self::Transcoders => "transcoders",
             Self::Cluster => "cluster",
             Self::Link => "link",
+            Self::Drm => "drm",
         }
     }
 }
@@ -362,6 +366,7 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
     let descramble_adapters = adapters_with_new_descramble(old, new);
     let global_changed = old.descramble != new.descramble;
     let changed_upstreams = changed_upstreams(old, new);
+    let changed_providers = changed_providers(old, new);
     let mut streams = Vec::new();
     for o in old.streams.iter().filter(|s| s.enabled) {
         if !new.streams.iter().any(|n| n.id == o.id && n.enabled) {
@@ -381,6 +386,10 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
                     || uses_upstream(n, &changed_upstreams);
                 if (restart_all || adapter_default) && change != StreamChange::Restart {
                     StreamChange::Restart
+                } else if change == StreamChange::Unchanged && uses_provider(n, &changed_providers)
+                {
+                    // Its encrypting outputs take the new keys when they restart.
+                    StreamChange::ReconcileOutputs
                 } else {
                     change
                 }
@@ -578,6 +587,24 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::RestartRtmpServer,
     );
     whole(Section::Link, old.link != new.link, SectionAction::Live);
+    let providers = changed_providers(old, new)
+        .into_iter()
+        .chain(
+            new.drm
+                .providers
+                .iter()
+                .filter(|n| !old.drm.providers.iter().any(|o| o.id() == n.id()))
+                .map(|n| n.id().to_owned()),
+        )
+        .map(|id| format!("drm.providers[{id}]"))
+        .collect::<Vec<_>>();
+    if !providers.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Drm,
+            action: SectionAction::Live,
+            fields: providers,
+        });
+    }
     // The transcoder manager applies these live (a changed transcoder restarts its worker).
     let mut transcoding = Vec::new();
     if old.transcoders != new.transcoders {
@@ -736,6 +763,28 @@ fn changed_upstreams(old: &Config, new: &Config) -> Vec<String> {
         .collect()
 }
 
+/// Ids of the DRM key providers that were changed or removed.
+fn changed_providers(old: &Config, new: &Config) -> Vec<String> {
+    old.drm
+        .providers
+        .iter()
+        .filter(|o| !new.drm.providers.iter().any(|n| n == *o))
+        .map(|o| o.id().to_owned())
+        .collect()
+}
+
+/// Whether an enabled output of `stream` encrypts with one of `providers`.
+fn uses_provider(stream: &Stream, providers: &[String]) -> bool {
+    stream.outputs.iter().filter(|o| o.enabled()).any(|o| {
+        let drm = match o {
+            crate::model::Output::Hls(h) => h.drm.as_ref(),
+            crate::model::Output::Dash(d) => d.drm.as_ref(),
+            _ => None,
+        };
+        drm.is_some_and(|d| providers.contains(&d.provider))
+    })
+}
+
 /// Whether `stream` has a `gammity` input that pulls from one of `upstreams`.
 fn uses_upstream(stream: &Stream, upstreams: &[String]) -> bool {
     stream.inputs.iter().any(|i| match i {
@@ -868,6 +917,12 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(old.transcoding != new.transcoding, "transcoding", &mut live);
     // Read when a socket is opened: applies to outputs and inputs (re)started afterwards.
     field(old.net != new.net, "net", &mut live);
+    // Read on every ClearKey request (AD-67).
+    field(
+        old.clearkey_licence != new.clearkey_licence,
+        "clearkey_licence",
+        &mut live,
+    );
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),
@@ -1442,5 +1497,51 @@ mod tests {
             vec!["settings.dvr"]
         );
         assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
+    }
+
+    fn drm(key: &str) -> String {
+        format!(
+            r#""drm": {{ "providers": [{{ "id": "p", "type": "static", "keys": [{{ "key_id": "0123456789abcdef0123456789abcdef", "key": "{key}" }}] }}] }},"#
+        )
+    }
+
+    const OUT_DRM: &str =
+        r#", "outputs": [{ "type": "dash", "id": "d", "drm": { "provider": "p" } }]"#;
+
+    #[test]
+    fn a_changed_key_provider_reconciles_the_outputs_that_name_it() {
+        let streams = format!("{},{}", stream("enc", OUT_DRM), stream("clear", OUT_UDP));
+        let a = config(&streams, &drm("00112233445566778899aabbccddeeff"));
+        let b = config(&streams, &drm("ffeeddccbbaa99887766554433221100"));
+        let d = diff(&a, &b);
+        assert_eq!(
+            changes(&d),
+            vec![
+                ("enc", StreamChange::ReconcileOutputs),
+                ("clear", StreamChange::Unchanged)
+            ]
+        );
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Drm);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+        assert_eq!(d.sections[0].fields, vec!["drm.providers[p]"]);
+        // The ClearKey endpoint is live.
+        let c = config(
+            &streams,
+            &format!(
+                r#"{} "settings": {{ "clearkey_licence": {{}} }},"#,
+                drm("00112233445566778899aabbccddeeff")
+            ),
+        );
+        let d = diff(&a, &c);
+        assert_eq!(
+            changes(&d),
+            vec![
+                ("enc", StreamChange::Unchanged),
+                ("clear", StreamChange::Unchanged)
+            ]
+        );
+        assert_eq!(d.sections[0].fields, vec!["settings.clearkey_licence"]);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
     }
 }
