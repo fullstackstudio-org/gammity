@@ -14,6 +14,7 @@
   import { muxSwitchReason, setMuxEnabled } from '../lib/muxactions';
   import { muxHref, newMuxHref } from '../lib/router.svelte';
   import { kindLabel } from '../lib/streamcfg';
+  import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import MuxFill from '../lib/components/MuxFill.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -106,18 +107,20 @@
 
 <div class="pg" class:stale={live.stale}>
   <div class="bar">
-    <div class="chips" role="group" aria-label="Filter by status">
-      {#each chips as c (c.key)}
-        <button type="button" class="chip" aria-pressed={filter === c.key} onclick={() => (filter = c.key)}>
-          {c.label}
-          <span class="n num">{counts[c.key]}</span>
+    <h2 class="sum" role="group" aria-label="Filter by status">
+      <button type="button" class="cnt all" aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>
+        <span class="num">{counts.all}</span> {counts.all === 1 ? 'multiplex' : 'multiplexes'}
+      </button>
+      {#each chips.filter((c) => c.key !== 'all' && counts[c.key] > 0) as c (c.key)}
+        <button type="button" class="cnt {c.key}" aria-pressed={filter === c.key} onclick={() => (filter = filter === c.key ? 'all' : c.key)}>
+          <span class="num">{counts[c.key]}</span> {c.label.toLowerCase()}
         </button>
       {/each}
-    </div>
+    </h2>
     <label class="search">
       <span class="sr-only">Search multiplexes</span>
       <Icon name="search" size={16} />
-      <input type="search" class="field" bind:value={search} placeholder="Search by name, id, network, TSID or tag" />
+      <input type="search" class="field compact" bind:value={search} placeholder="Search by name, id, network, TSID or tag" />
     </label>
   </div>
 
@@ -153,10 +156,8 @@
               {#if m.issue}<div class="issue" title={m.issue}>{capital(m.issue)}</div>{/if}
             </td>
             <td class="c-net wide">
-              {#if m.network_name}<div>{m.network_name}</div>{/if}
-              <div class="t-small num">
-                {m.network_id !== undefined && m.network_id !== null ? `Network ${m.network_id}, ` : ''}TSID {m.tsid}, ONID {m.onid}
-              </div>
+              <div title={m.network_id !== undefined && m.network_id !== null ? `Network id ${m.network_id}` : undefined}>{m.network_name ?? 'No network name'}</div>
+              <div class="t-small num">TSID {m.tsid}, ONID {m.onid}</div>
             </td>
             <td class="c-rate">
               <div class="rate num">
@@ -167,6 +168,7 @@
               <div class="t-small num">
                 {#if m.status === 'off'}Not running{:else}{bitrate(m.payload_bps)} payload, {nullShare(m)}% null{/if}
               </div>
+              {#if m.status !== 'off' && m.payload_bps === 0}<div class="warn num">No service payload: only tables and null packets</div>{/if}
               {#if m.cc_errors > 0}<div class="cc num">{int(m.cc_errors)} CC errors</div>{/if}
             </td>
             <td class="c-svc">
@@ -200,11 +202,18 @@
               />
             </td>
           </tr>
-        {:else}
-          <tr><td colspan="7" class="emptycell">{emptyText}</td></tr>
         {/each}
       </tbody>
     </table>
+    {#if visible.length === 0}
+      {#if live.muxLoaded && live.muxes.length === 0}
+        <EmptyState title="No multiplexes." text="A multiplex combines several streams into one transport stream with its own network information and channel numbers.">
+          {#if live.canEditConfig}<a class="btn primary" href={newMuxHref()}><Icon name="plus" size={15} /> New multiplex</a>{/if}
+        </EmptyState>
+      {:else}
+        <p class="emptycell">{emptyText}</p>
+      {/if}
+    {/if}
   </div>
 </div>
 
@@ -220,52 +229,64 @@
     align-items: center;
     gap: 10px 12px;
   }
-  .chips {
+  .sum {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    align-items: baseline;
+    gap: 2px var(--s-4);
+    margin: 0;
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
+  }
+  /* The counts are the filters: type first, controls second. */
+  .cnt {
+    all: unset;
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--ink-2);
+    border-radius: var(--r-control);
+  }
+  .cnt.all {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .cnt.error {
+    color: var(--alarm);
+  }
+  .cnt[aria-pressed='true']:not(.all) {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .cnt:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
   }
   .search {
     display: flex;
     align-items: center;
     gap: 8px;
     margin-left: auto;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .search input {
-    width: 300px;
+    width: 320px;
     max-width: 100%;
   }
   .emptycell {
     padding: 40px 16px;
     text-align: center;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .list {
     overflow-x: auto;
   }
   .list .tbl td {
-    padding: 12px;
+    padding: 10px 12px;
     vertical-align: top;
   }
   .row {
     cursor: pointer;
-  }
-  /* The 3 px bar on the left edge of a row carries the status next to the status word. */
-  .row td:first-child {
-    box-shadow: inset 3px 0 0 var(--idle);
-  }
-  .row.st-onair td:first-child {
-    box-shadow: inset 3px 0 0 var(--onair);
-  }
-  .row.st-starting td:first-child {
-    box-shadow: inset 3px 0 0 var(--caution);
-  }
-  .row.st-error td:first-child {
-    box-shadow: inset 3px 0 0 var(--alarm);
-  }
-  .row.st-error td {
-    background: color-mix(in srgb, var(--alarm) 5%, var(--surface));
   }
   .row.off .c-mux .name,
   .row.off .c-net,
@@ -275,9 +296,9 @@
     opacity: 0.6;
   }
   .name {
-    font-size: 19px;
+    font-size: var(--t-body);
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 20px;
     color: var(--ink);
     text-decoration: none;
   }
@@ -291,7 +312,7 @@
     align-items: center;
     gap: 4px 6px;
     margin-top: 2px;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .state {
     margin-top: 5px;
@@ -301,7 +322,7 @@
     margin-top: 3px;
     max-width: 22rem;
     color: var(--alarm);
-    font-size: 13px;
+    font-size: var(--t-meta);
     font-weight: 500;
   }
   .c-mux {
@@ -333,22 +354,22 @@
   .cc {
     margin-top: 3px;
     color: var(--alarm);
-    font-weight: 600;
-    font-size: 13px;
+    font-weight: 500;
+    font-size: var(--t-meta);
   }
   .c-svc {
     min-width: 130px;
     font-size: 14px;
   }
   .warn {
-    color: var(--caution);
-    font-weight: 600;
-    font-size: 13px;
+    color: var(--warn);
+    font-weight: 500;
+    font-size: var(--t-meta);
   }
   .bad {
     color: var(--alarm);
-    font-weight: 600;
-    font-size: 13px;
+    font-weight: 500;
+    font-size: var(--t-meta);
   }
   .c-out {
     min-width: 140px;
@@ -362,7 +383,7 @@
   .viewers {
     margin-top: 2px;
     font-size: 13.5px;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .viewers:not(.zero) {
     color: var(--ink);
@@ -377,6 +398,63 @@
   @media (max-width: 1100px) {
     .wide {
       display: none;
+    }
+  }
+  /* On a phone a row is a small card: name and switch on top, the bit rate under them, then
+     the services and the outputs side by side. The table does not scroll sideways. */
+  @media (max-width: 760px) {
+    .list {
+      overflow: visible;
+    }
+    .list .tbl thead {
+      display: none;
+    }
+    .list .tbl,
+    .list .tbl tbody {
+      display: block;
+    }
+    .list .tbl tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: var(--s-3);
+      padding: var(--s-3) var(--s-4);
+      border-bottom: 1px solid var(--line);
+    }
+    .list .tbl tr:last-child {
+      border-bottom: 0;
+    }
+    .list .tbl td,
+    .list .tbl td.chk {
+      display: block;
+      width: auto;
+      min-width: 0;
+      padding: 0;
+      border: 0;
+    }
+    .list .tbl td.c-mux {
+      flex: 1 1 0;
+    }
+    .list .tbl td.c-rate {
+      flex: 1 1 100%;
+      width: auto;
+      order: 3;
+    }
+    .list .tbl td.c-svc,
+    .list .tbl td.c-out {
+      flex: 1 1 40%;
+      order: 4;
+      min-width: 0;
+    }
+    .list .tbl td.sw {
+      width: auto;
+      order: 2;
+    }
+    .list .tbl tbody tr:hover td {
+      background: transparent;
+    }
+    .list .tbl tbody tr:hover {
+      background: var(--frame-bg);
     }
   }
 </style>

@@ -27,8 +27,8 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-weight: 600;
-    font-size: 13.5px;
+    font-weight: 500;
+    font-size: var(--t-body);
     white-space: nowrap;
   }
   .ok {

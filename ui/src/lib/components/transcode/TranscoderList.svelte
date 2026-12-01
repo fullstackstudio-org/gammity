@@ -10,6 +10,7 @@
   import { transcodeLive } from '../../transcode/live.svelte';
   import { consumersOf, fpsText, idleHint, pipelineText, speedText, type TcStatus, type TranscoderState } from '../../transcode/types';
   import ConfirmButton from '../ConfirmButton.svelte';
+  import EmptyState from '../EmptyState.svelte';
   import Icon from '../Icon.svelte';
   import StateBadge from './StateBadge.svelte';
 
@@ -47,6 +48,7 @@
   }
 </script>
 
+{#if rows.length > 0}
 <div class="panel scroll">
   <table class="tbl" aria-label="Transcoders">
     <thead>
@@ -120,22 +122,17 @@
             <a class="btn small" href={transcoderHref(r.id)}>Open</a>
           </td>
         </tr>
-      {:else}
-        <tr>
-          <td colspan="10" class="empty">
-            {#if !transcodeLive.loaded}
-              Loading the transcoders.
-            {:else if transcodeLive.unavailable}
-              This server runs no transcoders.
-            {:else}
-              No transcoders yet. Use Create ladder to make one with its renditions, or add a transcoder.
-            {/if}
-          </td>
-        </tr>
       {/each}
     </tbody>
   </table>
 </div>
+{:else if !transcodeLive.loaded}
+  <p class="quiet" aria-busy="true">Loading the transcoders.</p>
+{:else if transcodeLive.unavailable}
+  <EmptyState title="This server runs no transcoders." />
+{:else}
+  <EmptyState title="No transcoders." text="A transcoder decodes a stream once and encodes a ladder of renditions with ffmpeg. Create a ladder to make one with its renditions, or add a transcoder." />
+{/if}
 {#if transcodeLive.error}<p class="t-small loaderr">The status could not be read: {transcodeLive.error}</p>{/if}
 
 <style>
@@ -184,7 +181,7 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     color: var(--alarm);
-    font-size: 13px;
+    font-size: var(--t-meta);
   }
   .acts {
     white-space: nowrap;
@@ -192,10 +189,11 @@
   .acts :global(*) {
     vertical-align: middle;
   }
-  .empty {
-    padding: 28px 16px !important;
+  .quiet {
+    margin: 0;
+    padding: var(--s-6) var(--s-4);
     text-align: center;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .loaderr {
     color: var(--alarm);
