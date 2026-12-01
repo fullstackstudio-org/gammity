@@ -73,6 +73,25 @@ All notable changes to gammity are documented in this file. The format is based 
 - `cargo test -p gammity-transcode --test nvenc_real`: a real NVENC run (probe, a ladder on a chosen GPU, the spread
   over two GPUs), skipped without NVIDIA GPUs and ffmpeg NVENC unless `E2E_REQUIRE` names `nvenc`.
 
+### Changed
+
+- Performance: UDP inputs read their socket at most once per `settings.udp_read_ms` (new, default 10 ms, live) while
+  data keeps coming, so the input, the stream and its outputs wake once per window instead of once per datagram.
+  The kernel arrival time of every datagram (`SO_TIMESTAMPNS`) is kept, so the input PCR-jitter analysis does not
+  change. A slow stream is read at once, and a read of more than 64 KiB does not hold the next one back. A UDP
+  relay uses about 45 % less CPU (bench harness on the Lima VM: 100 streams 107 % to 54 %, 500 streams 330 % to
+  192 %, full delivery, no CC errors), at the price of up to 10 ms more latency and output bursts of up to one
+  window for outputs without CBR. `0` restores the old behaviour.
+- Performance: an HTTP-TS output reads the stream bus once for all its clients and hands them the stream in shared
+  pieces of `settings.http_flush_ms` (new, default 20 ms, live): each client wakes and is written to once per window
+  instead of once per 7-packet chunk. About 89 % less CPU for many clients (1000 clients of a 4.9 Mbit/s stream:
+  581 % to 61 %, `writev` calls 272 000 to 42 000 per second), clients get the stream up to 20 ms later. The
+  slow-consumer rule, the component filter, PSI first and the session counters are unchanged; `client_buffer_kb`
+  is now counted in bytes. `0` hands every chunk on at once.
+- TCP zero-copy (`MSG_ZEROCOPY`) for HTTP-TS was evaluated and not adopted: after the fan-out, copying the payload
+  is 3.7 % of the CPU at 1000 clients (`docs/decisions/tcp-zerocopy.md`).
+- The bench harness's `http` scenario takes `--tools` like `udp`.
+
 ### Fixed
 
 - The capability probe no longer refuses `hw: "nvenc"` on a machine whose CUDA kernel cache is empty: the first

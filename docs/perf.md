@@ -338,6 +338,121 @@ sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t dummy -n 20 -m txt
 sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t veth -n 20 -m txtime -d 40
 ```
 
+## Datapath: wake-ups per window (UDP read window and HTTP-TS fan-out)
+
+Measured 2026-12-01 with the benchmark harness (`bench/bench.py udp` and `bench/bench.py http --tools gammity`, 30 s
+windows, 4.9 Mbit/s source stream, everything on loopback) on the **Lima VM**: 14 vCPUs of an Apple M5 Max
+(aarch64), 27 GiB RAM, Ubuntu 26.04.1, kernel 7.0, release builds. "before" is `main` at 27ff8037, "after" this
+change with the defaults (`settings.udp_read_ms: 10`, `settings.http_flush_ms: 20`). CPU is user + system time of the
+gammity process, 100 % = one core.
+
+### Where the cycles went
+
+A `perf` profile of 100 UDP relays and of 500 HTTP-TS clients showed the same pattern: most of the CPU (61 % and
+72 %) is kernel time in the send path, and it scales with the number of system calls and wake-ups, not with the
+bytes. Per-packet work in user space was small (the analyzer about 2 %, the stream stages below 1 % each), and
+`recvmmsg`/`sendmmsg` batching (task 17.1) was already in place. What was left:
+
+- **UDP relay**: every datagram woke its input, its stream task and its output. `recvmmsg` was called about twice
+  per datagram (one read with one datagram, one read that found the socket empty: 95 000 to 107 000 calls per
+  second for 46 500 datagrams per second at 100 streams), plus 16 000 futex and 8 000 `epoll_pwait` calls per
+  second.
+- **HTTP-TS**: every client had its own reader of the stream bus, so every 7-packet chunk (about 465 per second)
+  woke every client twice and was written with its own `writev`: 47 000 `writev` per second at 100 clients and
+  272 000 at 1000 clients.
+
+### What changed in the datapath
+
+- **UDP read window (`settings.udp_read_ms`, default 10 ms).** While data keeps coming, an input reads its socket at
+  most once per window; what arrives in between waits in the socket buffer and is read with one `recvmmsg`. The
+  input, the stream task and the outputs then wake once per window. The kernel arrival time of every datagram
+  (`SO_TIMESTAMPNS`) is kept, so the input PCR-jitter analysis is unchanged. A slow stream (last read longer ago than
+  the window) is read at once; a read of more than 64 KiB does not hold the next one back.
+- **HTTP-TS fan-out (`settings.http_flush_ms`, default 20 ms).** One reader per HTTP-TS output collects the window
+  into one shared, reference-counted piece and hands it to all clients; each client wakes and writes once per
+  window. Per client nothing else changed: its own queue (`client_buffer_kb`, now counted in bytes), the slow-consumer
+  rule, the component filter, PSI first.
+
+Window sizes for the UDP read window, 100 streams, two interleaved runs each:
+
+| `udp_read_ms` | 0 (before) | 5 | 10 | 20 |
+|---|---:|---:|---:|---:|
+| CPU | 86.1, 71.7 % | 61.5, 55.9 % | 45.0, 39.6 % | 43.0, 30.7 % |
+| PCR jitter at the receiver (p99, median stream) | 4.1, 4.1 ms | 6.7, 6.6 ms | 6.3, 6.1 ms | 20.0, 10.8 ms |
+
+10 ms takes most of the gain; at 20 ms the bursts start to show in the jitter and the gaps. The default is 10.
+
+### Before / after, harness scenarios
+
+Two interleaved runs per configuration (`m1`, `m2`); the median stream's PCR jitter is the 99th percentile of the
+arrival time against the PCR at the receiver.
+
+| Scenario | CPU before | CPU after | Change | RSS before | RSS after | Delivered before / after |
+|---|---:|---:|---:|---:|---:|---|
+| UDP relay, 10 streams | 22.8, 16.4 % | 11.9, 8.9 % | -47 % | 131-147 MiB | 125-131 MiB | 100.2 / 100.1 %, no CC errors |
+| UDP relay, 100 streams | 110.7, 103.7 % | 60.2, 48.3 % | -49 % | 239-259 MiB | 227-238 MiB | 100.1 / 100.1 %, no CC errors |
+| UDP relay, 500 streams | 349.1, 311.5 % | 192.4 % (*) | -42 % | 440-498 MiB | 413 MiB | 100.2 / 100.1 %, no CC errors |
+| HTTP-TS, 100 clients | 84.2, 86.8 % | 9.6, 10.2 % | -88 % | 132-136 MiB | 150-155 MiB | 100.7 / 100.2 % |
+| HTTP-TS, 500 clients | 296.7, 285.9 % | 31.5, 33.4 % | -89 % | 174-181 MiB | 200-206 MiB | 100.7 / 100.2 % |
+| HTTP-TS, 1000 clients | 550.7, 612.1 % | 60.3, 62.4 % | -89 % | 193-230 MiB | 225-229 MiB | 100.7, 75.4 (**) / 100.2 % |
+
+(*) The `m1` run of "after" at 500 streams hit a VM-wide stall (see the caveats) and is left out; three more runs of
+both builds at 500 streams (`d`, `d1`, `d2`) gave 193.7 and 185.3 % after (the third stalled) against 339.3, 334.5
+and 325.9 % before, all with full delivery. (**) The second "before" run at 1000 clients could not keep up: 75 %
+of the stream reached the clients, at 612 % CPU.
+
+System calls per second (`perf stat`, 5 s inside the window), before to after: UDP 100 streams `recvmmsg` 107 000
+to 30 000, `sendmmsg` 23 000 to 11 000, futex 15 500 to 6 800; UDP 500 streams `recvmmsg` 475 000 to 150 000,
+`sendmmsg` 102 000 to 56 000, futex 26 700 to 16 000; HTTP-TS 1000 clients `writev` 272 000 to 41 600, futex
+17 600 to 3 700.
+
+Costs of the change:
+
+- **Latency**: a UDP input adds up to 10 ms, an HTTP-TS client up to 20 ms (both settings, `0` turns them off).
+- **Burstiness**: a UDP output without CBR sends what one read window brought in one burst. PCR jitter at the
+  receiver (p99, median stream) in the runs without stalls: 4.0 to 6.7 ms before, 6.2 to 6.5 ms after. CBR outputs
+  re-pace and are not affected.
+- **Memory**: unchanged for UDP (slightly lower), 15 to 30 MiB more for HTTP-TS at 100 and 500 clients (the shared
+  pieces of 20 ms are separate allocations, where the chunks were slices of the input's receive slab); equal at
+  1000 clients.
+
+### Against the Z840 reference
+
+The numbers that started this work came from an HP Z840 (Xeon E5-2620 v4, 16 threads): UDP relay 30 / 161 / 627 %
+at 10 / 100 / 500 streams and HTTP-TS 113 / 832 % at 100 / 1000 clients for gammity, against 8 / 46 / 100 % and
+9 / 71 % for Cesbo Astra (which delivers 54 % at 500 streams on one core and uses 4.2 GB RSS at 1000 clients). The
+reductions measured here (about -45 % for UDP, about -89 % for HTTP-TS) were not re-measured on the Z840; if they
+carry over, HTTP-TS lands within about 1.5x of Astra and the UDP gap shrinks from 3.5-6x to about 2-3.5x.
+
+### What did not help or was not done
+
+- **TCP zero-copy (`MSG_ZEROCOPY`)** for HTTP-TS (task 17.2): after the fan-out, copying the payload into the kernel
+  is 3.7 % of the process CPU at 1000 clients, below the 15 % the task asks for; dropped without a prototype, see
+  [decisions/tcp-zerocopy.md](decisions/tcp-zerocopy.md).
+- **Avoiding the empty `recvmmsg` at the end of a read**: with the read window it is one call per window per input
+  (10 000 calls per second at 100 streams, about 1 % of a core here); not worth clearing tokio's readiness
+  by hand.
+- Most of the remaining UDP cost is the kernel's send path on loopback, including waking the receiving process,
+  which is charged to the sender (`sendmmsg` is 40 % of the process CPU after the change). On a real NIC that part
+  is different and was not measured.
+
+### Caveats of these runs
+
+- The Lima VM shares the Mac with other work. Several runs (both builds) hit a VM-wide stall of 2 to 8 s: the
+  receiver sees a gap of seconds, the feeder's CPU jumps too, CPU figures of all processes are inflated and
+  delivery drops. Runs with a receiver gap above 1 s are left out above; the raw files keep them.
+- Loopback only: receiving and sending cost of the harness processes partly lands in gammity's system time.
+
+Reproduce (on the VM; the harness waits for a quiet machine before each run):
+
+```sh
+cargo build --release -p gammity
+python3 bench/bench.py prepare
+python3 bench/bench.py udp --streams 10,100,500 --tools gammity --window 30
+python3 bench/bench.py http --clients 100,500,1000 --tools gammity --window 30
+# the same with "settings": {"udp_read_ms": 0, "http_flush_ms": 0} for the old behaviour
+```
+
 ## Tuning guide: `gammity doctor net` (task 17.3)
 
 `gammity doctor net` looks at the host the datapath runs on and tells you which settings hold delivery back. It is
