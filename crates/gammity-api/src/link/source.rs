@@ -65,6 +65,9 @@ pub struct GammityInfo {
     pub provider: Option<String>,
     /// How it pulls: `http` or `srt`.
     pub transport: &'static str,
+    /// What decided the transport: `input`, `upstream`, or the config path of the cluster
+    /// rule (`cluster.transport_rules[1]`, `cluster.transport`); none for plain HTTP-TS.
+    pub transport_origin: Option<String>,
     /// Link statistics of the running SRT pull.
     pub srt: Option<LinkSrtStats>,
     /// The generation of the provider's descriptor when the pull started.
@@ -156,6 +159,7 @@ impl Default for GammityStats {
                 reason: None,
                 provider: None,
                 transport: "http",
+                transport_origin: None,
                 srt: None,
                 generation: None,
                 via: Vec::new(),
@@ -206,6 +210,11 @@ impl GammityStats {
         i.generation = None;
         i.via.clear();
         i.srt = None;
+    }
+
+    /// What decided the transport of the pull that is starting.
+    fn set_origin(&self, origin: Option<String>) {
+        self.guard().transport_origin = origin;
     }
 
     /// The transport of the pull that is starting (`latency_ms` is the SRT latency asked for).
@@ -396,6 +405,14 @@ enum Pull {
     Srt,
 }
 
+/// What a pull is planned to be: see [`GammitySource::plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Plan {
+    pull: Pull,
+    latency_ms: Option<u32>,
+    origin: Option<String>,
+}
+
 /// SRT latency in milliseconds when nothing asks for one.
 const DEFAULT_SRT_LATENCY_MS: u32 = 200;
 
@@ -446,6 +463,9 @@ enum Pulled {
     Cancelled,
     /// The resolver says the stream should come from elsewhere.
     Moved,
+    /// The transport the config asks for changed (a cluster rule): the same provider is
+    /// pulled again, over the new transport.
+    Retransported,
     Failed {
         reason: String,
         got_data: bool,
@@ -561,6 +581,34 @@ impl GammitySource {
         }
     }
 
+    /// The transport of a pull from `provider`, the SRT latency the settings ask for and what
+    /// decided: the input's own `transport`, else the resolver's say (the cluster's rules for
+    /// the hop to a node), else the upstream entry's.
+    fn plan(&self, provider: &str, spec: &LinkUpstream) -> Plan {
+        let hint = self.resolver.pull_hint(provider);
+        let upstream = match &hint {
+            Some(h) if h.srt => LinkPull::Srt,
+            Some(_) => LinkPull::Http,
+            None => spec.transport,
+        };
+        let latency_ms = hint
+            .as_ref()
+            .and_then(|h| h.latency_ms)
+            .or(spec.srt_latency_ms);
+        let origin = if self.transport != LinkPull::Auto {
+            Some("input".to_owned())
+        } else if let Some(h) = hint {
+            Some(h.origin)
+        } else {
+            (spec.transport != LinkPull::Auto).then(|| "upstream".to_owned())
+        };
+        Plan {
+            pull: choose_transport(self.transport, upstream),
+            latency_ms,
+            origin,
+        }
+    }
+
     /// One pull from `provider`, until it ends, fails or is cancelled.
     async fn pull(
         &mut self,
@@ -579,7 +627,9 @@ impl GammitySource {
         let (idle, head) = self.timeouts(descriptor.as_deref());
         self.stats.set_provider(provider, descriptor.as_deref());
         self.set_status(ctx, SourceStatus::Connecting);
-        let pull = choose_transport(self.transport, upstream.spec().transport);
+        let plan = self.plan(provider, upstream.spec());
+        let pull = plan.pull;
+        self.stats.set_origin(plan.origin.clone());
         let opened = match pull {
             Pull::Http => {
                 self.stats.set_transport("http", None);
@@ -600,8 +650,7 @@ impl GammitySource {
                         false,
                     );
                 };
-                let latency_ms =
-                    srt_latency_ms(self.latency_ms, upstream.spec().srt_latency_ms, hint);
+                let latency_ms = srt_latency_ms(self.latency_ms, plan.latency_ms, hint);
                 self.stats.set_transport("srt", Some(latency_ms));
                 let request = SrtPull {
                     port,
@@ -633,9 +682,15 @@ impl GammitySource {
                 () = tokio::time::sleep_until(deadline) => {
                     return failed(format!("no data for {} s", idle.as_secs()), got_data);
                 }
-                _ = net.tick(), if pull == Pull::Srt => {
-                    if let Some(stats) = feed.net_stats() {
+                _ = net.tick() => {
+                    if pull == Pull::Srt && let Some(stats) = feed.net_stats() {
                         self.stats.set_net(stats);
+                    }
+                    // A rule of the cluster may have changed under a running pull: only a
+                    // pull whose own transport or latency changed is restarted.
+                    let now = self.plan(provider, upstream.spec());
+                    if now.pull != plan.pull || now.latency_ms != plan.latency_ms {
+                        return Pulled::Retransported;
                     }
                 }
                 changed = changes.changed(), if watching => {
@@ -685,6 +740,14 @@ impl Source for GammitySource {
                 let provider = choice.provider.clone();
                 match self.pull(&provider, &ctx, &mut changes).await {
                     Pulled::Cancelled => return Ok(()),
+                    Pulled::Retransported => {
+                        self.stats.reconnects.inc();
+                        self.stats.clear_provider();
+                        tracing::info!(
+                            source = %ctx.key,
+                            "the transport asked for changed, pulling from {provider} again"
+                        );
+                    }
                     Pulled::Moved => {
                         self.stats.reconnects.inc();
                         self.stats.clear_provider();

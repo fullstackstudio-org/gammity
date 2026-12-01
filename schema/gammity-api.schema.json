@@ -7872,7 +7872,7 @@
             }
           ],
           "default": null,
-          "description": "Link statistics of the running pull, for `srt`."
+          "description": "Link statistics of the running pull, for `srt` (round-trip time, loss, retransmits)."
         },
         "state": {
           "description": "`idle`, `connecting`, `running` or `failed`.",
@@ -7885,6 +7885,14 @@
         "transport": {
           "description": "How it pulls: `http` or `srt`.",
           "type": "string"
+        },
+        "transport_rule": {
+          "default": null,
+          "description": "What decided the transport: `input` (the input's own `transport`), `upstream` (the\nentry's), or in a cluster the config path of the rule for the hop\n(`cluster.transport_rules[1]`, `cluster.transport`). None for the plain default.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "upstream_stream": {
           "description": "The id of the stream at the upstream.",

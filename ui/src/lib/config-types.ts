@@ -425,6 +425,10 @@ export interface Cluster {
    * has full access to the cluster, so treat it like a root credential. At least 32
    * characters. Changing it needs a restart. */
   secret: Secret;
+  /** SRT latency in milliseconds for hops over SRT that have none of their own; the pull
+   * uses the larger of this and what the providing node offers. Default: what the
+   * providing node offers (200 ms unless its link output says otherwise). */
+  srt_latency_ms?: number | null;
   /** What every node shares through the controller (AD-55, task 15.3): sections and
    * selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
    * `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
@@ -435,6 +439,17 @@ export interface Cluster {
    * `cluster` role present `cert` and require a client certificate that chains to `ca`;
    * the client presents the same certificate and verifies peers against `ca`. */
   tls?: ClusterTls | null;
+  /** How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;
+   * HTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It
+   * is the default for every hop; `transport_rules` override it per pair of nodes, groups
+   * or zones. A `gammity` input with its own `transport` other than `auto` wins over both. */
+  transport?: ClusterTransport;
+  /** Transport per pair of nodes, groups or zones (at most 64). A hop between two nodes
+   * takes the transport of the most specific rule that covers it (a node id counts more
+   * than a group, a group more than a zone; equal: the first rule); a hop no rule covers
+   * takes `transport`. Changing the rules applies live: a running pull whose transport
+   * changed is restarted, the others are left alone. */
+  transport_rules?: TransportRule[];
 }
 
 /** A named set of nodes that share work for some roles. */
@@ -498,6 +513,9 @@ export interface ClusterTls {
   /** This node's private key (PEM file path). */
   key: string;
 }
+
+/** The transport of a hop between two nodes (`cluster.transport`). */
+export type ClusterTransport = "http" | "srt";
 
 /** Terrestrial code rate. */
 export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
@@ -3657,6 +3675,26 @@ export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k
 
 /** Terrestrial transmission mode. */
 export type TransmissionMode2 = "2k" | "8k" | "4k";
+
+/** A transport for the hops between two sets of nodes (`cluster.transport_rules[]`).
+ * 
+ * Each side lists selectors: a node id, a group id, or `zone:<name>` (the nodes with that
+ * `zone`). A hop (one node pulling a stream from another) is covered when one end is on side
+ * `a` and the other on side `b`, in either direction. When several rules cover a hop the most
+ * specific wins: per side a node id counts 3, a group 2 and a zone 1 (the best selector that
+ * matches), and the rule with the highest sum wins; equal sums go to the first rule in the
+ * list. */
+export interface TransportRule {
+  /** One side of the hop: node ids, group ids or `zone:<name>`. */
+  a: string[];
+  /** The other side of the hop. */
+  b: string[];
+  /** SRT latency in milliseconds for these hops (only with `srt`). Default:
+   * `cluster.srt_latency_ms`, else what the providing node offers. */
+  latency_ms?: number | null;
+  /** The transport of the covered hops. */
+  transport: ClusterTransport;
+}
 
 /** The `subtitles` setting of TS outputs (UDP, HTTP-TS, SRT). */
 export interface TsSubtitles {

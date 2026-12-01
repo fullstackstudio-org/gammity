@@ -383,6 +383,26 @@ pub trait ProviderResolver: Send + Sync + fmt::Debug + 'static {
     /// The source receives data from `provider` (the cluster resolver prefers it from now
     /// on). Default: nothing.
     fn pulled(&self, _stream: &str, _provider: &str) {}
+
+    /// How a pull from `provider` should travel, when the resolver has a say in it (the
+    /// cluster resolver applies `cluster.transport` and its rules to the hop between this
+    /// node and `provider`). It is read when a pull starts and again while it runs: a pull
+    /// whose hint changed is restarted. Default: no say (the input's and the upstream's own
+    /// settings decide).
+    fn pull_hint(&self, _provider: &str) -> Option<PullHint> {
+        None
+    }
+}
+
+/// What a [`ProviderResolver`] says about the transport of a pull.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullHint {
+    /// Pull over SRT (else over HTTP-TS).
+    pub srt: bool,
+    /// The SRT latency asked for, milliseconds (none: what the provider offers).
+    pub latency_ms: Option<u32>,
+    /// What decided, for status (a config path such as `cluster.transport_rules[1]`).
+    pub origin: String,
 }
 
 #[cfg(test)]

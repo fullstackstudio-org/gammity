@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
-    MAX_PLACEMENT_PRIORITY, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
+    Cluster, ClusterRole, ClusterTransport, Config, ListenerRole, MAX_CLUSTER_NODES,
+    MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES,
+    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, ZONE_SELECTOR,
 };
 use crate::secret::Secret;
 
@@ -44,6 +45,7 @@ impl Validator {
         self.cluster_groups(cluster);
         self.cluster_sync(cluster);
         self.cluster_transport(c, cluster);
+        self.transport_rules(c, cluster);
         self.range(
             "cluster.dead_after_ms",
             cluster.dead_after_ms.into(),
@@ -522,6 +524,119 @@ impl Validator {
         }
     }
 
+    /// `cluster.transport`, `srt_latency_ms` and `transport_rules` (task 15.13): the selectors
+    /// name nodes, groups or zones that exist, the latencies are in range, and this node has
+    /// the SRT listener when one of its own hops runs over SRT. Whether the other nodes have
+    /// theirs cannot be seen from here: a pull from one that has not fails with a clear
+    /// reason in `GET /api/v1/link`.
+    fn transport_rules(&mut self, c: &Config, cluster: &Cluster) {
+        if cluster.transport_rules.len() > MAX_TRANSPORT_RULES {
+            self.error(
+                "cluster.transport_rules",
+                format!("at most {MAX_TRANSPORT_RULES} rules"),
+            );
+        }
+        let zones: Vec<&str> = cluster
+            .nodes
+            .iter()
+            .filter_map(|n| n.zone.as_deref())
+            .collect();
+        for (i, rule) in cluster.transport_rules.iter().enumerate() {
+            let base = format!("cluster.transport_rules[{i}]");
+            for (side, selectors) in [("a", &rule.a), ("b", &rule.b)] {
+                if selectors.is_empty() {
+                    self.error(&format!("{base}.{side}"), "must name at least one selector");
+                }
+                for (k, selector) in selectors.iter().enumerate() {
+                    let path = format!("{base}.{side}[{k}]");
+                    if selectors[..k].contains(selector) {
+                        self.error(&path, format!("{selector:?} is listed twice"));
+                    } else if let Some(zone) = selector.strip_prefix(ZONE_SELECTOR) {
+                        if !zones.contains(&zone) {
+                            let mut known = zones.clone();
+                            known.sort_unstable();
+                            known.dedup();
+                            self.error(
+                                &path,
+                                super::unknown_reference(
+                                    zone,
+                                    "a zone of a cluster node",
+                                    "cluster.nodes[].zone",
+                                    &known,
+                                ),
+                            );
+                        }
+                    } else if cluster.node(selector).is_none()
+                        && !cluster.groups.iter().any(|g| g.id == *selector)
+                    {
+                        let ids: Vec<&str> = cluster
+                            .nodes
+                            .iter()
+                            .map(|n| n.id.as_str())
+                            .chain(cluster.groups.iter().map(|g| g.id.as_str()))
+                            .collect();
+                        self.error(
+                            &path,
+                            super::unknown_reference(
+                                selector,
+                                "a cluster node or group (or zone:<name>)",
+                                "cluster.nodes or cluster.groups",
+                                &ids,
+                            ),
+                        );
+                    }
+                }
+            }
+            if let Some(ms) = rule.latency_ms {
+                if rule.transport == ClusterTransport::Http {
+                    self.error(
+                        &format!("{base}.latency_ms"),
+                        "only for the srt transport: remove it or set transport to srt",
+                    );
+                }
+                self.range(&format!("{base}.latency_ms"), ms.into(), 20, 10_000);
+            }
+            let covers_a_pair = rule.a.iter().any(|x| {
+                cluster.selector_nodes(x).into_iter().any(|nx| {
+                    rule.b
+                        .iter()
+                        .any(|y| cluster.selector_nodes(y).iter().any(|ny| *ny != nx))
+                })
+            });
+            if !covers_a_pair && !rule.a.is_empty() && !rule.b.is_empty() {
+                self.warn(
+                    &base,
+                    "covers no pair of different nodes: the rule has no effect",
+                );
+            }
+        }
+        if let Some(ms) = cluster.srt_latency_ms {
+            self.range("cluster.srt_latency_ms", ms.into(), 20, 10_000);
+        }
+        let own = &cluster.id;
+        let srt_hop = cluster
+            .nodes
+            .iter()
+            .filter(|n| n.id != *own)
+            .map(|n| cluster.hop(own, &n.id))
+            .find(|h| h.transport == ClusterTransport::Srt);
+        match srt_hop {
+            Some(hop) if c.link.srt_port.is_none() => {
+                self.error(
+                    &hop.source.describe(),
+                    "this node has hops over SRT but link.srt_port is not set: set it (the SRT listener of the link) here and on the other nodes of the rule",
+                );
+            }
+            None if cluster.srt_latency_ms.is_some() => {
+                self.warn(
+                    "cluster.srt_latency_ms",
+                    "no hop of this node uses SRT: the latency has no effect",
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn cluster_transport(&mut self, c: &Config, cluster: &Cluster) {
         if let Some(tls) = &cluster.tls {
             for (name, value) in [("ca", &tls.ca), ("cert", &tls.cert), ("key", &tls.key)] {
@@ -688,6 +803,104 @@ mod tests {
                 .any(|i| i.to_string().contains("streams[0].placement")
                     && i.to_string().contains("without a cluster")),
             "{issues:?}"
+        );
+    }
+
+    fn with_transport(cluster_extra: &str, link: &str) -> Vec<Issue> {
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "link": {link},
+                "cluster": {} }}"#,
+            three(cluster_extra)
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        crate::validate(&config)
+    }
+
+    #[test]
+    fn transport_rules_name_nodes_groups_and_zones_that_exist() {
+        let ok = with_transport(
+            r#""transport_rules": [
+                 { "a": ["a"], "b": ["b", "g1"], "transport": "srt", "latency_ms": 300 },
+                 { "a": ["b"], "b": ["c"], "transport": "http" } ],
+               "groups": [ { "id": "g1", "nodes": ["b", "c"] } ],"#,
+            r#"{ "srt_port": 9100 }"#,
+        );
+        assert!(errors(&ok).is_empty(), "{ok:?}");
+        let ok = with_transport(
+            r#""transport_rules": [ { "a": ["zone:east"], "b": ["zone:west"], "transport": "srt" } ],"#,
+            r#"{ "srt_port": 9100 }"#,
+        );
+        let e = errors(&ok).join("\n");
+        assert!(
+            e.contains("transport_rules[0].a[0]") && e.contains("zone"),
+            "no node has these zones: {e}"
+        );
+        let bad = with_transport(
+            r#""transport_rules": [
+                 { "a": [], "b": ["ghost", "b", "b"], "transport": "http", "latency_ms": 300 },
+                 { "a": ["a"], "b": ["b"], "transport": "srt", "latency_ms": 5 } ],
+               "srt_latency_ms": 20000,"#,
+            r#"{ "srt_port": 9100 }"#,
+        );
+        let e = errors(&bad).join("\n");
+        assert!(e.contains("transport_rules[0].a:"), "{e}");
+        assert!(
+            e.contains("transport_rules[0].b[0]") && e.contains("ghost"),
+            "{e}"
+        );
+        assert!(
+            e.contains("transport_rules[0].b[2]") && e.contains("twice"),
+            "{e}"
+        );
+        assert!(
+            e.contains("transport_rules[0].latency_ms") && e.contains("only for the srt"),
+            "{e}"
+        );
+        assert!(e.contains("transport_rules[1].latency_ms"), "{e}");
+        assert!(e.contains("cluster.srt_latency_ms"), "{e}");
+    }
+
+    #[test]
+    fn a_node_with_srt_hops_needs_its_srt_listener() {
+        let rules = r#""transport_rules": [ { "a": ["a"], "b": ["b"], "transport": "srt" } ],"#;
+        let e = errors(&with_transport(rules, "{}")).join("\n");
+        assert!(
+            e.contains("cluster.transport_rules[0]") && e.contains("link.srt_port"),
+            "{e}"
+        );
+        assert!(errors(&with_transport(rules, r#"{ "srt_port": 9100 }"#)).is_empty());
+        // The default transport counts too, and so does a rule that keeps one hop on HTTP only
+        // when every hop of this node is covered by it.
+        let e = errors(&with_transport(r#""transport": "srt","#, "{}")).join("\n");
+        assert!(
+            e.contains("cluster.transport:") || e.contains("cluster.transport "),
+            "{e}"
+        );
+        let all_http = r#""transport": "srt",
+            "transport_rules": [ { "a": ["a"], "b": ["b", "c"], "transport": "http" } ],"#;
+        assert!(errors(&with_transport(all_http, "{}")).is_empty());
+        // A rule between two other nodes does not concern this node.
+        let others = r#""transport_rules": [ { "a": ["b"], "b": ["c"], "transport": "srt" } ],"#;
+        assert!(errors(&with_transport(others, "{}")).is_empty());
+        // A latency nobody uses is a warning.
+        let w = with_transport(r#""srt_latency_ms": 300,"#, "{}");
+        assert!(
+            w.iter()
+                .any(|i| !i.is_error() && i.to_string().contains("cluster.srt_latency_ms")),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn a_rule_without_a_pair_of_different_nodes_is_flagged() {
+        let w = with_transport(
+            r#""transport_rules": [ { "a": ["a"], "b": ["a"], "transport": "http" } ],"#,
+            "{}",
+        );
+        assert!(
+            w.iter()
+                .any(|i| !i.is_error() && i.to_string().contains("transport_rules[0]")),
+            "{w:?}"
         );
     }
 
