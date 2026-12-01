@@ -28,6 +28,7 @@
 pub mod catalogue;
 pub mod clock;
 pub mod controller;
+pub mod derive;
 pub mod election;
 #[cfg(test)]
 mod election_sim;

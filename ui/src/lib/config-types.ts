@@ -482,7 +482,7 @@ export interface ClusterSync {
    * `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
    * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
    * whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
-   * streams, multiplexes, transcoders, transcode_profiles, softcam and cas). */
+   * streams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors). */
   share?: string[];
 }
 
@@ -1750,7 +1750,9 @@ export interface LinkMirror {
   /** Which components the derived streams accept from the upstream (the `filter` of their
    * `gammity` input). */
   filter?: ComponentFilter;
-  /** The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. */
+  /** The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. Inside
+   * a cluster also nodes and groups of `cluster` (a group stands for its members); a stream
+   * that several of them offer becomes one derived stream that pulls from all of them. */
   from: string[];
   /** Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
    * every stream it derives. */
@@ -1761,6 +1763,10 @@ export interface LinkMirror {
   /** Which facilities of the upstream the derived streams take over (like the `mirror` of
    * a `gammity` input). */
   mirror?: GammityMirror;
+  /** Inside a cluster: the nodes and groups that apply this rule (a node applies it when it
+   * or one of its groups is named; a node outside the scope ignores the rule). Absent: the
+   * nodes with the role `deliver`. Only meaningful with a `cluster` section. */
+  nodes?: string[];
   /** Whether the derived streams run on demand: `{ "idle_timeout_s": n }` (default, with
    * the usual idle timeout) or `false` (always running). */
   on_demand?: MirrorOnDemand;

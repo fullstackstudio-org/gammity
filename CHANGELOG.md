@@ -9,6 +9,13 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
+  stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
+  ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups
+  (default inside a cluster: the nodes with the role `deliver`; a node outside the scope ignores the rule and never
+  reads its catalogues). `link.mirrors` is now part of the shared `"defaults"`, so one rule entered on the controller
+  serves every edge; `link.peers`, `link.upstreams` and `link.srt_port` stay local. See "Mirror rules in a cluster" in
+  docs/cluster.md.
 - SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
   over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
   on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the

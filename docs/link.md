@@ -1001,7 +1001,8 @@ id: one `gammity` input (id `link`) with every upstream of `from` that offers it
 | Key | Meaning |
 |---|---|
 | `id` | rule id (`a-z`, `0-9`, `_`, `-`), shown as the reason of every stream it derives |
-| `from` | upstream ids (`link.upstreams[]`) whose catalogue is mirrored, best first |
+| `from` | upstream ids (`link.upstreams[]`) whose catalogue is mirrored, best first. Inside a cluster also node and group ids ([cluster.md](cluster.md)) |
+| `nodes` | inside a cluster only: the nodes and groups that apply the rule; absent: the nodes with the role `deliver` |
 | `include` | `{ ids, categories, tags }`: only streams that any list names. Absent: every stream |
 | `exclude` | the same shape: streams it names are left out |
 | `on_demand` | `{ "idle_timeout_s": n }` (default, with the usual idle timeout): the pull starts at the first play request and stops after the idle timeout; `false`: the derived streams always run |
