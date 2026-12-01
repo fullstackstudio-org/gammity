@@ -35,6 +35,25 @@ All notable changes to gammity are documented in this file. The format is based 
   (`link.snapshot`, `link.update`, latest wins). `GET /api/v1/link` upstream streams carry a `summary` (service,
   tracks, timing hints, and whether the guide, preview, catch-up and archive copy are shared). Walk-through in
   [docs/link.md](docs/link.md#the-link-in-the-dashboard).
+
+- Cluster placement and the scheduler (task 15.6, AD-48/AD-49). `streams[].placement { ingest, deliver, dvr: { group,
+  replicas }, priority, bitrate_mbps, zone }` and `transcoders[].placement { group, priority, cpu, zone }` name the
+  groups (which must share the stage's role) where a stream's stages and a transcoder run; `cluster.scheduler.rebalance`
+  is `manual` (default) or `auto`. The controller turns them into jobs (`ingest:<stream>`, `transcode:<id>`,
+  `dvr:<stream>#<n>`) with a demand per resource and hard constraints (group, adapters, zone, replicas on different
+  nodes; ingest jobs with a tuner, a push output or Simulcrypt are exclusive) and assigns them once a second with a
+  pure, deterministic scheduler: adoption of the reported jobs at the start of a term, sticky placement, the most free
+  capacity in the scarcest resource, priority order, failover of `down` nodes, drain (make-before-break,
+  break-before-make for exclusive jobs), manual moves and guarded rebalancing; every job is assigned or pending with
+  a reason. Nodes fetch the table when its generation moves, report the jobs they run in their status, and fence
+  exclusive jobs: a node runs them only while it hears from a controller that sees it, and the controller re-places
+  them only after `lease_ms` plus an explicit margin (`fence_ms`), so a partition never gives two senders; every controller
+  change takes exclusive outputs off air for roughly 8 to 10 s. Drain is kept in `<data_dir>/cluster/drain.json`. API: `GET /cluster/jobs`,
+  `POST /cluster/nodes/{id}/drain|undrain`, `POST /cluster/rebalance?preview=1`, `POST /cluster/jobs/{id}/move`;
+  metrics `gammity_cluster_jobs` and `gammity_cluster_job_moves_total`; alert events `cluster_job_unplaced`,
+  `cluster_job_moved` and `cluster_node_down`. Until stage derivation (task 15.7) the assignments do not yet change
+  which streams a node runs. See docs/cluster.md.
+
 - Cluster on the link (task 15.4): inside a cluster every node pulls any stream from the node that runs it over the
   gammity link, with no `link` section. Every other node is an implicit link peer (every stream, every share, keys
   derived from the cluster secret, both secrets during a rotation) answered on `cluster` listeners only, and an

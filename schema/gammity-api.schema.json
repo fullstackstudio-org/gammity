@@ -1345,6 +1345,35 @@
       ],
       "type": "object"
     },
+    "AssignmentsRef": {
+      "description": "An assignment table (task 15.6): `(term, generation)` orders tables; in\n`controller_table` also how long ago the controller last heard from each node (the nodes\nfence their exclusive jobs with it, AD-49).",
+      "properties": {
+        "generation": {
+          "default": 0,
+          "description": "The generation of the table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seen_ms_ago": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "On the controller: per node, milliseconds since its last valid status poll (the\ncontroller itself: 0). Absent for a node never reached in this term.",
+          "type": "object"
+        },
+        "term": {
+          "default": 0,
+          "description": "The term of the controller that made the table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "AuditActor": {
       "description": "Who or what caused an audited event.",
       "oneOf": [
@@ -2427,6 +2456,302 @@
         "id",
         "nodes",
         "roles"
+      ],
+      "type": "object"
+    },
+    "ClusterJobNode": {
+      "description": "One node in `GET /api/v1/cluster/jobs`.",
+      "properties": {
+        "draining": {
+          "description": "Whether it drains.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "jobs": {
+          "description": "Jobs assigned to it (handovers to it included).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "State as this node sees it."
+        },
+        "utilisation": {
+          "description": "The share of its scarcest resource the assigned jobs take, 0 to 1 (absent: no\ncapacity known).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "draining",
+        "jobs"
+      ],
+      "type": "object"
+    },
+    "ClusterJobPending": {
+      "description": "Why a job waits.",
+      "properties": {
+        "code": {
+          "description": "`no_group`, `no_candidates`, `no_capacity`, `stopping` (an exclusive job waits until\nits old node stopped it) or `fencing` (until its silent old node must have stopped it).",
+          "type": "string"
+        },
+        "message": {
+          "description": "The same for people.",
+          "type": "string"
+        },
+        "node": {
+          "description": "For `stopping` and `fencing`: the node that may still run it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "description": "Since when it waits for this reason (Unix milliseconds); only on the controller.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "The node it is on its way to (a drain or a manual move).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ClusterJobView": {
+      "description": "One job and where it runs.",
+      "properties": {
+        "exclusive": {
+          "description": "Why it is exclusive (empty: it is not).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "description": "The table generation in which it got that node.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "The group it is placed in (absent: not in this node's config).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handover_from": {
+          "description": "While moving: the old node, which keeps it until the new one is on air.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "`ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`ingest`, `transcode` or `dvr`.",
+          "type": "string"
+        },
+        "node": {
+          "description": "The node that runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterJobPending"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it waits, when pending."
+        },
+        "priority": {
+          "description": "Placement priority (higher first).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reported": {
+          "description": "What its node reports: `running`, `starting` or `fenced`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "description": "Since when it has that node (Unix milliseconds); only on the controller.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`assigned`, `moving` (a make-before-break handover runs) or `pending`.",
+          "type": "string"
+        },
+        "subject": {
+          "description": "The stream or transcoder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "subject",
+        "priority",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ClusterJobs": {
+      "description": "`GET /api/v1/cluster/jobs` (task 15.6): the jobs of the placed streams and transcoders\nand where they run, from the assignment table this node has (the controller's own, else\nthe last one fetched from it).",
+      "properties": {
+        "controller": {
+          "description": "The controller this node knows of.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether this node has a `cluster` section.",
+          "type": "boolean"
+        },
+        "generation": {
+          "description": "The generation of the table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "is_controller": {
+          "description": "Whether this node is the controller (its table is the current one).",
+          "type": "boolean"
+        },
+        "jobs": {
+          "description": "Every job, by id.",
+          "items": {
+            "$ref": "#/$defs/ClusterJobView"
+          },
+          "type": "array"
+        },
+        "nodes": {
+          "description": "Every node with its share of the jobs.",
+          "items": {
+            "$ref": "#/$defs/ClusterJobNode"
+          },
+          "type": "array"
+        },
+        "rebalance": {
+          "description": "`cluster.scheduler.rebalance`: `manual` or `auto`.",
+          "type": "string"
+        },
+        "term": {
+          "description": "The term of the table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "is_controller",
+        "term",
+        "generation",
+        "rebalance",
+        "jobs",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterMove": {
+      "description": "One job that moves.",
+      "properties": {
+        "cause": {
+          "description": "`placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The node it leaves.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "description": "The job.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The node it goes to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job",
+        "to",
+        "cause"
+      ],
+      "type": "object"
+    },
+    "ClusterMoves": {
+      "description": "The answer of `POST /api/v1/cluster/rebalance` and `POST /api/v1/cluster/jobs/{id}/move`.",
+      "properties": {
+        "generation": {
+          "description": "The table generation after the change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "moves": {
+          "description": "The jobs that move.",
+          "items": {
+            "$ref": "#/$defs/ClusterMove"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "description": "Whether nothing was changed (`?preview=1`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "preview",
+        "moves",
+        "generation"
       ],
       "type": "object"
     },
@@ -6914,7 +7239,7 @@
       "type": "string"
     },
     "JobReport": {
-      "description": "A job a node runs (filled by the scheduler packages).",
+      "description": "A job a node runs: one assigned to it by the controller's table (task 15.6).",
       "properties": {
         "generation": {
           "default": 0,
@@ -6923,14 +7248,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "handover": {
+          "description": "The node runs the job only as the old side of a handover (make-before-break): it\nstops once the new node is on air.",
+          "type": "boolean"
+        },
         "id": {
           "default": "",
           "description": "Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`).",
           "type": "string"
         },
+        "mbps": {
+          "description": "Measured bitrate of the job, Mbit/s.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "state": {
           "default": "",
-          "description": "State of the job.",
+          "description": "State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the\nnode stopped by itself: no controller that sees it for `lease_ms`).",
           "type": "string"
         }
       },
@@ -10090,6 +10427,17 @@
     "NodeStatus": {
       "description": "The status document of a node (`GET /cluster/v1/status`), polled by every other node once\na second. Small by design: the catalogue and the DVR ranges are fetched separately and\nonly when their generation changed.",
       "properties": {
+        "assignments": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssignmentsRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The assignment table the node's `jobs` were read from (task 15.6), from the same\nsnapshot."
+        },
         "capacity": {
           "$ref": "#/$defs/NodeResources",
           "default": {
@@ -10116,6 +10464,17 @@
             "term": 0
           },
           "description": "The controller term and who the node believes is controller."
+        },
+        "controller_table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssignmentsRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On the controller: the table it holds at the moment it answers, with how long ago it\nlast heard from each node. A node extends the fence of its exclusive jobs only once it\nholds at least this table."
         },
         "draining": {
           "default": false,
@@ -17767,6 +18126,12 @@
     "cluster": {
       "$ref": "#/$defs/ClusterOverview"
     },
+    "cluster_jobs": {
+      "$ref": "#/$defs/ClusterJobs"
+    },
+    "cluster_moves": {
+      "$ref": "#/$defs/ClusterMoves"
+    },
     "config_status": {
       "$ref": "#/$defs/ConfigStatus"
     },
@@ -18097,6 +18462,8 @@
     "net_interfaces",
     "transcoding_capabilities",
     "cluster",
+    "cluster_jobs",
+    "cluster_moves",
     "link",
     "link_descriptor",
     "link_catalogue",

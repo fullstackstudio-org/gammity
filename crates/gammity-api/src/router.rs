@@ -229,6 +229,14 @@ pub fn router_with_api(
                 .route("/cluster/shared", get(routes::cluster::shared))
                 .route("/cluster/nodes", get(routes::cluster::nodes))
                 .route("/cluster/nodes/{id}", get(routes::cluster::node))
+                .route("/cluster/nodes/{id}/drain", post(routes::cluster::drain))
+                .route(
+                    "/cluster/nodes/{id}/undrain",
+                    post(routes::cluster::undrain),
+                )
+                .route("/cluster/jobs", get(routes::cluster::jobs))
+                .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
+                .route("/cluster/rebalance", post(routes::cluster::rebalance))
                 .route("/servers", get(routes::servers::list))
                 .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))

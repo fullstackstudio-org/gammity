@@ -411,6 +411,19 @@ export interface ApiUpdateInfo {
   run?: UpdateStatusFile | null;
 }
 
+/** An assignment table (task 15.6): `(term, generation)` orders tables; in
+ * `controller_table` also how long ago the controller last heard from each node (the nodes
+ * fence their exclusive jobs with it, AD-49). */
+export interface AssignmentsRef {
+  /** The generation of the table. */
+  generation?: number;
+  /** On the controller: per node, milliseconds since its last valid status poll (the
+   * controller itself: 0). Absent for a node never reached in this term. */
+  seen_ms_ago?: Record<string, number>;
+  /** The term of the controller that made the table. */
+  term?: number;
+}
+
 /** Who or what caused an audited event. */
 export type AuditActor = "user" | "token" | "loopback" | "file" | "system" | "cluster";
 
@@ -755,6 +768,110 @@ export interface ClusterGroupView {
   nodes: string[];
   /** Shared roles. */
   roles: ClusterRole[];
+}
+
+/** One node in `GET /api/v1/cluster/jobs`. */
+export interface ClusterJobNode {
+  /** Whether it drains. */
+  draining: boolean;
+  /** Node id. */
+  id: string;
+  /** Jobs assigned to it (handovers to it included). */
+  jobs: number;
+  /** State as this node sees it. */
+  state: NodeState;
+  /** The share of its scarcest resource the assigned jobs take, 0 to 1 (absent: no
+   * capacity known). */
+  utilisation?: number | null;
+}
+
+/** Why a job waits. */
+export interface ClusterJobPending {
+  /** `no_group`, `no_candidates`, `no_capacity`, `stopping` (an exclusive job waits until
+   * its old node stopped it) or `fencing` (until its silent old node must have stopped it). */
+  code: string;
+  /** The same for people. */
+  message: string;
+  /** For `stopping` and `fencing`: the node that may still run it. */
+  node?: string | null;
+  /** Since when it waits for this reason (Unix milliseconds); only on the controller. */
+  since_ms?: number | null;
+  /** The node it is on its way to (a drain or a manual move). */
+  target?: string | null;
+}
+
+/** One job and where it runs. */
+export interface ClusterJobView {
+  /** Why it is exclusive (empty: it is not). */
+  exclusive?: string[];
+  /** The table generation in which it got that node. */
+  generation?: number | null;
+  /** The group it is placed in (absent: not in this node's config). */
+  group?: string | null;
+  /** While moving: the old node, which keeps it until the new one is on air. */
+  handover_from?: string | null;
+  /** `ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`. */
+  id: string;
+  /** `ingest`, `transcode` or `dvr`. */
+  kind: string;
+  /** The node that runs it. */
+  node?: string | null;
+  /** Why it waits, when pending. */
+  pending?: ClusterJobPending | null;
+  /** Placement priority (higher first). */
+  priority: number;
+  /** What its node reports: `running`, `starting` or `fenced`. */
+  reported?: string | null;
+  /** Since when it has that node (Unix milliseconds); only on the controller. */
+  since_ms?: number | null;
+  /** `assigned`, `moving` (a make-before-break handover runs) or `pending`. */
+  state: string;
+  /** The stream or transcoder. */
+  subject: string;
+}
+
+/** `GET /api/v1/cluster/jobs` (task 15.6): the jobs of the placed streams and transcoders
+ * and where they run, from the assignment table this node has (the controller's own, else
+ * the last one fetched from it). */
+export interface ClusterJobs {
+  /** The controller this node knows of. */
+  controller?: string | null;
+  /** Whether this node has a `cluster` section. */
+  enabled: boolean;
+  /** The generation of the table. */
+  generation: number;
+  /** Whether this node is the controller (its table is the current one). */
+  is_controller: boolean;
+  /** Every job, by id. */
+  jobs: ClusterJobView[];
+  /** Every node with its share of the jobs. */
+  nodes: ClusterJobNode[];
+  /** `cluster.scheduler.rebalance`: `manual` or `auto`. */
+  rebalance: string;
+  /** The term of the table. */
+  term: number;
+}
+
+/** One job that moves. */
+export interface ClusterMove {
+  /** `placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`. */
+  cause: string;
+  /** The node it leaves. */
+  from?: string | null;
+  /** The job. */
+  job: string;
+  /** The node it goes to. */
+  to: string;
+}
+
+/** The answer of `POST /api/v1/cluster/rebalance` and `POST /api/v1/cluster/jobs/{id}/move`. */
+export interface ClusterMoves {
+  /** The table generation after the change. */
+  generation: number;
+  /** The jobs that move. */
+  moves: ClusterMove[];
+  /** Whether nothing was changed (`?preview=1`). */
+  preview: boolean;
 }
 
 /** One node as this node sees it (`GET /api/v1/cluster/nodes`). */
@@ -2122,13 +2239,19 @@ export interface InputRef {
 /** An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family). */
 export type IpRule = string;
 
-/** A job a node runs (filled by the scheduler packages). */
+/** A job a node runs: one assigned to it by the controller's table (task 15.6). */
 export interface JobReport {
   /** Generation of the assignment the node runs. */
   generation?: number;
+  /** The node runs the job only as the old side of a handover (make-before-break): it
+   * stops once the new node is on air. */
+  handover?: boolean;
   /** Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`). */
   id?: string;
-  /** State of the job. */
+  /** Measured bitrate of the job, Mbit/s. */
+  mbps?: number | null;
+  /** State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the
+   * node stopped by itself: no controller that sees it for `lease_ms`). */
   state?: string;
 }
 
@@ -3165,6 +3288,9 @@ export type NodeState = "up" | "suspect" | "down" | "draining" | "incompatible" 
  * a second. Small by design: the catalogue and the DVR ranges are fetched separately and
  * only when their generation changed. */
 export interface NodeStatus {
+  /** The assignment table the node's `jobs` were read from (task 15.6), from the same
+   * snapshot. */
+  assignments?: AssignmentsRef | null;
   /** Capacity per resource: declared in the config or probed. */
   capacity?: NodeResources;
   /** Generation of the stream catalogue; it changes when the catalogue does. */
@@ -3173,6 +3299,10 @@ export interface NodeStatus {
   config_revision?: string;
   /** The controller term and who the node believes is controller. */
   controller?: ControllerInfo;
+  /** On the controller: the table it holds at the moment it answers, with how long ago it
+   * last heard from each node. A node extends the fence of its exclusive jobs only once it
+   * holds at least this table. */
+  controller_table?: AssignmentsRef | null;
   /** Whether the node is moving its work away. */
   draining?: boolean;
   /** Generation of the DVR range table. */

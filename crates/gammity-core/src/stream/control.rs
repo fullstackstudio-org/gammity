@@ -80,6 +80,15 @@ pub enum StreamEventKind {
     /// This node refused the shared config of the cluster and keeps its last good config
     /// (the stream is empty; `input` names the shared revision, `reason` why).
     ClusterConfigOutOfSync,
+    /// The cluster controller cannot place a job (no member of its group can take it; the
+    /// stream is the job's, empty for a transcoder; `reason` names the job and why).
+    ClusterJobUnplaced,
+    /// The cluster controller moved a job to another node (`input` is the new node, `from`
+    /// the old one, `reason` the job and why).
+    ClusterJobMoved,
+    /// A cluster node that runs jobs stopped answering (the stream is empty; `input` names
+    /// the node).
+    ClusterNodeDown,
     /// A stable input delivered nothing for longer than its hold time.
     InputStalled,
     /// A mirror of an HLS or HTTP input failed twice in a row and is skipped for a while.
@@ -129,6 +138,9 @@ impl StreamEventKind {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::ClusterJobUnplaced => "cluster_job_unplaced",
+            Self::ClusterJobMoved => "cluster_job_moved",
+            Self::ClusterNodeDown => "cluster_node_down",
             Self::SoftcamFailover => "softcam_failover",
             Self::SoftcamRecovered => "softcam_recovered",
             Self::DvrSyncLag => "dvr_sync_lag",

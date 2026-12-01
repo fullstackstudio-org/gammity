@@ -56,6 +56,7 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `lease_ms` | `3000` | Length of a controller lease, 1000 to 60000 (see [Controller election](#controller-election)). |
 | `nodes[]` | required | Every node, this one included, at most 64. |
 | `groups[]` | none | Named sets of nodes that share work for some roles. |
+| `scheduler` | `{ "rebalance": "manual" }` | `rebalance`: `manual` (only on request) or `auto` (guarded, see [Placement and the scheduler](#placement-and-the-scheduler)). |
 
 A node (`nodes[]`):
 
@@ -75,7 +76,7 @@ Validation also requires 1, 3 or 5 nodes with the `controller` role (2 or 4 cann
 partition; none is a warning, since placement and shared configuration need a controller), at least one listener
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
-Changes of `nodes`, `groups`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts. The
+Changes of `nodes`, `groups`, `scheduler`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts. The
 node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
 effect after a restart (gammity logs a warning until then).
 
@@ -459,6 +460,147 @@ works as a majority of one.
 and the documents (secrets redacted), and per node the shared parts and the scope they come from (`*` for the whole
 cluster, else the group).
 
+## Placement and the scheduler
+
+A stream can say where its stages run instead of running on every node that has it (AD-48). The controller turns
+the placed streams and transcoders into **jobs** and assigns each to one node with a deterministic scheduler
+(AD-49). The assignment table is kept in memory only: a new controller rebuilds it from what the nodes report.
+
+```json
+{ "cluster": { "groups": [ { "id": "in", "nodes": ["n1", "n2", "n3"], "roles": ["ingest", "dvr"] },
+                           { "id": "edge", "nodes": ["n4", "n5"], "roles": ["deliver"] } ],
+               "scheduler": { "rebalance": "manual" } },
+  "streams": [ { "id": "news", "inputs": [ ... ],
+                 "placement": { "ingest": "in", "deliver": ["edge"], "dvr": { "group": "in", "replicas": 2 },
+                                "priority": 10, "bitrate_mbps": 6, "zone": "ams" } } ],
+  "transcoders": [ { "id": "ladder", "source": "news", "placement": { "group": "gpu", "cpu": 4 } } ] }
+```
+
+- `streams[].placement.ingest` names the group whose members may ingest the stream (inputs, descrambling, processing,
+  push outputs); exactly one member runs it. The group must share the role `ingest` (`cluster.groups[].roles`).
+- `deliver` names groups (role `deliver`) whose members serve the stream to viewers. Not a job: every member serves
+  it, pulling it on demand.
+- `dvr` records the stream on `replicas` (1 to 8) members of a group with the role `dvr`, each on another node.
+- `priority` (0 to 1000, default 0): higher is placed first when capacity is short. `bitrate_mbps` (default 8) is
+  what the scheduler counts until the job reports a measured bitrate. `zone`: only nodes of that zone.
+- `transcoders[].placement.group` (role `transcode`) runs the whole ladder on one member; `cpu` overrides the
+  estimate per rendition (1 core up to 480p, 1.5 up to 720p, 3 up to 1080p, 6 above, 0.25 for `copy`). GPU sessions
+  and memory are counted from task 15.8 on.
+- Changing `placement` never restarts a stream; it only changes where the controller places it.
+
+**Stage derivation is the next step (task 15.7).** Until it is built, placement computes and shows assignments
+(table, reports, events, API) but every node still runs every stream of its config as before (limit with
+`streams[].cluster.nodes`).
+
+**Jobs.** `ingest:<stream>`, `transcode:<transcoder>` and `dvr:<stream>#<n>`. Each has a demand per resource (CPU
+cores, Mbit/s in and out, archive GB) and hard constraints: its group, the adapters of its `dvb` inputs (a job that
+reads `sat1` only goes to a node that has `sat1`), its zone, and for DVR replicas that no two share a node. An ingest
+job is **exclusive** when two copies would be harmful: it reads a tuner, has a push output (`udp`, `modulator`, an
+`srt` caller, `rtmp`, `http_push`) or scrambles (Simulcrypt). A transcode job is exclusive when one of its rendition
+streams (a stream with a `transcode` input of it and no placement of its own) pushes or scrambles.
+
+**The scheduler** is one pure function of the jobs, the facts about every node (state, draining, capacity, tuners,
+zone, the jobs it reports), the previous table and the time; the same inputs always give the same table. Every job is
+either assigned or pending with a reason. Per round (once a second on the controller):
+
+1. **Adoption.** At the start of a term the controller waits until a majority of the nodes reported (at most 5 s)
+   and adopts every job the nodes report, with its node and generation: a controller change moves nothing.
+2. **Sticky.** A job stays on its node while that node is `up` or `suspect`, still in the group and still meets the
+   job's constraints. A healthy job never moves unless asked (drain, rebalance, move).
+3. **Failover.** A job of a `down` (or `unauthorized`/`incompatible`) node is placed again at once; an exclusive job
+   only after the fence (below).
+4. **Placement.** Unassigned jobs, higher `priority` first, go to the member that is `up`, not draining, meets the
+   constraints and has room, with the most free capacity in its scarcest resource (then fewer jobs, then the lower
+   node id). Capacity is what the node reports (`cluster.nodes[].capacity`, else probed); a resource without a known
+   capacity is unlimited. The load counted against it is the sum of the demands of the jobs assigned to it.
+5. **Pending** jobs say why: `no_group`, `no_candidates` (down, draining, missing adapter, zone, replica already
+   there), `no_capacity`, `stopping` or `fencing` (an exclusive job waiting for its old node, below). The first three
+   raise `cluster_job_unplaced` once per job.
+
+**Exclusive jobs and fencing.** A node runs an exclusive job only while it hears from a controller that sees it, and
+only on the controller's current table:
+
+- The controller's status (which every node polls once a second) carries `controller_table { term, generation,
+  seen_ms_ago }`: the table it holds when it answers, and how long ago it last heard from each node (stamped when
+  each poll's answer arrives).
+- A node whose table is older fetches the controller's table first. Only once it holds at least the advertised table
+  does it extend its fence to *poll sent − seen_ms_ago + lease_ms* (the poll's send time, on its own clock). A failed
+  fetch extends nothing.
+- The controller re-places an exclusive job of a silent node only `fence_ms` after it last heard from it. The budget
+  is explicit: `lease_ms` (the node's fence ends at most that long after the controller last heard from it) + 500 ms
+  measurement error + 500 ms for the node to actually stop sending + 10% of `lease_ms` for clock drift. With the
+  default lease that is 4.3 s.
+- A node it has not heard from in its term counts as possibly running anything until `fence_ms` after the term
+  began, and in that first `fence_ms` only a report made from a table of the new term counts. A node removed from
+  `cluster.nodes` is invisible to a new controller, so in the first `fence_ms` of a term every exclusive job that
+  was not adopted from a report waits as `fencing`.
+- The controller fences in its own exclusive jobs only once it holds a committed table of its term (after
+  adoption), never on the previous term's table.
+- A node that answers but keeps reporting an exclusive job as `fenced` for `fence_ms` (a one-way partition, a node of
+  another protocol version) loses it: since that report may be a second or two old, the job first waits as `fencing`
+  on that node for another `fence_ms`, then goes to another node. A node removed from `cluster.nodes` keeps its
+  exclusive job fenced for `fence_ms` before it is placed elsewhere. A job that becomes exclusive while it moves
+  make-before-break stops on the new side first and goes back to the old one.
+- A node that stopped reporting a job but has not applied the table that took it away (its fetches fail) holds a
+  `stopping` job for at most `fence_ms`: without the newer table it cannot extend its fence.
+- Fence, "last heard" and the controller's handover and rebalance times run on `CLOCK_BOOTTIME` on Linux, so a
+  suspend or a VM pause that the guest sees counts. On macOS (development) the clock is `CLOCK_MONOTONIC`, which keeps
+  running in sleep there; elsewhere `CLOCK_MONOTONIC`, which such builds do not support for clusters. A hypervisor
+  that hides a pause from the guest cannot be detected; keep such pauses well below a lease.
+
+Without a controller a node keeps its non-exclusive jobs running (fail static) and reports its exclusive ones as
+`fenced`. So a partition, in either direction, never yields two senders of one multicast.
+
+**Every controller change briefly takes exclusive jobs off air.** For headend operators: when the controller is lost,
+every node stops its exclusive jobs (tuners, multicast and other push outputs, Simulcrypt) once its fence runs out
+(`lease_ms`), the election takes about one to two leases, and the new controller waits up to `fence_ms` before it
+lets an exclusive job run again. With the defaults that is roughly **8 to 10 seconds without those outputs** on every
+controller change; non-exclusive jobs (HLS, HTTP-TS, DVR) keep running. The jobs go back to the nodes they were on.
+Plan controller maintenance accordingly (move the controller role off a node in a quiet moment), and give the
+candidates stable networking.
+
+A simulation (`crates/gammity-api/src/cluster/placement_sim.rs`) checks this over seeded schedules with per-message
+latency, clocks running 1% fast or slow, one-way and two-way link failures, lost table fetches (also for seconds in a
+row on one node), stale reports, stop delays, crashes, controller changes with the adoption wait, drains, moves and
+rebalances. A variant in which nodes report from their table only (and outputs take up to 3 s to stop) does find
+overlaps: it keeps the requirement on stage derivation below visible.
+
+**What stage derivation must do (tasks 15.7 and 15.12).** The fencing above is only as good as the node that obeys it:
+
+- report the jobs that are actually running (including one that is still stopping), not the jobs of the table;
+- gate exclusive outputs on the fence at every flush, like the hot-standby `ActiveGate`, reading the cluster clock;
+- arm a timer on the fence's end so an exclusive output stops within 500 ms (the stop latency of the budget) even
+  when no packet flows.
+
+**Drain.** `POST /api/v1/cluster/nodes/{id}/drain` (on any node; it reaches the node over `/cluster/v1/drain`) makes
+the node `draining`; the controller moves its jobs one at a time. A non-exclusive job moves make-before-break: the
+new node starts it, and the old one keeps it until the new one reports it on air (`moving` in the API; at most 30 s
+when the new node never does). An exclusive job moves break-before-make: it waits as `stopping` until the old node
+applied the table and stopped it, then starts on the new node. `undrain` ends it; nothing moves back by itself. The
+flag lives on the node and is kept in `<data_dir>/cluster/drain.json`, so a restarted node is still draining; when the
+file cannot be written the API answers `500 not_persisted` (the flag holds until a restart).
+
+**Rebalance and moves.** `POST /api/v1/cluster/rebalance?preview=1` lists what a rebalance would move (from the most
+to the least loaded members, by the share of their scarcest resource, at most 32 jobs, non-exclusive only,
+make-before-break); without `preview` it does it. With `cluster.scheduler.rebalance: "auto"` the controller also
+moves by itself, at most one job per 30 s and only while a node of a group is above 85% and another member below 50%.
+`POST /api/v1/cluster/jobs/{id}/move` with `{ "to": "<node>" }` (optional: the best other member) moves one job
+(write `#` in a DVR job id as `%23`). These three run on the controller; another node answers `409 not_controller`
+with the controller's URLs. A move the scheduler cannot do is `409 move_refused` with the reason.
+
+**The table on the nodes.** Every entry has the node and the table generation in which the job got it, so a job's
+generation changes exactly when it moves (`table::moved` lists those jobs between two tables, for consumers that read
+a job's output from its node); whenever jobs moved, a node bumps the cluster's assignment generation (a local counter
+that never goes back), which the provider resolver of the link follows at once. A node whose table is older than the
+controller's `controller_table` fetches `GET /cluster/v1/assignments` from the controller and refuses tables of a
+lower term than it has seen. Each node reports the jobs of its table in its status (`jobs[]`: `id`, `generation`,
+`state` `running`, `starting` or `fenced`, `handover` for the old side of a move, and the measured `mbps` of an ingest
+job on air) together with `assignments`, the version of the table they were read from (one snapshot).
+
+**Limits.** A round looks at each job once against each member of its group; 5,000 jobs over 64 nodes take a few
+milliseconds in a release build (the test bounds it at 50 ms). A transcode job is reported `starting` until task 15.8
+reports its state, so its moves end on the 30 s handover timeout.
+
 ## Component filters
 
 Intra-cluster replication (the cluster data plane of task 15.x, which runs over the link transport) will copy a
@@ -552,6 +694,14 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   `refused`); metrics `gammity_cluster_config_out_of_sync`, `gammity_cluster_shared_term` and
   `gammity_cluster_shared_seq` (the revision applied last); the alert event `cluster_config_out_of_sync` (`input`:
   the refused revision, `from`: the controller, `reason`: the problems).
+- Placement (see [Placement and the scheduler](#placement-and-the-scheduler)): `GET /api/v1/cluster/jobs` (every
+  job with its kind, group, priority, why it is exclusive, `state` `assigned`, `moving` or `pending`, its node,
+  generation, the old node of a handover, what the node reports, and why it waits; per node its jobs, draining and the
+  share of its scarcest resource), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
+  `POST /api/v1/cluster/rebalance?preview=1`, `POST /api/v1/cluster/jobs/{id}/move`; every status document carries
+  `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
+  `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
+  `stopping`, `fencing`) and `gammity_cluster_job_moves_total` (moves this node decided as controller); the alert events `cluster_job_unplaced`, `cluster_job_moved` and `cluster_node_down`.
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
@@ -573,3 +723,13 @@ clocks whose rates differ by up to 1 %, checking that two nodes are never contro
 connected majority elects within three leases. `crates/gammity/tests/cluster_election.rs` does the same with real
 processes: election, killing the controller, a minority partition and its heal, flapping partitions, skewed clocks,
 stale terms and the single candidate.
+
+The scheduler is tested as a pure function: unit tests per rule, property tests over random clusters (capacity,
+constraints, anti-affinity, stickiness, totality, determinism whatever the input order, adoption equal to the
+previous table, rebalancing never makes the hottest node hotter) and a performance test (5,000 jobs over 64 nodes).
+`placement_sim.rs` runs seeded schedules of a whole cluster with the real scheduler and the nodes' fence rule
+(`GAMMITY_PLACEMENT_SIM_SCHEDULES`; 300 in the quick tier, 3,000 in the slow set) and asserts that no exclusive job is ever produced by two nodes and
+that every job runs again after the network heals. `crates/gammity/tests/cluster_placement.rs` places jobs with real
+processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
+asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
+table without moving a job.
