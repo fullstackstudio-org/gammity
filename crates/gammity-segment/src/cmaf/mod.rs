@@ -74,7 +74,7 @@ const MAX_AUDIO_TRACKS: usize = 8;
 /// Decode time of the first segment on the timeline. Leaves room for audio that starts
 /// before the video: broadcast multiplexes carry audio up to a few seconds ahead of the
 /// pictures it belongs with, so the first segment's audio can start that much earlier.
-const TIMELINE_START: u64 = 10 * PTS_HZ;
+pub const TIMELINE_START: u64 = 10 * PTS_HZ;
 /// A timeline that moves more than this ahead of where the previous segment ended is
 /// treated as a discontinuity even when the cutter did not flag one.
 const MAX_GAP_90K: i64 = 5 * PTS_HZ as i64;
@@ -221,6 +221,9 @@ pub struct CmafSegment {
     /// The HLS key period when the media segments were encrypted by an encrypting
     /// [`CmafStore`] (the fragments then hold the ciphertext; init segments stay clear).
     pub key_period: Option<u64>,
+    /// The URI of the HLS key when an external key server serves it
+    /// (`encryption.keyserver`); `None`: gammity's own key route.
+    pub key_uri: Option<Arc<str>>,
     /// The key period of the common encryption (AD-67) of its fragments, when the period
     /// encrypts ([`Period::drm`]).
     pub drm_period: Option<u64>,
@@ -264,6 +267,9 @@ pub enum Packaged {
     Unsupported(String),
     /// Not enough known yet (no PMT, no parameter sets): nothing to publish for this segment.
     Pending,
+    /// The DRM key of the segment's key period is not available (AD-67): nothing is
+    /// published for it (fail closed); the reason is for the output status.
+    KeyUnavailable(encrypt::KeyMissing),
 }
 
 /// One CMAF chunk (`moof` + `mdat`) of a track: its samples in one part (LL-HLS, AD-28).
@@ -329,6 +335,9 @@ pub enum PartOutcome {
     /// Nothing to publish for this part (no PMT or parameter sets yet, or its segment could
     /// not start).
     Pending,
+    /// The DRM key of the segment's key period is not available (AD-67): the segment is not
+    /// started and nothing is published (fail closed); the reason.
+    KeyUnavailable(encrypt::KeyMissing),
 }
 
 /// The result of [`Packager::push_part`].
@@ -889,9 +898,37 @@ impl Packager {
         self.drm.as_ref()
     }
 
-    /// The key period of a segment that starts at `start_90k`, when encrypting.
-    fn drm_period(&self, start_90k: u64) -> Option<u64> {
-        self.drm.as_ref().map(|e| e.key_period(start_90k))
+    /// The key period of a segment that starts at `start_90k` and lasts `duration_90k`,
+    /// when encrypting. Keys of a key provider follow the wall clock (AD-67): the segment's
+    /// program time (the availability start of the timeline plus its start; the ladder's
+    /// shared one, or, before the first segment, the one it will get) in UTC seconds divided
+    /// by `rotate_s`, so periods never repeat across restarts and agree between nodes.
+    fn drm_period(&self, start_90k: u64, duration_90k: u64, now: SystemTime) -> Option<u64> {
+        let enc = self.drm.as_ref()?;
+        if !enc.has_source() {
+            return Some(enc.key_period(start_90k));
+        }
+        let ast = self
+            .availability_start
+            .or_else(|| {
+                self.anchor
+                    .as_ref()
+                    .and_then(TimelineAnchor::availability_start)
+            })
+            .unwrap_or_else(|| {
+                let end = Duration::from_micros(
+                    start_90k
+                        .saturating_add(duration_90k)
+                        .saturating_mul(1_000_000)
+                        / PTS_HZ,
+                );
+                now.checked_sub(end).unwrap_or(now)
+            });
+        let wall = ast + Duration::from_micros(start_90k.saturating_mul(1_000_000) / PTS_HZ);
+        let unix_s = wall
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Some(enc.wall_key_period(unix_s))
     }
 
     /// Makes the next segment start a new period: the output left media out before it (an
@@ -1254,17 +1291,19 @@ impl Packager {
         entries: &[(usize, SampleEntry)],
         sequence: u64,
         start_90k: u64,
+        drm_period: Option<u64>,
     ) -> Arc<Period> {
-        let drm_period = self.drm_period(start_90k).unwrap_or(0);
+        let drm_period = drm_period.unwrap_or(0);
         let tracks = entries
             .iter()
             .map(|(i, entry)| {
                 let t = &self.tracks[*i];
                 let timescale = t.timescale();
+                // The key period was prepared before (`prepare_key`): its key is known.
                 let protection = self
                     .drm
                     .as_ref()
-                    .map(|e| e.init_protection(t.codec(), drm_period));
+                    .and_then(|e| e.init_protection(t.codec(), drm_period));
                 TrackInfo {
                     name: t.name.clone(),
                     key: format!("{}_{sequence}", t.name),
@@ -1339,7 +1378,10 @@ impl Packager {
         let ts = self.tracks[anchor].timescale();
         let start_90k = rescale(runs[anchor_index].1.base, ts, PTS_HZ as u32);
         let duration_90k = rescale(runs[anchor_index].1.duration, ts, PTS_HZ as u32);
-        let drm_period = self.drm_period(start_90k);
+        let drm_period = self.drm_period(start_90k, duration_90k, now);
+        if let Err(reason) = self.prepare_key(drm_period) {
+            return Packaged::KeyUnavailable(reason);
+        }
         let fragments: Vec<TrackFragment> = runs
             .into_iter()
             .map(|(i, mut run)| {
@@ -1351,7 +1393,7 @@ impl Packager {
 
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,
-            None => self.new_period(&entries, sequence, start_90k),
+            None => self.new_period(&entries, sequence, start_90k, drm_period),
         };
         let availability_start = self.segment_done(start_90k, duration_90k, now);
         Packaged::Segment(CmafSegment {
@@ -1362,8 +1404,18 @@ impl Packager {
             duration_90k,
             availability_start,
             key_period: None,
+            key_uri: None,
             drm_period,
         })
+    }
+
+    /// Makes sure the key of `drm_period` is known (with keys from a key provider: pinned)
+    /// before anything of a segment is encrypted or published.
+    fn prepare_key(&self, drm_period: Option<u64>) -> Result<(), encrypt::KeyMissing> {
+        match (&self.drm, drm_period) {
+            (Some(enc), Some(period)) => enc.prepare(period),
+            _ => Ok(()),
+        }
     }
 
     /// Encrypts the samples of `run` (of track `i`) in place with the key of `drm_period`
@@ -1392,6 +1444,19 @@ impl Packager {
             &mut self.iv_counter,
             params.as_deref(),
         );
+        let Some(protection) = protection else {
+            // The key period was not prepared (cannot happen: segments prepare their key
+            // first). Never publish the clear samples of a protected output.
+            tracing::error!(
+                period,
+                "DRM: no key for a prepared key period; samples dropped"
+            );
+            for (s, mut d) in run.samples.iter_mut().zip(data) {
+                d.fill(0);
+                s.data = d;
+            }
+            return None;
+        };
         for (s, d) in run.samples.iter_mut().zip(data) {
             s.data = d;
         }
@@ -1606,7 +1671,10 @@ impl Packager {
         } else {
             self.first_part(sequence, span, keyframe, now)
         };
-        if matches!(outcome, PartOutcome::Pending) {
+        if matches!(
+            outcome,
+            PartOutcome::Pending | PartOutcome::KeyUnavailable(_)
+        ) {
             self.clear_samples();
         }
         PartPackaged {
@@ -1728,11 +1796,14 @@ impl Packager {
         };
         let ts = self.tracks[anchor].timescale();
         let start_90k = rescale(anchor_run.base, ts, PTS_HZ as u32);
-        let drm_period = self.drm_period(start_90k);
+        let drm_period = self.drm_period(start_90k, span_90k, now);
+        if let Err(reason) = self.prepare_key(drm_period) {
+            return PartOutcome::KeyUnavailable(reason);
+        }
         let anchor_chunk = self.finish_chunk(anchor, &mut anchor_run, 0, drm_period);
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,
-            None => self.new_period(&entries, sequence, start_90k),
+            None => self.new_period(&entries, sequence, start_90k, drm_period),
         };
         let mut chunks: Vec<Option<TrackChunk>> = vec![None; slots.len()];
         chunks[anchor_slot] = Some(anchor_chunk);
@@ -1943,6 +2014,7 @@ impl Packager {
             duration_90k,
             availability_start,
             key_period: None,
+            key_uri: None,
             drm_period: open.drm_period,
         })
     }

@@ -653,6 +653,59 @@ pub fn pssh_box(system_id: &[u8; 16], kids: &[[u8; 16]], data: &[u8]) -> Vec<u8>
     w.finish()
 }
 
+/// A parsed `pssh` box (ISO/IEC 23001-7 8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPssh {
+    /// The DRM system id.
+    pub system_id: [u8; 16],
+    /// The key ids of a version 1 box (empty for version 0).
+    pub kids: Vec<[u8; 16]>,
+    /// The system-specific data.
+    pub data: Vec<u8>,
+}
+
+/// Parses one `pssh` box (the whole box, header included); `None` when it is not a
+/// well-formed version 0 or 1 `pssh` box that fills `b` exactly.
+#[must_use]
+pub fn parse_pssh(b: &[u8]) -> Option<ParsedPssh> {
+    fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+        Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    }
+    let size = u32_at(b, 0)? as usize;
+    if size != b.len() || b.get(4..8)? != b"pssh" {
+        return None;
+    }
+    let version = *b.get(8)?;
+    if version > 1 {
+        return None;
+    }
+    let system_id: [u8; 16] = b.get(12..28)?.try_into().ok()?;
+    let mut at = 28;
+    let mut kids = Vec::new();
+    if version == 1 {
+        let n = u32_at(b, at)? as usize;
+        at += 4;
+        if n > (b.len() - at) / 16 {
+            return None;
+        }
+        for _ in 0..n {
+            kids.push(b.get(at..at + 16)?.try_into().ok()?);
+            at += 16;
+        }
+    }
+    let len = u32_at(b, at)? as usize;
+    at += 4;
+    let data = b.get(at..at.checked_add(len)?)?.to_vec();
+    if at + len != b.len() {
+        return None;
+    }
+    Some(ParsedPssh {
+        system_id,
+        kids,
+        data,
+    })
+}
+
 /// Turns the sample entry that starts at `start` (the last box written) into an `encv` or
 /// `enca` entry with a `sinf` that names the original type.
 fn protect_entry(w: &mut BoxWriter, start: usize, video: bool, p: &InitProtection) {

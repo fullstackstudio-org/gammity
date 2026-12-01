@@ -105,8 +105,15 @@ impl Validator {
             if let Some(play) = &dvr.play {
                 self.play_policy(&format!("{base}.play"), play);
             }
-            if dvr.encryption.is_some() {
+            if let Some(e) = &dvr.encryption {
                 self.hls_encryption(c, &format!("{base}.encryption"));
+                if e.keyserver.is_some() {
+                    self.error(
+                        &format!("{base}.encryption.keyserver"),
+                        "the archive keeps gammity's own keys: an external key server is for the \
+                         live HLS output only",
+                    );
+                }
             }
             self.dvr_sync(&base, stream, dvr);
             if !dvr.enabled {

@@ -189,6 +189,8 @@ pub struct CmafStore {
     cfg: CmafStoreConfig,
     inner: RwLock<Inner>,
     cipher: Option<Arc<SegmentCipher>>,
+    /// Why the last segment could not be encrypted (no key from the external key server).
+    key_problem: std::sync::Mutex<Option<super::encrypt::KeyMissing>>,
     /// Moves on with every part and segment pushed and every clear.
     generation: watch::Sender<u64>,
 }
@@ -200,6 +202,7 @@ impl CmafStore {
             cfg,
             inner: RwLock::new(Inner::default()),
             cipher: None,
+            key_problem: std::sync::Mutex::new(None),
             generation: watch::Sender::new(0),
         }
     }
@@ -216,6 +219,22 @@ impl CmafStore {
     /// The cipher of an encrypting store.
     pub fn cipher(&self) -> Option<&Arc<SegmentCipher>> {
         self.cipher.as_ref()
+    }
+
+    /// Why the last pushed segment was dropped for want of a key (external key server), or
+    /// `None` when it was stored.
+    pub fn key_problem(&self) -> Option<super::encrypt::KeyMissing> {
+        self.key_problem
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_key_problem(&self, problem: Option<super::encrypt::KeyMissing>) {
+        *self
+            .key_problem
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = problem;
     }
 
     /// The settings.
@@ -261,10 +280,24 @@ impl CmafStore {
                 + Duration::from_micros(segment.start_90k.saturating_mul(1_000_000) / PTS_HZ);
             let start_s = start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let period = cipher.period_at(start_s);
+            // No key (external key server): dropped, the window cleared (fail closed).
+            if let Err(missing) = cipher.prepare(period) {
+                self.set_key_problem(Some(missing));
+                self.clear();
+                return;
+            }
+            self.set_key_problem(None);
             for f in &mut segment.fragments {
-                f.data = cipher.encrypt(period, segment.sequence, std::slice::from_ref(&f.data));
+                let Some(data) =
+                    cipher.encrypt(period, segment.sequence, std::slice::from_ref(&f.data))
+                else {
+                    self.clear();
+                    return;
+                };
+                f.data = data;
             }
             segment.key_period = Some(period);
+            segment.key_uri = cipher.key_uri(period).map(Arc::from);
         }
         let mut inner = self.write();
         if inner
@@ -461,11 +494,13 @@ impl CmafStore {
             super::boxes::SampleEntry::Hevc(_) => super::encrypt::SampleCodec::Hevc,
             super::boxes::SampleEntry::Audio { .. } => super::encrypt::SampleCodec::Audio,
         };
+        // A key period whose key is not known has no init segment (never a clear one).
+        let protection = enc.init_protection(codec, drm_period)?;
         Some(Bytes::from(super::boxes::init_segment_protected(
             &t.entry,
             t.timescale,
             t.language.as_deref(),
-            Some(&enc.init_protection(codec, drm_period)),
+            Some(&protection),
         )))
     }
 

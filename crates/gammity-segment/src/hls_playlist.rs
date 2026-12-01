@@ -88,13 +88,28 @@ pub fn key_uri(period: u64) -> String {
     format!("key/{period}.key")
 }
 
-/// The `#EXT-X-KEY` line of `period` (with an explicit IV when `iv` is set).
-fn key_line(out: &mut String, period: u64, iv: Option<u64>, uri_suffix: &str) {
-    let _ = write!(
-        out,
-        "#EXT-X-KEY:METHOD=AES-128,URI=\"{}{uri_suffix}\"",
-        key_uri(period)
-    );
+/// The `#EXT-X-KEY` line of `period` (with an explicit IV when `iv` is set). `external` is
+/// the key URI of an external key server (`encryption.keyserver`): written as it is, without
+/// the client's query (the token is gammity's, not the key server's).
+fn key_line(
+    out: &mut String,
+    period: u64,
+    iv: Option<u64>,
+    uri_suffix: &str,
+    external: Option<&str>,
+) {
+    match external {
+        Some(uri) => {
+            let _ = write!(out, "#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\"");
+        }
+        None => {
+            let _ = write!(
+                out,
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"{}{uri_suffix}\"",
+                key_uri(period)
+            );
+        }
+    }
     if let Some(iv) = iv {
         let _ = write!(out, ",IV=0x{iv:032X}");
     }
@@ -139,7 +154,7 @@ pub fn render_with(
             && key != Some(period)
         {
             // TS sequence numbers are consecutive: the implied IV is always right.
-            key_line(&mut out, period, None, uri_suffix);
+            key_line(&mut out, period, None, uri_suffix, s.key_uri.as_deref());
             key = Some(period);
         }
         out.push_str(&before(s.sequence));
@@ -605,7 +620,13 @@ pub fn render_cmaf_media_with(
         if let Some(period) = s.key_period {
             let wanted = (period, (s.sequence != implied).then_some(s.sequence));
             if key != Some(wanted) {
-                key_line(&mut out, wanted.0, wanted.1, uri_suffix);
+                key_line(
+                    &mut out,
+                    wanted.0,
+                    wanted.1,
+                    uri_suffix,
+                    s.key_uri.as_deref(),
+                );
                 key = Some(wanted);
             }
         }
@@ -630,10 +651,15 @@ pub fn clearkey_uri(kid: &[u8; 16]) -> String {
 ///
 /// - ClearKey: `KEYFORMAT="identity"` with the URI of the key (`drm/{kid}.key`, answered by
 ///   the ClearKey test endpoint when it is on),
-/// - Widevine: the `pssh` box as a `data:` URI,
-/// - PlayReady: the PlayReady object as a `data:` URI.
+/// - Widevine: the key URI the key provider gave, else the `pssh` box as a `data:` URI,
+/// - PlayReady: the key URI the key provider gave, else the PlayReady object as a `data:`
+///   URI,
+/// - FairPlay: the `skd://` URI of the key provider,
+///   `KEYFORMAT="com.apple.streamingkeydelivery"`, and `IV` when the provider fixed one for
+///   the key.
 ///
-/// A system without `pssh` data from the key provider is left out.
+/// A system without data or URI from the key provider is left out; nothing at all when the
+/// key of the period is not known.
 #[must_use]
 pub fn drm_key_tags(
     enc: &crate::cmaf::encrypt::Encryptor,
@@ -642,24 +668,37 @@ pub fn drm_key_tags(
     uri_suffix: &str,
 ) -> String {
     use crate::cmaf::encrypt::{DrmSystem, base64, hex};
-    let kid = enc.kid(period);
-    let method = enc.scheme().hls_method();
     let mut out = String::new();
+    let Some(kid) = enc.kid(period) else {
+        return out;
+    };
+    let method = enc.scheme().hls_method();
     for system in enc.systems() {
-        let uri = match system {
-            DrmSystem::ClearKey => format!("{}{uri_suffix}", clearkey_uri(&kid)),
-            DrmSystem::Widevine => match enc.pssh(*system, period) {
+        let given = enc.key_uri(*system, period);
+        let uri = match (system, given) {
+            (DrmSystem::ClearKey, _) => format!("{}{uri_suffix}", clearkey_uri(&kid)),
+            // A provider URI that could break the line is never written (checked when the
+            // answer is read as well).
+            (_, Some(uri)) if crate::cmaf::encrypt::is_safe_key_uri(&uri, *system) => uri,
+            (_, Some(_)) => continue,
+            (DrmSystem::Widevine, None) => match enc.pssh(*system, period) {
                 Some(pssh) => format!("data:text/plain;base64,{}", base64(&pssh)),
                 None => continue,
             },
-            DrmSystem::PlayReady => match enc.system_data(*system) {
-                Some(pro) => format!("data:text/plain;charset=UTF-16;base64,{}", base64(pro)),
+            (DrmSystem::PlayReady, None) => match enc.system_data(*system, period) {
+                Some(pro) => format!("data:text/plain;charset=UTF-16;base64,{}", base64(&pro)),
                 None => continue,
             },
+            (DrmSystem::FairPlay, None) => continue,
+        };
+        let iv = match (system, enc.explicit_iv(period)) {
+            (DrmSystem::FairPlay, Some(iv)) => format!(",IV=0x{}", hex(&iv)),
+            _ => String::new(),
         };
         let _ = writeln!(
             out,
-            "#{tag}:METHOD={method},URI=\"{uri}\",KEYID=0x{},KEYFORMAT=\"{}\",KEYFORMATVERSIONS=\"1\"",
+            "#{tag}:METHOD={method},URI=\"{}\"{iv},KEYID=0x{},KEYFORMAT=\"{}\",KEYFORMATVERSIONS=\"1\"",
+            uri,
             hex(&kid),
             system.hls_keyformat()
         );
@@ -1079,6 +1118,7 @@ mod tests {
             duration_90k: 360_000,
             availability_start: at(1_000),
             key_period: None,
+            key_uri: None,
             drm_period: None,
         }
     }
@@ -1501,6 +1541,7 @@ mod tests {
             duration_90k: 90_000,
             availability_start: at(1_000),
             key_period: None,
+            key_uri: None,
             drm_period: period.drm.as_ref().map(|_| 0),
         };
         store.push_at(segment, t(first_ms + 480));
@@ -1765,5 +1806,120 @@ mod tests {
         assert!(key < part, "{text}");
         // One key period: the tags once.
         assert_eq!(text.matches("#EXT-X-KEY:").count(), 3, "{text}");
+    }
+
+    /// A period whose keys come from a key provider (CPIX): Widevine and PlayReady `pssh`
+    /// boxes per key, FairPlay `skd://` URIs, a fixed IV for the second key.
+    fn provider_period(systems: Vec<crate::cmaf::encrypt::DrmSystem>) -> Arc<crate::cmaf::Period> {
+        use crate::cmaf::boxes::pssh_box;
+        use crate::cmaf::encrypt::{
+            ContentKey, DrmSystem, MapSource, PLAYREADY_SYSTEM_ID, PeriodKey, Scheme,
+            WIDEVINE_SYSTEM_ID, source_encryptor,
+        };
+        let key = |n: u8| {
+            PeriodKey::new(
+                ContentKey::new([n; 16], [0x40 + n; 16]),
+                vec![
+                    (
+                        DrmSystem::Widevine,
+                        pssh_box(&WIDEVINE_SYSTEM_ID, &[], &[0x12, n]),
+                    ),
+                    (
+                        DrmSystem::PlayReady,
+                        pssh_box(&PLAYREADY_SYSTEM_ID, &[[n; 16]], &[0xaa, n]),
+                    ),
+                ],
+                vec![(DrmSystem::FairPlay, format!("skd://fps.example/key/{n}"))],
+                (n == 2).then_some([0x5a; 16]),
+            )
+        };
+        let enc = source_encryptor(
+            Scheme::Cbcs,
+            8,
+            systems,
+            MapSource::new(vec![(0, key(1)), (1, key(2))]),
+            [0; 16],
+        );
+        enc.prepare(0).unwrap();
+        enc.prepare(1).unwrap();
+        let mut p = (*cmaf_period(100, 0)).clone();
+        p.drm = Some(crate::cmaf::encrypt::SharedEncryptor(Arc::new(enc)));
+        Arc::new(p)
+    }
+
+    /// FairPlay (AD-67): the `skd://` key URI of the provider, `SAMPLE-AES` (cbcs), the
+    /// FairPlay key format and the provider's IV when it fixed one; Widevine and PlayReady
+    /// from the provider's boxes next to it; the multivariant playlist repeats them as
+    /// session keys.
+    #[test]
+    fn fairplay_playlist_golden() {
+        use crate::cmaf::encrypt::DrmSystem;
+        let p = provider_period(vec![
+            DrmSystem::FairPlay,
+            DrmSystem::Widevine,
+            DrmSystem::PlayReady,
+        ]);
+        let segs: Vec<Arc<CmafSegment>> = (100..102)
+            .map(|n| {
+                let mut s = cmaf_segment(n, &p);
+                s.drm_period = Some(n - 100);
+                Arc::new(s)
+            })
+            .collect();
+        let text = render_cmaf_media(&segs, "audio0", "?t=1").unwrap();
+        let expected = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n\
+#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MAP:URI=\"audio0_100/init-0.mp4?t=1\"\n\
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://fps.example/key/1\",KEYID=0x01010101010101010101010101010101,KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n\
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64,AAAAInBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAAISAQ==\",KEYID=0x01010101010101010101010101010101,KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\",KEYFORMATVERSIONS=\"1\"\n\
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;charset=UTF-16;base64,qgE=\",KEYID=0x01010101010101010101010101010101,KEYFORMAT=\"com.microsoft.playready\",KEYFORMATVERSIONS=\"1\"\n\
+#EXTINF:4.000,\naudio0_100/100.m4s?t=1\n\
+#EXT-X-MAP:URI=\"audio0_100/init-1.mp4?t=1\"\n\
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://fps.example/key/2\",IV=0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a,KEYID=0x02020202020202020202020202020202,KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n\
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64,AAAAInBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAAISAg==\",KEYID=0x02020202020202020202020202020202,KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\",KEYFORMATVERSIONS=\"1\"\n\
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;charset=UTF-16;base64,qgI=\",KEYID=0x02020202020202020202020202020202,KEYFORMAT=\"com.microsoft.playready\",KEYFORMATVERSIONS=\"1\"\n\
+#EXTINF:4.000,\naudio0_100/101.m4s?t=1\n";
+        assert_eq!(text, expected);
+        let master = render_cmaf_master(&segs[1], &[], "?t=1");
+        assert!(
+            master.contains(
+                "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"skd://fps.example/key/2\",IV=0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a,KEYID=0x02020202020202020202020202020202,KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n"
+            ),
+            "{master}"
+        );
+        // A key period whose key is unknown has no key tags at all (never a wrong key).
+        let enc = p.drm.as_ref().unwrap();
+        assert_eq!(drm_key_tags(enc, 7, "EXT-X-KEY", ""), "");
+    }
+
+    /// A provider key URI that could break the line is never written, even if it got this far.
+    #[test]
+    fn unsafe_provider_key_uris_are_not_written() {
+        use crate::cmaf::encrypt::{
+            ContentKey, DrmSystem, MapSource, PeriodKey, Scheme, is_safe_key_uri, source_encryptor,
+        };
+        assert!(is_safe_key_uri("skd://a/b", DrmSystem::FairPlay));
+        assert!(!is_safe_key_uri("https://a/b", DrmSystem::FairPlay));
+        assert!(!is_safe_key_uri(
+            "skd://a\r\n#EXT-X-ENDLIST",
+            DrmSystem::FairPlay
+        ));
+        assert!(!is_safe_key_uri("a\"b", DrmSystem::Widevine));
+        assert!(!is_safe_key_uri("", DrmSystem::Widevine));
+        assert!(!is_safe_key_uri(&"a".repeat(1025), DrmSystem::Widevine));
+        let key = PeriodKey::new(
+            ContentKey::new([1; 16], [2; 16]),
+            Vec::new(),
+            vec![(DrmSystem::FairPlay, "skd://k\n#EXT-X-ENDLIST".into())],
+            None,
+        );
+        let enc = source_encryptor(
+            Scheme::Cbcs,
+            0,
+            vec![DrmSystem::FairPlay],
+            MapSource::new(vec![(0, key)]),
+            [0; 16],
+        );
+        enc.prepare(0).unwrap();
+        assert_eq!(drm_key_tags(&enc, 0, "EXT-X-KEY", ""), "");
     }
 }

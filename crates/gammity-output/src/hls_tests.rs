@@ -79,7 +79,10 @@ struct Running {
 
 impl Running {
     async fn start(output: serde_json::Value) -> Self {
-        let play = PlayRegistry::default();
+        Self::start_with(PlayRegistry::default(), output).await
+    }
+
+    async fn start_with(play: PlayRegistry, output: serde_json::Value) -> Self {
         play.hls_keys()
             .set_deriver(Arc::new(KeyDeriver::from_secret(TEST_SECRET)));
         let factory = HlsFactory::new("s1", &cfg(output), play.clone()).unwrap();
@@ -2106,4 +2109,214 @@ async fn low_latency_status_follows_the_longest_part() {
         ll.ep.low_latency_status(),
         Some((Duration::from_millis(540), Duration::from_millis(2160)))
     );
+}
+
+/// A key provider for tests: answers keys while `ok` is set, fails otherwise.
+#[derive(Debug)]
+struct SwitchFetcher {
+    ok: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl crate::drm::source::KeyFetcher for SwitchFetcher {
+    async fn fetch(
+        &self,
+        req: &crate::drm::source::KeyRequest,
+    ) -> Result<Vec<(u64, gammity_segment::cmaf::encrypt::PeriodKey)>, crate::drm::http::FetchError>
+    {
+        use gammity_segment::cmaf::encrypt::{
+            ContentKey, DrmSystem, PeriodKey, WIDEVINE_SYSTEM_ID,
+        };
+        if !self.ok.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::drm::http::FetchError::transient(
+                "key server down (test)",
+            ));
+        }
+        Ok(req
+            .periods
+            .iter()
+            .map(|(p, kid)| {
+                let pssh = gammity_segment::cmaf::boxes::pssh_box(&WIDEVINE_SYSTEM_ID, &[], b"t");
+                (
+                    *p,
+                    PeriodKey::new(
+                        ContentKey::new(*kid, [0x5c; 16]),
+                        vec![(DrmSystem::Widevine, pssh)],
+                        Vec::new(),
+                        None,
+                    ),
+                )
+            })
+            .collect())
+    }
+}
+
+/// Fail closed at the output (AD-67): while the key provider fails the output publishes
+/// nothing, its status is `failed` and its playlists answer the reason; when the provider
+/// answers, segments come and the output is running again.
+#[tokio::test]
+async fn an_output_without_drm_keys_fails_closed_and_recovers() {
+    let fetcher = Arc::new(SwitchFetcher {
+        ok: std::sync::atomic::AtomicBool::new(false),
+    });
+    let play = PlayRegistry::default();
+    play.drm().set_specs(
+        vec![(
+            "kms".into(),
+            crate::drm::ProviderSpec::Remote(Ok(crate::drm::RemoteProvider {
+                type_name: "cpix",
+                fetcher: Arc::clone(&fetcher) as Arc<dyn crate::drm::source::KeyFetcher>,
+                content_id: "{stream}".into(),
+                max_stale: Duration::from_secs(600),
+                systems: vec![gammity_config::model::DrmSystem::Widevine],
+                fingerprint: 1,
+            })),
+        )],
+        None,
+    );
+    let out = Running::start_with(
+        play,
+        serde_json::json!({ "segment_s": 1, "window": 3, "container": "fmp4",
+            "drm": { "provider": "kms", "scheme": "cbcs", "systems": ["widevine"] } }),
+    )
+    .await;
+    let ep = out.endpoint();
+    let store = ep.cmaf_store().unwrap().clone();
+    let data = crate::testing::read_fixture("h264_aac_spts.ts");
+    let mut status = out.status.clone();
+    // The provider fails: no segment, status failed with the reason.
+    for _ in 0..3 {
+        out.send(&data).await;
+    }
+    assert!(
+        wait_until(Duration::from_secs(5), || matches!(
+            &*status.borrow_and_update(),
+            OutputStatus::Failed { reason } if reason.contains("key server down")
+        ))
+        .await,
+        "{:?}",
+        *out.status.borrow()
+    );
+    assert!(store.is_empty(), "nothing published without a key");
+    match ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false) {
+        HlsReply::Unsupported(reason) => assert!(reason.contains("key server down"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    // The provider answers again: segments, running.
+    fetcher.ok.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..40 {
+        out.send(&data).await;
+        if store.len() >= 2 && matches!(*out.status.borrow(), OutputStatus::Running) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(store.len() >= 2, "segments after recovery");
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    let HlsReply::Playlist(master) =
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist after recovery");
+    };
+    assert!(
+        master.contains("EXT-X-SESSION-KEY:METHOD=SAMPLE-AES"),
+        "{master}"
+    );
+    out.stop().await;
+}
+
+/// `encryption.keyserver` (task 16.4): the keys of every key period come from an external key
+/// server (a fake on loopback, HTTPS with a test CA), the playlists name its publish URI
+/// (without the client's token), gammity never serves those keys; while the key server fails
+/// the output publishes nothing and is failed, and it recovers when the server answers.
+#[tokio::test]
+async fn an_external_key_server_supplies_the_aes_keys_and_fails_closed() {
+    use crate::drm::fake_kms::{FakeKms, Response};
+    use gammity_segment::crypto::{decrypt_segment, sequence_iv};
+    use sha2::{Digest, Sha256};
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let up2 = Arc::clone(&up);
+    let key_of = |target: &str| -> [u8; 16] {
+        let d = Sha256::digest(target.as_bytes());
+        d[..16].try_into().unwrap()
+    };
+    let kms = FakeKms::start(false, move |r| {
+        if up2.load(std::sync::atomic::Ordering::Relaxed) {
+            Response::ok(key_of(&r.target).to_vec())
+        } else {
+            Response::status(500)
+        }
+    })
+    .await;
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 3,
+        "encryption": { "method": "aes-128", "rotate_s": 60, "keyserver": {
+            "url": format!("{}/keys/{{stream}}/{{output}}/{{period}}", kms.base),
+            "publish": "https://keys.example/{stream}/{period}.key",
+            "token": "ks-token",
+            "tls": { "ca": kms.ca },
+            "timeout_s": 2, "retries": 0
+        } }
+    }))
+    .await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    // The key server fails: no segment, failed.
+    for _ in 0..30 {
+        out.send(&synth.frames(25)).await;
+        if matches!(*out.status.borrow(), OutputStatus::Failed { .. }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        matches!(&*out.status.borrow(), OutputStatus::Failed { reason } if reason.contains("500")),
+        "{:?}",
+        *out.status.borrow()
+    );
+    assert!(ep.store().is_empty(), "nothing published without a key");
+    // It answers: segments, running.
+    up.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..60 {
+        out.send(&synth.frames(25)).await;
+        if ep.store().len() >= 3 && matches!(*out.status.borrow(), OutputStatus::Running) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    let a = || HlsClient {
+        raw_query: Some("token=viewer".into()),
+        ..client("10.0.0.1", "a")
+    };
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, a(), false) else {
+        panic!("no playlist");
+    };
+    let latest = ep.store().latest().unwrap();
+    let period = latest.key_period.unwrap();
+    assert!(
+        text.contains(&format!(
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/s1/{period}.key\"\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        ep.serve(HlsResource::Key(period), a(), false),
+        HlsReply::NotFound
+    );
+    let HlsReply::Segment { parts, .. } =
+        ep.serve(HlsResource::Segment(latest.sequence), a(), false)
+    else {
+        panic!("no segment");
+    };
+    let key = key_of(&format!("/keys/s1/hls/{period}"));
+    let clear = decrypt_segment(&key, &sequence_iv(latest.sequence), &parts.concat()).unwrap();
+    assert!(clear.chunks(188).all(|p| p[0] == 0x47));
+    let seen = kms.seen();
+    assert!(seen.iter().all(|r| r.method == "GET"));
+    assert_eq!(
+        seen.last().unwrap().headers["authorization"],
+        "Bearer ks-token"
+    );
+    out.stop().await;
 }

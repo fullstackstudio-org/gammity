@@ -136,12 +136,33 @@ fn run_with_outage(
 
 /// [`run_with_outage`] with common encryption (AD-67) when `drm` is set.
 fn run_encrypted(
+    looper: Looper,
+    passes: u64,
+    target_s: u64,
+    pass_secs: f64,
+    outage: Option<(u64, f64)>,
+    drm: Option<Arc<encrypt::Encryptor>>,
+) -> Vec<Packaged> {
+    run_encrypted_at(
+        looper,
+        passes,
+        target_s,
+        pass_secs,
+        outage,
+        drm,
+        1_800_000_000,
+    )
+}
+
+/// [`run_encrypted`] starting at wall-clock time `wall_s` (UTC seconds).
+fn run_encrypted_at(
     mut looper: Looper,
     passes: u64,
     target_s: u64,
     pass_secs: f64,
     outage: Option<(u64, f64)>,
     drm: Option<Arc<encrypt::Encryptor>>,
+    wall_s: u64,
 ) -> Vec<Packaged> {
     let mut cutter = Cutter::new(CutterConfig::new(Duration::from_secs(target_s)));
     let mut packager = Packager::new(PackagerConfig {
@@ -149,7 +170,7 @@ fn run_encrypted(
     })
     .with_encryption(drm);
     let start = Instant::now();
-    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(wall_s);
     let mut out = Vec::new();
     let mut finished = Vec::new();
     let mut sequence = 1000;
@@ -1111,6 +1132,7 @@ fn test_encryptor(scheme: encrypt::Scheme, keys: usize, rotate_s: u32) -> Arc<en
                 rotate_s,
                 systems: vec![encrypt::DrmSystem::ClearKey],
                 pssh_data: Vec::new(),
+                source: None,
             },
             [0x77; 16],
         )
@@ -1425,4 +1447,152 @@ fn key_rotation_names_the_key_of_every_fragment() {
         kids.insert(want);
     }
     assert_eq!(kids.len(), 2, "both keys used");
+}
+
+/// Keys from a key provider that has no key for some key periods (AD-67, fail closed): the
+/// packager publishes nothing for the segments of those periods (no clear segment, ever),
+/// and the segments it publishes decrypt with the provider's keys. The same holds for the
+/// parts of low-latency HLS.
+#[test]
+fn segments_without_a_provider_key_are_not_published() {
+    let key = |p: u64| {
+        let (kid, k) = if p.is_multiple_of(2) {
+            ([0xa1; 16], KEY_A)
+        } else {
+            ([0xb2; 16], KEY_B)
+        };
+        encrypt::PeriodKey::new(
+            encrypt::ContentKey::new(kid, k),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    };
+    // 2 s key periods; every third period has no key.
+    let source = || {
+        encrypt::MapSource::new(
+            (899_999_990..900_000_100)
+                .filter(|p| p % 3 != 2)
+                .map(|p| (p, key(p)))
+                .collect(),
+        )
+    };
+    let enc = |src: Arc<encrypt::MapSource>| {
+        Arc::new(encrypt::source_encryptor(
+            encrypt::Scheme::Cbcs,
+            2,
+            vec![encrypt::DrmSystem::ClearKey],
+            src,
+            [0x77; 16],
+        ))
+    };
+    let clear = segments(run_timed(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        6,
+        1,
+        2.0,
+    ));
+    let results = run_encrypted(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        6,
+        1,
+        2.0,
+        None,
+        Some(enc(source())),
+    );
+    let missing = results
+        .iter()
+        .filter(|r| matches!(r, Packaged::KeyUnavailable(m) if m.reason.contains("no key")))
+        .count();
+    assert!(missing > 0, "some periods have no key");
+    let enc_segs = segments(results);
+    assert!(!enc_segs.is_empty());
+    for s in &enc_segs {
+        assert_ne!(s.drm_period.unwrap() % 3, 2, "seq {}", s.sequence);
+    }
+    let matching: Vec<CmafSegment> = clear
+        .into_iter()
+        .filter(|c| enc_segs.iter().any(|e| e.sequence == c.sequence))
+        .collect();
+    assert_decrypts_to(&enc_segs, &matching, encrypt::Scheme::Cbcs);
+
+    let run = run_ll_with(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        6,
+        2,
+        500,
+        2.0,
+        Some(enc(source())),
+    );
+    assert!(!run.parts.is_empty());
+    for p in &run.parts {
+        assert_ne!(p.drm_period.unwrap() % 3, 2);
+    }
+    for s in &run.segments {
+        assert_ne!(s.drm_period.unwrap() % 3, 2);
+    }
+}
+
+/// Keys of a key provider follow the wall clock (AD-67): the key period of a segment is its
+/// program time in UTC seconds divided by `rotate_s`, so a restart later (the media timeline
+/// starts again at the same place) gets new key periods instead of reusing the first ones.
+#[test]
+fn provider_key_periods_follow_the_wall_clock_across_restarts() {
+    let key = |p: u64| {
+        let kid = if p.is_multiple_of(2) {
+            [0xa1; 16]
+        } else {
+            [0xb2; 16]
+        };
+        let k = if p.is_multiple_of(2) { KEY_A } else { KEY_B };
+        encrypt::PeriodKey::new(
+            encrypt::ContentKey::new(kid, k),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    };
+    let run = |wall_s: u64| {
+        let base = wall_s / 2;
+        let src = encrypt::MapSource::new((base - 2..base + 40).map(|p| (p, key(p))).collect());
+        let enc = Arc::new(encrypt::source_encryptor(
+            encrypt::Scheme::Cbcs,
+            2,
+            vec![encrypt::DrmSystem::ClearKey],
+            src,
+            [0x77; 16],
+        ));
+        segments(run_encrypted_at(
+            Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+            4,
+            1,
+            2.0,
+            None,
+            Some(enc),
+            wall_s,
+        ))
+    };
+    let first = run(1_800_000_000);
+    let restarted = run(1_800_003_600);
+    assert!(!first.is_empty() && !restarted.is_empty());
+    for (segs, wall_s) in [(&first, 1_800_000_000u64), (&restarted, 1_800_003_600)] {
+        for s in segs {
+            let program = s
+                .availability_start
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + s.start_90k / PTS_HZ;
+            let p = s.drm_period.unwrap();
+            assert!(
+                p == program / 2 || p + 1 == program / 2 || p == program / 2 + 1,
+                "period {p} for program time {program}"
+            );
+            assert!(p >= wall_s / 2 - 2 && p < wall_s / 2 + 40, "{p}");
+        }
+    }
+    // The same media timeline, an hour later: no key period of the first run comes back.
+    assert_eq!(first[0].start_90k, restarted[0].start_90k);
+    let a: std::collections::HashSet<_> = first.iter().map(|s| s.drm_period).collect();
+    assert!(restarted.iter().all(|s| !a.contains(&s.drm_period)));
 }

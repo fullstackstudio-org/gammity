@@ -12,9 +12,11 @@ authors.workspace = true
 test-util = ["gammity-core/test-util"]
 
 [dependencies]
+aes = { workspace = true, features = ["zeroize"] }
 arc-swap.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+cbc.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
@@ -28,7 +30,10 @@ http-body.workspace = true
 # tz-system: the daily `reload` of UDP outputs follows the local time zone.
 jiff = { workspace = true, features = ["tz-system"] }
 libc.workspace = true
+quick-xml.workspace = true
 reqwest.workspace = true
+# SHA-1 of the Widevine request signature (the key API defines it).
+ring.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 serde_json.workspace = true
@@ -39,8 +44,10 @@ tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros"
 tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
+rcgen.workspace = true
 serde_json.workspace = true
 gammity-ocr.workspace = true
 gammity-output = { workspace = true, features = ["test-util"] }

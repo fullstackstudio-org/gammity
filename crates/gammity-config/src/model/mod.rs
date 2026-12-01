@@ -56,8 +56,9 @@ pub use cluster::{
     TransportRule, ZONE_SELECTOR,
 };
 pub use drm::{
-    ClearKeyLicence, DrmConfig, DrmProvider, DrmScheme, DrmSystem, OutputDrm, PsshData,
-    StaticDrmProvider, StaticKey,
+    ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,
+    KeyFetch, OutputDrm, PlayreadyDrmProvider, ProviderTls, PsshData, StaticDrmProvider, StaticKey,
+    WidevineDrmProvider,
 };
 pub use dvr::{
     DvrOnFull, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode, StreamDvr,
@@ -93,7 +94,7 @@ pub use multiplex::{
 pub use net::{Cidr, IpRule, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
-    HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
+    HlsKeyServer, HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
     ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, OutputStage, PreviewMode,
     PreviewOutput, PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput,
     SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,

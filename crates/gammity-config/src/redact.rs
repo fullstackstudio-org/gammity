@@ -6,7 +6,8 @@
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
 //!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`, `secret`,
-//!   `previous_secret`, `next_secret`, `previous_key`, the `secret` and `recovery_codes` of a
+//!   `previous_secret`, `next_secret`, `previous_key`, `signing_key`, `signing_iv`,
+//!   `key_seed`, the `secret` and `recovery_codes` of a
 //!   user's `totp`), and every element of a list under such a key (`token_deny`,
 //!   `recovery_codes`); a `tls` object holds no secrets (its `key` is a file path),
 //! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
@@ -69,6 +70,11 @@ pub const SECRET_KEYS: &[&str] = &[
     "access_key",
     "secret_key",
     "session_token",
+    // DRM key providers (AD-67): the Widevine request signing key and IV, the PlayReady key
+    // seed.
+    "signing_key",
+    "signing_iv",
+    "key_seed",
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with
@@ -477,7 +483,15 @@ fn missing(path: &str) -> Issue {
 fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &mut Vec<Issue>) {
     match incoming {
         Value::Object(map) => {
-            let current = current.and_then(Value::as_object);
+            let mut current = current.and_then(Value::as_object);
+            // A DRM key provider whose key server moved to another host gets none of the
+            // stored credentials: the client sends them again for the new address.
+            if let (Some(new), Some(old)) =
+                (key_server_origin(map), current.and_then(key_server_origin))
+                && new != old
+            {
+                current = None;
+            }
             let slack = is_slack_exporter(map);
             for (key, v) in map.iter_mut() {
                 let here = join(path, key);
@@ -523,6 +537,25 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
         }
         _ => {}
     }
+}
+
+/// The scheme, host and port of the key server of a DRM key provider object (`type`
+/// `cpix` or `widevine`; a BuyDRM `cpix` provider without `url` uses the KeyOS address).
+fn key_server_origin(map: &Map<String, Value>) -> Option<String> {
+    let url = match map.get("type").and_then(Value::as_str)? {
+        "cpix" => map.get("url").and_then(Value::as_str).or_else(|| {
+            (map.get("preset").and_then(Value::as_str) == Some("buydrm"))
+                .then_some("https://cpix.keyos.com/")
+        })?,
+        "widevine" => map.get("url").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    let start = url.find("://")? + 3;
+    let rest = &url[start..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    Some(format!("{}{}", &url[..start], host.to_ascii_lowercase()))
 }
 
 /// The stored list entry that corresponds to `item`: the one with the same `id`, or, for an
@@ -1074,5 +1107,82 @@ mod tests {
         let issues = restore(&mut v, &original, "");
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(v, original);
+    }
+
+    /// DRM key provider credentials (AD-67): the BuyDRM token, a basic password, header
+    /// values, the Widevine signing key and IV and the PlayReady key seed are redacted and put
+    /// back; the TLS file paths, the URL and the signer stay visible.
+    #[test]
+    fn drm_provider_credentials_are_redacted_and_restored() {
+        let original = json!({
+            "drm": { "providers": [
+                { "id": "buydrm", "type": "cpix", "preset": "buydrm", "token": "eyJhbGciOi.jwt.sig",
+                  "tls": { "ca": "/etc/ca.pem", "cert": "/etc/c.pem", "key": "/etc/c.key" } },
+                { "id": "speke", "type": "cpix", "url": "https://kms.example/speke?tenant=abc",
+                  "username": "u", "password": "pw-123456", "headers": { "X-Api-Key": "api-key-789" } },
+                { "id": "wv", "type": "widevine", "url": "https://wv.example/", "signer": "studio",
+                  "signing_key": "1ae8ccd0e7985cc0b6203a55855a1034", "signing_iv": "d58ce954203b7c9a9a9d467f59839249" },
+                { "id": "pr", "type": "playready", "key_seed": "XVBovsmzhP9gRIZxWfFta3VVRPzVEWmJsazEJ46I",
+                  "la_url": "https://pr.example/" }
+            ] }
+        });
+        let mut v = original.clone();
+        redact(&mut v);
+        let p = &v["drm"]["providers"];
+        assert_eq!(p[0]["token"], REDACTED);
+        assert_eq!(p[0]["tls"]["key"], "/etc/c.key");
+        assert_eq!(p[1]["password"], REDACTED);
+        assert_eq!(p[1]["headers"]["X-Api-Key"], REDACTED);
+        assert_eq!(p[1]["url"], "https://kms.example/speke?tenant=***");
+        assert_eq!(p[2]["signing_key"], REDACTED);
+        assert_eq!(p[2]["signing_iv"], REDACTED);
+        assert_eq!(p[2]["signer"], "studio");
+        assert_eq!(p[3]["key_seed"], REDACTED);
+        let text = v.to_string();
+        for secret in [
+            "eyJhbG",
+            "pw-123456",
+            "api-key-789",
+            "1ae8ccd0",
+            "d58ce954",
+            "XVBovsmz",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v, original);
+    }
+
+    /// The credentials of a DRM key provider are not put back when its key server moved to
+    /// another host: the placeholders are errors and the client sends the credentials again.
+    #[test]
+    fn drm_credentials_do_not_move_to_another_key_server() {
+        let original = json!({ "drm": { "providers": [
+            { "id": "kms", "type": "cpix", "url": "https://kms.example/speke", "token": "t0ken",
+              "headers": { "X-Api-Key": "k3y" } },
+            { "id": "buydrm", "type": "cpix", "preset": "buydrm", "token": "jwt" }
+        ] } });
+        let mut v = original.clone();
+        redact(&mut v);
+        // Same host, another path: restored.
+        v["drm"]["providers"][0]["url"] = "https://kms.example/speke/v2".into();
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v["drm"]["providers"][0]["token"], "t0ken");
+        // Another host: not restored.
+        let mut v = original.clone();
+        redact(&mut v);
+        v["drm"]["providers"][0]["url"] = "https://evil.example/speke".into();
+        v["drm"]["providers"][1]["url"] = "https://evil.example/cpix".into();
+        let issues = restore(&mut v, &original, "");
+        let paths: Vec<&str> = issues.iter().map(|i| i.path.as_str()).collect();
+        assert!(paths.contains(&"drm.providers[0].token"), "{issues:?}");
+        assert!(
+            paths.contains(&"drm.providers[0].headers.X-Api-Key"),
+            "{issues:?}"
+        );
+        assert!(paths.contains(&"drm.providers[1].token"), "{issues:?}");
+        assert!(!v.to_string().contains("t0ken") && !v.to_string().contains("jwt"));
     }
 }

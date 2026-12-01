@@ -19,10 +19,12 @@
 //!   for every track and counts up per sample (the low 8 bytes of the counter block count
 //!   the 16-byte blocks within a sample), so no counter block is used twice with one key.
 //!   `cbcs` uses one random constant IV per [`Encryptor`] (`tenc` / `seig`).
-//! - **Keys** come from a key provider ([`CencConfig::keys`]; the `static` provider of the
-//!   configuration in this version). With `rotate_s` and more than one key, the key period
+//! - **Keys** come from a key provider: fixed keys ([`CencConfig::keys`], the `static`
+//!   provider of the configuration) or a [`KeySource`] (a key server, one key per period,
+//!   fetched ahead and pinned per period on first use; a period without a key publishes
+//!   nothing: fail closed). With `rotate_s` and more than one key, the key period
 //!   of a segment is its start on the media timeline divided by `rotate_s`, and period `p`
-//!   uses key `p % keys`. Every fragment then names its key in a `seig` sample group and
+//!   uses key `p % keys` (or the source's key of `p`). Every fragment then names its key in a `seig` sample group and
 //!   carries the `pssh` boxes of that key; without rotation the init segment's `tenc` and
 //!   `pssh` are all there is.
 //!
@@ -35,7 +37,9 @@ use aes::Aes128;
 use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use zeroize::Zeroize;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::boxes::{FragmentProtection, InitProtection, SampleAux, SeigEntry, Subsample, pssh_box};
 use super::slice_header::SliceParams;
@@ -109,6 +113,9 @@ pub enum DrmSystem {
     Widevine,
     /// Microsoft PlayReady.
     PlayReady,
+    /// Apple FairPlay Streaming: no `pssh`; the key URI (`skd://`) comes from the key
+    /// provider and goes into `EXT-X-KEY` (`cbcs` only).
+    FairPlay,
 }
 
 /// System id of the W3C common `pssh` format (ClearKey).
@@ -123,6 +130,10 @@ pub const WIDEVINE_SYSTEM_ID: [u8; 16] = [
 pub const PLAYREADY_SYSTEM_ID: [u8; 16] = [
     0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86, 0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95,
 ];
+/// FairPlay system id (`94ce86fb-07ff-4f43-adb8-93d2fa968ca2`).
+pub const FAIRPLAY_SYSTEM_ID: [u8; 16] = [
+    0x94, 0xce, 0x86, 0xfb, 0x07, 0xff, 0x4f, 0x43, 0xad, 0xb8, 0x93, 0xd2, 0xfa, 0x96, 0x8c, 0xa2,
+];
 /// The DASH-IF scheme of ClearKey in an MPD (`urn:uuid:e2719d58-...`).
 pub const DASHIF_CLEARKEY_SCHEME: &str = "urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e";
 
@@ -134,6 +145,7 @@ impl DrmSystem {
             Self::ClearKey => COMMON_SYSTEM_ID,
             Self::Widevine => WIDEVINE_SYSTEM_ID,
             Self::PlayReady => PLAYREADY_SYSTEM_ID,
+            Self::FairPlay => FAIRPLAY_SYSTEM_ID,
         }
     }
 
@@ -144,6 +156,7 @@ impl DrmSystem {
             Self::ClearKey => "clearkey",
             Self::Widevine => "widevine",
             Self::PlayReady => "playready",
+            Self::FairPlay => "fairplay",
         }
     }
 
@@ -163,6 +176,7 @@ impl DrmSystem {
             Self::ClearKey => "ClearKey1.0",
             Self::Widevine => "Widevine",
             Self::PlayReady => "MSPR 2.0",
+            Self::FairPlay => "FairPlay",
         }
     }
 
@@ -173,8 +187,23 @@ impl DrmSystem {
             Self::ClearKey => "identity".to_owned(),
             Self::Widevine => format!("urn:uuid:{}", uuid(&WIDEVINE_SYSTEM_ID)),
             Self::PlayReady => "com.microsoft.playready".to_owned(),
+            Self::FairPlay => "com.apple.streamingkeydelivery".to_owned(),
         }
     }
+}
+
+/// Longest HLS key URI accepted from a key provider.
+pub const MAX_KEY_URI: usize = 1024;
+
+/// Whether a key URI from a key provider may go into an `EXT-X-KEY` line: 1 to
+/// [`MAX_KEY_URI`] bytes of printable ASCII without `"` (no line breaks, nothing that ends
+/// the quoted attribute), and for FairPlay an `skd://` URI.
+#[must_use]
+pub fn is_safe_key_uri(uri: &str, system: DrmSystem) -> bool {
+    !uri.is_empty()
+        && uri.len() <= MAX_KEY_URI
+        && uri.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b'"')
+        && (system != DrmSystem::FairPlay || uri.starts_with("skd://"))
 }
 
 /// A key id as a UUID (`8-4-4-4-12` lowercase hex), as `cenc:default_KID` writes it.
@@ -329,20 +358,175 @@ pub struct PsshData {
     pub data: Vec<u8>,
 }
 
+/// The key of one key period with everything the boxes, the manifest and the playlists need
+/// for it: the content key (and its AES key schedule), the `pssh` boxes of the systems that
+/// have one, the HLS key URIs a key provider returned (FairPlay `skd://`, or a URI it gives
+/// for another system) and an explicit IV when the provider fixed one (`cbcs`: the constant
+/// IV of this key). `Debug` shows the key id only.
+pub struct PeriodKey {
+    key: ContentKey,
+    cipher: Aes128,
+    constant_iv: Option<[u8; BLOCK]>,
+    pssh: Vec<(DrmSystem, Vec<u8>)>,
+    uris: Vec<(DrmSystem, String)>,
+}
+
+impl PeriodKey {
+    /// A period key: `pssh` holds whole `pssh` boxes per system, `uris` the HLS key URIs per
+    /// system, `constant_iv` an IV the key provider fixed for this key.
+    #[must_use]
+    pub fn new(
+        key: ContentKey,
+        pssh: Vec<(DrmSystem, Vec<u8>)>,
+        uris: Vec<(DrmSystem, String)>,
+        constant_iv: Option<[u8; BLOCK]>,
+    ) -> Self {
+        let cipher = Aes128::new(&Array::from(key.key));
+        Self {
+            key,
+            cipher,
+            constant_iv,
+            pssh,
+            uris,
+        }
+    }
+
+    /// A key with `pssh` data (the payload of the boxes, as the `static` provider gives it).
+    #[must_use]
+    pub fn with_pssh_data(key: ContentKey, data: &[PsshData]) -> Self {
+        let pssh = data
+            .iter()
+            .map(|d| (d.system, pssh_box(&d.system.system_id(), &[], &d.data)))
+            .collect();
+        Self::new(key, pssh, Vec::new(), None)
+    }
+
+    /// The key id.
+    #[must_use]
+    pub fn kid(&self) -> &[u8; KEY_LEN] {
+        &self.key.kid
+    }
+
+    /// The key bytes (what a ClearKey licence sends). Never log them.
+    #[must_use]
+    pub fn key(&self) -> &[u8; KEY_LEN] {
+        &self.key.key
+    }
+
+    /// The IV the key provider fixed for this key, if any.
+    #[must_use]
+    pub fn explicit_iv(&self) -> Option<&[u8; BLOCK]> {
+        self.constant_iv.as_ref()
+    }
+
+    /// The `pssh` box of `system`, as the provider gave it.
+    #[must_use]
+    pub fn pssh_box(&self, system: DrmSystem) -> Option<&[u8]> {
+        self.pssh
+            .iter()
+            .find(|(s, _)| *s == system)
+            .map(|(_, b)| b.as_slice())
+    }
+
+    /// The HLS key URI of `system` the provider gave, if any.
+    #[must_use]
+    pub fn uri(&self, system: DrmSystem) -> Option<&str> {
+        self.uris
+            .iter()
+            .find(|(s, _)| *s == system)
+            .map(|(_, u)| u.as_str())
+    }
+}
+
+impl fmt::Debug for PeriodKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeriodKey")
+            .field("kid", &uuid(&self.key.kid))
+            .field(
+                "pssh",
+                &self
+                    .pssh
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .field("uris", &self.uris)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a key period has no key (AD-67): nothing is published for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMissing {
+    /// For people (the output status).
+    pub reason: String,
+    /// The provider has not answered yet and has not failed either (the output is still
+    /// starting); otherwise the provider failed (the output is failed).
+    pub pending: bool,
+}
+
+impl KeyMissing {
+    /// A failure.
+    pub fn failed(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            pending: false,
+        }
+    }
+}
+
+impl fmt::Display for KeyMissing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+/// Where the keys of an encryptor with changing keys come from (a key provider of AD-67: a
+/// CPIX/SPEKE key server, Widevine, PlayReady key seed). Called on the packager's thread:
+/// [`KeySource::key`] must not block on the network; the source fetches ahead of time and
+/// answers from memory.
+pub trait KeySource: Send + Sync + fmt::Debug {
+    /// The key of `period`, or why there is none (the packager then publishes nothing for
+    /// the segment: fail closed). The encryptor pins the first answer per period.
+    ///
+    /// # Errors
+    ///
+    /// No key is available for the period (the provider failed and the last key is older
+    /// than its stale limit, or it never answered).
+    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, KeyMissing>;
+}
+
+/// Most key periods an encryptor with a [`KeySource`] remembers (the playlists and the
+/// manifest name the keys of the segments in their window).
+const MAX_PINNED: usize = 512;
+
 /// What an [`Encryptor`] is made from.
 #[derive(Debug, Clone)]
 pub struct CencConfig {
     /// The scheme.
     pub scheme: Scheme,
-    /// The keys (at least one); key period `p` uses key `p % len`.
+    /// The keys (at least one, unless `source` is set); key period `p` uses key `p % len`.
     pub keys: Vec<ContentKey>,
     /// Seconds of media per key period (0: one key).
     pub rotate_s: u32,
     /// The DRM systems to signal, in order.
     pub systems: Vec<DrmSystem>,
-    /// `pssh` data of the systems that need it (Widevine, PlayReady); ClearKey's `pssh` is
-    /// made from the key id.
+    /// `pssh` data of the systems that need it (Widevine, PlayReady) for `keys`; ClearKey's
+    /// `pssh` is made from the key id.
     pub pssh_data: Vec<PsshData>,
+    /// Keys from a key provider instead of `keys`: one key per key period, fetched ahead.
+    pub source: Option<Arc<dyn KeySource>>,
+}
+
+/// The keys of an encryptor.
+enum Keys {
+    /// Keys of the configuration: period `p` uses key `p % len`.
+    Fixed(Vec<Arc<PeriodKey>>),
+    /// Keys of a key provider, pinned per period on first use.
+    Source {
+        source: Arc<dyn KeySource>,
+        pinned: Mutex<BTreeMap<u64, Arc<PeriodKey>>>,
+    },
 }
 
 /// The media type of a track, as encryption sees it.
@@ -366,11 +550,9 @@ impl SampleCodec {
 /// boxes, the MPD and the playlists; see the module documentation.
 pub struct Encryptor {
     scheme: Scheme,
-    keys: Vec<ContentKey>,
-    ciphers: Vec<Aes128>,
+    keys: Keys,
     rotate_s: u32,
     systems: Vec<DrmSystem>,
-    pssh_data: Vec<PsshData>,
     constant_iv: [u8; BLOCK],
     /// Random start of the `cenc` IV counters ([`Self::iv_start`]).
     iv_seed: u64,
@@ -390,13 +572,22 @@ pub struct EncryptionStats {
 
 impl fmt::Debug for Encryptor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Encryptor")
-            .field("scheme", &self.scheme)
-            .field("keys", &self.keys)
-            .field("rotate_s", &self.rotate_s)
+        let mut d = f.debug_struct("Encryptor");
+        d.field("scheme", &self.scheme);
+        match &self.keys {
+            Keys::Fixed(k) => d.field("keys", k),
+            Keys::Source { source, .. } => d.field("source", source),
+        };
+        d.field("rotate_s", &self.rotate_s)
             .field("systems", &self.systems)
             .finish_non_exhaustive()
     }
+}
+
+type Pinned = Mutex<BTreeMap<u64, Arc<PeriodKey>>>;
+
+fn lock_pinned(pinned: &Pinned) -> MutexGuard<'_, BTreeMap<u64, Arc<PeriodKey>>> {
+    pinned.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Encryptor {
@@ -421,26 +612,33 @@ impl Encryptor {
     ///
     /// No key, or two keys with one key id.
     pub fn with_constant_iv(cfg: CencConfig, constant_iv: [u8; BLOCK]) -> Result<Self, String> {
-        if cfg.keys.is_empty() {
-            return Err("no content key".into());
-        }
-        for (i, k) in cfg.keys.iter().enumerate() {
-            if cfg.keys[..i].iter().any(|o| o.kid == k.kid) {
-                return Err(format!("key id {} appears twice", uuid(&k.kid)));
+        let keys = match cfg.source {
+            Some(source) => Keys::Source {
+                source,
+                pinned: Mutex::new(BTreeMap::new()),
+            },
+            None => {
+                if cfg.keys.is_empty() {
+                    return Err("no content key".into());
+                }
+                for (i, k) in cfg.keys.iter().enumerate() {
+                    if cfg.keys[..i].iter().any(|o| o.kid == k.kid) {
+                        return Err(format!("key id {} appears twice", uuid(&k.kid)));
+                    }
+                }
+                Keys::Fixed(
+                    cfg.keys
+                        .into_iter()
+                        .map(|k| Arc::new(PeriodKey::with_pssh_data(k, &cfg.pssh_data)))
+                        .collect(),
+                )
             }
-        }
-        let ciphers = cfg
-            .keys
-            .iter()
-            .map(|k| Aes128::new(&Array::from(k.key)))
-            .collect();
+        };
         Ok(Self {
             scheme: cfg.scheme,
-            keys: cfg.keys,
-            ciphers,
+            keys,
             rotate_s: cfg.rotate_s,
             systems: cfg.systems,
-            pssh_data: cfg.pssh_data,
             constant_iv,
             iv_seed: 0,
             header_fallbacks: AtomicU64::new(0),
@@ -478,10 +676,21 @@ impl Encryptor {
         &self.systems
     }
 
-    /// Whether the key changes: `rotate_s` set and more than one key.
+    /// Whether the key changes: `rotate_s` set and more than one key (or keys from a key
+    /// provider, one per period).
     #[must_use]
     pub fn rotates(&self) -> bool {
-        self.rotate_s > 0 && self.keys.len() > 1
+        self.rotate_s > 0
+            && match &self.keys {
+                Keys::Fixed(k) => k.len() > 1,
+                Keys::Source { .. } => true,
+            }
+    }
+
+    /// Whether the keys come from a key provider ([`KeySource`]).
+    #[must_use]
+    pub fn has_source(&self) -> bool {
+        matches!(self.keys, Keys::Source { .. })
     }
 
     /// The key period of a segment that starts at `start_90k` on the media timeline.
@@ -494,43 +703,104 @@ impl Encryptor {
         }
     }
 
-    fn index(&self, period: u64) -> usize {
-        (period % self.keys.len() as u64) as usize
+    /// The key period of a segment whose program time is `unix_s` (UTC seconds), for keys of
+    /// a key provider (AD-67): `unix_s / rotate_s`, or 0 without rotation. Wall-clock
+    /// periods never repeat after a restart and are the same on every node.
+    #[must_use]
+    pub fn wall_key_period(&self, unix_s: u64) -> u64 {
+        if self.rotates() {
+            unix_s / u64::from(self.rotate_s)
+        } else {
+            0
+        }
+    }
+
+    /// Makes sure the key of `period` is known before anything is encrypted with it (the
+    /// packager calls this first; with a key provider it pins the provider's answer).
+    ///
+    /// # Errors
+    ///
+    /// The key provider has no key for the period: nothing may be published for it.
+    pub fn prepare(&self, period: u64) -> Result<(), KeyMissing> {
+        let Keys::Source { source, pinned } = &self.keys else {
+            return Ok(());
+        };
+        if lock_pinned(pinned).contains_key(&period) {
+            return Ok(());
+        }
+        let key = source.key(period)?;
+        let mut map = lock_pinned(pinned);
+        map.entry(period).or_insert(key);
+        while map.len() > MAX_PINNED {
+            let Some(&oldest) = map.keys().next() else {
+                break;
+            };
+            if oldest == period {
+                break;
+            }
+            map.remove(&oldest);
+        }
+        Ok(())
+    }
+
+    /// The key of `period`: `None` for a provider's period that was never prepared.
+    #[must_use]
+    pub fn entry(&self, period: u64) -> Option<Arc<PeriodKey>> {
+        match &self.keys {
+            Keys::Fixed(keys) => Some(Arc::clone(&keys[(period % keys.len() as u64) as usize])),
+            Keys::Source { pinned, .. } => lock_pinned(pinned).get(&period).cloned(),
+        }
     }
 
     /// The key id of `period`.
     #[must_use]
-    pub fn kid(&self, period: u64) -> [u8; KEY_LEN] {
-        self.keys[self.index(period)].kid
+    pub fn kid(&self, period: u64) -> Option<[u8; KEY_LEN]> {
+        self.entry(period).map(|e| e.key.kid)
     }
 
-    /// The key with id `kid`, if it is one of this encryptor's.
+    /// The key with id `kid`, if it is one of this encryptor's (with a key provider: one of
+    /// the periods it remembers).
     #[must_use]
-    pub fn key_by_kid(&self, kid: &[u8; KEY_LEN]) -> Option<&ContentKey> {
-        self.keys.iter().find(|k| &k.kid == kid)
-    }
-
-    /// The `pssh` box of `system` for `period`: the W3C common format with the key id for
-    /// ClearKey, the provider's data for the others (`None` when it has none).
-    #[must_use]
-    pub fn pssh(&self, system: DrmSystem, period: u64) -> Option<Vec<u8>> {
-        match system {
-            DrmSystem::ClearKey => Some(pssh_box(&COMMON_SYSTEM_ID, &[self.kid(period)], &[])),
-            other => self
-                .pssh_data
-                .iter()
-                .find(|d| d.system == other)
-                .map(|d| pssh_box(&other.system_id(), &[], &d.data)),
+    pub fn key_by_kid(&self, kid: &[u8; KEY_LEN]) -> Option<Arc<PeriodKey>> {
+        match &self.keys {
+            Keys::Fixed(keys) => keys.iter().find(|k| &k.key.kid == kid).cloned(),
+            Keys::Source { pinned, .. } => lock_pinned(pinned)
+                .values()
+                .find(|k| &k.key.kid == kid)
+                .cloned(),
         }
     }
 
-    /// The system-specific data of `system`, if the provider gave some.
+    /// The `pssh` box of `system` for `period`: the W3C common format with the key id for
+    /// ClearKey, the provider's box for the others (`None` when it has none).
     #[must_use]
-    pub fn system_data(&self, system: DrmSystem) -> Option<&[u8]> {
-        self.pssh_data
-            .iter()
-            .find(|d| d.system == system)
-            .map(|d| d.data.as_slice())
+    pub fn pssh(&self, system: DrmSystem, period: u64) -> Option<Vec<u8>> {
+        let entry = self.entry(period)?;
+        match system {
+            DrmSystem::ClearKey => Some(pssh_box(&COMMON_SYSTEM_ID, &[entry.key.kid], &[])),
+            other => entry.pssh_box(other).map(<[u8]>::to_vec),
+        }
+    }
+
+    /// The system-specific data of `system` for `period` (the payload of its `pssh` box: the
+    /// PlayReady object of PlayReady), if the provider gave some.
+    #[must_use]
+    pub fn system_data(&self, system: DrmSystem, period: u64) -> Option<Vec<u8>> {
+        let entry = self.entry(period)?;
+        let b = entry.pssh_box(system)?;
+        super::boxes::parse_pssh(b).map(|p| p.data)
+    }
+
+    /// The HLS key URI of `system` for `period` that the provider gave, if any.
+    #[must_use]
+    pub fn key_uri(&self, system: DrmSystem, period: u64) -> Option<String> {
+        self.entry(period)?.uri(system).map(str::to_owned)
+    }
+
+    /// The IV that the key provider fixed for the key of `period`, if any.
+    #[must_use]
+    pub fn explicit_iv(&self, period: u64) -> Option<[u8; BLOCK]> {
+        self.entry(period)?.constant_iv
     }
 
     /// The `pssh` boxes of every signalled system for `period`, back to back.
@@ -558,22 +828,29 @@ impl Encryptor {
         }
     }
 
-    /// The protection of the init segment of a track whose first segment is in `period`.
+    fn constant_iv_of(&self, entry: &PeriodKey) -> [u8; BLOCK] {
+        entry.constant_iv.unwrap_or(self.constant_iv)
+    }
+
+    /// The protection of the init segment of a track whose first segment is in `period`;
+    /// `None` when the key of the period is not known ([`Self::prepare`] first).
     #[must_use]
-    pub fn init_protection(&self, codec: SampleCodec, period: u64) -> InitProtection {
-        InitProtection {
+    pub fn init_protection(&self, codec: SampleCodec, period: u64) -> Option<InitProtection> {
+        let entry = self.entry(period)?;
+        Some(InitProtection {
             scheme: self.scheme.fourcc(),
-            kid: self.kid(period),
+            kid: entry.key.kid,
             iv_size: self.iv_size(),
             pattern: (self.scheme == Scheme::Cbcs).then(|| self.pattern(codec)),
-            constant_iv: (self.scheme == Scheme::Cbcs).then_some(self.constant_iv),
+            constant_iv: (self.scheme == Scheme::Cbcs).then(|| self.constant_iv_of(&entry)),
             pssh: self.pssh_boxes(period),
-        }
+        })
     }
 
     /// Encrypts the samples of one fragment of a track, in place, with the key of `period`,
     /// and returns what the fragment's boxes need. `counter` is the track's IV counter
-    /// (`cenc`), `params` its parameter sets (video: to measure the slice headers).
+    /// (`cenc`), `params` its parameter sets (video: to measure the slice headers). `None`
+    /// (and the samples untouched) when the key of the period is not known.
     pub fn protect(
         &self,
         period: u64,
@@ -581,30 +858,32 @@ impl Encryptor {
         samples: &mut [Vec<u8>],
         counter: &mut u64,
         params: Option<&SliceParams>,
-    ) -> FragmentProtection {
+    ) -> Option<FragmentProtection> {
+        let entry = self.entry(period)?;
         let aux = samples
             .iter_mut()
-            .map(|s| self.encrypt_sample(period, codec, s, counter, params))
+            .map(|s| self.encrypt_with(&entry, codec, s, counter, params))
             .collect();
         let rotates = self.rotates();
-        FragmentProtection {
+        Some(FragmentProtection {
             aux,
             subsamples: codec.is_video(),
             seig: rotates.then(|| SeigEntry {
                 pattern: self.pattern(codec),
                 iv_size: self.iv_size(),
-                kid: self.kid(period),
-                constant_iv: (self.scheme == Scheme::Cbcs).then_some(self.constant_iv),
+                kid: entry.key.kid,
+                constant_iv: (self.scheme == Scheme::Cbcs).then(|| self.constant_iv_of(&entry)),
             }),
             pssh: if rotates {
                 self.pssh_boxes(period)
             } else {
                 Vec::new()
             },
-        }
+        })
     }
 
-    /// Encrypts one sample in place with the key of `period`.
+    /// Encrypts one sample in place with the key of `period`; `None` (and the sample
+    /// untouched) when the key of the period is not known.
     pub fn encrypt_sample(
         &self,
         period: u64,
@@ -612,8 +891,20 @@ impl Encryptor {
         data: &mut [u8],
         counter: &mut u64,
         params: Option<&SliceParams>,
+    ) -> Option<SampleAux> {
+        let entry = self.entry(period)?;
+        Some(self.encrypt_with(&entry, codec, data, counter, params))
+    }
+
+    fn encrypt_with(
+        &self,
+        entry: &PeriodKey,
+        codec: SampleCodec,
+        data: &mut [u8],
+        counter: &mut u64,
+        params: Option<&SliceParams>,
     ) -> SampleAux {
-        let cipher = &self.ciphers[self.index(period)];
+        let cipher = &entry.cipher;
         let subsamples = if codec.is_video() {
             let (subsamples, counts) = video_subsamples(data, codec, self.scheme, params);
             self.count(counts);
@@ -637,18 +928,13 @@ impl Encryptor {
                 }
             }
             Scheme::Cbcs => {
+                let iv = self.constant_iv_of(entry);
                 if subsamples.is_empty() {
-                    cbc_pattern(cipher, &self.constant_iv, data, 0, 0);
+                    cbc_pattern(cipher, &iv, data, 0, 0);
                 } else {
                     let (crypt, skip) = VIDEO_PATTERN;
                     for_protected(data, &subsamples, |range| {
-                        cbc_pattern(
-                            cipher,
-                            &self.constant_iv,
-                            range,
-                            usize::from(crypt),
-                            usize::from(skip),
-                        );
+                        cbc_pattern(cipher, &iv, range, usize::from(crypt), usize::from(skip));
                     });
                 }
                 SampleAux {
@@ -974,8 +1260,71 @@ pub fn test_encryptor(scheme: Scheme, keys: usize, rotate_s: u32) -> Encryptor {
                     data: vec![0xaa, 0xbb],
                 },
             ],
+            source: None,
         },
         [0; BLOCK],
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"))
+}
+
+/// A [`KeySource`] for tests: the keys of some periods, an error for the others.
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Debug, Default)]
+pub struct MapSource {
+    /// The keys per period.
+    pub keys: Mutex<BTreeMap<u64, Arc<PeriodKey>>>,
+    /// Periods asked for, in order.
+    pub asked: Mutex<Vec<u64>>,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl MapSource {
+    /// A source with `keys`.
+    #[must_use]
+    pub fn new(keys: Vec<(u64, PeriodKey)>) -> Arc<Self> {
+        Arc::new(Self {
+            keys: Mutex::new(keys.into_iter().map(|(p, k)| (p, Arc::new(k))).collect()),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl KeySource for MapSource {
+    fn key(&self, period: u64) -> Result<Arc<PeriodKey>, KeyMissing> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(period);
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&period)
+            .cloned()
+            .ok_or_else(|| KeyMissing::failed(format!("no key for key period {period}")))
+    }
+}
+
+/// An encryptor with keys from `source` (tests).
+#[cfg(any(test, feature = "test-util"))]
+#[must_use]
+pub fn source_encryptor(
+    scheme: Scheme,
+    rotate_s: u32,
+    systems: Vec<DrmSystem>,
+    source: Arc<dyn KeySource>,
+    constant_iv: [u8; BLOCK],
+) -> Encryptor {
+    Encryptor::with_constant_iv(
+        CencConfig {
+            scheme,
+            keys: Vec::new(),
+            rotate_s,
+            systems,
+            pssh_data: Vec::new(),
+            source: Some(source),
+        },
+        constant_iv,
     )
     .unwrap_or_else(|e| unreachable!("{e}"))
 }

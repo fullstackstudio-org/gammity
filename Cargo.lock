@@ -1119,9 +1119,11 @@ dependencies = [
 name = "gammity-output"
 version = "0.5.0"
 dependencies = [
+ "aes",
  "arc-swap",
  "async-trait",
  "bytes",
+ "cbc",
  "gammity-config",
  "gammity-core",
  "gammity-dvb",
@@ -1136,7 +1138,10 @@ dependencies = [
  "http-body",
  "jiff",
  "libc",
+ "quick-xml",
+ "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
@@ -1147,6 +1152,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

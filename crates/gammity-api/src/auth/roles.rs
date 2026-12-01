@@ -144,6 +144,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     // sends a message to an outside system; both are for admins, like the exporters' config.
     (On::Get, "/monitoring", Level::Admin),
     (On::Post, "/monitoring/exporters/*/test", Level::Admin),
+    // DRM key providers (AD-67): their errors name the key servers, and a test asks one for a
+    // content key with the stored credentials; both are for admins, like `drm` in the config.
+    (On::Get, "/drm/providers", Level::Admin),
+    (On::Post, "/drm/providers/*/test", Level::Admin),
     // "Save & test" and probes (task 18.5): they take secrets and open connections to the
     // addresses of the body, so they are for admins (the POST default; listed to say so). They
     // change nothing and share one rate limit.

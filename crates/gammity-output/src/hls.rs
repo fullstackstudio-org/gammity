@@ -1178,7 +1178,13 @@ impl HlsEndpoint {
         if !used {
             return HlsReply::NotFound;
         }
-        let key = cipher.key(period);
+        // Keys of an external key server are served there, never here.
+        if cipher.key_uri(period).is_some() {
+            return HlsReply::NotFound;
+        }
+        let Some(key) = cipher.key(period) else {
+            return HlsReply::NotFound;
+        };
         match clients.touch_existing(client) {
             KnownClient::Closed => return HlsReply::SessionClosed,
             KnownClient::Live(session) if !head => {
@@ -1587,10 +1593,17 @@ impl PushSource for HlsEndpoint {
         }
         if let Some(cipher) = &self.cipher {
             for period in keys {
+                // An external key server publishes its keys itself.
+                if cipher.key_uri(period).is_some() {
+                    continue;
+                }
+                let Some(key) = cipher.key(period) else {
+                    continue;
+                };
                 files.push(PushFile {
                     path: format!("{KEY_DIR}/{period}.key"),
                     content_type: "application/octet-stream",
-                    parts: vec![Bytes::copy_from_slice(cipher.key(period).as_bytes())],
+                    parts: vec![Bytes::copy_from_slice(key.as_bytes())],
                     playlist: false,
                 });
             }
@@ -1827,15 +1840,26 @@ impl HlsFactory {
             ));
         }
         let cipher = match &cfg.encryption {
-            Some(e) => {
-                let deriver = registry
-                    .hls_keys()
-                    .deriver()
-                    .map_err(|e| OutputBuildError::Invalid(format!("HLS encryption: {e}")))?;
-                Some(Arc::new(SegmentCipher::new(
-                    deriver, stream_id, &cfg.id, e.rotate_s,
-                )))
-            }
+            Some(e) => match &e.keyserver {
+                Some(ks) => {
+                    let source = registry
+                        .drm()
+                        .aes_key_source(ks, stream_id, &cfg.id, e.rotate_s)
+                        .map_err(|m| OutputBuildError::Invalid(format!("HLS key server: {m}")))?;
+                    Some(Arc::new(SegmentCipher::external(
+                        source, stream_id, &cfg.id, e.rotate_s,
+                    )))
+                }
+                None => {
+                    let deriver = registry
+                        .hls_keys()
+                        .deriver()
+                        .map_err(|e| OutputBuildError::Invalid(format!("HLS encryption: {e}")))?;
+                    Some(Arc::new(SegmentCipher::new(
+                        deriver, stream_id, &cfg.id, e.rotate_s,
+                    )))
+                }
+            },
             None => None,
         };
         let drm = match &cfg.drm {
@@ -1853,7 +1877,7 @@ impl HlsFactory {
                 Some(
                     registry
                         .drm()
-                        .encryptor(d)
+                        .encryptor(d, stream_id, &cfg.id)
                         .map_err(OutputBuildError::Invalid)?,
                 )
             }
@@ -2123,6 +2147,41 @@ impl HlsRun {
     }
 }
 
+/// Follows the key failures of an external key server: a dropped segment (no key) makes
+/// the output `failed` (or `starting` before the first key), the next stored one `running`
+/// again (fail closed, task 16.4).
+fn key_status(
+    store: &SegmentStore,
+    fmp4: Option<&Fmp4>,
+    status: &watch::Sender<OutputStatus>,
+    last: &mut Option<gammity_segment::cmaf::encrypt::KeyMissing>,
+) {
+    if store.cipher().is_none() && fmp4.is_none_or(|m| m.store.cipher().is_none()) {
+        return;
+    }
+    let now = store
+        .key_problem()
+        .or_else(|| fmp4.and_then(|m| m.store.key_problem()));
+    if now == *last {
+        return;
+    }
+    match &now {
+        Some(m) if m.pending => {
+            status.send_replace(OutputStatus::Starting);
+        }
+        Some(m) => {
+            tracing::error!(reason = %m.reason, "HLS output stops publishing: no key from the key server (fail closed)");
+            status.send_replace(OutputStatus::Failed {
+                reason: m.reason.clone(),
+            });
+        }
+        None => {
+            status.send_replace(OutputStatus::Running);
+        }
+    }
+    *last = now;
+}
+
 /// Waits for a request while the on-demand segmenter is idle; never resolves otherwise.
 async fn requested(watcher: &mut Option<crate::segmented::DemandWatcher>, idle: bool) {
     match watcher {
@@ -2248,6 +2307,8 @@ impl Output for HlsTask {
         };
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The last key failure of an external key server (`encryption.keyserver`).
+        let mut key_problem = None;
         loop {
             tokio::select! {
                 biased;
@@ -2310,6 +2371,7 @@ impl Output for HlsTask {
             }
             if let Some(r) = run.as_mut() {
                 r.drain(&store, &status);
+                key_status(&store, endpoint.fmp4.as_ref(), &status, &mut key_problem);
                 if let Some(w) = &watcher
                     && !w.gate().is_ready()
                     && endpoint.can_answer()

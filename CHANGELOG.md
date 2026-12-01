@@ -34,6 +34,27 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DRM key providers (task 16.4, AD-67): HLS (fMP4) and DASH outputs with `drm` take their keys from the key server of
+  a DRM service. `drm.providers[]` gets the types `cpix` (CPIX 2.3 over HTTPS with the presets `speke` for SPEKE v2,
+  `buydrm` for BuyDRM KeyOS with its `auth-token`, and plain `cpix`; token, basic or header authentication, a private
+  CA and mutual TLS), `widevine` (the Widevine key API with AES-signed requests) and `playready` (keys from a key seed,
+  with a PlayReady header written by gammity). Widevine and PlayReady `pssh` boxes, `ContentProtectionData` and key
+  URIs come from the provider's answer; FairPlay is signalled in HLS with the provider's `skd://` URI,
+  `KEYFORMAT="com.apple.streamingkeydelivery"` and its IV (`cbcs` only). Keys are fetched ahead of rotation, cached in
+  memory only and shared by outputs with the same content id; a provider failure keeps the last key for at most
+  `max_stale_s` (default 600 s), then the output publishes nothing and is `failed` until the provider answers again
+  (fail closed, never clear). HTTPS via rustls only, no redirects, bounded answers, timeouts and retries. Credentials
+  are secrets (`***` in the API, put back on save). `GET /api/v1/drm/providers` shows the state and last error of every
+  provider and `POST /api/v1/drm/providers/{id}/test` asks one for a test key. ClearKey is now refused with keys of a
+  DRM service. Key periods of key providers follow the wall clock (UTC seconds divided by `rotate_s`), so a restart
+  never reuses an earlier key, and key ids depend on the scheme and `rotate_s` too; two streams with one content id at
+  a provider are a validation error. Tested against fake key servers only; docs/drm.md has the BuyDRM setup the
+  operator completes with a KeyOS account.
+- External key server for AES-128 HLS (task 16.4): `encryption.keyserver` (`url` that answers the 16 key bytes of a key
+  period, `publish` written as the `EXT-X-KEY` URI, token, headers, TLS, timeouts and stale limit). Keys are fetched
+  ahead and kept in memory; without a key the output publishes nothing and is `failed` until the key server answers.
+  See docs/hls.md.
+
 - Catch-up from the node that has the range (task 15.11). When a catch-up request names a range this node's archive lacks
   and the DVR range table of another cluster node holds it, `cluster.dvr_fallback` decides: `redirect` (the default)
   answers `302` to that node's `play_url` with the same path and query plus `_r=1` (a request that carries the mark is

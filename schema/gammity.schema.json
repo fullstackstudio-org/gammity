@@ -1880,6 +1880,26 @@
         }
       ]
     },
+    "CpixPreset": {
+      "description": "The dialect of a CPIX key server.",
+      "oneOf": [
+        {
+          "const": "speke",
+          "description": "SPEKE v2: a CPIX 2.3 document `POST`ed with `X-Speke-Version: 2.0`.",
+          "type": "string"
+        },
+        {
+          "const": "buydrm",
+          "description": "BuyDRM KeyOS: CPIX 2.3 to `https://cpix.keyos.com/api/v4/getKeysNoEncryption` with\nthe KeyOS JSON web token as the `auth-token` query parameter (`token`).",
+          "type": "string"
+        },
+        {
+          "const": "cpix",
+          "description": "A plain CPIX 2.3 document without SPEKE headers.",
+          "type": "string"
+        }
+      ]
+    },
     "Crop": {
       "additionalProperties": false,
       "description": "Crop applied after decoding, in pixels of the source picture.",
@@ -2518,6 +2538,211 @@
             "keys"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A key server that speaks CPIX (DASH-IF Content Protection Information Exchange,\nversion 2.3), plain or as SPEKE v2: BuyDRM KeyOS, Axinom, EZDRM, DRMtoday, PallyCon,\nIrdeto, Verimatrix and others. Content keys, Widevine and PlayReady `pssh` data and\nFairPlay key URIs come from its answer.",
+          "properties": {
+            "content_id": {
+              "default": "{stream}",
+              "description": "The content id sent to the key server: `{stream}` and `{output}` are replaced by the\nstream and output ids. Key ids are derived from it, the key period and the provider\nid, so two outputs (or two nodes) with the same content id use the same keys.\nDefault: `{stream}`.",
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (an API key header, ...). Values may be secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Provider id.",
+              "type": "string"
+            },
+            "max_stale_s": {
+              "default": 600,
+              "description": "While the provider fails, the last key it gave is used for new key periods for at\nmost this many seconds after its last answer; then the output stops publishing (fail\nclosed) until the provider answers again. Default: 600.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "HTTP basic authentication: the password."
+            },
+            "preset": {
+              "$ref": "#/$defs/CpixPreset",
+              "default": "speke",
+              "description": "The dialect: `speke` (SPEKE v2), `buydrm` (BuyDRM KeyOS) or `cpix`. Default: `speke`."
+            },
+            "retries": {
+              "default": 2,
+              "description": "Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a\ngrowing pause. Default: 2.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "default": 10,
+              "description": "Timeout of one request in seconds. Default: 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tls": {
+              "$ref": "#/$defs/ProviderTls",
+              "description": "TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store,\nno client certificate."
+            },
+            "token": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "BuyDRM: the KeyOS JSON web token (`auth-token`); other presets:\n`Authorization: Bearer <token>`. Shown as `***` by the API."
+            },
+            "type": {
+              "const": "cpix",
+              "type": "string"
+            },
+            "url": {
+              "description": "The key server endpoint (`https://` only). Default: the preset's (BuyDRM:\n`https://cpix.keyos.com/api/v4/getKeysNoEncryption`); required otherwise.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "username": {
+              "description": "HTTP basic authentication: the user name (with `password`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The Widevine Common Encryption key API (signed JSON requests): Widevine keys and\n`pssh` data only.",
+          "properties": {
+            "content_id": {
+              "default": "{stream}",
+              "description": "The content id (`{stream}`, `{output}` replaced). Default: `{stream}`.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Provider id.",
+              "type": "string"
+            },
+            "max_stale_s": {
+              "default": 600,
+              "description": "While the provider fails, the last key it gave is used for new key periods for at\nmost this many seconds after its last answer; then the output stops publishing (fail\nclosed) until the provider answers again. Default: 600.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy": {
+              "description": "The licence policy name sent with the request. Default: empty (the default policy).",
+              "type": "string"
+            },
+            "retries": {
+              "default": 2,
+              "description": "Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a\ngrowing pause. Default: 2.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "signer": {
+              "description": "The signer (provider) name Widevine gave you.",
+              "type": "string"
+            },
+            "signing_iv": {
+              "$ref": "#/$defs/Secret",
+              "description": "The AES request signing IV: 32 hex digits. Shown as `***`."
+            },
+            "signing_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The AES request signing key: 32 or 64 hex digits (AES-128 or AES-256). Shown as `***`."
+            },
+            "timeout_s": {
+              "default": 10,
+              "description": "Timeout of one request in seconds. Default: 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "track_type": {
+              "default": "SD",
+              "description": "The Widevine track type whose key encrypts every track of the output (`SD`, `HD`,\n`UHD1`, `UHD2`, `AUDIO`): the packager uses one key for all tracks, and the\nlicence policy of that type applies to them. Default: `SD`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "widevine",
+              "type": "string"
+            },
+            "url": {
+              "description": "The key API endpoint (`https://` only), for example\n`https://license.uat.widevine.com/cenc/getcontentkey/<signer>`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url",
+            "signer",
+            "signing_key",
+            "signing_iv"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "PlayReady keys derived from a key seed (the PlayReady key seed algorithm): no\nnetwork; the PlayReady header names the licence server.",
+          "properties": {
+            "content_id": {
+              "default": "{stream}",
+              "description": "The content id from which key ids are derived (`{stream}`, `{output}` replaced).\nDefault: `{stream}`.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Provider id.",
+              "type": "string"
+            },
+            "key_seed": {
+              "$ref": "#/$defs/Secret",
+              "description": "The key seed (base64, at least 30 bytes; the first 30 are used), the secret that the\nPlayReady licence server shares. Shown as `***`."
+            },
+            "la_url": {
+              "description": "The licence acquisition URL written into the PlayReady header (`LA_URL`).",
+              "type": "string"
+            },
+            "type": {
+              "const": "playready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "key_seed",
+            "la_url"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2556,7 +2781,7 @@
         },
         {
           "const": "fairplay",
-          "description": "Apple FairPlay (needs a key provider that returns `skd://` key URIs; not available\nwith the `static` provider).",
+          "description": "Apple FairPlay (needs a `cpix` key provider that returns `skd://` key URIs, and the\n`cbcs` scheme).",
           "type": "string"
         }
       ]
@@ -4373,6 +4598,17 @@
       "additionalProperties": false,
       "description": "AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
       "properties": {
+        "keyserver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HlsKeyServer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keys from an external key server instead of the installation secret: gammity fetches\nthe 16 key bytes of every key period from `keyserver.url` and the playlists name\n`keyserver.publish` as the key URI (players fetch the key there, not from gammity).\nSee docs/hls.md. Default: off."
+        },
         "method": {
           "$ref": "#/$defs/HlsEncryptionMethod",
           "description": "The method: `aes-128`."
@@ -4413,6 +4649,68 @@
       },
       "required": [
         "index"
+      ],
+      "type": "object"
+    },
+    "HlsKeyServer": {
+      "additionalProperties": false,
+      "description": "An external key server of an AES-128 HLS output (`encryption.keyserver`). In `url` and\n`publish`, `{stream}`, `{output}` and `{period}` (the key period: the segment's start in\nUTC seconds divided by `rotate_s`, 0 without rotation) are replaced.",
+      "properties": {
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "description": "Extra request headers; values are secrets.",
+          "type": "object"
+        },
+        "max_stale_s": {
+          "default": 600,
+          "description": "While the provider fails, the last key it gave is used for new key periods for at\nmost this many seconds after its last answer; then the output stops publishing (fail\nclosed) until the provider answers again. Default: 600.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publish": {
+          "description": "The key URI the playlists name (`EXT-X-KEY` `URI`): an `http(s)://` address where\nplayers get the same key (with the key server's own authorisation).",
+          "type": "string"
+        },
+        "retries": {
+          "default": 2,
+          "description": "Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a\ngrowing pause. Default: 2.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 10,
+          "description": "Timeout of one request in seconds. Default: 10.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tls": {
+          "$ref": "#/$defs/ProviderTls",
+          "description": "TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store."
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`Authorization: Bearer <token>` on the key requests. Shown as `***` by the API."
+        },
+        "url": {
+          "description": "Where gammity fetches a key (`GET`, `https://` only): the answer is the 16 key bytes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "publish"
       ],
       "type": "object"
     },
@@ -9563,6 +9861,34 @@
           "$ref": "#/$defs/Timestamps",
           "default": "continuous",
           "description": "Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a\nswitch so the timeline runs on without a jump (players and HLS see no discontinuity);\n`passthrough` keeps every input's own clock and flags a switch with the\n`discontinuity_indicator`."
+        }
+      },
+      "type": "object"
+    },
+    "ProviderTls": {
+      "additionalProperties": false,
+      "description": "TLS of the connection to a key server: an extra trust anchor and a client certificate\n(mutual TLS). File paths (PEM).",
+      "properties": {
+        "ca": {
+          "description": "A CA certificate (PEM file) that the server certificate must chain to, instead of the\nsystem's trust store.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cert": {
+          "description": "The client certificate chain (PEM file) for mutual TLS.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The client certificate's private key (PEM file).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"

@@ -684,7 +684,7 @@ impl DashFactory {
         let drm = cfg
             .drm
             .as_ref()
-            .map(|d| registry.drm().encryptor(d))
+            .map(|d| registry.drm().encryptor(d, stream_id, &cfg.id))
             .transpose()
             .map_err(OutputBuildError::Invalid)?;
         Ok(Self {

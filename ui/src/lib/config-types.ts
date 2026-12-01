@@ -572,6 +572,9 @@ export type Constellation = "qpsk" | "16qam" | "64qam";
 /** The marker value `"copy"`. */
 export type CopyMarker = "copy";
 
+/** The dialect of a CPIX key server. */
+export type CpixPreset = "speke" | "buydrm" | "cpix";
+
 /** Crop applied after decoding, in pixels of the source picture. */
 export interface Crop {
   /** Height of the kept area. */
@@ -749,6 +752,83 @@ export type DrmProvider = {
    * output that signals `widevine` or `playready` needs the data of that system. */
   pssh?: PsshData;
   type: "static";
+} | {
+  /** The content id sent to the key server: `{stream}` and `{output}` are replaced by the
+   * stream and output ids. Key ids are derived from it, the key period and the provider
+   * id, so two outputs (or two nodes) with the same content id use the same keys.
+   * Default: `{stream}`. */
+  content_id?: string;
+  /** Extra request headers (an API key header, ...). Values may be secrets. */
+  headers?: Record<string, Secret>;
+  /** Provider id. */
+  id: string;
+  /** While the provider fails, the last key it gave is used for new key periods for at
+   * most this many seconds after its last answer; then the output stops publishing (fail
+   * closed) until the provider answers again. Default: 600. */
+  max_stale_s?: number;
+  /** HTTP basic authentication: the password. */
+  password?: Secret | null;
+  /** The dialect: `speke` (SPEKE v2), `buydrm` (BuyDRM KeyOS) or `cpix`. Default: `speke`. */
+  preset?: CpixPreset;
+  /** Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a
+   * growing pause. Default: 2. */
+  retries?: number;
+  /** Timeout of one request in seconds. Default: 10. */
+  timeout_s?: number;
+  /** TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store,
+   * no client certificate. */
+  tls?: ProviderTls;
+  /** BuyDRM: the KeyOS JSON web token (`auth-token`); other presets:
+   * `Authorization: Bearer <token>`. Shown as `***` by the API. */
+  token?: Secret | null;
+  type: "cpix";
+  /** The key server endpoint (`https://` only). Default: the preset's (BuyDRM:
+   * `https://cpix.keyos.com/api/v4/getKeysNoEncryption`); required otherwise. */
+  url?: string | null;
+  /** HTTP basic authentication: the user name (with `password`). */
+  username?: string | null;
+} | {
+  /** The content id (`{stream}`, `{output}` replaced). Default: `{stream}`. */
+  content_id?: string;
+  /** Provider id. */
+  id: string;
+  /** While the provider fails, the last key it gave is used for new key periods for at
+   * most this many seconds after its last answer; then the output stops publishing (fail
+   * closed) until the provider answers again. Default: 600. */
+  max_stale_s?: number;
+  /** The licence policy name sent with the request. Default: empty (the default policy). */
+  policy?: string;
+  /** Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a
+   * growing pause. Default: 2. */
+  retries?: number;
+  /** The signer (provider) name Widevine gave you. */
+  signer: string;
+  /** The AES request signing IV: 32 hex digits. Shown as `***`. */
+  signing_iv: Secret;
+  /** The AES request signing key: 32 or 64 hex digits (AES-128 or AES-256). Shown as `***`. */
+  signing_key: Secret;
+  /** Timeout of one request in seconds. Default: 10. */
+  timeout_s?: number;
+  /** The Widevine track type whose key encrypts every track of the output (`SD`, `HD`,
+   * `UHD1`, `UHD2`, `AUDIO`): the packager uses one key for all tracks, and the
+   * licence policy of that type applies to them. Default: `SD`. */
+  track_type?: string;
+  type: "widevine";
+  /** The key API endpoint (`https://` only), for example
+   * `https://license.uat.widevine.com/cenc/getcontentkey/<signer>`. */
+  url: string;
+} | {
+  /** The content id from which key ids are derived (`{stream}`, `{output}` replaced).
+   * Default: `{stream}`. */
+  content_id?: string;
+  /** Provider id. */
+  id: string;
+  /** The key seed (base64, at least 30 bytes; the first 30 are used), the secret that the
+   * PlayReady licence server shares. Shown as `***`. */
+  key_seed: Secret;
+  /** The licence acquisition URL written into the PlayReady header (`LA_URL`). */
+  la_url: string;
+  type: "playready";
 };
 
 /** The protection scheme of common encryption (ISO/IEC 23001-7). */
@@ -1295,6 +1375,11 @@ export type HlsContainer = "ts" | "fmp4";
  * segments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence
  * number as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`. */
 export interface HlsEncryption {
+  /** Keys from an external key server instead of the installation secret: gammity fetches
+   * the 16 key bytes of every key period from `keyserver.url` and the playlists name
+   * `keyserver.publish` as the key URI (players fetch the key there, not from gammity).
+   * See docs/hls.md. Default: off. */
+  keyserver?: HlsKeyServer | null;
   /** The method: `aes-128`. */
   method: HlsEncryptionMethod;
   /** A new key every `rotate_s` seconds (the period of a segment is its start time divided
@@ -1309,6 +1394,32 @@ export type HlsEncryptionMethod = "aes-128";
 export interface HlsIndex {
   /** Zero-based index in the master playlist. */
   index: number;
+}
+
+/** An external key server of an AES-128 HLS output (`encryption.keyserver`). In `url` and
+ * `publish`, `{stream}`, `{output}` and `{period}` (the key period: the segment's start in
+ * UTC seconds divided by `rotate_s`, 0 without rotation) are replaced. */
+export interface HlsKeyServer {
+  /** Extra request headers; values are secrets. */
+  headers?: Record<string, Secret>;
+  /** While the provider fails, the last key it gave is used for new key periods for at
+   * most this many seconds after its last answer; then the output stops publishing (fail
+   * closed) until the provider answers again. Default: 600. */
+  max_stale_s?: number;
+  /** The key URI the playlists name (`EXT-X-KEY` `URI`): an `http(s)://` address where
+   * players get the same key (with the key server's own authorisation). */
+  publish: string;
+  /** Retries of a failed request (connection errors, timeouts, 429 and 5xx), with a
+   * growing pause. Default: 2. */
+  retries?: number;
+  /** Timeout of one request in seconds. Default: 10. */
+  timeout_s?: number;
+  /** TLS: a CA and a client certificate (mutual TLS). Default: the system's trust store. */
+  tls?: ProviderTls;
+  /** `Authorization: Bearer <token>` on the key requests. Shown as `***` by the API. */
+  token?: Secret | null;
+  /** Where gammity fetches a key (`GET`, `https://` only): the answer is the 16 key bytes. */
+  url: string;
 }
 
 /** Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
@@ -2940,6 +3051,18 @@ export interface Processing {
    * `passthrough` keeps every input's own clock and flags a switch with the
    * `discontinuity_indicator`. */
   timestamps?: Timestamps;
+}
+
+/** TLS of the connection to a key server: an extra trust anchor and a client certificate
+ * (mutual TLS). File paths (PEM). */
+export interface ProviderTls {
+  /** A CA certificate (PEM file) that the server certificate must chain to, instead of the
+   * system's trust store. */
+  ca?: string | null;
+  /** The client certificate chain (PEM file) for mutual TLS. */
+  cert?: string | null;
+  /** The client certificate's private key (PEM file). */
+  key?: string | null;
 }
 
 /** PSI handling. */

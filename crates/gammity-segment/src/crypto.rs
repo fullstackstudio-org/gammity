@@ -19,10 +19,11 @@
 //! Key bytes never appear in `Debug` output: [`HlsKey`], [`KeyDeriver`] and
 //! [`SegmentCipher`] redact them.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aes::Aes128;
 use bytes::Bytes;
@@ -358,13 +359,54 @@ pub fn decrypt_segment(key: &[u8; BLOCK], iv: &[u8; BLOCK], data: &[u8]) -> Opti
     Some(buf)
 }
 
+/// Keys of an external key server for AES-128 (`encryption.keyserver`, task 16.4): the key
+/// of a period, from memory (fetched ahead), and the URI players fetch it from.
+pub trait AesKeySource: Send + Sync + fmt::Debug {
+    /// The key of `period`.
+    ///
+    /// # Errors
+    ///
+    /// The key server has no key for the period (yet): nothing is published (fail closed).
+    fn key(&self, period: u64) -> Result<[u8; BLOCK], crate::cmaf::encrypt::KeyMissing>;
+
+    /// The URI of the key of `period` that the playlists name.
+    fn uri(&self, period: u64) -> String;
+}
+
+/// Where the keys of a [`SegmentCipher`] come from.
+enum CipherKeys {
+    /// Derived from the installation secret.
+    Derived(Arc<KeyDeriver>),
+    /// An external key server, pinned per period on first use.
+    External {
+        source: Arc<dyn AesKeySource>,
+        pinned: Mutex<BTreeMap<u64, HlsKey>>,
+    },
+}
+
+/// Most key periods an external cipher remembers.
+const MAX_PINNED: usize = 512;
+
 /// The encryption of one HLS output: which keys it uses and how often they change.
-#[derive(Debug)]
 pub struct SegmentCipher {
-    deriver: Arc<KeyDeriver>,
+    keys: CipherKeys,
     stream: String,
     output: String,
     rotate_s: u32,
+}
+
+impl fmt::Debug for SegmentCipher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("SegmentCipher");
+        match &self.keys {
+            CipherKeys::Derived(deriver) => d.field("deriver", deriver),
+            CipherKeys::External { source, .. } => d.field("source", source),
+        };
+        d.field("stream", &self.stream)
+            .field("output", &self.output)
+            .field("rotate_s", &self.rotate_s)
+            .finish()
+    }
 }
 
 impl SegmentCipher {
@@ -373,7 +415,26 @@ impl SegmentCipher {
     #[must_use]
     pub fn new(deriver: Arc<KeyDeriver>, stream: &str, output: &str, rotate_s: u32) -> Self {
         Self {
-            deriver,
+            keys: CipherKeys::Derived(deriver),
+            stream: stream.to_owned(),
+            output: output.to_owned(),
+            rotate_s,
+        }
+    }
+
+    /// A cipher with the keys of an external key server.
+    #[must_use]
+    pub fn external(
+        source: Arc<dyn AesKeySource>,
+        stream: &str,
+        output: &str,
+        rotate_s: u32,
+    ) -> Self {
+        Self {
+            keys: CipherKeys::External {
+                source,
+                pinned: Mutex::new(BTreeMap::new()),
+            },
             stream: stream.to_owned(),
             output: output.to_owned(),
             rotate_s,
@@ -392,16 +453,66 @@ impl SegmentCipher {
         period_of(start_unix_s, self.rotate_s)
     }
 
-    /// The key of `period`.
-    #[must_use]
-    pub fn key(&self, period: u64) -> HlsKey {
-        self.deriver.key(&self.stream, &self.output, period)
+    fn pinned(
+        pinned: &Mutex<BTreeMap<u64, HlsKey>>,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<u64, HlsKey>> {
+        pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Encrypts the segment numbered `sequence` with the key of `period`.
+    /// Makes sure the key of `period` is known before a segment is encrypted with it.
+    ///
+    /// # Errors
+    ///
+    /// An external key server has no key for the period.
+    pub fn prepare(&self, period: u64) -> Result<(), crate::cmaf::encrypt::KeyMissing> {
+        let CipherKeys::External { source, pinned } = &self.keys else {
+            return Ok(());
+        };
+        if Self::pinned(pinned).contains_key(&period) {
+            return Ok(());
+        }
+        let key = HlsKey(source.key(period)?);
+        let mut map = Self::pinned(pinned);
+        map.entry(period).or_insert(key);
+        while map.len() > MAX_PINNED {
+            let Some(&oldest) = map.keys().next() else {
+                break;
+            };
+            if oldest == period {
+                break;
+            }
+            map.remove(&oldest);
+        }
+        Ok(())
+    }
+
+    /// The key of `period`; `None` for an external key that was never prepared.
     #[must_use]
-    pub fn encrypt(&self, period: u64, sequence: u64, parts: &[Bytes]) -> Bytes {
-        encrypt_segment(&self.key(period), &sequence_iv(sequence), parts)
+    pub fn key(&self, period: u64) -> Option<HlsKey> {
+        match &self.keys {
+            CipherKeys::Derived(d) => Some(d.key(&self.stream, &self.output, period)),
+            CipherKeys::External { pinned, .. } => Self::pinned(pinned).get(&period).cloned(),
+        }
+    }
+
+    /// The URI of the key of `period` when it is served by an external key server (players
+    /// fetch it there); `None` for gammity's own key route.
+    #[must_use]
+    pub fn key_uri(&self, period: u64) -> Option<String> {
+        match &self.keys {
+            CipherKeys::Derived(_) => None,
+            CipherKeys::External { source, .. } => Some(source.uri(period)),
+        }
+    }
+
+    /// Encrypts the segment numbered `sequence` with the key of `period`; `None` when the key
+    /// is not known ([`Self::prepare`] first).
+    #[must_use]
+    pub fn encrypt(&self, period: u64, sequence: u64, parts: &[Bytes]) -> Option<Bytes> {
+        let key = self.key(period)?;
+        Some(encrypt_segment(&key, &sequence_iv(sequence), parts))
     }
 }
 

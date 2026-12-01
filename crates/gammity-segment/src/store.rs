@@ -116,6 +116,9 @@ pub struct StoredSegment {
     /// The key period of an encrypted segment (its data is then the ciphertext); `None` when
     /// the store does not encrypt.
     pub key_period: Option<u64>,
+    /// The URI of its key when an external key server serves it (`encryption.keyserver`);
+    /// `None`: gammity's own key route.
+    pub key_uri: Option<Arc<str>>,
     /// Wall-clock time of the start of the segment: its end (when it was pushed) minus its
     /// duration, or exactly the end of the previous segment when that is up to a second
     /// earlier (never later) and no discontinuity lies between (`EXT-X-PROGRAM-DATE-TIME`).
@@ -326,6 +329,9 @@ pub struct SegmentStore {
     cfg: StoreConfig,
     inner: RwLock<Inner>,
     cipher: Option<Arc<SegmentCipher>>,
+    /// Why the last segment could not be encrypted (no key from the external key server):
+    /// it was not stored (fail closed).
+    key_problem: std::sync::Mutex<Option<crate::cmaf::encrypt::KeyMissing>>,
     /// Moves on with every part and segment pushed and every clear.
     generation: watch::Sender<u64>,
 }
@@ -348,6 +354,7 @@ impl SegmentStore {
             }),
             cfg,
             cipher: None,
+            key_problem: std::sync::Mutex::new(None),
             generation: watch::Sender::new(0),
         }
     }
@@ -366,6 +373,23 @@ impl SegmentStore {
     #[must_use]
     pub fn cipher(&self) -> Option<&Arc<SegmentCipher>> {
         self.cipher.as_ref()
+    }
+
+    /// Why the last pushed segment was dropped for want of a key (external key server), or
+    /// `None` when it was stored.
+    #[must_use]
+    pub fn key_problem(&self) -> Option<crate::cmaf::encrypt::KeyMissing> {
+        self.key_problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_key_problem(&self, problem: Option<crate::cmaf::encrypt::KeyMissing>) {
+        *self
+            .key_problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = problem;
     }
 
     /// The settings.
@@ -394,6 +418,7 @@ impl SegmentStore {
     /// segment gets; readers are not blocked while it is encrypted.
     pub fn push_at(&self, mut segment: Segment, now: SystemTime) -> u64 {
         let mut key_period = None;
+        let mut key_uri = None;
         let mut expected = None;
         if let Some(cipher) = &self.cipher {
             let sequence = self.read().next_sequence;
@@ -403,11 +428,25 @@ impl SegmentStore {
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
             let start_s = end_ms.saturating_sub(segment.duration_90k * 1000 / PTS_HZ) / 1000;
             let period = cipher.period_at(start_s);
-            let data = cipher.encrypt(period, sequence, &segment.parts);
+            // No key (external key server): the segment is dropped and the window cleared,
+            // nothing goes out in the clear or with a wrong key (fail closed).
+            let data = match cipher.prepare(period) {
+                Ok(()) => cipher.encrypt(period, sequence, &segment.parts),
+                Err(missing) => {
+                    self.set_key_problem(Some(missing));
+                    None
+                }
+            };
+            let Some(data) = data else {
+                self.clear();
+                return sequence;
+            };
+            self.set_key_problem(None);
             // The clear data (slices of the stream bus chunks) is released here.
             segment.len = data.len();
             segment.parts = vec![data];
             key_period = Some(period);
+            key_uri = cipher.key_uri(period).map(Arc::from);
         }
         let mut inner = self.write();
         let computed = program_time(
@@ -446,6 +485,7 @@ impl SegmentStore {
             segment,
             added: Instant::now(),
             key_period,
+            key_uri,
             program_time,
         });
         inner.memory += stored.memory();
@@ -825,7 +865,7 @@ mod tests {
         assert_eq!(first.len(), 1328, "PKCS#7 pads 1316 bytes to 83 blocks");
         assert_eq!(
             first.parts()[0],
-            encrypt_segment(&cipher.key(176_430_000), &sequence_iv(100), &parts)
+            encrypt_segment(&cipher.key(176_430_000).unwrap(), &sequence_iv(100), &parts)
         );
         assert!(store.has_key_period(176_430_001));
         assert!(!store.has_key_period(176_430_002));
