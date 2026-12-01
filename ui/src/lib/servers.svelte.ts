@@ -87,7 +87,7 @@ class Servers {
       this.error =
         e instanceof ApiFailure
           ? e.message
-          : `Cannot reach ${server.name}. Check that it runs and lists this dashboard in http.cors_origins.`;
+          : `Cannot reach ${server.name}. Check that it runs and allows this dashboard's address (Settings, Network, Cross-origin and proxies).`;
       return;
     }
     session()?.setItem(SELECTED_KEY, name);

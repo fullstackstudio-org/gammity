@@ -6,6 +6,9 @@
   import { clock, int } from '../format';
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
+  import SearchableSelect, { type Choice } from '../form/SearchableSelect.svelte';
+  import EmptyState from './EmptyState.svelte';
+  import Icon from './Icon.svelte';
 
   let { stream, height = 'calc(100vh - 210px)' }: { stream?: string; height?: string } = $props();
 
@@ -17,18 +20,21 @@
     debug: 'Debug',
     trace: 'Trace',
   };
+  // Colour only where something is wrong; the quiet levels stay grey.
   const levelColor: Record<LogLevel, string> = {
     error: 'var(--alarm)',
-    warn: 'var(--caution)',
-    info: 'var(--onair)',
-    debug: 'var(--accent)',
-    trace: 'var(--muted)',
+    warn: 'var(--warn)',
+    info: 'var(--ink-2)',
+    debug: 'var(--ink-3)',
+    trace: 'var(--ink-3)',
   };
   /** Lines rendered at most; the buffer keeps more. */
   const SHOWN = 1000;
 
   let level = $state<LogLevel>('info');
   let query = $state('');
+  /** `stream:<id>` or `adapter:<id>`; empty shows every line. */
+  let scope = $state('');
   let paused = $state(false);
   let follow = $state(true);
   let frozen = $state.raw<LogLine[]>([]);
@@ -42,18 +48,39 @@
     for (let i = source.length - 1; i >= 0 && out.length < SHOWN; i--) {
       const l = source[i];
       if (stream !== undefined && l.stream !== stream) continue;
+      if (scope.startsWith('stream:') && l.stream !== scope.slice(7)) continue;
+      if (scope.startsWith('adapter:') && !l.message.includes(`adapter=${scope.slice(8)}`)) continue;
       if (levels.indexOf(l.level) > max) continue;
       if (q && !`${l.stream ?? ''} ${l.target} ${l.message}`.toLowerCase().includes(q)) continue;
       out.push(l);
     }
     return out.reverse();
   });
+  const scopes = $derived<Choice[]>([
+    ...live.streams.map((s) => ({ value: `stream:${s.id}`, title: s.name || s.id, detail: 'Stream' })),
+    ...live.adapters.map((a) => ({ value: `adapter:${a.id}`, title: a.id, detail: 'Adapter' })),
+  ]);
   const behind = $derived(paused ? Math.max(0, live.logs.length - frozen.length) : 0);
 
   function togglePause() {
     if (!paused) frozen = live.logs;
     paused = !paused;
     if (!paused) follow = true;
+  }
+
+  /** The lines on screen as a plain text file, for a support request. */
+  function download() {
+    const text = shown
+      .map((l) => `${new Date(l.ts_ms).toISOString()} ${l.level.toUpperCase().padEnd(5)} ${l.stream ? `[${l.stream}] ` : ''}${l.message}`)
+      .join('\n');
+    const url = URL.createObjectURL(new Blob([`${text}\n`], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = stream ? `gammity-log-${stream}.txt` : 'gammity-log.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   function onScroll() {
@@ -79,45 +106,57 @@
 
 <div class="wrap">
   <div class="bar">
-    <label class="lvl">
-      <span class="t-label">Level</span>
-      <select bind:value={level} class="field">
-        {#each levels as l (l)}
-          <option value={l}>{levelName[l]} and above</option>
-        {/each}
-      </select>
-    </label>
-    <label>
-      <span class="sr-only">Search log lines</span>
-      <input type="search" bind:value={query} placeholder="Search log lines" class="field search" />
+    <div class="seg" role="group" aria-label="Level, and everything more serious">
+      {#each levels as l (l)}
+        <button type="button" aria-pressed={level === l} title="{levelName[l]} and above" onclick={() => (level = l)}>{levelName[l]}</button>
+      {/each}
+    </div>
+    {#if stream === undefined}
+      <div class="scope">
+        <SearchableSelect
+          id="log-scope"
+          label="Stream or adapter"
+          options={scopes}
+          bind:value={() => scope || undefined, (v) => (scope = v ?? '')}
+          clearable
+          noneLabel="All streams and adapters"
+          placeholder="All streams and adapters"
+        />
+      </div>
+    {/if}
+    <label class="search">
+      <span class="ic"><Icon name="search" size={16} /></span>
+      <input type="search" bind:value={query} placeholder="Search log lines" aria-label="Search log lines" class="field compact" />
     </label>
     <div class="right">
-      <span class="num t-small">{int(shown.length)} {shown.length === 1 ? 'line' : 'lines'}</span>
-      <button type="button" class="btn" class:primary={paused} aria-pressed={paused} onclick={togglePause}>
-        {paused ? 'Resume' : 'Pause'}
-      </button>
+      <span class="num t-meta">{int(shown.length)} {shown.length === 1 ? 'line' : 'lines'}</span>
       <label class="check">
         <input type="checkbox" bind:checked={follow} onchange={() => follow && toBottom()} />
-        Follow new lines
+        Follow
       </label>
+      <button type="button" class="btn" aria-pressed={paused} onclick={togglePause}>
+        <Icon name={paused ? 'play' : 'pause'} size={15} />
+        {paused ? 'Resume' : 'Pause'}
+      </button>
+      <button type="button" class="btn" disabled={shown.length === 0} onclick={download}>
+        <Icon name="download" size={15} /> Download
+      </button>
     </div>
   </div>
 
   {#if live.logDropped > 0}
-    <div class="note caution">
-      {int(live.logDropped)} log lines were skipped because this connection could not keep up.
-    </div>
+    <p class="note warn">{int(live.logDropped)} log lines were skipped because this connection could not keep up.</p>
   {/if}
   {#if paused && behind > 0}
-    <div class="note">
+    <p class="note">
       Paused with {int(behind)} new {behind === 1 ? 'line' : 'lines'}. <button type="button" class="u" onclick={togglePause}>Resume</button>
-    </div>
+    </p>
   {/if}
 
   <div
     bind:this={box}
     onscroll={onScroll}
-    class="panel log"
+    class="log sunk"
     class:dim={live.stale}
     style:height
     role="log"
@@ -133,9 +172,10 @@
         <span class="msg">{line.message}</span>
       </div>
     {:else}
-      <div class="none">
-        {live.logs.length === 0 ? 'No log lines received yet.' : 'No log lines match this filter.'}
-      </div>
+      <EmptyState
+        title={live.logs.length === 0 ? 'No log lines received yet.' : 'No log lines match this filter.'}
+        text={live.logs.length === 0 ? 'Lines appear here as gammity writes them.' : 'Lower the level or clear the search.'}
+      />
     {/each}
   </div>
   {#if !follow}
@@ -147,59 +187,77 @@
   .wrap {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--s-3);
     min-height: 0;
   }
   .bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px 14px;
+    gap: var(--s-2) var(--s-3);
   }
-  .lvl {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .search {
+  .scope {
     width: 260px;
     max-width: 100%;
+  }
+  .search {
+    position: relative;
+    flex: 0 1 260px;
+    min-width: 160px;
+  }
+  .search input {
+    width: 100%;
+    box-sizing: border-box;
+    padding-left: 32px;
+  }
+  .ic {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--ink-3);
+    display: grid;
+    pointer-events: none;
   }
   .right {
     margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: var(--s-3);
   }
   .check {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13.5px;
+    font-size: var(--t-body);
+  }
+  .btn[aria-pressed='true'] {
+    background: var(--navy-tint);
+    border-color: var(--navy-edge);
   }
   .note {
-    padding: 7px 12px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--surface);
-    font-size: 13.5px;
+    margin: 0;
+    padding: var(--s-2) var(--s-3);
+    border-radius: var(--r-control);
+    background: var(--sunk);
+    font-size: var(--t-meta);
   }
-  .note.caution {
-    border-color: color-mix(in srgb, var(--caution) 45%, var(--line));
-    background: color-mix(in srgb, var(--caution) 9%, var(--surface));
+  .note.warn {
+    background: var(--warn-tint);
   }
   .u {
     all: unset;
     cursor: pointer;
     text-decoration: underline;
-    color: var(--accent);
+    color: var(--navy);
   }
   .log {
     min-height: 260px;
     overflow: auto;
-    padding: 8px 12px;
+    padding: var(--s-2) var(--s-3);
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: var(--t-meta);
     line-height: 1.6;
   }
   .log.dim {
@@ -212,20 +270,20 @@
     overflow-wrap: anywhere;
   }
   .ln:hover {
-    background: var(--surface-2);
+    background: var(--paper);
   }
   .ts {
     flex-shrink: 0;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .lv {
     flex-shrink: 0;
-    width: 76px;
+    width: 68px;
     font-weight: 600;
   }
   .st {
     flex-shrink: 0;
-    color: var(--accent);
+    color: var(--navy);
     text-decoration: none;
   }
   .st:hover {
@@ -235,14 +293,23 @@
     min-width: 0;
     flex: 1;
   }
-  .none {
-    padding: 32px 0;
-    text-align: center;
-    color: var(--muted);
+  .log :global(.empty) {
     font-family: var(--font-sans);
-    font-size: 14px;
   }
   .to-bottom {
     align-self: flex-end;
+  }
+  @media (max-width: 640px) {
+    .scope,
+    .search {
+      flex-basis: 100%;
+      width: 100%;
+    }
+    .right {
+      margin-left: 0;
+    }
+    .lv {
+      width: 56px;
+    }
   }
 </style>

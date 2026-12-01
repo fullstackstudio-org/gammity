@@ -2,6 +2,7 @@
   import { auth } from './lib/auth.svelte';
   import { api } from './lib/api';
   import type { MeInfo } from './lib/api-types';
+  import AuthFrame from './lib/components/AuthFrame.svelte';
   import PasswordDialog from './lib/components/PasswordDialog.svelte';
   import TwoFactorSetup from './lib/components/TwoFactorSetup.svelte';
   import { live } from './lib/live.svelte';
@@ -69,14 +70,10 @@
 {:else if pending === 'password'}
   <PasswordDialog forced onchanged={() => void loadAccount()} />
 {:else if pending === '2fa'}
-  <div class="forced">
-    <div class="panel forced-card">
-      <h1>Set up two-factor authentication</h1>
-      <p>This server asks every account like yours for a code from an authenticator app at sign-in.</p>
-      <TwoFactorSetup ondone={() => void loadAccount()} />
-      <button type="button" class="btn" onclick={() => void auth.logout()}>Sign out</button>
-    </div>
-  </div>
+  <AuthFrame title="Set up two-factor authentication" lead="This server asks every account like yours for a code from an authenticator app at sign-in." wide>
+    <TwoFactorSetup ondone={() => void loadAccount()} />
+    <button type="button" class="btn ghost" onclick={() => void auth.logout()}>Sign out</button>
+  </AuthFrame>
 {:else}
 
 <div class="shell">
@@ -196,32 +193,6 @@
   .checking {
     min-height: 100vh;
     background: var(--paper);
-  }
-  .forced {
-    display: grid;
-    place-items: center;
-    min-height: 100vh;
-    padding: 24px 16px;
-    box-sizing: border-box;
-    background: var(--paper);
-  }
-  .forced-card {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 14px;
-    width: 100%;
-    max-width: 440px;
-    padding: 28px 24px 24px;
-    box-sizing: border-box;
-  }
-  .forced-card h1 {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-  }
-  .forced-card p {
-    margin: 0;
   }
   .loading {
     padding: 24px 28px;

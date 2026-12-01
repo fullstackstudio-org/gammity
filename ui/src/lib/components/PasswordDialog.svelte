@@ -7,6 +7,7 @@
   import { api, ApiFailure, errorText } from '../api';
   import { auth } from '../auth.svelte';
   import { toasts } from '../toast.svelte';
+  import AuthFrame from './AuthFrame.svelte';
   import Modal from './Modal.svelte';
   import TwoFactorSetup from './TwoFactorSetup.svelte';
 
@@ -148,19 +149,15 @@
 {/snippet}
 
 {#if forced}
-  <div class="forced">
-    <div class="panel card">
-      <h1>Set a new password</h1>
-      <p>This account still has its initial password. Choose your own before you continue.</p>
-      {@render fields()}
-      <div class="row">
-        <button type="submit" form="pw-form" class="btn primary" disabled={busy || current === '' || next === ''}>
-          {busy ? 'Saving' : 'Set password'}
-        </button>
-        <button type="button" class="btn" onclick={() => void auth.logout()}>Sign out</button>
-      </div>
+  <AuthFrame title="Set a new password" lead="This account still has its initial password. Choose your own before you continue.">
+    {@render fields()}
+    <div class="row">
+      <button type="submit" form="pw-form" class="btn primary" disabled={busy || current === '' || next === ''}>
+        {busy ? 'Saving' : 'Set password'}
+      </button>
+      <button type="button" class="btn ghost" onclick={() => void auth.logout()}>Sign out</button>
     </div>
-  </div>
+  </AuthFrame>
 {:else}
   <Modal title="Change my password" bind:open>
     {@render fields()}
@@ -242,7 +239,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
-    gap: 10px;
+    gap: var(--s-2);
   }
   .tfa {
     display: flex;
@@ -260,31 +257,6 @@
     font-weight: 600;
   }
   .tfa p {
-    margin: 0;
-  }
-  .forced {
-    display: grid;
-    place-items: center;
-    min-height: 100vh;
-    padding: 24px 16px;
-    box-sizing: border-box;
-    background: var(--paper);
-  }
-  .card {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    width: 100%;
-    max-width: 380px;
-    padding: 28px 24px 24px;
-    box-sizing: border-box;
-  }
-  .card h1 {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-  }
-  .card p {
     margin: 0;
   }
 </style>

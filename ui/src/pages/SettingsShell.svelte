@@ -111,6 +111,8 @@
     grid-template-columns: 200px minmax(0, 1fr);
     gap: var(--s-6);
     align-items: start;
+    /* Short views must not spread the rows (the section list, then the view) over the page height. */
+    align-content: start;
     padding: var(--s-5) var(--s-5) 0;
     flex: 1;
   }

@@ -144,8 +144,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         blocks: ['users'],
         owns: ['users'],
         groups: [
-          { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards. The config keeps only the hash of a token.', only: ['api_tokens'] },
-          { path: 'auth', title: 'Sign-in security', intro: 'Require a second factor (an authenticator app) at sign-in.', only: ['require_2fa'] },
+          { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards; only a hash of each token is kept. Create one on the server with gammity token create --name ci --role operator: it prints the token once, with the entry to add here.', only: ['api_tokens'] },
+          { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing access', only: ['publish'] },
           { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
@@ -169,7 +169,10 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Alerts',
         context: 'Send metrics to InfluxDB or Zabbix, and alerts to a webhook, Slack, Telegram or e-mail.',
         kind: 'form',
-        groups: [{ path: 'monitoring' }],
+        groups: [
+          { path: 'monitoring', title: 'Exporters', intro: 'Metrics go to InfluxDB or Zabbix, alerts to a webhook, Slack, Telegram or e-mail. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
+          { path: 'monitoring', title: 'Dashboard link', only: ['dashboard_url'], advanced: true },
+        ],
       },
       {
         key: 'storage',

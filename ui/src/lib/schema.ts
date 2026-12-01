@@ -7,6 +7,7 @@
 // `anyOf`, maps and lists.
 
 import { api } from './api';
+import { plain } from './plainhint';
 
 export interface Node {
   $ref?: string;
@@ -43,6 +44,7 @@ export type Kind =
   | 'hls_variant'
   | 'subtitles'
   | 'ts_subtitles'
+  | 'two_factor'
   | 'object'
   | 'map'
   | 'array'
@@ -126,6 +128,7 @@ export class SchemaModel {
     if (ref === 'HlsVariant') return { kind: 'hls_variant', node, ref, nullable };
     if (ref === 'Subtitles') return { kind: 'subtitles', node, ref, nullable };
     if (ref === 'TsSubtitles') return { kind: 'ts_subtitles', node, ref, nullable };
+    if (ref === 'Require2fa') return { kind: 'two_factor', node, ref, nullable };
 
     if (node.enum) {
       return { kind: 'enum', node, ref, nullable, options: node.enum.map((v) => ({ value: String(v) })) };
@@ -277,7 +280,7 @@ function walk(model: SchemaModel, input: Node, value: unknown, at: (string | num
     case 'secret': {
       if (typeof value !== 'string') return add('Expected text.');
       if (node.pattern && value !== '***' && !new RegExp(node.pattern).test(value)) {
-        add(node.description?.split('\n')[0] ? `Not valid. ${node.description.split('\n')[0]}` : 'The format is not valid.');
+        add(node.description?.split('\n')[0] ? `Not valid. ${plain(node.description.split('\n')[0])}` : 'The format is not valid.');
       }
       return;
     }
@@ -315,6 +318,9 @@ function walk(model: SchemaModel, input: Node, value: unknown, at: (string | num
       if (value !== 'a' && value !== 'b' && !(Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 64)) {
         add('Pick A, B or a position from 1 to 64.');
       }
+      return;
+    case 'two_factor':
+      if (value !== false && value !== 'admins' && value !== 'all') add('Pick off, administrators or everyone.');
       return;
     case 'hls_variant':
       if (value !== 'highest' && value !== 'lowest' && typeof value !== 'object') add('Pick highest, lowest or a limit.');
@@ -483,7 +489,7 @@ export function hintOf(description: string | undefined): string {
   if (!description) return '';
   const flat = description.replace(/`/g, '').replace(/\s*\n\s*/g, ' ').trim();
   const end = flat.search(/[.!?](\s|$)/);
-  return end >= 0 && end < 200 ? flat.slice(0, end + 1) : flat.slice(0, 200);
+  return plain(end >= 0 && end < 200 ? flat.slice(0, end + 1) : flat.slice(0, 200));
 }
 
 /**

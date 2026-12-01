@@ -84,7 +84,7 @@ async function request<T>(
       code: 'network',
       message: sameOrigin
         ? 'Cannot reach the server. Check that gammity is running.'
-        : `Cannot reach ${target.name ?? 'the server'}. Check that it runs and lists this dashboard in http.cors_origins.`,
+        : `Cannot reach ${target.name ?? 'the server'}. Check that it runs and allows this dashboard's address (Settings, Network, Cross-origin and proxies).`,
     });
   }
   let parsed: unknown = null;

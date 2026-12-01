@@ -12,6 +12,7 @@
   import { auth } from '../lib/auth.svelte';
   import { shortRevision } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { describePath } from '../lib/pathlabel';
   import { target } from '../lib/target.svelte';
   import { toasts } from '../lib/toast.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -171,7 +172,7 @@
 <PageHeader title="Import from Astra" context="Convert a Cesbo Astra configuration into gammity streams, adapters and softcams." />
 
 <div class="pg">
-  <div class="panel privacy" role="note">
+  <div class="privacy sunk" role="note">
     <Icon name="lock" size={16} />
     <p>
       The configuration is sent only to this gammity server{target.name ? ` (${target.name})` : ''} to be converted. It is not
@@ -180,12 +181,12 @@
   </div>
 
   {#if !auth.canAdmin}
-    <div class="panel alert">Only administrators can import a configuration.</div>
+    <p class="bad">Only administrators can import a configuration.</p>
   {:else}
     <ReadOnlyNote />
 
-    <section class="panel step" aria-labelledby="src-h">
-      <div class="panel-head"><h2 id="src-h">Astra configuration</h2></div>
+    <section class="step section" aria-labelledby="src-h">
+      <div class="sh"><h2 id="src-h">Astra configuration</h2></div>
       <p class="t-small">
         Paste <code class="mono">/etc/astra/astra.conf</code> (Astra 5 and later, JSON) or an older Lua script with
         <code class="mono">make_channel</code> and <code class="mono">dvb_tune</code>. Lua code is never run; only the tables are read.
@@ -213,8 +214,8 @@
     </section>
 
     {#if result && imported}
-      <section class="panel step" aria-labelledby="rep-h" data-section="report">
-        <div class="panel-head">
+      <section class="step section" aria-labelledby="rep-h" data-section="report">
+        <div class="sh">
           <h2 id="rep-h">Report</h2>
           <span class="sp"></span>
           <span class="chip" data-count="unsupported">Not converted <span class="n">{counts.unsupported}</span></span>
@@ -240,8 +241,8 @@
         {/each}
       </section>
 
-      <section class="panel step" aria-labelledby="pre-h" data-section="preview">
-        <div class="panel-head"><h2 id="pre-h">Preview</h2></div>
+      <section class="step section" aria-labelledby="pre-h" data-section="preview">
+        <div class="sh"><h2 id="pre-h">Preview</h2></div>
         <h3>Streams ({imported.streams?.length ?? 0})</h3>
         {#if imported.streams?.length}
           <div class="hscroll">
@@ -306,8 +307,8 @@
         {/if}
       </section>
 
-      <section class="panel step" aria-labelledby="save-h" data-section="save">
-        <div class="panel-head"><h2 id="save-h">Save</h2></div>
+      <section class="step section" aria-labelledby="save-h" data-section="save">
+        <div class="sh"><h2 id="save-h">Save</h2></div>
         <fieldset>
           <legend class="sr-only">How to combine the import with this server's config</legend>
           <label class="opt">
@@ -335,7 +336,7 @@
         {#if problems.length > 0}
           <div class="bad-box" role="alert">
             <p><strong>The combined configuration cannot be saved:</strong></p>
-            <ul>{#each problems as p, i (i)}<li><code class="mono">{p.path}</code> {p.message}</li>{/each}</ul>
+            <ul>{#each problems as p, i (i)}<li><strong>{p.path ? describePath(p.path, live.configRaw) : 'Settings'}</strong> {p.message}</li>{/each}</ul>
             <p class="t-small">Try renaming instead of skipping, or fix the existing config first.</p>
           </div>
         {/if}
@@ -371,22 +372,30 @@
 </div>
 
 <style>
+  .sh {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    margin-bottom: var(--s-3);
+  }
   .privacy {
     display: flex;
     gap: 10px;
     align-items: flex-start;
-    padding: 12px 14px;
+    padding: var(--s-3) var(--s-4);
   }
   .privacy p {
     margin: 0;
     font-size: 14px;
   }
   .step {
-    padding: 0 16px 16px;
+    padding-top: var(--s-5);
+    border-top: 1px solid var(--line);
   }
   .step h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--t-section);
+    line-height: 22px;
   }
   .step h3 {
     margin: 18px 0 8px;

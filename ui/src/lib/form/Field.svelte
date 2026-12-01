@@ -17,6 +17,7 @@
   import { FORM, type FormContext } from './context.svelte';
   import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem, refusedTypes, retag } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
+  import { plain as wordsOf } from '../plainhint';
   import { IdFollower, numberedId, slugId } from '../ids';
   import { followLabel } from '../descramble';
 
@@ -35,6 +36,7 @@
     headless = false,
     exclude = [],
     follow,
+    captionless = false,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -63,6 +65,8 @@
     exclude?: string[];
     /** A `descramble` that may be left unset: what unset means ("Follow adapter a1 (softcam c1)"). */
     follow?: string;
+    /** The section heading above already names this setting: keep the label for screen readers only. */
+    captionless?: boolean;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -203,7 +207,7 @@
   const enumChoices = $derived<Choice[]>(
     (shape.options ?? []).map((o) => ({
       value: o.value,
-      detail: o.value === def ? 'default' : o.description?.split(/(?<=\.)\s/)[0]?.slice(0, 90),
+      detail: o.value === def ? 'default' : wordsOf(o.description?.split(/(?<=\.)\s/)[0]?.slice(0, 90) ?? '') || undefined,
     })),
   );
 
@@ -339,6 +343,8 @@
     if (previous?.enabled === false) next.enabled = false;
     list[i] = next;
   }
+  /** The list's name inside a sentence: "exporters", but "API tokens" keeps its capitals. */
+  const lowered = $derived(text.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase()));
   const singular = $derived(SINGULAR[keyName] ?? labelOf(keyName).toLowerCase().replace(/ies$/, 'y').replace(/s$/, ''));
 
   // Maps (request headers, tags): rows of a name and a value of the map's item type.
@@ -368,7 +374,7 @@
 {/snippet}
 
 {#snippet caption()}
-  <div class="cap">
+  <div class="cap" class:sr-only={captionless}>
     <label for={uid}>{text}{#if required}<span class="req" title="Required" aria-label="(required)">*</span>{/if}</label>
     {#if (shape.kind === 'integer' || shape.kind === 'number') && (shape.node.minimum !== undefined || shape.node.maximum !== undefined)}
       <span class="range num" aria-hidden="true">
@@ -524,7 +530,7 @@
       <!-- No value and no default: an empty option is selected, never the first real option as if it were chosen. -->
       {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : 'Not set'}</option>{/if}
       {#each shape.options ?? [] as opt (opt.value)}
-        <option value={opt.value} title={opt.description} selected={(value ?? def) === opt.value}>
+        <option value={opt.value} title={opt.description ? wordsOf(opt.description) : undefined} selected={(value ?? def) === opt.value}>
           {opt.value}{def === opt.value ? ' (default)' : ''}
         </option>
       {/each}
@@ -571,6 +577,26 @@
       {#each Array.from({ length: 64 }, (_, i) => i + 1) as n (n)}
         <option value={String(n)} selected={value === n}>{n}</option>
       {/each}
+    </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'two_factor'}
+  <div class="f">
+    {@render caption()}
+    <select
+      id={uid}
+      class="field"
+      disabled={off}
+      aria-invalid={invalid}
+      aria-describedby={describedby}
+      onchange={(e) => {
+        const v = e.currentTarget.value;
+        value = v === 'off' ? undefined : v;
+      }}
+    >
+      <option value="off" selected={value === undefined || value === null || value === false}>Off (everyone may set it up)</option>
+      <option value="admins" selected={value === 'admins'}>Administrators must use it</option>
+      <option value="all" selected={value === 'all'}>Everyone must use it</option>
     </select>
     {@render message()}
   </div>
@@ -638,7 +664,7 @@
     <legend>{text}</legend>
     <div class="checks">
       {#each itemShape.options ?? [] as opt (opt.value)}
-        <label class="inl" title={opt.description}>
+        <label class="inl" title={opt.description ? wordsOf(opt.description) : undefined}>
           <input
             type="checkbox"
             disabled={off}
@@ -719,6 +745,9 @@
         <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
       </section>
     {/each}
+    {#if (value ?? []).length === 0}
+      <p class="none">{plain ? `No ${lowered}.` : `No ${lowered} yet.`}</p>
+    {/if}
     {#if !plain}
     <div class="addrow">
       {#if offered.length > 1}
@@ -772,6 +801,9 @@
         <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
       </section>
     {/each}
+    {#if (value ?? []).length === 0}
+      <p class="none">{plain ? `No ${lowered}.` : `No ${lowered} yet.`}</p>
+    {/if}
     {#if !plain}
     <div class="addrow">
       <button type="button" class="btn" disabled={off} onclick={addItem}><Icon name="plus" size={15} /> Add {singular}</button>
@@ -870,7 +902,7 @@
 {:else}
   <div class="f wide">
     <span class="t-label">{text}</span>
-    <p class="hint">This setting is only available in the raw JSON editor (Settings, Raw JSON).</p>
+    <p class="hint">This setting is edited in the raw config: Settings, Backup &amp; history, Raw config.</p>
   </div>
 {/if}
 
@@ -1146,6 +1178,10 @@
   .grow {
     flex: 1;
     min-width: 0;
+  }
+  .none {
+    margin: 0;
+    color: var(--ink-2);
   }
   .listhead {
     display: flex;
