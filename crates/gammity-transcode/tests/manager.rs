@@ -1381,11 +1381,14 @@ async fn removing_a_capture_input_stops_its_worker_and_frees_the_device() {
     })
     .await;
     rig.apply(&capture_config(&[]));
-    rig.until("gone", |r| {
-        r.mgr.status(CAPTURE_ID).is_none() && r.launcher.live() == 0
+    // The device lock is released by the worker task as it ends, a moment after the status
+    // entry goes; wait for both instead of racing the release.
+    rig.until("gone and the device free", |r| {
+        r.mgr.status(CAPTURE_ID).is_none()
+            && r.launcher.live() == 0
+            && r.mgr.device_locks().held().is_empty()
     })
     .await;
-    assert!(rig.mgr.device_locks().held().is_empty());
     rig.finish().await;
 }
 
