@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test:unit": "node --test test/*.test.ts",
     "test:e2e": "npm run build && playwright test",
     "brand:wordmark": "node ../scripts/brand/generate-wordmark.mjs > /dev/null",
     "brand:icons": "node ../scripts/brand/generate-icons.mjs",

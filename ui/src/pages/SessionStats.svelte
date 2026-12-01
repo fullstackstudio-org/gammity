@@ -11,6 +11,9 @@
   import { toasts } from '../lib/toast.svelte';
   import SearchableSelect from '../lib/form/SearchableSelect.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
+  import DateRange, { presetRange } from '../lib/components/DateRange.svelte';
+  import EmptyState from '../lib/components/EmptyState.svelte';
+  import Icon from '../lib/components/Icon.svelte';
 
   type Dim = 'day' | 'stream' | 'user' | 'protocol';
   type Metric = 'peak' | 'watch' | 'sessions';
@@ -39,11 +42,11 @@
 
   const dayText = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const dayMs = (text: string) => Date.parse(`${text}T00:00:00Z`);
-  const todayMs = () => dayMs(dayText(Date.now()));
   const dayLabel = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 
-  let to = $state(dayText(Date.now()));
-  let from = $state(dayText(todayMs() - 6 * DAY));
+  const initial = presetRange('7d');
+  let from = $state(initial.from);
+  let to = $state(initial.to);
   let groupBy = $state<Dim[]>(['day']);
   let stream = $state('');
   let protocol = $state('');
@@ -132,17 +135,6 @@
     return () => clearTimeout(timer);
   });
 
-  function setRange(days: number) {
-    to = dayText(Date.now());
-    from = dayText(todayMs() - (days - 1) * DAY);
-  }
-
-  function thisMonth() {
-    const now = new Date();
-    to = dayText(Date.now());
-    from = dayText(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  }
-
   function toggleDim(dim: Dim) {
     groupBy = groupBy.includes(dim) ? groupBy.filter((d) => d !== dim) : DIMS.map((d) => d.key).filter((k) => k === dim || groupBy.includes(k));
   }
@@ -155,6 +147,14 @@
   const filtering = $derived(
     stream !== '' || protocol !== '' || user.trim() !== '',
   );
+  const activeFilters = $derived((stream !== '' ? 1 : 0) + (protocol !== '' ? 1 : 0) + (user.trim() !== '' ? 1 : 0));
+
+  // The Filters popover: closes on a click elsewhere and on Escape.
+  let filtersOpen = $state(false);
+  let filtersEl = $state<HTMLDivElement>();
+  function away(e: PointerEvent) {
+    if (filtersOpen && filtersEl && !filtersEl.contains(e.target as Node)) filtersOpen = false;
+  }
 
   // ---- summary table -----------------------------------------------------------------------
 
@@ -287,73 +287,61 @@
   const ended = (r: SessionRecord) => Date.parse(r.ended_at);
 </script>
 
+<svelte:window onpointerdown={away} />
+
 <div class="stats" class:loading>
-  <form class="controls panel" onsubmit={(e) => e.preventDefault()}>
-    <div class="row">
-      <label class="pick">
-        <span class="t-label">From</span>
-        <input class="field" type="date" bind:value={from} max={to} aria-label="From date" />
-      </label>
-      <label class="pick">
-        <span class="t-label">To</span>
-        <input class="field" type="date" bind:value={to} min={from} aria-label="To date" />
-      </label>
-      <div class="ranges" role="group" aria-label="Quick ranges">
-        <button type="button" class="chip" onclick={() => setRange(1)}>Today</button>
-        <button type="button" class="chip" onclick={() => setRange(7)}>7 days</button>
-        <button type="button" class="chip" onclick={() => setRange(30)}>30 days</button>
-        <button type="button" class="chip" onclick={thisMonth}>This month</button>
-      </div>
-      <span class="t-small tz">Days are UTC.</span>
-      <div class="grow"></div>
-      {#if canSeeRecords}
-        <button type="button" class="btn" onclick={download} disabled={downloading || !rangeOk}>
-          {downloading ? 'Preparing…' : 'Download CSV'}
-        </button>
+  <div class="bar">
+    <DateRange bind:from bind:to />
+    <div class="seg" role="group" aria-label="Group by">
+      {#each DIMS as dim (dim.key)}
+        <button type="button" aria-pressed={groupBy.includes(dim.key)} onclick={() => toggleDim(dim.key)}>{dim.label}</button>
+      {/each}
+    </div>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="pop" bind:this={filtersEl} onkeydown={(e) => { if (filtersOpen && e.key === 'Escape') { e.stopPropagation(); filtersOpen = false; } }}>
+      <button type="button" class="btn" aria-expanded={filtersOpen} aria-controls="stats-filters" onclick={() => (filtersOpen = !filtersOpen)}>
+        <Icon name="filter" size={16} /> Filters{#if activeFilters > 0}<span class="cnt num">{activeFilters}</span>{/if}
+      </button>
+      {#if filtersOpen}
+        <div id="stats-filters" class="float panel-f" role="group" aria-label="Filters">
+          <div class="f">
+            <span class="t-label">Stream</span>
+            <SearchableSelect
+              id="stats-stream"
+              label="Stream"
+              options={streamOptions.map((s) => ({ value: s.id, detail: s.name && s.name !== s.id ? s.name : undefined }))}
+              bind:value={() => stream || undefined, (v) => (stream = v ?? '')}
+              clearable
+              noneLabel="All streams"
+              placeholder="All streams"
+              mono
+            />
+          </div>
+          <label class="f">
+            <span class="t-label">Protocol</span>
+            <select class="field" bind:value={protocol} aria-label="Protocol">
+              <option value="">All protocols</option>
+              {#each Object.entries(PROTOCOLS) as [key, label] (key)}
+                <option value={key}>{label}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="f">
+            <span class="t-label">User</span>
+            <input class="field" type="search" bind:value={user} placeholder="User or token name" aria-label="User" />
+          </label>
+          {#if filtering}<button type="button" class="btn small" onclick={clearFilters}>Clear filters</button>{/if}
+        </div>
       {/if}
     </div>
-    <div class="row">
-      <div class="chips" role="group" aria-label="Group by">
-        <span class="t-label">Group by</span>
-        {#each DIMS as dim (dim.key)}
-          <button type="button" class="chip" aria-pressed={groupBy.includes(dim.key)} onclick={() => toggleDim(dim.key)}>
-            {dim.label}
-          </button>
-        {/each}
-      </div>
-    </div>
-    <div class="row">
-      <label class="pick">
-        <span class="t-label">Stream</span>
-        <span class="pickbox">
-          <SearchableSelect
-            id="stats-stream"
-            label="Stream"
-            options={streamOptions.map((s) => ({ value: s.id, detail: s.name && s.name !== s.id ? s.name : undefined }))}
-            bind:value={() => stream || undefined, (v) => (stream = v ?? '')}
-            clearable
-            noneLabel="All streams"
-            placeholder="All streams"
-            mono
-          />
-        </span>
-      </label>
-      <label class="pick">
-        <span class="t-label">Protocol</span>
-        <select class="field" bind:value={protocol} aria-label="Protocol">
-          <option value="">All protocols</option>
-          {#each Object.entries(PROTOCOLS) as [key, label] (key)}
-            <option value={key}>{label}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="pick">
-        <span class="t-label">User</span>
-        <input class="field" type="search" bind:value={user} placeholder="User or token name" aria-label="User" />
-      </label>
-      {#if filtering}<button type="button" class="link" onclick={clearFilters}>Clear filters</button>{/if}
-    </div>
-  </form>
+    <span class="sp"></span>
+    <span class="t-small tz">Days are UTC.</span>
+    {#if canSeeRecords}
+      <button type="button" class="btn" onclick={download} disabled={downloading || !rangeOk}>
+        <Icon name="download" size={16} /> {downloading ? 'Preparing…' : 'Download CSV'}
+      </button>
+    {/if}
+  </div>
 
   {#if !rangeOk}
     <p class="note">Pick a start date that is not after the end date.</p>
@@ -361,119 +349,124 @@
     <p class="note bad" role="alert">Could not load the statistics. {failure}</p>
   {/if}
 
-  {#if totals}
-    <dl class="tiles" aria-label="Totals for the selected range">
-      <div class="tile"><dt class="t-label">Sessions</dt><dd class="num">{int(totals.sessions)}</dd></div>
-      <div class="tile"><dt class="t-label">Unique users</dt><dd class="num">{int(totals.unique_users)}</dd></div>
-      <div class="tile"><dt class="t-label">Watch time</dt><dd class="num">{duration(totals.watch_seconds)}</dd></div>
-      <div class="tile"><dt class="t-label">Average session</dt><dd class="num">{duration(totals.avg_watch_seconds)}</dd></div>
-      <div class="tile"><dt class="t-label">Data sent</dt><dd class="num">{bytes(totals.bytes)}</dd></div>
-      <div class="tile"><dt class="t-label">Peak viewers</dt><dd class="num">{int(totals.peak_concurrent)}</dd></div>
-    </dl>
-  {/if}
+  {#if totals && totals.sessions === 0 && !loading && rangeOk}
+    <EmptyState art="sessions" title="No sessions in this range." text={filtering ? 'Try another range or clear the filters.' : 'Try a longer range.'}>
+      {#if filtering}<button type="button" class="btn" onclick={clearFilters}>Clear filters</button>{/if}
+    </EmptyState>
+  {:else}
+    {#if totals}
+      <dl class="totals" aria-label="Totals for the selected range">
+        <div class="tot"><dd class="num">{int(totals.sessions)}</dd><dt>sessions</dt></div>
+        <div class="tot"><dd class="num">{int(totals.unique_users)}</dd><dt>users</dt></div>
+        <div class="tot"><dd class="num">{duration(totals.watch_seconds)}</dd><dt>watched</dt></div>
+        <div class="tot"><dd class="num">{duration(totals.avg_watch_seconds)}</dd><dt>per session</dt></div>
+        <div class="tot"><dd class="num">{bytes(totals.bytes)}</dd><dt>sent</dt></div>
+        <div class="tot"><dd class="num">{int(totals.peak_concurrent)}</dd><dt>peak viewers</dt></div>
+      </dl>
+    {/if}
 
-  <section class="panel" aria-label="Per day">
-    <div class="panel-head">
-      <span>Per day</span>
-      <div class="seg" role="group" aria-label="Chart metric">
-        <button type="button" aria-pressed={metric === 'peak'} onclick={() => (metric = 'peak')}>Peak viewers</button>
-        <button type="button" aria-pressed={metric === 'watch'} onclick={() => (metric = 'watch')}>Watch time</button>
-        <button type="button" aria-pressed={metric === 'sessions'} onclick={() => (metric = 'sessions')}>Sessions</button>
+    <section class="block" aria-label="Per day">
+      <div class="bhead">
+        <h2>Per day</h2>
+        <div class="seg" role="group" aria-label="Chart metric">
+          <button type="button" aria-pressed={metric === 'peak'} onclick={() => (metric = 'peak')}>Peak viewers</button>
+          <button type="button" aria-pressed={metric === 'watch'} onclick={() => (metric = 'watch')}>Watch time</button>
+          <button type="button" aria-pressed={metric === 'sessions'} onclick={() => (metric = 'sessions')}>Sessions</button>
+        </div>
       </div>
-    </div>
-    <div class="chartbox">
       <Chart
         times={chartDays}
         series={chart.series}
         domain={[chartDays[0] ?? 0, chartDays[chartDays.length - 1] ?? 1]}
+        height={190}
         xStep={chart.step}
         xLabel={(ms) => dayLabel.format(new Date(ms))}
         empty="No sessions in this range."
         label="Sessions per day"
       />
-    </div>
-  </section>
+    </section>
 
-  <section class="panel scroll" aria-label="Summary">
-    <table class="tbl">
-      <thead>
-        <tr>
-          {#each groupBy as dim (dim)}
-            <th aria-sort={ariaSort(dim)}>
-              <button type="button" onclick={() => sortBy(dim)}>
-                {DIMS.find((d) => d.key === dim)?.label}<span class="dir" aria-hidden="true">{arrow(dim)}</span>
-              </button>
-            </th>
-          {/each}
-          {#each METRICS as m (m.key)}
-            <th class="r" aria-sort={ariaSort(m.key)}>
-              <button type="button" onclick={() => sortBy(m.key)}>
-                {m.label}<span class="dir" aria-hidden="true">{arrow(m.key)}</span>
-              </button>
-            </th>
-          {/each}
-        </tr>
-      </thead>
-      <tbody>
-        {#each rows as row, i (i)}
-          <tr>
-            {#each groupBy as dim (dim)}
-              <td>{keyText(dim, keyOf(row, dim))}</td>
-            {/each}
-            {#each METRICS as m (m.key)}
-              <td class="r num">{metricText(m.key, row)}</td>
-            {/each}
-          </tr>
-        {:else}
-          <tr>
-            <td colspan={groupBy.length + METRICS.length} class="empty">
-              {#if loading}Loading…{:else if groupBy.length === 0}Pick what to group by to see rows. The totals above cover everything selected.{:else}No sessions in this range.{/if}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-    {#if summary?.truncated}
-      <p class="note">There are more groups than are shown. Narrow the range or the grouping.</p>
-    {/if}
-  </section>
-
-  {#if canSeeRecords}
-    <section class="panel scroll" aria-label="Sessions">
-      <div class="panel-head"><span>Sessions</span><span class="t-small">Newest first. Addresses and players are only shown to operators and administrators.</span></div>
+    <section class="block scroll" aria-label="Summary">
       <table class="tbl">
         <thead>
           <tr>
-            <th>Ended</th><th>Stream</th><th>Protocol</th><th>User</th><th>IP address</th><th>Player</th>
-            <th class="r">Duration</th><th class="r">Data</th><th>Reason</th>
+            {#each groupBy as dim (dim)}
+              <th aria-sort={ariaSort(dim)}>
+                <button type="button" onclick={() => sortBy(dim)}>
+                  {DIMS.find((d) => d.key === dim)?.label}<span class="dir" aria-hidden="true">{arrow(dim)}</span>
+                </button>
+              </th>
+            {/each}
+            {#each METRICS as m (m.key)}
+              <th class="r" aria-sort={ariaSort(m.key)}>
+                <button type="button" onclick={() => sortBy(m.key)}>
+                  {m.label}<span class="dir" aria-hidden="true">{arrow(m.key)}</span>
+                </button>
+              </th>
+            {/each}
           </tr>
         </thead>
         <tbody>
-          {#each records as r (r.id)}
+          {#each rows as row, i (i)}
             <tr>
-              <td class="num" title={r.ended_at}>{dateTime(ended(r))}</td>
-              <td>{r.stream_name || r.stream}<div class="mono muted">{r.stream}</div></td>
-              <td><span class="tag kind">{protocolName(r.protocol)}</span></td>
-              <td>{r.user ?? '-'}</td>
-              <td class="mono">{r.ip ?? '-'}</td>
-              <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? '-'}</td>
-              <td class="r num">{duration(r.duration_s)}</td>
-              <td class="r num">{bytes(r.bytes)}</td>
-              <td>{REASONS[r.end_reason] ?? r.end_reason}</td>
+              {#each groupBy as dim (dim)}
+                <td>{keyText(dim, keyOf(row, dim))}</td>
+              {/each}
+              {#each METRICS as m (m.key)}
+                <td class="r num">{metricText(m.key, row)}</td>
+              {/each}
             </tr>
           {:else}
-            <tr><td colspan="9" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
+            <tr>
+              <td colspan={groupBy.length + METRICS.length} class="empty">
+                {#if loading}Loading…{:else if groupBy.length === 0}Pick what to group by to see rows. The totals above cover everything selected.{:else}No sessions in this range.{/if}
+              </td>
+            </tr>
           {/each}
         </tbody>
       </table>
-      {#if cursor}
-        <div class="more">
-          <button type="button" class="btn" onclick={more} disabled={moreLoading}>{moreLoading ? 'Loading…' : 'Show more'}</button>
-        </div>
+      {#if summary?.truncated}
+        <p class="note">There are more groups than are shown. Narrow the range or the grouping.</p>
       {/if}
     </section>
-  {:else}
-    <p class="note">The list of single sessions, with addresses and players, is only shown to operators and administrators.</p>
+
+    {#if canSeeRecords}
+      <section class="block scroll" aria-label="Sessions">
+        <div class="bhead"><h2>Sessions</h2><span class="t-small">Newest first. Addresses and players are only shown to operators and administrators.</span></div>
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>Ended</th><th>Stream</th><th>Protocol</th><th>User</th><th>IP address</th><th>Player</th>
+              <th class="r">Duration</th><th class="r">Data</th><th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each records as r (r.id)}
+              <tr>
+                <td class="num" title={r.ended_at}>{dateTime(ended(r))}</td>
+                <td>{r.stream_name || r.stream}<div class="mono muted">{r.stream}</div></td>
+                <td><span class="tag kind">{protocolName(r.protocol)}</span></td>
+                <td>{r.user ?? '-'}</td>
+                <td class="mono">{r.ip ?? '-'}</td>
+                <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? '-'}</td>
+                <td class="r num">{duration(r.duration_s)}</td>
+                <td class="r num">{bytes(r.bytes)}</td>
+                <td>{REASONS[r.end_reason] ?? r.end_reason}</td>
+              </tr>
+            {:else}
+              <tr><td colspan="9" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+        {#if cursor}
+          <div class="more">
+            <button type="button" class="btn" onclick={more} disabled={moreLoading}>{moreLoading ? 'Loading…' : 'Show more'}</button>
+          </div>
+        {/if}
+      </section>
+    {:else}
+      <p class="note">The list of single sessions, with addresses and players, is only shown to operators and administrators.</p>
+    {/if}
   {/if}
 </div>
 
@@ -481,64 +474,93 @@
   .stats {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--s-5);
   }
   .stats.loading {
     cursor: progress;
   }
-  .controls {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 12px 16px;
-  }
-  .row {
+  .bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px 14px;
+    gap: var(--s-2) var(--s-3);
   }
-  .grow {
+  .sp {
     flex: 1;
-  }
-  .pickbox {
-    display: inline-block;
-    min-width: 200px;
-  }
-  .pick {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .ranges,
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
   }
   .tz {
     white-space: nowrap;
   }
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
-    gap: 12px;
+  .pop {
+    position: relative;
+  }
+  .cnt {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--navy);
+    color: var(--on-navy);
+    font-size: var(--t-meta);
+    line-height: 18px;
+    text-align: center;
+  }
+  .panel-f {
+    position: absolute;
+    z-index: 40;
+    top: calc(100% + 6px);
+    left: 0;
+    width: 300px;
+    max-width: calc(100vw - 32px);
+    padding: var(--s-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    transform-origin: top left;
+    animation: pop 160ms var(--ease-out);
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+  }
+  /* The totals are one line of type, not tiles. */
+  .totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-1) var(--s-5);
     margin: 0;
   }
-  .tile {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 10px 14px;
+  .tot {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
   }
-  .tile dd {
-    margin: 2px 0 0;
-    font-size: 22px;
+  .tot dd {
+    margin: 0;
+    font-size: var(--t-figure);
+    line-height: 24px;
     font-weight: 600;
+    font-stretch: var(--w-narrow);
   }
-  .chartbox {
-    padding: 12px 16px 8px;
+  .tot dt {
+    color: var(--ink-2);
+  }
+  .bhead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-4);
+    margin-bottom: var(--s-2);
+  }
+  .bhead .seg,
+  .bhead .t-small {
+    margin-left: auto;
   }
   .scroll {
     overflow-x: auto;
@@ -548,44 +570,31 @@
     margin-left: 4px;
   }
   .muted {
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .ua {
     max-width: 20rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
+    font-size: var(--t-meta);
   }
   .empty {
-    padding: 28px 16px !important;
+    padding: var(--s-5) var(--s-4) !important;
     text-align: center;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .more {
     display: flex;
     justify-content: center;
-    padding: 12px;
+    padding: var(--s-3);
     border-top: 1px solid var(--line);
   }
   .note {
     margin: 0;
-    padding: 0 2px;
-    color: var(--muted);
-    font-size: 14px;
+    color: var(--ink-2);
   }
   .note.bad {
     color: var(--alarm);
-  }
-  .link {
-    all: unset;
-    cursor: pointer;
-    color: var(--accent);
-    text-decoration: underline;
-    font-size: 14px;
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
   }
 </style>
