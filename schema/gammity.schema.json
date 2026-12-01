@@ -11265,6 +11265,14 @@
           "minimum": 1,
           "type": "integer"
         },
+        "http_flush_ms": {
+          "default": 20,
+          "description": "HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all\ntheir clients as one piece: each client is woken and written to once per window (one\n`writev`), not once per chunk. The clients get the stream this much later. The window is\nshortened for streams so fast that it would fill half the stream bus. `0` turns the\nshared reader off: every client then reads the stream bus itself and gets every chunk\nat once, with its queue counted in chunks (the behaviour before the shared reader).\nAt most 100. Applies to clients that connect after the change.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
         "manual_ad_breaks": {
           "default": false,
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
@@ -11330,6 +11338,14 @@
           "description": "UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many\nmilliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the\nend of the window. `0` sends every chunk at once. Applies live.",
           "format": "uint32",
           "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "udp_read_ms": {
+          "default": 10,
+          "description": "UDP inputs read their socket at most once per this many milliseconds while data keeps\ncoming; what arrives in between waits in the socket buffer and is read in one go (one\n`recvmmsg` call on Linux), so a stream wakes up once per window instead of once per\ndatagram. Arrival times come from the kernel, so the input analysis (PCR jitter) is\nnot affected; the stream is delayed by up to this much, and an output without CBR sends\nin bursts of up to one window (use `cbr_kbps` for set-top boxes and IRDs, or 0 to 5 ms).\nThe window is shortened when the socket's receive buffer cannot hold it at the\nstream's bitrate (with a warning once per input), and a socket that delivered more than\n64 KiB in one read is read again at once. `0` reads every datagram as it arrives (as\nbefore the window; arrival times still come from the kernel). At most 20. Applies live.",
+          "format": "uint32",
+          "maximum": 20,
           "minimum": 0,
           "type": "integer"
         },

@@ -384,6 +384,8 @@ impl Validator {
         }
         self.range("settings.flush_ms", s.flush_ms.into(), 1, 1000);
         self.range("settings.udp_flush_ms", s.udp_flush_ms.into(), 0, 100);
+        self.range("settings.udp_read_ms", s.udp_read_ms.into(), 0, 20);
+        self.range("settings.http_flush_ms", s.http_flush_ms.into(), 0, 100);
         self.range(
             "settings.net.busy_poll_us",
             s.net.busy_poll_us.into(),

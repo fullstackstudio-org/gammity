@@ -545,10 +545,11 @@ def run_http(tool, m, warm, win):
 def cmd_http(a):
     prepare_check()
     raise_nofile()
-    for m in a.clients:
-        run_http("gammity", m, a.warmup, a.window)
-        time.sleep(2)
-    for tool in ("ffmpeg", "tsduck"):
+    if "gammity" in a.tools:
+        for m in a.clients:
+            run_http("gammity", m, a.warmup, a.window)
+            time.sleep(2)
+    for tool in [t for t in ("ffmpeg", "tsduck") if t in a.tools]:
         for m in a.single_clients:
             run_http(tool, m, a.warmup, min(a.window, 12))
             time.sleep(2)
@@ -832,6 +833,7 @@ def main():
     p = sp.add_parser("http")
     p.add_argument("--clients", type=ints, default=[1, 10, 100, 500, 1000])
     p.add_argument("--single-clients", type=ints, default=[1, 10], help="client counts for ffmpeg and tsp")
+    p.add_argument("--tools", type=strs, default=["gammity", "ffmpeg", "tsduck"])
     p.add_argument("--warmup", type=float, default=4); p.add_argument("--window", type=float, default=20)
     p.set_defaults(f=cmd_http)
     p = sp.add_parser("hls")

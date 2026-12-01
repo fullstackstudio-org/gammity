@@ -3518,6 +3518,14 @@ export interface Settings {
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
+  /** HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all
+   * their clients as one piece: each client is woken and written to once per window (one
+   * `writev`), not once per chunk. The clients get the stream this much later. The window is
+   * shortened for streams so fast that it would fill half the stream bus. `0` turns the
+   * shared reader off: every client then reads the stream bus itself and gets every chunk
+   * at once, with its queue counted in chunks (the behaviour before the shared reader).
+   * At most 100. Applies to clients that connect after the change. */
+  http_flush_ms?: number;
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
@@ -3548,6 +3556,17 @@ export interface Settings {
    * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
+  /** UDP inputs read their socket at most once per this many milliseconds while data keeps
+   * coming; what arrives in between waits in the socket buffer and is read in one go (one
+   * `recvmmsg` call on Linux), so a stream wakes up once per window instead of once per
+   * datagram. Arrival times come from the kernel, so the input analysis (PCR jitter) is
+   * not affected; the stream is delayed by up to this much, and an output without CBR sends
+   * in bursts of up to one window (use `cbr_kbps` for set-top boxes and IRDs, or 0 to 5 ms).
+   * The window is shortened when the socket's receive buffer cannot hold it at the
+   * stream's bitrate (with a warning once per input), and a socket that delivered more than
+   * 64 KiB in one read is read again at once. `0` reads every datagram as it arrives (as
+   * before the window; arrival times still come from the kernel). At most 20. Applies live. */
+  udp_read_ms?: number;
   /** Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
    * "Update now" button). On by default; the host also needs the update helper that
    * `gammity service install` sets up. See `docs/operations.md` ("Updating from the

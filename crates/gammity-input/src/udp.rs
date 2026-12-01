@@ -37,6 +37,9 @@ pub struct UdpStats {
     pub align: AlignStats,
     /// Times the multicast join was renewed (`igmp_renew_s`).
     pub renewals: Counter,
+    /// Read windows shortened because the socket buffer could not hold a whole window of
+    /// the stream (`settings.udp_read_ms`).
+    pub read_window_capped: Counter,
 }
 
 /// Creates UDP/RTP sources from a [`UdpInput`].
@@ -181,6 +184,9 @@ impl Source for UdpSource {
             i
         });
 
+        // `settings.udp_read_ms`, bounded by what the socket buffer can hold.
+        let granted = SockRef::from(&socket).recv_buffer_size().unwrap_or(0);
+        let mut window = ReadWindow::new(granted);
         loop {
             tokio::select! {
                 biased;
@@ -193,11 +199,158 @@ impl Source for UdpSource {
                 }
                 ready = socket.readable() => {
                     ready?;
-                    self.drain(&socket, &ctx)?;
+                    // Read window: while data keeps coming, leave it in the socket buffer
+                    // until the window since the last read is over, then read it all at
+                    // once. A slow stream (last read longer ago) is read at once.
+                    let configured = gammity_core::tuning::udp_read();
+                    if let Some(due) = window.due(configured, tokio::time::Instant::now()) {
+                        tokio::select! {
+                            biased;
+                            () = ctx.cancel.cancelled() => return Ok(()),
+                            () = tokio::time::sleep_until(due) => {}
+                        }
+                    }
+                    let now = tokio::time::Instant::now();
+                    let read = self.drain(&socket, &ctx, configured)?;
+                    match window.after_read(now, read, configured) {
+                        Capped::No => {}
+                        Capped::Yes => self.stats.read_window_capped.inc(),
+                        Capped::FirstTime { granted, needed } => {
+                            self.stats.read_window_capped.inc();
+                            tracing::warn!(
+                                source = %ctx.key,
+                                "the socket receive buffer ({} KiB granted) is too small for a \
+                                 {} ms read window at this bitrate (about {} KiB needed); the \
+                                 window is shortened. Raise net.core.rmem_max (packaging/tune.sh, \
+                                 or the Optimize page) or the input's socket_buffer_kb",
+                                granted / 1024,
+                                configured.as_millis(),
+                                needed / 1024,
+                            );
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/// A read that took more than this does not hold the next read back.
+const HOLD_MAX_BYTES: usize = 64 * 1024;
+
+/// How much older than the read window a kernel arrival time may be before it counts as a
+/// step of the wall clock.
+const ARRIVAL_SLACK: Duration = Duration::from_millis(50);
+
+/// The share of the granted receive buffer a read window may fill with payload (see
+/// [`ReadWindow`]).
+const BUDGET_DIVISOR: usize = 8;
+
+/// What became of the read window after a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capped {
+    No,
+    /// The next window is shorter than configured: the socket buffer is too small for it.
+    Yes,
+    /// The same, for the first time on this socket (worth a warning).
+    FirstTime {
+        granted: usize,
+        needed: usize,
+    },
+}
+
+/// The read window of one socket (`settings.udp_read_ms`): while data keeps coming, the next
+/// read waits until the window since the last one is over. The window never collects more
+/// payload than an eighth of the granted receive buffer at the observed rate: the kernel
+/// charges a datagram's whole buffer (`truesize`, on loopback up to about 3.5 times a
+/// 1316-byte payload) against the receive buffer, so that is about half of what really fits.
+#[derive(Debug)]
+struct ReadWindow {
+    /// Payload bytes a window may collect.
+    budget: usize,
+    granted: usize,
+    /// The last read, if it may hold the next one back.
+    last: Option<tokio::time::Instant>,
+    /// The previous read, for the rate.
+    prev: Option<tokio::time::Instant>,
+    /// The longest window the buffer allows at the observed rate.
+    limit: Duration,
+    warned: bool,
+}
+
+impl ReadWindow {
+    fn new(granted: usize) -> Self {
+        Self {
+            budget: if granted == 0 {
+                HOLD_MAX_BYTES
+            } else {
+                granted / BUDGET_DIVISOR
+            },
+            granted,
+            last: None,
+            prev: None,
+            // No window until the rate is known (after two reads): a fast stream must not
+            // fill a small buffer in its first window.
+            limit: Duration::ZERO,
+            warned: false,
+        }
+    }
+
+    /// Until when the next read waits, if at all.
+    fn due(&self, configured: Duration, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        let due = self.last? + configured.min(self.limit);
+        (due > now).then_some(due)
+    }
+
+    /// Records a read of `bytes` at `now`.
+    fn after_read(
+        &mut self,
+        now: tokio::time::Instant,
+        bytes: usize,
+        configured: Duration,
+    ) -> Capped {
+        let since = self.prev.map(|p| now.saturating_duration_since(p));
+        self.prev = Some(now);
+        // A busy socket is read again at once: its reads are big anyway, and a window must
+        // not fill the socket buffer.
+        self.last = (bytes <= HOLD_MAX_BYTES).then_some(now);
+        let Some(since) = since.filter(|d| !d.is_zero() && bytes > 0) else {
+            return Capped::No;
+        };
+        // bytes / since is the rate; the budget lasts budget / rate.
+        let limit = since.mul_f64(self.budget as f64 / bytes as f64);
+        self.limit = limit;
+        if configured.is_zero() || limit >= configured {
+            return Capped::No;
+        }
+        if !self.warned && limit < configured / 2 {
+            self.warned = true;
+            let needed = (bytes as f64 * configured.as_secs_f64() / since.as_secs_f64()) as usize;
+            return Capped::FirstTime {
+                granted: self.granted,
+                needed: needed * BUDGET_DIVISOR,
+            };
+        }
+        Capped::Yes
+    }
+}
+
+/// The arrival time of a datagram from its kernel timestamp, against a pair of clock
+/// readings taken together; `fallback` when there is none or it is implausible: from the
+/// future or older than `max_age` (a step of the wall clock; a datagram waits at most about
+/// one read window in the buffer).
+fn arrival(
+    stamp: Option<std::time::SystemTime>,
+    wall: std::time::SystemTime,
+    mono: std::time::Instant,
+    fallback: std::time::Instant,
+    max_age: Duration,
+) -> std::time::Instant {
+    stamp
+        .and_then(|s| wall.duration_since(s).ok())
+        .filter(|age| *age <= max_age)
+        .and_then(|age| mono.checked_sub(age))
+        .unwrap_or(fallback)
 }
 
 /// Waits for the next renew tick, or forever when renewing is off.
@@ -212,10 +365,20 @@ async fn tick(interval: &mut Option<Interval>) {
 
 impl UdpSource {
     /// Reads datagrams until the socket would block (or the per-wake-up budget is used up).
-    fn drain(&mut self, socket: &UdpSocket, ctx: &SourceCtx) -> std::io::Result<()> {
+    /// Returns the bytes read.
+    fn drain(
+        &mut self,
+        socket: &UdpSocket,
+        ctx: &SourceCtx,
+        window: Duration,
+    ) -> std::io::Result<usize> {
+        let max_age = window + ARRIVAL_SLACK;
         let now = std::time::Instant::now();
+        let wall = std::time::SystemTime::now();
         let mut lens = [0usize; net::MAX_RECV_BATCH];
+        let mut stamps = [None; net::MAX_RECV_BATCH];
         let mut read = 0;
+        let mut bytes = 0;
         while read < MAX_READS_PER_WAKEUP {
             if self.slab.capacity() < MAX_DATAGRAM {
                 // The old slab stays alive for as long as chunks point into it.
@@ -223,29 +386,30 @@ impl UdpSource {
             }
             // One `recvmmsg` for every datagram that is ready (as many as fit the slab).
             let batch = socket.try_io(tokio::io::Interest::READABLE, || {
-                net::recv_batch(socket, &mut self.slab, MAX_DATAGRAM, &mut lens)
+                net::recv_batch(socket, &mut self.slab, MAX_DATAGRAM, &mut lens, &mut stamps)
             });
             match batch {
                 Ok(n) => {
                     read += n.max(1);
-                    for &len in &lens[..n] {
+                    for (&len, &stamp) in lens[..n].iter().zip(&stamps) {
                         // `split_to` hands out one datagram and keeps the rest of the slab.
                         let datagram = self.slab.split_to(len).freeze();
                         if len == 0 {
                             continue;
                         }
                         self.stats.datagrams.inc();
-                        self.handle(datagram, now, ctx);
+                        bytes += len;
+                        self.handle(datagram, arrival(stamp, wall, now, now, max_age), ctx);
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(bytes),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
         // Budget used up: the socket is still readable, so the caller's `readable()` returns
         // immediately after other tasks had a turn.
-        Ok(())
+        Ok(bytes)
     }
 
     fn handle(&mut self, datagram: Bytes, now: std::time::Instant, ctx: &SourceCtx) {
@@ -296,6 +460,81 @@ mod tests {
     }
 
     #[test]
+    fn arrival_comes_from_the_kernel_stamp_unless_it_is_implausible() {
+        let mono = std::time::Instant::now();
+        let wall = std::time::SystemTime::now();
+        let fallback = mono + Duration::from_millis(1);
+        let ms = Duration::from_millis;
+        let max = ms(60);
+        assert_eq!(
+            arrival(Some(wall - ms(30)), wall, mono, fallback, max),
+            mono - ms(30)
+        );
+        assert_eq!(arrival(Some(wall), wall, mono, fallback, max), mono);
+        assert_eq!(arrival(None, wall, mono, fallback, max), fallback);
+        // From the future, or older than the window plus slack: a step of the wall clock.
+        assert_eq!(
+            arrival(Some(wall + ms(5)), wall, mono, fallback, max),
+            fallback
+        );
+        assert_eq!(
+            arrival(Some(wall - ms(61)), wall, mono, fallback, max),
+            fallback
+        );
+    }
+
+    #[test]
+    fn a_read_holds_the_next_one_back_only_within_the_window() {
+        let ms = Duration::from_millis;
+        let w = ms(10);
+        let t0 = tokio::time::Instant::now();
+        let mut rw = ReadWindow::new(1 << 20);
+        assert_eq!(rw.due(w, t0), None, "the first read is at once");
+        assert_eq!(rw.after_read(t0, 1316, w), Capped::No);
+        assert_eq!(rw.due(w, t0), None, "no window before the rate is known");
+        let t1 = t0 + ms(1);
+        assert_eq!(rw.after_read(t1, 1316, w), Capped::No);
+        assert_eq!(rw.due(w, t1), Some(t1 + w));
+        assert_eq!(rw.due(Duration::ZERO, t1), None, "0: no window");
+        assert_eq!(
+            rw.due(w, t1 + ms(11)),
+            None,
+            "a slow stream is read at once"
+        );
+        // A read above 64 KiB does not hold the next one back.
+        assert_eq!(rw.after_read(t0 + ms(10), 70_000, w), Capped::No);
+        assert_eq!(rw.due(w, t0 + ms(10)), None);
+    }
+
+    #[test]
+    fn a_small_socket_buffer_shortens_the_window_and_warns_once() {
+        let ms = Duration::from_millis;
+        let w = ms(20);
+        let t0 = tokio::time::Instant::now();
+        // 128 KiB granted: 16 KiB per window. 26 320 bytes per 10 ms fill it in about 6 ms.
+        let mut rw = ReadWindow::new(128 * 1024);
+        assert_eq!(rw.after_read(t0, 26_320, w), Capped::No);
+        let first = rw.after_read(t0 + ms(10), 26_320, w);
+        assert!(
+            matches!(first, Capped::FirstTime { granted: 131_072, needed } if needed > 128 * 1024),
+            "{first:?}"
+        );
+        let due = rw.due(w, t0 + ms(10)).unwrap();
+        let held = due - (t0 + ms(10));
+        assert!(held < ms(7) && held > ms(5), "{held:?}");
+        assert_eq!(
+            rw.after_read(t0 + ms(16), 15_800, w),
+            Capped::Yes,
+            "no second warning"
+        );
+        // A buffer large enough leaves the window as configured.
+        let mut big = ReadWindow::new(4 << 20);
+        big.after_read(t0, 13_160, w);
+        assert_eq!(big.after_read(t0 + ms(10), 13_160, w), Capped::No);
+        assert_eq!(big.due(w, t0 + ms(10)), Some(t0 + ms(30)));
+    }
+
+    #[test]
     fn key_is_canonical() {
         let a = UdpFactory::new(&input("239.1.2.3")).unwrap();
         assert_eq!(a.key().as_str(), "udp://239.1.2.3:1234");
@@ -319,5 +558,75 @@ mod tests {
         let mut i = input("239.1.1.1");
         i.source = Some("::1".parse().unwrap());
         assert!(UdpFactory::new(&i).is_err());
+    }
+
+    /// Resets `settings.udp_read_ms` when a test ends, also when it fails.
+    struct ReadMsGuard;
+
+    impl Drop for ReadMsGuard {
+        fn drop(&mut self) {
+            gammity_core::tuning::set_udp_read_ms(gammity_core::tuning::DEFAULT_UDP_READ_MS);
+        }
+    }
+
+    /// A stop request ends the source at once, also while it waits out a read window.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_during_the_read_window_returns_at_once() {
+        let _guard = ReadMsGuard;
+        // Far beyond the configured maximum, so the source is surely inside the wait.
+        gammity_core::tuning::set_udp_read_ms(5_000);
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let factory = UdpFactory::new(
+            &serde_json::from_value(serde_json::json!({
+                "id": "u", "address": "127.0.0.1", "port": port,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let source = factory.create().unwrap();
+        let bus = gammity_core::SourceBusTx::new(64);
+        let mut rx = bus.subscribe();
+        let (status, mut status_rx) = tokio::sync::watch::channel(SourceStatus::Connecting);
+        let (_demand_tx, demand) = tokio::sync::watch::channel(gammity_core::Demand::all());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let ctx = SourceCtx {
+            key: SourceKey::new("udp://test"),
+            bus,
+            status,
+            demand,
+            cancel: cancel.clone(),
+            stats: Arc::default(),
+            air: gammity_core::AirState::default(),
+        };
+        let task = tokio::spawn(source.run(ctx));
+        status_rx
+            .wait_for(|s| *s == SourceStatus::Running)
+            .await
+            .unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let packet = gammity_core::mock::chunk(0x100, 0, 7).into_data();
+        // The first two datagrams are read at once (the window starts once the rate is
+        // known); the third waits for the window.
+        for _ in 0..2 {
+            tx.send_to(&packet, ("127.0.0.1", port)).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while rx.try_recv().is_ok() {}
+        }
+        tx.send_to(&packet, ("127.0.0.1", port)).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rx.try_recv().is_err(), "held by the window");
+        let t0 = std::time::Instant::now();
+        cancel.cancel();
+        let ended = tokio::time::timeout(Duration::from_millis(500), task).await;
+        assert!(ended.is_ok(), "the source did not stop during the window");
+        assert!(t0.elapsed() < Duration::from_millis(500));
     }
 }

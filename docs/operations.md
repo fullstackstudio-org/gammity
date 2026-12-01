@@ -58,7 +58,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 
 | Change | Action | Severity |
 |---|---|---|
-| `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
+| `settings.udp_flush_ms`, `settings.udp_read_ms`, `settings.http_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
 | `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
 | `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit`, `auth.remember_days`, `auth.require_2fa` | `live` | `meta` |
 | `auth.play`, `auth.publish`, `auth.backends` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
@@ -1087,6 +1087,34 @@ What gammity does on Linux without any setting:
   refuses GSO (`EIO`/`EINVAL`, for example a device without checksum offload) the output falls back to plain
   datagrams for good; `UdpOutputStats::gso_datagrams` counts what went through GSO.
 - **Batched receives.** UDP and RTP inputs read with `recvmmsg`, up to 32 datagrams per system call.
+- **Read window (`settings.udp_read_ms`, default 10, at most 20, live).** While data keeps coming, a UDP/RTP
+  input reads its socket at most once per window; what arrives in between waits in the socket buffer and is read in
+  one go. The input, the stream and its outputs then wake once per window instead of once per datagram (30 to 45 %
+  less CPU for a UDP relay, see
+  [perf.md](perf.md#datapath-wake-ups-per-window-udp-read-window-and-http-ts-fan-out)). What it costs:
+  - The stream is delayed by up to the window.
+  - A UDP output **without CBR** sends what one window brought as one burst. For set-top boxes, IRDs and other
+    receivers with small buffers on multicast, give the output `cbr_kbps` (the pacer re-paces it), or set
+    `udp_read_ms` to 0 to 5.
+  - The input analysis (PCR jitter of the input) is not affected: arrival times come from the kernel
+    (`SO_TIMESTAMPNS`, 64-bit Linux). The **output** analysis of a UDP-fed stream measures the moment the stream
+    processed the data, so its PCR jitter reads up to about one window higher than before.
+
+  The window never needs more than about half of the socket's receive buffer: at the stream's bitrate it is
+  shortened to what the granted buffer holds, and the input warns once (and counts `read_window_capped`) when the
+  buffer is much smaller than the window needs; raise `net.core.rmem_max` (`packaging/tune.sh`, or the Optimize
+  page) or the input's `socket_buffer_kb`. A stream that delivers less than one datagram per window is read at
+  once, a read of more than 64 KiB does not hold the next one back, and the first window starts only once the
+  bitrate is known. `0` reads every datagram as it arrives, as before the window (arrival times still come from
+  the kernel).
+- **HTTP-TS fan-out (`settings.http_flush_ms`, default 20, at most 100, live).** One reader per HTTP-TS output
+  collects the stream for the window and hands it to all clients as one shared piece; each client is woken and
+  written to (one `writev`) once per window. Clients get the stream up to the window later. For very fast streams
+  the window is shortened so it never fills more than half the stream bus. A client starts exactly at its join
+  (right after its PAT/PMT), and slow clients are handled per client as before (`client_buffer_kb`, counted in
+  bytes); chunks the shared reader missed for lack of CPU are counted as dropped but never close a client. `0`
+  turns the shared reader off for clients that connect afterwards: each reads the stream bus itself and gets
+  every chunk at once, with its queue counted in chunks (the behaviour before the shared reader).
 
 `settings.net.txtime` (default `false`) lets the kernel pace CBR outputs (`cbr_kbps`). The pacer then hands every
 datagram to the kernel up to 8 ms (at most 64 datagrams) before its departure, with that departure as transmit

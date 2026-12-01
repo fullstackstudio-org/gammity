@@ -222,6 +222,29 @@ All notable changes to gammity are documented in this file. The format is based 
 - `cargo test -p gammity-transcode --test nvenc_real`: a real NVENC run (probe, a ladder on a chosen GPU, the spread
   over two GPUs), skipped without NVIDIA GPUs and ffmpeg NVENC unless `E2E_REQUIRE` names `nvenc`.
 
+### Changed
+
+- Performance: UDP inputs read their socket at most once per `settings.udp_read_ms` (new, default 10 ms, live) while
+  data keeps coming, so the input, the stream and its outputs wake once per window instead of once per datagram.
+  The kernel arrival time of every datagram (`SO_TIMESTAMPNS`) is kept, so the input PCR-jitter analysis does not
+  change. A slow stream is read at once, and a read of more than 64 KiB does not hold the next one back. The window is
+  shortened to what the socket's receive buffer holds at the stream's bitrate (warning once per input, counter
+  `read_window_capped`) and capped at 20 ms. A UDP relay uses 30 to 45 % less CPU (bench harness on the Lima VM:
+  100 streams 74 % to 45 %, 500 streams 281 % to 194 %, full delivery, no CC errors), at the price of up to 10 ms
+  more latency and output bursts of up to one window for outputs without CBR (use `cbr_kbps` for set-top boxes and
+  IRDs). `0` reads every datagram as it arrives.
+- Performance: an HTTP-TS output reads the stream bus once for all its clients and hands them the stream in shared
+  pieces of `settings.http_flush_ms` (new, default 20 ms, live): each client wakes and is written to once per window
+  instead of once per 7-packet chunk. About 85 to 89 % less CPU for many clients (1000 clients of a 4.9 Mbit/s
+  stream: 526 % to 63 %, `writev` calls 332 000 to 43 000 per second), clients get the stream up to 20 ms later
+  (capped at 100 ms, shortened for streams that would fill half the stream bus). A client starts exactly at its
+  join; the slow-consumer rule, the component filter, PSI first and the session counters are unchanged, and chunks
+  the shared reader missed are counted but never close a client. `client_buffer_kb` is counted in bytes. `0`
+  turns the shared reader off (each client reads the stream bus itself, as before).
+- TCP zero-copy (`MSG_ZEROCOPY`) for HTTP-TS was evaluated and not adopted: after the fan-out, copying the payload
+  is 3.7 % of the CPU at 1000 clients (`docs/decisions/tcp-zerocopy.md`).
+- The bench harness's `http` scenario takes `--tools` like `udp`.
+
 ### Fixed
 - A stream with an on-demand HLS or DASH output (`on_demand: true`) showed as degraded ("1 of 3 outputs not running") while nobody watched: an on-demand output that waits for viewers now counts as running.
 

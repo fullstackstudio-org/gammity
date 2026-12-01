@@ -498,6 +498,10 @@ impl Engine {
         self.watch_for_ffmpeg();
         // Batching window of UDP outputs: read on every batch, so live.
         gammity_core::tuning::set_udp_flush_ms(config.settings.udp_flush_ms);
+        // Read window of UDP inputs and fan-out window of HTTP-TS outputs: read on every
+        // window, so live.
+        gammity_core::tuning::set_udp_read_ms(config.settings.udp_read_ms);
+        gammity_core::tuning::set_http_flush_ms(config.settings.http_flush_ms);
         // `settings.net`: read when a socket is opened, so it applies to new sockets.
         let net = &config.settings.net;
         if net.txtime && !gammity_core::tuning::net_txtime() {

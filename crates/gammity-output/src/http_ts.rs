@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::OutputBuildError;
 use crate::dash::DashRegistry;
+use crate::fanout::{self, ClientQueue, HubSlot, Piece};
 use crate::hls::{HlsKeys, HlsRegistry};
 use crate::icecast::IcecastRegistry;
 use crate::preview::PreviewRegistry;
@@ -133,6 +134,8 @@ pub struct PlayEndpoint {
     filter: Option<Arc<ComponentFilter>>,
     cancel: CancellationToken,
     stats: Arc<OutputStats>,
+    /// The shared reader of the stream bus for all clients (see [`crate::fanout`]).
+    hub: Arc<HubSlot>,
 }
 
 /// What the router knows about a connecting client.
@@ -196,17 +199,35 @@ impl PlayEndpoint {
             self.max_clients,
         )?;
         let session = Arc::clone(guard.session());
-        let queue = spawn_feed(
-            bus,
-            psi,
-            self.queue_chunks,
-            self.slow,
-            self.filter.clone(),
-            SessionFeed {
-                guard,
-                stats: Arc::clone(&self.stats),
-            },
-        );
+        let observer = SessionFeed {
+            guard,
+            stats: Arc::clone(&self.stats),
+        };
+        let queue = if self.hub.window().is_zero() {
+            // `settings.http_flush_ms: 0`: the client reads the stream bus itself, every
+            // chunk at once, with a queue counted in chunks (the behaviour before the hub).
+            Queue::Direct(spawn_feed(
+                bus,
+                psi,
+                self.queue_chunks,
+                self.slow,
+                self.filter.clone(),
+                observer,
+            ))
+        } else {
+            // Join the hub before reading the snapshot: anything published after the
+            // snapshot then reaches the client (a repeated PSI packet is harmless, a missing
+            // one is not).
+            let join = self.hub.join(bus, &self.cancel);
+            Queue::Hub(fanout::spawn_client(
+                join,
+                psi,
+                self.queue_chunks * CHUNK_BYTES,
+                self.slow,
+                self.filter.clone(),
+                observer,
+            ))
+        };
         Ok(ClientStream {
             queue,
             session,
@@ -391,9 +412,28 @@ impl<O: FeedObserver> Pump<O> {
 /// The data of one client, as read by the HTTP response body.
 #[derive(Debug)]
 pub struct ClientStream {
-    queue: mpsc::Receiver<Bytes>,
+    queue: Queue,
     session: Arc<Session>,
     stats: Arc<OutputStats>,
+}
+
+/// Where a client's data comes from: the shared hub, or (with `settings.http_flush_ms: 0`
+/// at its start) its own reader of the stream bus.
+#[derive(Debug)]
+enum Queue {
+    Hub(ClientQueue),
+    Direct(mpsc::Receiver<Bytes>),
+}
+
+impl Queue {
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Piece>> {
+        match self {
+            Self::Hub(q) => q.poll_recv(cx),
+            Self::Direct(q) => q
+                .poll_recv(cx)
+                .map(|b| b.map(|bytes| Piece { bytes, chunks: 1 })),
+        }
+    }
 }
 
 impl ClientStream {
@@ -411,14 +451,15 @@ impl ClientStream {
             return Poll::Ready(None);
         }
         match self.queue.poll_recv(cx) {
-            Poll::Ready(Some(bytes)) => {
+            Poll::Ready(Some(Piece { bytes, chunks })) => {
                 self.session.bytes_sent.add(bytes.len() as u64);
-                self.session.chunks_sent.inc();
+                self.session.chunks_sent.add(u64::from(chunks));
                 self.stats.bytes.add(bytes.len() as u64);
-                self.stats.chunks.inc();
+                self.stats.chunks.add(u64::from(chunks));
                 Poll::Ready(Some(bytes))
             }
-            other => other,
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
         }
     }
 
@@ -710,6 +751,7 @@ impl Output for HttpTsTask {
             filter: f.filter.clone(),
             cancel: cancel.clone(),
             stats,
+            hub: Arc::default(),
         });
         let _registration = f
             .registry
@@ -816,6 +858,7 @@ mod tests {
                 filter: None,
                 cancel: CancellationToken::new(),
                 stats: Arc::default(),
+                hub: Arc::default(),
             })
         };
         let first = reg.register(mk("o1")).unwrap();
@@ -854,6 +897,7 @@ mod tests {
             filter: None,
             cancel: CancellationToken::new(),
             stats: Arc::default(),
+            hub: Arc::default(),
         };
         let mut client = endpoint
             .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
@@ -894,6 +938,7 @@ mod tests {
             filter: None,
             cancel: CancellationToken::new(),
             stats: Arc::default(),
+            hub: Arc::default(),
         };
         let stalled = endpoint
             .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
@@ -907,7 +952,6 @@ mod tests {
         // The stalled client never reads: its queue of 16 chunks fills, then chunks are
         // dropped and after the (shortened) stall limit it is closed. The healthy client
         // reads everything throughout.
-        let mut received = 0u64;
         let mut sent = 0u64;
         let deadline = Instant::now() + Duration::from_secs(5);
         while !stalled_session.is_closed() && Instant::now() < deadline {
@@ -916,10 +960,16 @@ mod tests {
             while let Poll::Ready(Some(_)) =
                 std::future::poll_fn(|cx| Poll::Ready(healthy.poll_next_chunk(cx))).await
             {
-                received += 1;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        // The last window is still with the hub for up to `http_flush_ms`.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while let Poll::Ready(Some(_)) =
+            std::future::poll_fn(|cx| Poll::Ready(healthy.poll_next_chunk(cx))).await
+        {}
+        // The pieces carry the number of bus chunks in them.
+        let received = healthy.session().chunks_sent.get();
         assert_eq!(stalled_session.close_reason(), Some(REASON_SLOW_CONSUMER));
         assert!(stalled_session.dropped_chunks.get() > 0);
         // Wait for the session to leave the registry; the healthy client is still there.
@@ -930,5 +980,299 @@ mod tests {
             "healthy client lost chunks: {received}/{sent}"
         );
         assert_eq!(stalled.abort_reason(), Some(REASON_SLOW_CONSUMER));
+    }
+    fn endpoint(queue_chunks: usize) -> PlayEndpoint {
+        PlayEndpoint {
+            path: "/play/a".into(),
+            stream: StreamId::new("a"),
+            output: OutputId::new("o"),
+            max_clients: None,
+            queue_chunks,
+            slow: SlowPolicy::default(),
+            filter: None,
+            cancel: CancellationToken::new(),
+            stats: Arc::default(),
+            hub: Arc::default(),
+        }
+    }
+
+    async fn next(client: &mut ClientStream) -> Option<Bytes> {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            std::future::poll_fn(|cx| client.poll_next_chunk(cx)),
+        )
+        .await
+        .expect("a piece in time")
+    }
+
+    fn seqs(bytes: &[u8]) -> Vec<u64> {
+        bytes.chunks(TS_PACKET_SIZE).filter_map(mock::seq).collect()
+    }
+
+    #[tokio::test]
+    async fn a_burst_reaches_every_client_as_one_piece_in_order() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let ep = endpoint(64);
+        let mut a = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        let mut b = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        for i in 0..10 {
+            bus.send(mock::chunk(0x100, i * 7, 7));
+        }
+        let pa = next(&mut a).await.unwrap();
+        let pb = next(&mut b).await.unwrap();
+        // One shared buffer for both clients, every packet once and in order.
+        assert_eq!(pa.as_ptr(), pb.as_ptr());
+        assert_eq!(seqs(&pa), (0..70).collect::<Vec<_>>());
+        assert_eq!(a.session().chunks_sent.get(), 10);
+        assert_eq!(a.session().bytes_sent.get(), 70 * TS_PACKET_SIZE as u64);
+        assert_eq!(ep.stats.chunks.get(), 20);
+    }
+
+    #[tokio::test]
+    async fn packet_order_holds_across_windows() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(1024);
+        let psi = PsiSnapshot::new();
+        let ep = endpoint(1024);
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        let mut got = Vec::new();
+        for i in 0..40u64 {
+            bus.send(mock::chunk(0x100, i * 7, 7));
+            if i % 3 == 0 {
+                tokio::time::sleep(Duration::from_millis(7)).await;
+            }
+            while let Poll::Ready(Some(p)) =
+                std::future::poll_fn(|cx| Poll::Ready(c.poll_next_chunk(cx))).await
+            {
+                got.extend(seqs(&p));
+            }
+        }
+        while got.len() < 280 {
+            got.extend(seqs(&next(&mut c).await.unwrap()));
+        }
+        assert_eq!(got, (0..280).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn the_hub_stops_with_the_last_client_and_starts_again() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let ep = endpoint(64);
+        let c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        assert!(ep.hub.is_running());
+        drop(c);
+        // The hub notices at the next window with data.
+        assert!(
+            mock::wait_until(Duration::from_secs(2), || {
+                bus.send(mock::chunk(0x100, 0, 7));
+                !ep.hub.is_running()
+            })
+            .await
+        );
+        assert_eq!(bus.receiver_count(), 0, "the hub left the bus");
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        bus.send(mock::chunk(0x100, 7, 7));
+        assert_eq!(
+            seqs(&next(&mut c).await.unwrap()),
+            (7..14).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_stream_ends_the_clients_cleanly() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let ep = endpoint(64);
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        bus.send(mock::chunk(0x100, 0, 7));
+        drop(bus);
+        // As before the hub: a closed session stops at once, also with data still queued.
+        while next(&mut c).await.is_some() {}
+        assert_eq!(c.session().close_reason(), Some(REASON_STREAM_STOPPED));
+        assert_eq!(c.abort_reason(), None);
+    }
+
+    #[tokio::test]
+    async fn a_client_joining_a_running_hub_gets_psi_first() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let ep = endpoint(64);
+        let mut first = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        bus.send(mock::chunk(0x100, 0, 7));
+        next(&mut first).await.unwrap();
+        // A second client of the same hub starts with the data published after it joined.
+        let mut second = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        bus.send(mock::chunk(0x100, 7, 7));
+        assert_eq!(
+            seqs(&next(&mut second).await.unwrap()),
+            (7..14).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            seqs(&next(&mut first).await.unwrap()),
+            (7..14).collect::<Vec<_>>()
+        );
+    }
+
+    fn fixture() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/h264_aac_spts.ts"
+        ))
+        .unwrap()
+    }
+
+    fn pids(bytes: &[u8]) -> std::collections::BTreeSet<u16> {
+        bytes
+            .chunks(TS_PACKET_SIZE)
+            .map(|p| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]))
+            .collect()
+    }
+
+    /// A filtered client through the hub, with pieces above the 256 KiB piece limit: it gets
+    /// exactly what the filter makes of the stream chunk by chunk (what a client with its own
+    /// reader got), nothing lost.
+    #[tokio::test]
+    async fn a_filtered_client_gets_every_piece_bit_exact() {
+        // A filter that removes a stream, and one that leaves (nearly) every packet, so the
+        // filtered pieces stay as large as the hub's.
+        filtered_through_the_hub(serde_json::json!({ "drop": ["audio"] }), true).await;
+        filtered_through_the_hub(serde_json::json!({ "drop": ["eit"] }), false).await;
+    }
+
+    async fn filtered_through_the_hub(filter: serde_json::Value, audio_gone: bool) {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(4096);
+        let psi = PsiSnapshot::new();
+        let filter =
+            crate::filter::component_filter(&serde_json::from_value(filter).unwrap()).unwrap();
+        let mut ep = endpoint(8192);
+        ep.filter = Some(Arc::clone(&filter));
+        let mut plain = endpoint(8192);
+        plain.hub = Arc::clone(&ep.hub);
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        let mut u = plain
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        // About 1.9 MB published at once, within one window: pieces of 256 KiB.
+        let ts = fixture();
+        let chunks: Vec<Bytes> = (0..40)
+            .flat_map(|_| ts.chunks(7 * TS_PACKET_SIZE).map(Bytes::copy_from_slice))
+            .collect();
+        let total: usize = chunks.iter().map(Bytes::len).sum();
+        assert!(total > 4 * fanout::MAX_PIECE_BYTES);
+        for chunk in &chunks {
+            bus.send(gammity_core::TsChunk::new_unchecked(
+                chunk.clone(),
+                Instant::now(),
+            ));
+        }
+        let mut want = Vec::new();
+        let mut reference = FilterState::new(filter);
+        for chunk in &chunks {
+            reference.apply(
+                gammity_core::TsChunk::new_unchecked(chunk.clone(), Instant::now()),
+                |c| {
+                    want.extend_from_slice(c.data());
+                },
+            );
+        }
+        let mut got = Vec::new();
+        let mut biggest = 0;
+        while got.len() < want.len() {
+            let p = next(&mut c).await.unwrap();
+            biggest = biggest.max(p.len());
+            got.extend_from_slice(&p);
+        }
+        assert!(got == want, "filtered output differs from the reference");
+        assert!(biggest >= fanout::MAX_PIECE_BYTES / 2, "{biggest}");
+        assert_eq!(!pids(&got).contains(&0x101), audio_gone, "the audio PID");
+        // The unfiltered client of the same hub gets the stream as it was.
+        let mut all = Vec::new();
+        while all.len() < total {
+            all.extend_from_slice(&next(&mut u).await.unwrap());
+        }
+        assert!(all == chunks.concat());
+        assert_eq!(c.session().chunks_sent.get(), chunks.len() as u64);
+    }
+
+    /// The hub falls behind on a small bus: the chunks it missed are counted for its clients,
+    /// but they are not closed as slow consumers (their own queues never overflowed).
+    #[tokio::test]
+    async fn hub_lag_does_not_close_clients() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(16);
+        let psi = PsiSnapshot::new();
+        let mut ep = endpoint(4096);
+        ep.slow = SlowPolicy {
+            episodes: 1,
+            window: Duration::from_secs(10),
+            stall: Duration::from_secs(5),
+        };
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        let mut seq = 0;
+        for _ in 0..5 {
+            // 64 chunks while the hub sleeps through its window: a 16-chunk ring overflows.
+            for _ in 0..64 {
+                bus.send(mock::chunk(0x100, seq * 7, 7));
+                seq += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            while let Poll::Ready(Some(_)) =
+                std::future::poll_fn(|cx| Poll::Ready(c.poll_next_chunk(cx))).await
+            {}
+        }
+        assert!(c.session().dropped_chunks.get() > 0);
+        assert_eq!(c.session().lag_events.get(), 0);
+        assert!(!c.session().is_closed());
+        assert!(c.session().chunks_sent.get() + c.session().dropped_chunks.get() <= seq);
+    }
+
+    /// `http_flush_ms: 0`: no hub, every client reads the bus itself and gets each chunk on
+    /// its own, at once.
+    #[tokio::test]
+    async fn without_a_window_each_client_reads_the_bus_itself() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let mut ep = endpoint(64);
+        ep.hub = Arc::new(fanout::HubSlot::with_window(|| Duration::ZERO));
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        assert!(!ep.hub.is_running());
+        assert_eq!(bus.receiver_count(), 1, "the client's own reader");
+        for i in 0..5 {
+            bus.send(mock::chunk(0x100, i * 7, 7));
+        }
+        for i in 0..5 {
+            let p = next(&mut c).await.unwrap();
+            assert_eq!(seqs(&p), (i * 7..(i + 1) * 7).collect::<Vec<_>>());
+        }
+        assert_eq!(c.session().chunks_sent.get(), 5);
     }
 }

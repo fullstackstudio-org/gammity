@@ -95,6 +95,7 @@ pub(crate) fn open_udp(p: &UdpParams) -> io::Result<(std::net::UdpSocket, Member
 
     let membership = join(&socket, p)?;
     set_busy_poll(&socket, gammity_core::tuning::net_busy_poll_us());
+    enable_rx_timestamps(&socket);
     socket.set_nonblocking(true)?;
     Ok((socket.into(), membership))
 }
@@ -118,6 +119,43 @@ fn set_busy_poll(_socket: &Socket, us: u32) {
     }
 }
 
+/// Asks the kernel for the arrival time of every datagram (`SO_TIMESTAMPNS`), handed out by
+/// [`recv_batch`]. With it, a datagram that waited in the socket buffer (the read window,
+/// `settings.udp_read_ms`) keeps its true arrival time. Best effort: without it the arrival
+/// time is the moment of the read.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn enable_rx_timestamps(socket: &Socket) {
+    use std::os::fd::AsRawFd;
+    let on: libc::c_int = 1;
+    // SAFETY: a plain setsockopt on a socket we own, with a pointer to a live `c_int` and
+    // its size.
+    let r = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TIMESTAMPNS,
+            std::ptr::from_ref(&on).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if r != 0 {
+        tracing::debug!(
+            "SO_TIMESTAMPNS refused: {}; arrival times are read times",
+            io::Error::last_os_error()
+        );
+    }
+}
+
+/// Kernel arrival times are only taken on 64-bit Linux (where `timespec` has the layout of
+/// `SO_TIMESTAMPNS`).
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn enable_rx_timestamps(_socket: &Socket) {}
+
+/// Control buffer per message for one `SCM_TIMESTAMPNS` (a `cmsghdr` and a `timespec`), in
+/// `u64`s so it is aligned for `cmsghdr`.
+#[cfg(target_os = "linux")]
+const CMSG_WORDS: usize = 8;
+
 /// Datagrams read per `recvmmsg` call at most.
 pub(crate) const MAX_RECV_BATCH: usize = 32;
 
@@ -126,13 +164,16 @@ pub(crate) const MAX_RECV_BATCH: usize = 32;
 /// bytes (a longer datagram is truncated, as with `recv`). The datagrams are then moved
 /// together, appended to `slab` back to back, and their lengths written to `lens`. Returns
 /// how many were read; fewer slots than `lens` are used when the spare capacity is smaller.
-/// `WouldBlock` when nothing is ready.
+/// The kernel arrival time of each datagram goes to `stamps` (same index; `None` when the
+/// socket has no `SO_TIMESTAMPNS` or `stamps` is shorter). `WouldBlock` when nothing is
+/// ready.
 #[cfg(target_os = "linux")]
 pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
     socket: &S,
     slab: &mut bytes::BytesMut,
     max_datagram: usize,
     lens: &mut [usize],
+    stamps: &mut [Option<std::time::SystemTime>],
 ) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
 
@@ -149,14 +190,18 @@ pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
         iov_base: std::ptr::null_mut(),
         iov_len: 0,
     }; MAX_RECV_BATCH];
+    let mut controls = [[0u64; CMSG_WORDS]; MAX_RECV_BATCH];
     // SAFETY: an all-zero mmsghdr is valid (null pointers, zero lengths).
     let mut msgs: [libc::mmsghdr; MAX_RECV_BATCH] = unsafe { std::mem::zeroed() };
-    for (i, (msg, iov)) in msgs
+    for (i, ((msg, iov), control)) in msgs
         .iter_mut()
         .zip(iovecs.iter_mut())
+        .zip(controls.iter_mut())
         .take(slots)
         .enumerate()
     {
+        msg.msg_hdr.msg_control = control.as_mut_ptr().cast();
+        msg.msg_hdr.msg_controllen = std::mem::size_of_val(control) as _;
         // `base + i * max_datagram` and the slot after it lie inside the spare capacity
         // (`slots * max_datagram <= spare.len()`); `wrapping_add` keeps this safe code.
         iov.iov_base = base.wrapping_add(i * max_datagram).cast();
@@ -167,7 +212,8 @@ pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
     // SAFETY: every iovec points at its own `max_datagram`-byte slot of the slab's spare
     // capacity, which stays allocated and unaliased (we hold `&mut slab`) during the call;
     // the kernel writes received bytes there and fills in `msg_len`/`msg_flags`. The fd is
-    // borrowed for the call; no address or control buffers are passed.
+    // borrowed for the call; each control pointer points at its own `CMSG_WORDS` words with
+    // that length in `msg_controllen`. No address buffers are passed.
     let got = unsafe {
         libc::recvmmsg(
             socket.as_fd().as_raw_fd(),
@@ -195,12 +241,42 @@ pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
         }
         *len = n;
         packed += n;
+        if let Some(stamp) = stamps.get_mut(i) {
+            *stamp = rx_timestamp(&msg.msg_hdr);
+        }
     }
     // SAFETY: the first `packed` bytes of the spare capacity now hold the received datagrams
     // back to back (initialised by the kernel and moved above), and `packed` is within the
     // capacity.
     unsafe { slab.set_len(start + packed) };
     Ok(got)
+}
+
+/// The `SCM_TIMESTAMPNS` arrival time in a received message header, if there is one.
+#[cfg(target_os = "linux")]
+fn rx_timestamp(hdr: &libc::msghdr) -> Option<std::time::SystemTime> {
+    // SAFETY: `hdr` was filled in by `recvmmsg`: `msg_control`/`msg_controllen` describe
+    // the control buffer the kernel wrote (still alive in the caller), so walking it with
+    // the CMSG macros stays inside it; the timestamp is read unaligned from the data of a
+    // header whose length covers a `timespec`.
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(hdr);
+        while !c.is_null() {
+            let h = &*c;
+            if h.cmsg_level == libc::SOL_SOCKET
+                && h.cmsg_type == libc::SCM_TIMESTAMPNS
+                && h.cmsg_len as usize
+                    >= libc::CMSG_LEN(std::mem::size_of::<libc::timespec>() as u32) as usize
+            {
+                let ts = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::timespec>());
+                let secs = u64::try_from(ts.tv_sec).ok()?;
+                let nanos = u32::try_from(ts.tv_nsec).ok()?;
+                return std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos));
+            }
+            c = libc::CMSG_NXTHDR(hdr, c);
+        }
+    }
+    None
 }
 
 /// One datagram per call outside Linux (development platforms).
@@ -210,7 +286,11 @@ pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
     slab: &mut bytes::BytesMut,
     max_datagram: usize,
     lens: &mut [usize],
+    stamps: &mut [Option<std::time::SystemTime>],
 ) -> io::Result<usize> {
+    if let Some(s) = stamps.first_mut() {
+        *s = None;
+    }
     if lens.is_empty() || slab.capacity() - slab.len() < max_datagram {
         return Err(invalid("no room for a datagram"));
     }
@@ -480,7 +560,7 @@ mod tests {
         let mut lens = [0usize; MAX_RECV_BATCH];
         let mut got = Vec::new();
         while got.len() < sizes.len() {
-            let n = recv_batch(&rx, &mut slab, 2048, &mut lens).unwrap();
+            let n = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap();
             assert!(n >= 1);
             for &len in &lens[..n] {
                 got.push(slab.split_to(len).to_vec());
@@ -492,7 +572,7 @@ mod tests {
             assert!(d.iter().all(|&b| usize::from(b) == i + 1), "datagram {i}");
         }
         // Nothing left: would block.
-        let e = recv_batch(&rx, &mut slab, 2048, &mut lens).unwrap_err();
+        let e = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
     }
 
@@ -508,11 +588,95 @@ mod tests {
         // Room for one 2048-byte slot only.
         let mut slab = bytes::BytesMut::with_capacity(3000);
         let mut lens = [0usize; MAX_RECV_BATCH];
-        assert_eq!(recv_batch(&rx, &mut slab, 2048, &mut lens).unwrap(), 1);
+        assert_eq!(
+            recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap(),
+            1
+        );
         assert_eq!(lens[0], 2048, "truncated to the slot");
         assert!(slab.iter().all(|&b| b == 9));
         // Too little room for another slot.
-        assert!(recv_batch(&rx, &mut slab, 2048, &mut lens).is_err());
+        assert!(recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).is_err());
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[test]
+    fn recv_batch_hands_out_kernel_arrival_times() {
+        let rx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+        rx.bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap().into())
+            .unwrap();
+        enable_rx_timestamps(&rx);
+        let rx: std::net::UdpSocket = rx.into();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        tx.send(&[1u8; 188]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        tx.send(&[2u8; 188]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut slab = bytes::BytesMut::with_capacity(64 * 1024);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        let mut stamps = [None; MAX_RECV_BATCH];
+        let n = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut stamps).unwrap();
+        assert_eq!(n, 2);
+        let (a, b) = (stamps[0].unwrap(), stamps[1].unwrap());
+        let gap = b.duration_since(a).unwrap();
+        assert!(gap >= std::time::Duration::from_millis(35), "{gap:?}");
+        let age = std::time::SystemTime::now().duration_since(b).unwrap();
+        assert!(age < std::time::Duration::from_secs(1), "{age:?}");
+    }
+
+    #[test]
+    fn a_partial_batch_is_followed_by_would_block() {
+        let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        for i in 0..3u8 {
+            tx.send(&[i; 1316]).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut slab = bytes::BytesMut::with_capacity(64 * 1024);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        let mut got = 0;
+        while got < 3 {
+            // Fewer than the slots on offer: the socket held no more.
+            let n = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap();
+            assert!(n >= 1 && got + n <= 3);
+            got += n;
+        }
+        assert_eq!(slab.len(), 3 * 1316);
+        let e = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        // Nothing was written for the empty read.
+        assert_eq!(slab.len(), 3 * 1316);
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[test]
+    fn a_truncated_datagram_keeps_its_arrival_time() {
+        let rx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+        rx.bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap().into())
+            .unwrap();
+        enable_rx_timestamps(&rx);
+        let rx: std::net::UdpSocket = rx.into();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        tx.send(&[7u8; 3000]).unwrap();
+        tx.send(&[8u8; 100]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut slab = bytes::BytesMut::with_capacity(64 * 1024);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        let mut stamps = [None; MAX_RECV_BATCH];
+        let n = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut stamps).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(&lens[..2], &[2048, 100], "the long one cut to its slot");
+        assert!(slab[..2048].iter().all(|&b| b == 7));
+        assert!(slab[2048..].iter().all(|&b| b == 8));
+        let (a, b) = (stamps[0].unwrap(), stamps[1].unwrap());
+        assert!(b >= a);
+        let age = std::time::SystemTime::now().duration_since(a).unwrap();
+        assert!(age < std::time::Duration::from_secs(1), "{age:?}");
     }
 
     #[test]
