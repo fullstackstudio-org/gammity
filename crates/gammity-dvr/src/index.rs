@@ -157,6 +157,12 @@ impl ExtentInfo {
         self.flags & EXT_GAPS != 0
     }
 
+    /// Some record of the extent starts a new timeline (the discontinuity flag).
+    #[must_use]
+    pub fn has_discontinuities(&self) -> bool {
+        self.flags & EXT_DISCONTINUITY != 0
+    }
+
     /// The extent was imported.
     #[must_use]
     pub fn imported(&self) -> bool {

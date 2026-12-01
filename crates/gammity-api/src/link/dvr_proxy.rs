@@ -523,22 +523,31 @@ fn describe(e: &FetchError) -> String {
 /// What a relayed text body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKind {
-    /// An HLS playlist.
+    /// An HLS playlist (TS or fMP4, multivariant or media).
     Playlist,
     /// A WebVTT thumbnail track.
     Vtt,
+    /// A DASH manifest of the archive (AD-68).
+    Mpd,
 }
 
-/// Checks and rewrites a relayed playlist or thumbnail track line by line. A gammity archive
-/// writes only file names of its own catch-up routes as URIs, so that is all that may pass:
+/// Checks and rewrites a relayed playlist, manifest or thumbnail track line by line. A
+/// gammity archive writes only file names of its own catch-up routes as URIs, so that is all
+/// that may pass:
 ///
-/// - a line that is exactly a catch-up file name gets the viewer's query string appended (so
-///   its token travels along to the segments, as on a local archive);
+/// - a line that is exactly a catch-up file name (or, in an HLS-fMP4 media playlist, a file
+///   of its track directory) gets the viewer's query string appended (so its token travels
+///   along to the segments, as on a local archive);
+/// - `#EXT-X-MAP` and `#EXT-X-MEDIA` whose `URI` is such a name get it appended inside the
+///   quotes; any other playlist tag with a `URI=` (`EXT-X-KEY`, ...) is refused;
 /// - a playlist tag without a `URI=` attribute and, in a track, `WEBVTT`, a cue timing line
 ///   and an empty line pass unchanged;
-/// - anything else (another URI, an address of another host, a tag with a `URI=` such as
-///   `EXT-X-KEY` or `EXT-X-MAP`) ends the body with an error: nothing of a foreign address
-///   reaches the viewer, and a player sees an incomplete file instead of a wrong one.
+/// - in a manifest, an element line whose `media`, `sourceURL` or `initialization` attribute
+///   is such a name gets it appended (XML-escaped); other element lines pass when they hold
+///   no address at all (no `://`, no `BaseURL`, `Location` or licence URL);
+/// - anything else (another URI, an address of another host) ends the body with an error:
+///   nothing of a foreign address reaches the viewer, and a player sees an incomplete file
+///   instead of a wrong one.
 ///
 /// Works on a stream of chunks, holding at most one line.
 #[derive(Debug)]
@@ -546,6 +555,13 @@ pub struct Rewriter {
     kind: TextKind,
     suffix: String,
     carry: Vec<u8>,
+}
+
+/// Whether `name` is a catch-up file name: one of the stream directory, or a file of a track
+/// directory as an HLS-fMP4 media playlist names it (relative to its own directory).
+fn catchup_name(name: &str) -> bool {
+    crate::play::dvr::parse_file(name).is_some()
+        || crate::play::dvr::parse_track_file(name).is_some()
 }
 
 /// Whether `line` is a cue timing line of a WebVTT track (`00:00:00.000 --> 00:00:10.000`).
@@ -577,24 +593,81 @@ impl Rewriter {
             io::Error::other("the upstream's text holds something that is not a catch-up file name")
         };
         let text_str = std::str::from_utf8(text).map_err(|_| refuse())?;
-        let file = crate::play::dvr::parse_file(text_str).is_some();
-        let plain = match self.kind {
-            TextKind::Playlist => {
-                text_str.is_empty() || (text_str.starts_with('#') && !text_str.contains("URI="))
+        if self.kind == TextKind::Mpd {
+            out.extend_from_slice(self.mpd_line(text_str).ok_or_else(refuse)?.as_bytes());
+        } else if let Some(tagged) = self.uri_tag(text_str) {
+            out.extend_from_slice(tagged.ok_or_else(refuse)?.as_bytes());
+        } else {
+            let file = catchup_name(text_str);
+            let plain = match self.kind {
+                TextKind::Playlist => {
+                    text_str.is_empty() || (text_str.starts_with('#') && !text_str.contains("URI="))
+                }
+                TextKind::Vtt => {
+                    text_str.is_empty() || text_str == "WEBVTT" || cue_timing(text_str)
+                }
+                TextKind::Mpd => false,
+            };
+            if !file && !plain {
+                return Err(refuse());
             }
-            TextKind::Vtt => text_str.is_empty() || text_str == "WEBVTT" || cue_timing(text_str),
-        };
-        if !file && !plain {
-            return Err(refuse());
-        }
-        out.extend_from_slice(text);
-        if file {
-            out.extend_from_slice(self.suffix.as_bytes());
+            out.extend_from_slice(text);
+            if file {
+                out.extend_from_slice(self.suffix.as_bytes());
+            }
         }
         if cr {
             out.push(b'\r');
         }
         Ok(())
+    }
+
+    /// A playlist tag that names a file in `URI="..."` (`EXT-X-MAP`, `EXT-X-MEDIA`): the line
+    /// with the suffix in the quotes, or `Some(None)` when the URI may not pass. `None` for
+    /// any other line.
+    fn uri_tag(&self, line: &str) -> Option<Option<String>> {
+        if self.kind != TextKind::Playlist
+            || !(line.starts_with("#EXT-X-MAP:") || line.starts_with("#EXT-X-MEDIA:"))
+        {
+            return None;
+        }
+        let at = line.find("URI=\"")? + 5;
+        let end = at + line[at..].find('"')?;
+        let ok = catchup_name(&line[at..end]) && !line[end + 1..].contains("URI=");
+        Some(ok.then(|| format!("{}{}{}", &line[..end], self.suffix, &line[end..])))
+    }
+
+    /// A manifest line, checked and rewritten (see the type); `None` when it may not pass.
+    fn mpd_line(&self, line: &str) -> Option<String> {
+        let t = line.trim_start();
+        if t.is_empty() {
+            return Some(line.to_owned());
+        }
+        if !t.starts_with('<')
+            || t.contains("://")
+            || ["BaseURL", "Location", "laurl", "href"]
+                .iter()
+                .any(|w| t.contains(w))
+        {
+            return None;
+        }
+        let mut out = line.to_owned();
+        for attr in [" media=\"", " sourceURL=\"", " initialization=\""] {
+            if let Some(i) = out.find(attr) {
+                let at = i + attr.len();
+                let end = at + out[at..].find('"')?;
+                if !catchup_name(&out[at..end]) {
+                    return None;
+                }
+                let suffix = self
+                    .suffix
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;");
+                out.insert_str(end, &suffix);
+            }
+        }
+        Some(out)
     }
 
     /// The rewritten complete lines of `chunk` (the rest waits for the next chunk).

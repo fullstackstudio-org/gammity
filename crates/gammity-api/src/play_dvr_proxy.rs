@@ -54,6 +54,7 @@ use super::{DvrFile, DvrPlay, Mode, PlayState, now_ms, parse_file, plain};
 use crate::auth::play_policy::DVR_OUTPUT;
 use crate::link::client::DvrAsk;
 use crate::link::dvr_proxy::{DvrProxy, Pieces, Relayed, Rewriter, TextKind};
+use gammity_segment::cmaf::archive::track_name;
 
 /// A client that takes no piece for this long ends as a slow consumer.
 pub const STALL: Duration = Duration::from_secs(10);
@@ -81,6 +82,23 @@ pub(crate) fn render(file: DvrFile) -> Option<String> {
         DvrFile::Thumb(ThumbFile::Vtt { from_s, duration_s }) => {
             format!("thumbnails-{from_s}-{duration_s}.vtt")
         }
+        DvrFile::Dash(w) => format!("{}.mpd", w.stem()),
+        DvrFile::Fmp4Master(w) => format!("{}.fmp4.m3u8", w.stem()),
+        DvrFile::Fmp4Media { track, window } => {
+            format!("{}/{}.fmp4.m3u8", track_name(track), window.stem())
+        }
+        DvrFile::Init { track, from_ms } => format!("{}/init-{from_ms}.mp4", track_name(track)),
+        DvrFile::Fragment { track, start_ms } => format!("{}/{start_ms}.m4s", track_name(track)),
+        DvrFile::Mp4 {
+            from_s,
+            duration_s,
+            faststart: false,
+        } => format!("archive-{from_s}-{duration_s}.mp4"),
+        DvrFile::Mp4 {
+            from_s,
+            duration_s,
+            faststart: true,
+        } => format!("archive-{from_s}-{duration_s}.faststart.mp4"),
     })
 }
 
@@ -88,9 +106,15 @@ pub(crate) fn render(file: DvrFile) -> Option<String> {
 #[must_use]
 pub(crate) fn window(file: DvrFile, now_ms: i64) -> Option<(i64, i64)> {
     let point = |t: i64| Some((t, t.saturating_add(1)));
+    if let Some(w) = file.window().filter(|_| file.is_fmp4()) {
+        return window(w.ts_file(), now_ms);
+    }
     match file {
         DvrFile::Vod { from_s, duration_s }
         | DvrFile::Export { from_s, duration_s }
+        | DvrFile::Mp4 {
+            from_s, duration_s, ..
+        }
         | DvrFile::Thumb(ThumbFile::Vtt { from_s, duration_s }) => {
             Some((from_s * 1000, (from_s + duration_s) * 1000))
         }
@@ -98,12 +122,34 @@ pub(crate) fn window(file: DvrFile, now_ms: i64) -> Option<(i64, i64)> {
             Some((from_s * 1000, now_ms.max(from_s * 1000 + 1)))
         }
         DvrFile::Sliding { delay_s } | DvrFile::TsRel { delay_s } => point(now_ms - delay_s * 1000),
-        DvrFile::Segment { start_ms } => point(start_ms),
+        DvrFile::Segment { start_ms }
+        | DvrFile::Init {
+            from_ms: start_ms, ..
+        }
+        | DvrFile::Fragment { start_ms, .. } => point(start_ms),
         DvrFile::Thumb(ThumbFile::Jpg { at_s } | ThumbFile::Mp4 { at_s: Some(at_s) }) => {
             point(at_s * 1000)
         }
         DvrFile::Thumb(ThumbFile::Mp4 { at_s: None }) => point(now_ms),
-        DvrFile::Status | DvrFile::Key { .. } | DvrFile::Programme { .. } => None,
+        DvrFile::Status
+        | DvrFile::Key { .. }
+        | DvrFile::Programme { .. }
+        | DvrFile::Dash(_)
+        | DvrFile::Fmp4Master(_)
+        | DvrFile::Fmp4Media { .. } => None,
+    }
+}
+
+/// The segment a file names by its start, if it names one (a segment name is a start time of
+/// one archive: the upstream's differ from ours).
+fn named_segment(file: DvrFile) -> Option<i64> {
+    match file {
+        DvrFile::Segment { start_ms }
+        | DvrFile::Init {
+            from_ms: start_ms, ..
+        }
+        | DvrFile::Fragment { start_ms, .. } => Some(start_ms),
+        _ => None,
     }
 }
 
@@ -145,7 +191,7 @@ pub(super) async fn wants_remote(
     let Some(reader) = reader else {
         return Ok(true);
     };
-    if let DvrFile::Segment { start_ms } = file {
+    if let Some(start_ms) = named_segment(file) {
         // A segment name is a start time of one archive: the upstream's differ from ours.
         return Ok(reader.segment_at_async(start_ms).await?.is_none());
     }
@@ -181,7 +227,7 @@ pub(super) async fn local_covers(
     let Some(reader) = reader else {
         return Ok(false);
     };
-    if let DvrFile::Segment { start_ms } = file {
+    if let Some(start_ms) = named_segment(file) {
         return Ok(reader.segment_at_async(start_ms).await?.is_some());
     }
     let now = now_ms();
@@ -209,6 +255,13 @@ fn local_type(file: DvrFile) -> (&'static str, &'static str) {
         DvrFile::TsAbs { .. } | DvrFile::TsRel { .. } | DvrFile::Export { .. } => {
             ("video/mp2t", "no-store")
         }
+        DvrFile::Mp4 { .. } => ("video/mp4", "no-store"),
+        DvrFile::Dash(_) => ("application/dash+xml", "no-cache"),
+        DvrFile::Fmp4Master(_) | DvrFile::Fmp4Media { .. } => {
+            ("application/vnd.apple.mpegurl", "no-cache")
+        }
+        // A relayed fragment may be one at the upstream's live edge: not cached as immutable.
+        DvrFile::Init { .. } | DvrFile::Fragment { .. } => ("video/mp4", "no-cache"),
         DvrFile::Thumb(ThumbFile::Jpg { .. }) => ("image/jpeg", "private, max-age=3600"),
         DvrFile::Thumb(ThumbFile::Mp4 { .. }) => ("video/mp4", "private, max-age=3600"),
         DvrFile::Thumb(ThumbFile::Vtt { .. }) => ("text/vtt; charset=utf-8", "no-cache"),
@@ -227,9 +280,12 @@ pub(crate) fn segment_cache() -> &'static str {
 /// The text kind of `file`, when its body is a playlist or a thumbnail track.
 fn text_kind(file: DvrFile) -> Option<TextKind> {
     match file {
-        DvrFile::Vod { .. } | DvrFile::Event { .. } | DvrFile::Sliding { .. } => {
-            Some(TextKind::Playlist)
-        }
+        DvrFile::Vod { .. }
+        | DvrFile::Event { .. }
+        | DvrFile::Sliding { .. }
+        | DvrFile::Fmp4Master(_)
+        | DvrFile::Fmp4Media { .. } => Some(TextKind::Playlist),
+        DvrFile::Dash(_) => Some(TextKind::Mpd),
         DvrFile::Thumb(ThumbFile::Vtt { .. }) => Some(TextKind::Vtt),
         _ => None,
     }
@@ -238,9 +294,13 @@ fn text_kind(file: DvrFile) -> Option<TextKind> {
 /// The answer to a request over a local limit, if it is one.
 fn over_limits(file: DvrFile, dvr: &StreamDvr) -> Option<Response> {
     let max_clip_s = i64::from(dvr.max_clip_h) * 3600;
+    if let Some(w) = file.window().filter(|_| file.is_fmp4()) {
+        return over_limits(w.ts_file(), dvr);
+    }
     match file {
         DvrFile::Vod { duration_s, .. }
         | DvrFile::Export { duration_s, .. }
+        | DvrFile::Mp4 { duration_s, .. }
         | DvrFile::Thumb(ThumbFile::Vtt { duration_s, .. })
             if duration_s > max_clip_s =>
         {
@@ -259,6 +319,21 @@ fn over_limits(file: DvrFile, dvr: &StreamDvr) -> Option<Response> {
         }
         _ => None,
     }
+}
+
+/// The `Content-Disposition` of a download (`{stream}-{from}-{duration}.ts` or `.mp4`),
+/// rendered with the local stream id.
+fn export_disposition(stream: &str, file: DvrFile) -> Option<String> {
+    let (from_s, duration_s, ext) = match file {
+        DvrFile::Export { from_s, duration_s } => (from_s, duration_s, "ts"),
+        DvrFile::Mp4 {
+            from_s, duration_s, ..
+        } => (from_s, duration_s, "mp4"),
+        _ => return None,
+    };
+    Some(format!(
+        "attachment; filename=\"{stream}-{from_s}-{duration_s}.{ext}\""
+    ))
 }
 
 /// Where the bytes of a relayed body are counted.
@@ -315,11 +390,21 @@ pub(super) struct ProxyRequest<'a> {
 }
 
 impl ProxyRequest<'_> {
+    /// Whether the local config encrypts the fMP4 forms of the stream.
+    fn stream_protects_fmp4(&self) -> bool {
+        self.dvr
+            .config
+            .effective()
+            .stream(self.stream)
+            .is_some_and(|s| super::fmp4::protected(s, self.stream_dvr))
+    }
+
     /// Relays `file` through `relay`; see the module documentation.
     pub(super) async fn serve(self, relay: &DvrProxy, file: DvrFile) -> Response {
-        if self.stream_dvr.encryption.is_some() {
+        if self.stream_dvr.encryption.is_some() || (file.is_fmp4() && self.stream_protects_fmp4()) {
             // The upstream's segments are clear: never answer them for a stream that demands
-            // encryption.
+            // encryption (the fMP4 forms are encrypted with the DRM of a DASH or HLS-fMP4
+            // output).
             return plain(
                 StatusCode::NOT_FOUND,
                 "this range is not recorded on this server\n",
@@ -352,7 +437,7 @@ impl ProxyRequest<'_> {
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
             return r;
         }
-        let slot = if matches!(file, DvrFile::Export { .. }) && !self.head {
+        let slot = if matches!(file, DvrFile::Export { .. } | DvrFile::Mp4 { .. }) && !self.head {
             let max = self.dvr.config.config().settings.dvr.max_exports;
             let slot = match self.mode.peer() {
                 None => self.dvr.export_slot(max),
@@ -406,14 +491,10 @@ impl ProxyRequest<'_> {
         if !has {
             return plain(StatusCode::NOT_FOUND, "nothing recorded in this range\n");
         }
-        let disposition = match file {
-            DvrFile::Export { from_s, duration_s } => Some(format!(
-                "attachment; filename=\"{}-{from_s}-{duration_s}.ts\"",
-                self.stream
-            )),
-            _ => None,
-        };
-        let mut r = super::ts::ts_response(Body::empty(), None, disposition.as_deref());
+        let disposition = export_disposition(self.stream, file);
+        let content_type = local_type(file).0;
+        let mut r =
+            super::ts::stream_response(Body::empty(), None, disposition.as_deref(), content_type);
         r.headers_mut().insert(
             "x-content-type-options",
             HeaderValue::from_static("nosniff"),
@@ -470,12 +551,9 @@ impl ProxyRequest<'_> {
                 headers.insert(n, v);
             }
         }
-        if let DvrFile::Export { from_s, duration_s } = file
-            && relayed.header("content-disposition").is_some()
-            && let Ok(v) = HeaderValue::from_str(&format!(
-                "attachment; filename=\"{}-{from_s}-{duration_s}.ts\"",
-                self.stream
-            ))
+        if relayed.header("content-disposition").is_some()
+            && let Some(Ok(v)) =
+                export_disposition(self.stream, file).map(|d| HeaderValue::from_str(&d))
         {
             headers.insert(header::CONTENT_DISPOSITION, v);
         }
@@ -545,9 +623,20 @@ impl ProxyRequest<'_> {
             if peer.is_some() {
                 return Ok((Counter::None, None, None));
             }
-            let sessions =
-                self.dvr
-                    .sessions_of(self.state.registry.sessions(), self.stream, self.stream_dvr);
+            let protocol = if matches!(
+                file,
+                DvrFile::Dash(_) | DvrFile::Init { .. } | DvrFile::Fragment { .. }
+            ) {
+                gammity_core::SessionProtocol::Dash
+            } else {
+                gammity_core::SessionProtocol::Hls
+            };
+            let sessions = self.dvr.sessions_for(
+                self.state.registry.sessions(),
+                self.stream,
+                self.stream_dvr,
+                protocol,
+            );
             let Some(session) = sessions.touch(self.client.clone()) else {
                 return Err(Box::new(plain(StatusCode::FORBIDDEN, "session closed\n")));
             };
@@ -731,9 +820,23 @@ mod tests {
             "1796040000-preview.mp4",
             "preview.mp4",
             "thumbnails-1796040000-600.vtt",
+            "index-1796040000-120.mpd",
+            "index-1796040000-now.mpd",
+            "timeshift_rel-30.mpd",
+            "index-1796040000-120.fmp4.m3u8",
+            "video/index-1796040000-120.fmp4.m3u8",
+            "audio0/timeshift_rel-30.fmp4.m3u8",
+            "video/init-1796040000123.mp4",
+            "audio7/1796040000123.m4s",
+            "archive-1796040000-300.mp4",
+            "archive-1796040000-300.faststart.mp4",
         ] {
             assert_eq!(render(parse_file(name).unwrap()).as_deref(), Some(name));
         }
+        assert_eq!(
+            render(parse_file("timeshift_abs-1796040000.mpd").unwrap()).unwrap(),
+            "index-1796040000-now.mpd"
+        );
         // Spellings with the same meaning become the canonical one.
         assert_eq!(
             render(parse_file("archive-1796040000-120.m3u8").unwrap()).unwrap(),

@@ -27,6 +27,9 @@ use crate::sync::protocol::{ExtentFile, ExtentList, MAX_LIST, MAX_READ, RemoteEx
 
 /// Default chunk size of [`RangeReader`].
 pub const DEFAULT_CHUNK: usize = 256 * 1024;
+/// Most extents [`ArchiveReader::run_start`] walks back over (about a week of 10-minute
+/// extents).
+pub const RUN_LOOKBACK: usize = 1024;
 
 /// A recorded time range, Unix ms, end exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +303,74 @@ impl ArchiveReader {
             .segments(start_ms, start_ms)?
             .into_iter()
             .find(|m| m.start_ms == start_ms))
+    }
+
+    /// The segment that directly follows `meta` on the same timeline (the next sequence
+    /// number, no discontinuity, no gap before it), if it is recorded.
+    pub fn successor(&self, meta: &SegmentMeta) -> io::Result<Option<SegmentMeta>> {
+        let to = meta.end_ms().saturating_add(self.gap_tolerance_ms.max(1));
+        Ok(self
+            .segments(meta.start_ms, to)?
+            .into_iter()
+            .find(|m| m.start_ms > meta.start_ms)
+            .filter(|m| {
+                m.sequence == meta.sequence.wrapping_add(1) && !m.discontinuity && !m.gap_before
+            }))
+    }
+
+    /// The first segment of the run `meta` belongs to: walking back from `meta` to the
+    /// nearest segment that starts a new timeline or follows a gap (or the oldest segment of
+    /// the archive). Extents without a flagged record and without a break before them are
+    /// passed over from the extent table alone; at most [`RUN_LOOKBACK`] extents are looked
+    /// at (the result is then the first segment of the last one looked at).
+    pub fn run_start(&self, meta: &SegmentMeta) -> io::Result<SegmentMeta> {
+        if meta.discontinuity || meta.gap_before {
+            return Ok(*meta);
+        }
+        let extents = self.extents();
+        let Some(mut idx) = extents.iter().position(|e| e.name_secs == meta.extent) else {
+            return Ok(*meta);
+        };
+        let tol = self.gap_tolerance_ms;
+        let mut upto = meta.start_ms;
+        for _ in 0..RUN_LOOKBACK {
+            let e = extents[idx];
+            if e.has_gaps() || e.has_discontinuities() {
+                let segs = self.segments(e.start_ms, upto)?;
+                if let Some(m) = segs
+                    .iter()
+                    .rev()
+                    .filter(|m| m.extent == e.name_secs && m.start_ms <= upto)
+                    .find(|m| m.discontinuity || m.gap_before)
+                {
+                    return Ok(*m);
+                }
+            }
+            let boundary = idx.checked_sub(1).map(|i| extents[i]).is_none_or(|p| {
+                e.start_ms - p.end_ms > tol
+                    || e.first_seq != p.last_seq.wrapping_add(1)
+                    || e.imported() != p.imported()
+            });
+            if boundary {
+                break;
+            }
+            idx -= 1;
+            upto = extents[idx].end_ms;
+        }
+        let first = extents[idx].start_ms;
+        Ok(self.segment_at(first)?.unwrap_or(*meta))
+    }
+
+    /// [`ArchiveReader::successor`] on the blocking pool.
+    pub async fn successor_async(&self, meta: SegmentMeta) -> io::Result<Option<SegmentMeta>> {
+        let r = self.clone();
+        blocking(move || r.successor(&meta)).await
+    }
+
+    /// [`ArchiveReader::run_start`] on the blocking pool.
+    pub async fn run_start_async(&self, meta: SegmentMeta) -> io::Result<SegmentMeta> {
+        let r = self.clone();
+        blocking(move || r.run_start(&meta)).await
     }
 
     /// Reads one segment. `None` when its extent was removed.

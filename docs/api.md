@@ -590,7 +590,10 @@ Admin. Deletes the closed extents that ended at or before `before`. Answers `{ e
 Operator. The catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts`
 (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a
 play listener). Answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; `404 dvr_not_found`,
-`400` for a range over `max_clip_h` (see [dvr.md](dvr.md#access)).
+`400` for a range over `max_clip_h` (see [dvr.md](dvr.md#access)). The DASH, HLS-fMP4 and MP4 forms of the same
+windows follow from these names: `.mpd` instead of `.m3u8`, `.m3u8?container=fmp4` (or `.fmp4.m3u8`), and
+`archive-{from}-{duration}.mp4` (`?faststart=1` for a progressive file) instead of the `.ts` clip; see
+[dvr.md](dvr.md#catch-up-over-dash-and-hls-fmp4-mp4-export).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1384,7 +1387,9 @@ requester may play, on listeners with the `play` role when `http.playlist.enable
 else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:
 signed requests of the other cluster nodes only (keys from the cluster secret; a `link.peers` id is refused there, a
 node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`,
-`streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode), `catalogue`, `watch`, `epg.xml.gz`. See
+`streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode, every file form of
+[dvr.md](dvr.md#catch-up-over-hls) including the DASH, HLS-fMP4 and MP4 ones, never encrypted), `catalogue`, `watch`,
+`epg.xml.gz`. See
 [link.md](link.md).
 
 The test and probe routes (`POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`,

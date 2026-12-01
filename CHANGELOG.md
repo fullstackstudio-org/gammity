@@ -9,6 +9,21 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- The archive as fMP4 (AD-68): DASH and HLS-fMP4 catch-up and an MP4 export, next to the TS forms and with the same
+  names. Below `/dvr/{stream}/` (and the Flussonic alias): `index-{from}-{duration}.mpd` (static),
+  `index-{from}-now.mpd`, `timeshift_abs-{from}.mpd` and `timeshift_rel-{seconds}.mpd` (dynamic), the HLS names with
+  `.fmp4.m3u8` or `.m3u8?container=fmp4`, the track files `{track}/init-{from_ms}.mp4` and `{track}/{start_ms}.m4s`,
+  and `archive-{from}-{duration}.mp4` (fragmented; `?faststart=1` gives a progressive file with the `moov` first,
+  built through a temporary file, at most 4 GiB of TS). Nothing extra is recorded: each archived segment is remuxed per
+  request into one fragment per track, placed on a timeline that follows from its own PTS and wall-clock start, so a
+  fragment has the same bytes on every node; a small cache (64 MiB) and one remux per segment for concurrent
+  requests keep the cost down, with remuxing off the stream workers. Periods start at gaps, discontinuities, timestamp
+  jumps and decoder configuration changes. Access, sessions and limits follow the TS forms (`dash` for manifests and
+  track files, `hls` for the playlists, `http_ts` for the export); MPEG-2 video answers `unsupported codec`. When a
+  DASH or HLS-fMP4 output of the stream has `drm`, the fMP4 forms are encrypted with the same `drm` block; with only
+  `dvr.encryption` they are refused (403) rather than served clear. The link relay and the cluster fallback relay the
+  new forms by their canonical names and rewrite relayed manifests and playlists. See
+  [docs/dvr.md](docs/dvr.md#catch-up-over-dash-and-hls-fmp4-mp4-export).
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
   one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them

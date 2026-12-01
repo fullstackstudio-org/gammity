@@ -152,7 +152,7 @@ impl SampleEntry {
     }
 }
 
-fn language_code(lang: Option<&str>) -> u16 {
+pub(super) fn language_code(lang: Option<&str>) -> u16 {
     let code = lang
         .filter(|l| l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
         .unwrap_or("und");
@@ -160,7 +160,7 @@ fn language_code(lang: Option<&str>) -> u16 {
         .fold(0u16, |acc, b| (acc << 5) | u16::from(b - 0x60))
 }
 
-const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+pub(super) const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
 /// Writes the init segment of one track.
 pub fn init_segment(entry: &SampleEntry, timescale: u32, language: Option<&str>) -> Vec<u8> {
@@ -359,7 +359,7 @@ fn esds(w: &mut BoxWriter, oti: u8, dsi: Option<&[u8]>) {
     w.end();
 }
 
-fn sample_entry(w: &mut BoxWriter, entry: &SampleEntry) {
+pub(super) fn sample_entry(w: &mut BoxWriter, entry: &SampleEntry) {
     match entry {
         SampleEntry::Avc(c) => {
             w.begin(b"avc1");
@@ -474,6 +474,30 @@ pub fn chunk_protected(
     video: bool,
     protection: Option<&FragmentProtection>,
 ) -> Vec<u8> {
+    chunk_of_track(
+        TRACK_ID,
+        styp,
+        sequence,
+        base_decode_time,
+        samples,
+        data,
+        video,
+        protection,
+    )
+}
+
+/// [`chunk_protected`] for track `track_id` (files with several tracks).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chunk_of_track(
+    track_id: u32,
+    styp: bool,
+    sequence: u32,
+    base_decode_time: u64,
+    samples: &[SampleInfo],
+    data: &[&[u8]],
+    video: bool,
+    protection: Option<&FragmentProtection>,
+) -> Vec<u8> {
     let data_len: usize = data.iter().map(|d| d.len()).sum();
     let mut w = BoxWriter {
         buf: Vec::with_capacity(data_len + 128 + samples.len() * 16),
@@ -499,7 +523,7 @@ pub fn chunk_protected(
     w.begin(b"traf");
     // default-base-is-moof
     w.begin_full(b"tfhd", 0, 0x02_0000);
-    w.u32(TRACK_ID);
+    w.u32(track_id);
     w.end();
     w.begin_full(b"tfdt", 1, 0);
     w.u64(base_decode_time);
