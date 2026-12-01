@@ -61,7 +61,7 @@ pub use input::{
     DvbInput, FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex,
     HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput,
     Input, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode,
-    StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
+    StableMode, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
     Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams,

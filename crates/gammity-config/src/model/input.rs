@@ -172,6 +172,18 @@ impl Input {
         }
     }
 
+    /// The stable mode (delay buffer, redundant sources) of a network input, if configured.
+    #[must_use]
+    pub fn stable(&self) -> Option<&StableMode> {
+        match self {
+            Self::Udp(i) => i.stable.as_ref(),
+            Self::Http(i) => i.stable.as_ref(),
+            Self::Hls(i) => i.stable.as_ref(),
+            Self::Srt(i) => i.stable.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The configured failover priority, if set (1 = highest).
     #[must_use]
     pub fn priority(&self) -> Option<u32> {
@@ -258,6 +270,11 @@ pub struct UdpInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub igmp_renew_s: Option<u32>,
+    /// Stable mode for an unstable source: a delay buffer between the input and the stream,
+    /// paced by the source's PCR, and optionally redundant sources merged with this one. See
+    /// docs/inputs.md, "Unstable internet sources".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -317,6 +334,15 @@ pub struct HttpInput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub tls_verify: bool,
+    /// Alternate URLs with the same content (other CDN edges or hosts). A failing request
+    /// moves to the next healthy one; the URLs are scored by their recent results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
+    /// Stable mode for an unstable source: a delay buffer between the input and the stream,
+    /// paced by the source's PCR, and optionally redundant sources merged with this one. See
+    /// docs/inputs.md, "Unstable internet sources".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,10 +449,89 @@ pub struct HlsInput {
     #[schemars(transform = d::hls_live_edge_segments::schema)]
     #[schemars(range(min = 1))]
     pub live_edge_segments: u32,
+    /// Alternate URLs with the same content (other CDN edges or hosts). A failing request
+    /// moves to the next healthy one; the URLs are scored by their recent results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
+    /// Adaptive variant choice: when segments download at less than 1.2 times real time for
+    /// three segments in a row, play the next lower variant of the master playlist; go back
+    /// up after a healthy minute. Off by default (the configured `variant` is kept).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub abr: bool,
+    /// Stable mode for an unstable source: a delay buffer between the input and the stream,
+    /// paced by the source's PCR, and optionally redundant sources merged with this one. See
+    /// docs/inputs.md, "Unstable internet sources".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+}
+
+/// Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,
+/// paced by the source's own PCR, so stalls, slow segments and short outages are absorbed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StableMode {
+    /// How far (seconds) the output runs behind the source: the size of the buffer that
+    /// absorbs stalls.
+    #[serde(
+        default = "d::stable_delay_s::get",
+        skip_serializing_if = "d::stable_delay_s::is"
+    )]
+    #[schemars(transform = d::stable_delay_s::schema)]
+    #[schemars(range(min = 10, max = 60))]
+    pub delay_s: u32,
+    /// When the buffer holds more than this (seconds), after an outage, it skips forward to
+    /// `delay_s` at a keyframe. Default: twice `delay_s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 11, max = 300))]
+    pub max_delay_s: Option<u32>,
+    /// Seconds without output when the buffer runs dry, before the input counts as failed
+    /// and the normal failover takes over.
+    #[serde(
+        default = "d::stable_hold_s::get",
+        skip_serializing_if = "d::stable_hold_s::is"
+    )]
+    #[schemars(transform = d::stable_hold_s::schema)]
+    #[schemars(range(min = 1, max = 60))]
+    pub hold_s: u32,
+    /// Bit-rate cap (Mbit/s) that bounds the memory of the buffer: it never holds more than
+    /// `max_delay_s` times this rate; beyond it the oldest data is dropped at a keyframe.
+    #[serde(
+        default = "d::stable_max_bitrate_mbps::get",
+        skip_serializing_if = "d::stable_max_bitrate_mbps::is"
+    )]
+    #[schemars(transform = d::stable_max_bitrate_mbps::schema)]
+    #[schemars(range(min = 1, max = 200))]
+    pub max_bitrate_mbps: u32,
+    /// Other inputs of this stream (ids) with the same programme, fetched at the same time
+    /// and merged with this one per GOP: the first complete, error-free GOP wins, so a loss
+    /// on one source does not reach the output. Sources whose timestamps do not line up
+    /// (different encoders) are used as a hot standby instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redundant: Vec<String>,
+}
+
+impl Default for StableMode {
+    fn default() -> Self {
+        Self {
+            delay_s: d::stable_delay_s::get(),
+            max_delay_s: None,
+            hold_s: d::stable_hold_s::get(),
+            max_bitrate_mbps: d::stable_max_bitrate_mbps::get(),
+            redundant: Vec::new(),
+        }
+    }
+}
+
+impl StableMode {
+    /// The effective `max_delay_s`: the configured value or twice `delay_s`.
+    #[must_use]
+    pub fn max_delay_s(&self) -> u32 {
+        self.max_delay_s.unwrap_or(self.delay_s.saturating_mul(2))
+    }
 }
 
 /// SRT connection mode.
@@ -510,6 +615,11 @@ pub struct SrtInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub statsout_s: Option<u32>,
+    /// Stable mode for an unstable source: a delay buffer between the input and the stream,
+    /// paced by the source's PCR, and optionally redundant sources merged with this one. See
+    /// docs/inputs.md, "Unstable internet sources".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]

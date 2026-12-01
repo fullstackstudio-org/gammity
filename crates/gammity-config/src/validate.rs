@@ -15,9 +15,9 @@ use crate::{
         EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
         HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
         PlayRequire, PreviewMode, Processing, PsiMode, RtmpOutputMode, RtspInput, RtspTransport,
-        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
-        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
-        UdpInput, UdpOutput,
+        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StableMode, StaticAuthBackend,
+        Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks,
+        Subtitles, UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -1044,6 +1044,9 @@ impl Validator {
             }
             self.input(&ibase, input);
             self.input_descramble(c, &ibase, input, s);
+            if let Some(stable) = input.stable() {
+                self.stable(&format!("{ibase}.stable"), input, stable, s);
+            }
         }
 
         if let Some(t) = s.backup.down_after_s {
@@ -1227,6 +1230,59 @@ impl Validator {
         }
     }
 
+    /// The `stable` block of an input of stream `s`.
+    fn stable(&mut self, base: &str, input: &Input, stable: &StableMode, s: &Stream) {
+        self.range(&format!("{base}.delay_s"), stable.delay_s.into(), 10, 60);
+        self.range(&format!("{base}.hold_s"), stable.hold_s.into(), 1, 60);
+        self.range(
+            &format!("{base}.max_bitrate_mbps"),
+            stable.max_bitrate_mbps.into(),
+            1,
+            200,
+        );
+        if let Some(max) = stable.max_delay_s {
+            if max <= stable.delay_s {
+                self.error(
+                    &format!("{base}.max_delay_s"),
+                    "must be larger than delay_s",
+                );
+            } else {
+                self.range(&format!("{base}.max_delay_s"), max.into(), 11, 300);
+            }
+        }
+        for (k, id) in stable.redundant.iter().enumerate() {
+            let path = format!("{base}.redundant[{k}]");
+            if id == input.id() {
+                self.error(&path, "an input cannot be redundant with itself");
+            } else if stable.redundant[..k].contains(id) {
+                self.error(&path, format!("{id:?} is listed twice"));
+            } else {
+                match s.inputs.iter().find(|i| i.id() == id) {
+                    None => self.error(&path, format!("no input {id:?} in this stream")),
+                    Some(other) if !matches!(other.kind(), "udp" | "http" | "hls" | "srt") => {
+                        self.error(
+                            &path,
+                            format!(
+                                "input {id:?} is of type {}: only udp, http, hls and srt inputs \
+                                 can be merged",
+                                other.kind()
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    fn mirrors(&mut self, base: &str, mirrors: &[String]) {
+        for (k, url) in mirrors.iter().enumerate() {
+            if !is_http_url(url) {
+                self.error(&format!("{base}.mirrors[{k}]"), URL_RULE);
+            }
+        }
+    }
+
     fn udp_input(&mut self, base: &str, i: &UdpInput) {
         if let Some(source) = i.source {
             if !i.address.is_multicast() {
@@ -1260,6 +1316,7 @@ impl Validator {
             self.secret(&format!("{base}.headers.{name}"), value);
         }
         self.min(&format!("{base}.connect_timeout_s"), i.connect_timeout_s, 1);
+        self.mirrors(base, &i.mirrors);
     }
 
     fn hls_input(&mut self, base: &str, i: &HlsInput) {
@@ -1275,6 +1332,7 @@ impl Validator {
             i.live_edge_segments,
             1,
         );
+        self.mirrors(base, &i.mirrors);
     }
 
     fn rtsp_input(&mut self, base: &str, i: &RtspInput) {

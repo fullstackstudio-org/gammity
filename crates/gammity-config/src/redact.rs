@@ -148,6 +148,16 @@ pub fn redact(value: &mut Value) {
                     if let Value::Object(entries) = v {
                         entries.values_mut().for_each(redact_string);
                     }
+                } else if key == "mirrors" && v.is_array() {
+                    // The mirror URLs of an HLS or HTTP input; other `mirrors` hold objects.
+                    if let Value::Array(items) = v {
+                        for item in items {
+                            match item {
+                                Value::String(s) => *s = redact_url(s),
+                                other => redact(other),
+                            }
+                        }
+                    }
                 } else if key == "url" && v.is_string() {
                     if let Value::String(s) = v {
                         *s = redact_url(s);

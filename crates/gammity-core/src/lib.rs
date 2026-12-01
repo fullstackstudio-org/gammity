@@ -23,6 +23,7 @@
 //! - [`mux`]: the MPTS multiplexer (pure core, SI, EIT) and its runtime ([`mux::MuxManager`]).
 //! - [`publisher`]: the running multiplexes as publishers next to the streams.
 //! - [`scte35`]: SCTE-35 cue log (analyzer) and manual cue insertion.
+//! - [`stable`]: stable mode for unstable network sources (delay buffer, redundant merge).
 #![forbid(unsafe_code)]
 
 pub mod access;
@@ -44,6 +45,7 @@ pub mod runtime;
 pub mod scte35;
 pub mod session;
 pub mod source;
+pub mod stable;
 pub mod stats;
 pub mod stream;
 pub mod supervisor;
