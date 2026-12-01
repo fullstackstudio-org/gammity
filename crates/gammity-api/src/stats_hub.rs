@@ -1114,11 +1114,27 @@ fn build_row(
         .iter()
         .filter(|o| o.enabled() && !matches!(o, gammity_config::model::Output::Link(_)))
         .count();
+    // An on-demand HLS/DASH output waits (`Idle`) while nobody watches: that is its normal
+    // state, so it counts as running for the health of the stream.
+    let on_demand: std::collections::HashSet<&str> = cfg
+        .outputs
+        .iter()
+        .filter_map(|o| match o {
+            gammity_config::model::Output::Hls(h) if h.on_demand => Some(h.id.as_str()),
+            gammity_config::model::Output::Dash(d) if d.on_demand => Some(d.id.as_str()),
+            _ => None,
+        })
+        .collect();
     let outputs_running = info.as_ref().map_or(0, |i| {
         i.outputs
             .iter()
             .filter(|o| o.id.as_str() != gammity_dvr::OUTPUT_ID)
-            .filter(|o| *o.status.borrow() == gammity_core::OutputStatus::Running)
+            .filter(|o| {
+                let status = o.status.borrow();
+                *status == gammity_core::OutputStatus::Running
+                    || (*status == gammity_core::OutputStatus::Idle
+                        && on_demand.contains(o.id.as_str()))
+            })
             .count()
     });
 

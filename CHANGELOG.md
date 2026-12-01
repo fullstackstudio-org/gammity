@@ -79,6 +79,7 @@ All notable changes to gammity are documented in this file. The format is based 
   over two GPUs), skipped without NVIDIA GPUs and ffmpeg NVENC unless `E2E_REQUIRE` names `nvenc`.
 
 ### Fixed
+- A stream with an on-demand HLS or DASH output (`on_demand: true`) showed as degraded ("1 of 3 outputs not running") while nobody watched: an on-demand output that waits for viewers now counts as running.
 
 - `ffmpeg` installed after gammity started is found without a restart: while it is missing, the preview outputs
   and the transcoders look for it again every 60 seconds, and `POST /transcoding/capabilities/refresh` does so at

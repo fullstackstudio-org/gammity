@@ -1554,3 +1554,44 @@ async fn a_stream_whose_input_stops_sending_goes_off_air() {
     tokio::time::sleep(std::time::Duration::from_secs(8)).await;
     assert_ne!(row(&h.rows().await, "u")["status"], "onair");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_on_demand_hls_output_without_viewers_does_not_degrade_the_stream() {
+    let port = {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port()
+    };
+    let stream = format!(
+        r#"{{ "id": "d", "inputs": [{{ "type": "udp", "id": "in", "address": "127.0.0.1", "port": {port} }}],
+             "outputs": [{{ "type": "http_ts", "id": "http" }},
+                         {{ "type": "hls", "id": "hls", "on_demand": true }}] }}"#
+    );
+    let h = Harness::start("ondemand", &config_text(&[stream])).await;
+    let data = std::fs::read(fixture("h264_aac_spts.ts")).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut i = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let end = (i + 1316).min(data.len());
+                let _ = sock.send_to(&data[i..end], ("127.0.0.1", port));
+                i = if end >= data.len() { 0 } else { end };
+                std::thread::sleep(std::time::Duration::from_micros(1500));
+            }
+        })
+    };
+    // Nobody watches the HLS output, so it waits; the stream must still count all outputs.
+    h.wait_until(
+        "the stream is on air with every output counted",
+        async |h| {
+            let rows = h.rows().await;
+            let r = row(&rows, "d");
+            r["status"] == "onair" && r["outputs_total"] == 2 && r["outputs_running"] == 2
+        },
+    )
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    sender.join().unwrap();
+}
