@@ -416,7 +416,7 @@ export interface Cluster {
    * characters. Changing it needs a restart. */
   secret: Secret;
   /** What every node shares through the controller (AD-55, task 15.3): sections and
-   * selectors such as `"softcam"`, `"epg.sources"`, `"settings.cas"`,
+   * selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
    * `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
    * local to the node. A group's `sync` wins for its members, section by section. Absent
    * here and on every group: nothing is shared. */
@@ -472,7 +472,7 @@ export interface ClusterSync {
    * (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`). */
   exclude?: string[];
   /** The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
-   * `"settings.cas"`, `"link.mirrors"`), entries of a list by tag or id pattern
+   * `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
    * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
    * whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
    * streams, multiplexes, transcoders, transcode_profiles, softcam and cas). */

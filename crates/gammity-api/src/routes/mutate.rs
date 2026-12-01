@@ -395,8 +395,9 @@ where
     let cluster = api.cluster().cloned();
     let gate_cluster = cluster.clone();
     let gate_actor = meta.actor.clone();
-    let written: Arc<std::sync::Mutex<Option<SharedRev>>> = Arc::default();
+    let written: Arc<std::sync::Mutex<Option<Committed>>> = Arc::default();
     let gate_written = Arc::clone(&written);
+    let base = store.revision();
     let result = tokio::task::spawn_blocking(move || {
         // In a cluster that shares config, a change of shared parts is refused on a node
         // that is not the controller, and on the controller stored on a majority of the
@@ -406,12 +407,17 @@ where
                 return mutate(config);
             };
             let before = config.clone();
+            let prepared = cluster.shared().prepare(&cluster, config)?;
             mutate(config)?;
-            if let Some(rev) = cluster.shared_gate(&before, config, gate_actor)? {
+            if let Some(rev) = cluster.shared_gate(&before, config, gate_actor, &prepared)? {
                 tag.set(rev.to_string());
                 *gate_written
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rev);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Committed {
+                    rev,
+                    before: Arc::new(before),
+                    after: Arc::new(config.clone()),
+                });
             }
             Ok(())
         };
@@ -429,13 +435,14 @@ where
         Ok::<_, MutationError>((applied, plan))
     })
     .await;
+    let committed = written
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     match result {
         Ok(Ok((applied, mut plan))) => {
-            let rev = *written
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let (Some(c), Some(rev)) = (&cluster, rev) {
-                c.shared().mark_applied(rev, applied.revision.clone());
+            if let (Some(c), Some(done)) = (&cluster, &committed) {
+                c.shared().mark_applied(done.rev, applied.revision.clone());
             }
             plan.cluster = cluster
                 .as_ref()
@@ -456,6 +463,46 @@ where
             }))
             .into_response()
         }
+        Ok(Err(e)) if committed.is_some() => {
+            // The shared revision is committed on a majority, so it takes effect cluster-wide
+            // (the controller applies it to itself as soon as it can): never report it as a
+            // change that did not happen, and record who made it.
+            let Some(done) = committed else {
+                return error_response(&e);
+            };
+            tracing::error!(rev = %done.rev, "a change of shared config is committed cluster-wide but could not be written here: {e}");
+            if let Some(request) = crate::audit::context::current() {
+                let mut hint = request.hint();
+                hint.detail = Some(json!({
+                    "shared_revision": done.rev.to_string(),
+                    "local_write_failed": true,
+                }));
+                request.set_hint(hint);
+            }
+            api.audit().config_change(
+                crate::audit::context::current().as_deref(),
+                done.before,
+                done.after,
+                base.short(),
+                base.short(),
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": {
+                        "code": "shared_committed_local_failed",
+                        "message": format!(
+                            "the change is committed cluster-wide as shared revision {} but could not be written on this controller ({e}); the controller will apply it",
+                            done.rev
+                        ),
+                        "details": [],
+                    },
+                    "shared_revision": done.rev.to_string(),
+                })),
+            )
+                .into_response()
+        }
         Ok(Err(MutationError::Rejected { code, message, .. })) if code == "not_controller" => {
             not_controller_response(api, &message)
         }
@@ -467,6 +514,13 @@ where
             &[],
         ),
     }
+}
+
+/// A shared revision a change committed before its local write.
+struct Committed {
+    rev: SharedRev,
+    before: Arc<Config>,
+    after: Arc<Config>,
 }
 
 /// `409 not_controller`: shared config is changed on the controller; the answer names it

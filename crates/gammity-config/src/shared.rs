@@ -4,7 +4,7 @@
 //!
 //! - `cluster.sync` (every node) and `cluster.groups[].sync` (the members of a group) list
 //!   the shared parts as selectors ([`Selector`]): a section (`"auth"`), a part of a section
-//!   (`"epg.sources"`, `"settings.cas"`), entries of a list (`"streams:tag=news"`,
+//!   (`"epg.sources"`, `"settings.failover"`), entries of a list (`"streams:tag=news"`,
 //!   `"streams:id=npo-*"`), `"<section>:none"` or `"defaults"`. `exclude` keeps parts of what
 //!   is shared local. Everything not listed stays local.
 //! - Per node the selectors become [`Piece`]s ([`node_pieces`]): the cluster-wide pieces,
@@ -145,7 +145,7 @@ const DEFAULTS: &[&str] = &[
 /// Keys of a section that stay local whatever is shared (`settings.data_dir`), and the only
 /// key of `link` that may be shared (AD-72: `link.mirrors`; the peers, upstreams and SRT port
 /// are a node's own trust relations).
-const LOCAL_ONLY: &[(&str, &str)] = &[("settings", "data_dir")];
+const LOCAL_ONLY: &[(&str, &str)] = &[("settings", "data_dir"), ("settings", "config_writable")];
 
 fn kind_of(section: &str) -> Option<(&'static str, Kind)> {
     SECTIONS.iter().find(|(s, _)| *s == section).copied()
@@ -284,7 +284,11 @@ impl Selector {
         if kind == Kind::PartsOnly {
             return Err(format!(
                 "\"{text}\" can only be shared in parts, for example \"{text}.{}\"",
-                if section == "link" { "mirrors" } else { "cas" }
+                if section == "link" {
+                    "mirrors"
+                } else {
+                    "failover"
+                }
             ));
         }
         Ok(vec![Self::Section(section)])
@@ -812,13 +816,31 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
                     piece.key()
                 ));
             }
-            let mut list: Vec<Value> = match root.remove(section) {
-                Some(Value::Array(items)) => {
-                    items.into_iter().filter(|e| !piece.holds(e)).collect()
+            // A shared entry the node already has (same id or name) takes the place of the
+            // node's one; the others are appended in the order of the document. So applying
+            // the documents of a config to that config changes nothing, and a node keeps the
+            // order of its list when only the order of the document changes.
+            let key = piece.entry_key();
+            let name = |e: &Value| e.get(key).and_then(Value::as_str).map(str::to_owned);
+            let mut fresh: Vec<Option<&Value>> = entries.iter().map(Some).collect();
+            let mut list: Vec<Value> = Vec::new();
+            if let Some(Value::Array(items)) = root.remove(section) {
+                for item in items {
+                    if !piece.holds(&item) {
+                        list.push(item);
+                        continue;
+                    }
+                    let own = name(&item);
+                    if let Some(slot) = fresh
+                        .iter_mut()
+                        .find(|s| s.is_some_and(|e| own.is_some() && name(e) == own))
+                        && let Some(entry) = slot.take()
+                    {
+                        list.push(entry.clone());
+                    }
                 }
-                _ => Vec::new(),
-            };
-            list.extend(entries.iter().cloned());
+            }
+            list.extend(fresh.into_iter().flatten().cloned());
             if !list.is_empty() {
                 root.insert(section.to_owned(), Value::Array(list));
             }
@@ -926,6 +948,38 @@ pub fn rebuild(previous: &Docs, config: &Config, own: &[Piece], all: &[Piece]) -
     }
     docs.retain(|_, d| !d.is_empty());
     docs
+}
+
+/// For a change made from a view of the config that lacked the shared state (a whole
+/// `PUT /config` on a controller that had not applied the newest documents yet): every shared
+/// part the change left as it was in `before` takes its document, and so does the manifest.
+/// Parts the change did change keep the change. So a change built on a stale view never
+/// reverts the shared state by accident.
+pub fn refresh_untouched(
+    before: &Config,
+    after: &Config,
+    manifest: &Manifest,
+    docs: &Docs,
+) -> Result<Config, Vec<String>> {
+    let (Some(b), Some(a)) = (&before.cluster, &after.cluster) else {
+        return Ok(after.clone());
+    };
+    let mut cluster = a.clone();
+    if Manifest::of(a) == Manifest::of(b) {
+        cluster.sync.clone_from(&manifest.sync);
+        cluster.groups.clone_from(&manifest.groups);
+    }
+    let pieces = node_pieces(&cluster, &cluster.id)?;
+    let mut next = after.clone();
+    next.cluster = Some(cluster);
+    let jb = serde_json::to_value(before).map_err(|e| vec![e.to_string()])?;
+    let mut json = serde_json::to_value(&next).map_err(|e| vec![e.to_string()])?;
+    let untouched: Vec<Piece> = pieces
+        .into_iter()
+        .filter(|p| extract_piece(&json, p) == extract_piece(&jb, p))
+        .collect();
+    overlay_json(&mut json, &untouched, docs)?;
+    crate::load::parse_value(&json).map_err(|e| vec![e.to_string()])
 }
 
 /// Whether a change from `before` to `after` on node `node` touches shared config: the
@@ -1213,6 +1267,27 @@ mod tests {
     }
 
     #[test]
+    fn a_change_from_a_stale_view_keeps_the_shared_state_where_it_changed_nothing() {
+        let before = config(
+            "a",
+            json!({ "cluster": { "sync": { "share": ["streams", "epg"] } },
+                    "streams": [stream("old", &[])], "epg": { "id_map": { "k": "old" } } }),
+        );
+        let mut docs = Docs::new();
+        let doc = docs.entry(CLUSTER_SCOPE.to_owned()).or_default();
+        doc.insert("streams".to_owned(), json!([stream("new", &[])]));
+        doc.insert("epg".to_owned(), json!({ "id_map": { "k": "shared" } }));
+        let manifest = Manifest::of(before.cluster.as_ref().unwrap());
+        // The change only edits the EPG map: the streams take the shared state, the EPG map
+        // keeps the change.
+        let mut after = before.clone();
+        after.epg.id_map.insert("k".to_owned(), "edited".to_owned());
+        let out = refresh_untouched(&before, &after, &manifest, &docs).unwrap();
+        assert_eq!(out.streams[0].id, "new");
+        assert_eq!(out.epg.id_map["k"], "edited");
+    }
+
+    #[test]
     fn touches_shared_sees_shared_parts_and_the_manifest_only() {
         let before = config(
             "b",
@@ -1305,6 +1380,19 @@ mod tests {
             prop_assert_eq!(&extract(&out, &pieces), &docs);
             // Idempotent.
             prop_assert_eq!(&overlay(&out, &manifest, &docs).unwrap(), &out);
+            // The documents of a config change nothing in that config (the controller does
+            // not write again what it just wrote), whatever the order of its lists.
+            prop_assert_eq!(&overlay(&controller, &manifest, &docs).unwrap(), &controller);
+            // A shuffled document does not reorder a node that has the entries already.
+            let mut reversed = docs;
+            for doc in reversed.values_mut() {
+                for value in doc.values_mut() {
+                    if let Value::Array(items) = value {
+                        items.reverse();
+                    }
+                }
+            }
+            prop_assert_eq!(&overlay(&out, &manifest, &reversed).unwrap(), &out);
             // Local keys untouched: every value no piece covers is the local one.
             let lj = serde_json::to_value(&local).unwrap();
             let oj = serde_json::to_value(&out).unwrap();

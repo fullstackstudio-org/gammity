@@ -342,15 +342,23 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 |---|---|
 | `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble` | the whole section |
 | `users`, `api_tokens`, `streams`, `multiplexes`, `adapters`, `softcam`, `cas`, `transcoders`, `transcode_profiles` | every entry of the list |
-| `<section>.<key>`, for example `epg.sources`, `settings.cas`, `settings.failover`, `link.mirrors` | one key of a section (`settings` and `link` only this way) |
+| `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
 | `<section>:none` | nothing: the section stays local, also when `cluster.sync` shares it |
 | `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` |
 
 Never shared: `version`, `http`, `cluster` (except its `sync` and `groups`, see below), `settings.data_dir`,
 `link.peers`, `link.upstreams` and `link.srt_port` (a node's trust relations with servers outside the cluster are its
-own). A list entry that a node holds locally and that a shared selector chooses (a local stream tagged `news` above)
-is replaced by the shared ones; a local entry that no selector chooses stays.
+own), and `settings.config_writable`. A list entry that a node holds locally and that a shared selector chooses (a
+local stream tagged `news` above) is replaced by the shared one with the same id in its place, or removed when the
+document has none; shared entries the node does not have yet are appended. A local entry that no selector chooses
+stays.
+
+**Deviation from AD-55: `cluster.nodes` stays local.** AD-55 lists the `nodes` part of `cluster` as shared. Each node
+keeps its own `cluster.nodes` (URLs, roles and capacity of every node), because the node list decides who the
+candidates are and how a node reaches the others; distributing it through the very store that depends on it would
+let one bad edit cut the cluster off. Keep `cluster.nodes` the same on every node (it is validated against the shared
+`cluster.groups`: a group naming an unknown node makes that node refuse the document).
 
 **Who shares what.** `cluster.sync` applies to every node. A group's `sync` wins for its members, section by
 section: in the example, n2 and n3 take `auth`, `users` and `epg.sources` from the cluster, but `streams` only with
@@ -376,7 +384,27 @@ file and acknowledged:
 When the first step fails the answer is `503 shared_write_failed` and nothing changes anywhere. When the second step
 does not reach a majority the answer is `503 shared_write_unknown`: some candidates committed the change and the
 next controller decides whether it stays (reload and check). A controller that just took over answers
-`503 shared_not_ready` for a moment.
+`503 shared_not_ready` for a moment. Every check of the controller's own write (validation, secret placeholders, the
+canonical form loading back) runs before the first step, so a change refused for one of them is never stored. When
+the revision is committed but the controller's own file then cannot be written (a full disk, a read-only directory),
+the answer is `503 shared_committed_local_failed` with the `shared_revision`: the change takes effect on every node,
+the controller writes it to its own file as soon as it can, and its audit log records it with the real actor
+(`detail.local_write_failed`).
+
+**A controller that is behind or refuses the state.** A change on the controller is made on top of the newest
+acknowledged state, also when the controller has not applied it yet or refuses it (it does not validate with the
+controller's local config, for example a shared stream names an EPG source this node lacks). Shared parts the change
+leaves as they were in the controller's file take the state (so a `PUT /config` from a view without the newest shared
+state never reverts it). A change that does not fix the problem is answered `422 shared_base_refused`, naming the
+problems; a change that fixes it (adds the EPG source) goes through and brings the controller in step.
+
+**Who may write.** A candidate stores, commits and adopts only for a sender that is a controller candidate of its own
+config, with the same list of candidates (a fingerprint of the sorted list travels with every put and adopt;
+`candidates_differ` otherwise), in a term the candidate knows from the election (`unknown_term` for a higher one).
+The first node that adopts or writes in a term owns it: puts, commits and adopts of that term from another node are
+refused (`other_owner`). Changing the set of candidates is not safe while changes of shared config are made: change
+the candidates (see [Changing the candidates](#controller-election)) while nobody edits shared config, and check
+that every node is in sync (`shared.applied` equals the controller's `shared.committed`) before and after.
 
 **Taking over.** A new controller first asks every candidate for its committed revision; each answer is also a
 promise to refuse puts and commits of older terms. From a majority of answers it takes the newest committed
@@ -413,11 +441,15 @@ the controller distributed them. The plan of a change (`POST .../plan` and the a
 
 **Where a stream runs.** `streams[].cluster.nodes` limits a stream to the named nodes: on any other node it stays in
 the config (references to it stay valid) but does not run. Use it for shared streams that only some nodes should run.
+Such a stream is still validated on every node that holds it: the EPG source, adapter or softcam it names must exist
+there too (define them on every node, or share them).
 
 **Limits.** The controller reads the documents out of its own config, for the parts it applies itself. The parts of
-a group the controller is not a member of get no document from it yet (the members keep their own values, and
-after a controller change they keep the document the previous controller wrote): make the controller candidates members of every group whose shared parts you change (a candidate in a
-group runs that group's shared streams unless `streams[].cluster.nodes` says otherwise). A shared state larger than
+a group the controller is not a member of get no document from it (the members keep their own values, and after a
+controller change they keep the document the previous controller wrote). The parts of a group without any controller
+candidate among its members are frozen until a candidate joins the group (validation warns about it). Make the
+controller candidates members of every group whose shared parts you change (a candidate in a group runs that group's
+shared streams unless `streams[].cluster.nodes` says otherwise). A shared state larger than
 about 8 MiB of JSON does not fit the peer transport (16 MiB, hex-encoded sealed payload). The subscriber store and the per-node connection limits are not replicated. The hot-standby pair
 mode (`cluster.standby.config_leader`, a majority of one) is not part of this release; a single candidate already
 works as a majority of one.

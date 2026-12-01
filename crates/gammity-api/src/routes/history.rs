@@ -287,9 +287,9 @@ fn restoring(
     let cluster = api.cluster().cloned();
     move |config| match loaded {
         Ok(restored) => {
-            *config = restored;
+            let before = std::mem::replace(config, restored);
             if let Some(c) = &cluster {
-                c.shared().keep_shared(c, config)?;
+                crate::cluster::shared_config::SharedConfig::keep_shared(c, &before, config)?;
             }
             Ok(())
         }

@@ -97,7 +97,7 @@ pub struct Cluster {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ClusterGroup>,
     /// What every node shares through the controller (AD-55, task 15.3): sections and
-    /// selectors such as `"softcam"`, `"epg.sources"`, `"settings.cas"`,
+    /// selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
     /// `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
     /// local to the node. A group's `sync` wins for its members, section by section. Absent
     /// here and on every group: nothing is shared.
@@ -110,7 +110,7 @@ pub struct Cluster {
 #[serde(deny_unknown_fields)]
 pub struct ClusterSync {
     /// The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
-    /// `"settings.cas"`, `"link.mirrors"`), entries of a list by tag or id pattern
+    /// `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
     /// (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
     /// whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
     /// streams, multiplexes, transcoders, transcode_profiles, softcam and cas).

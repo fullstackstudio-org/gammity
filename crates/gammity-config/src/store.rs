@@ -876,6 +876,23 @@ pub struct AppliedMutation {
     pub after: Arc<Config>,
 }
 
+/// The checks [`ConfigStore::apply_mutation`] makes before it writes, for a config that has
+/// already been validated: no secret placeholder in it, and its canonical JSON loads back to
+/// exactly this config. A change that has to succeed elsewhere first (the shared config of a
+/// cluster, stored on a majority before the controller writes it) runs these before that.
+pub fn check_writable(config: &Config) -> Result<(), MutationError> {
+    let text = config.to_canonical_json();
+    refuse_placeholders(&text)?;
+    let reloaded = load_str(&text)
+        .map_err(|e| MutationError::Io(format!("the written config would not load back: {e}")))?;
+    if reloaded.config != *config {
+        return Err(MutationError::Io(
+            "the written config would not load back unchanged".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses a serialized config that still holds a secret placeholder.
 fn refuse_placeholders(text: &str) -> Result<(), MutationError> {
     let value: serde_json::Value =

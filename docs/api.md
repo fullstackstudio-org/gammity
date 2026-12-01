@@ -265,8 +265,11 @@ Every change from the API is written back to the config file (AD-11); the file s
   `cluster.nodes[].api_url`, absent when not configured; `id` absent when there is no controller); changes of local
   parts work on every node. On the controller such a change is stored on a majority of the controller candidates
   before it is written and answered: `503 shared_write_failed` (nothing changed anywhere), `503 shared_write_unknown`
-  (a minority committed it; the next controller decides) or, right after a controller change, `503 shared_not_ready`
-  (try again). The `plan` of every write and dry run then has `cluster: { "shared", "scope": "cluster" | "local",
+  (a minority committed it; the next controller decides), right after a controller change `503 shared_not_ready`
+  (try again), `503 shared_committed_local_failed` (committed cluster-wide with `shared_revision`, but the
+  controller could not write its own file yet; it applies it as soon as it can) or `422 shared_base_refused` (the
+  controller refuses the newest shared state with its local config; the change must fix the problems named). The
+  `plan` of every write and dry run then has `cluster: { "shared", "scope": "cluster" | "local",
   "not_controller", "controller" }`; a restore on a node that is not the controller keeps the shared parts and
   restores the local ones only.
 

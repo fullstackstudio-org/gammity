@@ -430,14 +430,17 @@ impl Sim {
         match msg {
             // ---- candidate side (the real voter) ----
             Msg::Put { rev, content } => {
-                let ok = self.nodes[to].voter.on_put(rev).is_ok();
+                let ok = self.nodes[to].voter.on_put(rev, &from.to_string()).is_ok();
                 if ok {
                     self.nodes[to].states.insert(rev, content);
                 }
                 self.send(to, from, Msg::PutAck { rev, ok });
             }
             Msg::Commit { rev } => {
-                let ok = self.nodes[to].voter.on_commit(rev).is_ok();
+                let ok = self.nodes[to]
+                    .voter
+                    .on_commit(rev, &from.to_string())
+                    .is_ok();
                 let pruned = self.nodes[to].voter.prune();
                 for r in pruned {
                     self.nodes[to].states.remove(&r);
@@ -445,7 +448,7 @@ impl Sim {
                 self.send(to, from, Msg::CommitAck { rev, ok });
             }
             Msg::Adopt { term } => {
-                let committed = self.nodes[to].voter.on_adopt(term).ok();
+                let committed = self.nodes[to].voter.on_adopt(term, &from.to_string()).ok();
                 self.send(to, from, Msg::AdoptAck { term, committed });
             }
             Msg::Fetch { term, rev } => {

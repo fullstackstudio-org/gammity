@@ -296,6 +296,18 @@ impl Validator {
         }
         let mut broken = false;
         for (i, group) in cluster.groups.iter().enumerate() {
+            let shares = group.sync.as_ref().is_some_and(|s| !s.share.is_empty());
+            let has_candidate = group.nodes.iter().any(|n| {
+                cluster
+                    .node(n)
+                    .is_some_and(|n| n.has_role(ClusterRole::Controller))
+            });
+            if shares && !has_candidate {
+                self.warn(
+                    &format!("cluster.groups[{i}].sync"),
+                    "no member of the group is a controller candidate: the controller takes the parts a group shares from its own config, so these parts stay frozen until a candidate joins the group",
+                );
+            }
             if let Some(spec) = &group.sync {
                 for message in crate::shared::check_sync(spec) {
                     broken = true;

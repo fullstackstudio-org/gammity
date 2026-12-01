@@ -15,10 +15,14 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+use gammity_api::cluster::shared_store::candidates_fingerprint;
+use gammity_api::peer::auth::{CLUSTER, RequestFacts, SigningKeys, body_hash, new_nonce, now_ms};
+
 use serde_json::{Value, json};
-use support::cluster::{Options, TestCluster, get, send};
+use support::cluster::{Options, SECRET, TestCluster, get, send};
 
 /// `GET path` of node `i` as JSON (`Null` when it does not answer).
 fn api(c: &TestCluster, i: usize, path: &str) -> Value {
@@ -201,6 +205,75 @@ fn a_shared_change_reaches_every_node_and_followers_refuse_shared_edits() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(streams(&c, f).contains(&"local1".to_owned()));
     assert!(!streams(&c, ctrl).contains(&"local1".to_owned()));
+
+    // A restore on the follower restores its local keys and keeps the shared ones: the
+    // version from before news1 arrived (newest first: local1, news1, the one before).
+    let v = versions(&c, f);
+    assert_eq!(v[1]["source"], "cluster", "{v:#?}");
+    let rev = revision(&c, f);
+    let path = format!(
+        "/api/v1/config/history/{}/restore",
+        v[2]["revision"].as_str().unwrap()
+    );
+    let r = send(
+        c.nodes[f].api(),
+        "POST",
+        &path,
+        None,
+        &[("If-Match", rev.as_str())],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["plan"]["cluster"]["scope"], "local", "{}", r.body);
+    let s = streams(&c, f);
+    assert!(
+        !s.contains(&"local1".to_owned()),
+        "the local key is restored: {s:?}"
+    );
+    assert!(
+        s.contains(&"news1".to_owned()),
+        "the shared key stays: {s:?}"
+    );
+    // Put local1 back for the rest of the test.
+    let r = create_stream(&c, f, &stream("local1", json!({ "tags": [] })));
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // A candidate refuses an adopt of a term nobody won, and one with another candidate list.
+    let fingerprint = candidates_fingerprint(&["n0".to_owned(), "n1".to_owned(), "n2".to_owned()]);
+    let from = format!("n{ctrl}");
+    let (status, answer) = signed_post(
+        &c,
+        &from,
+        f,
+        "/cluster/v1/shared/adopt",
+        &json!({ "term": 1_000_000, "candidates": fingerprint }),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["reason"], "unknown_term", "{answer}");
+    let (_, answer) = signed_post(
+        &c,
+        &from,
+        f,
+        "/cluster/v1/shared/adopt",
+        &json!({ "term": 1, "candidates": "0000000000000000" }),
+    );
+    assert_eq!(answer["reason"], "candidates_differ", "{answer}");
+    // A put of the controller's term from another candidate is refused (the term is owned).
+    let term = controller(&c, ctrl)["term"].as_u64().unwrap();
+    let other = followers[1];
+    let (_, answer) = signed_post(
+        &c,
+        &format!("n{other}"),
+        f,
+        "/cluster/v1/shared/commit",
+        &json!({ "rev": { "term": term, "seq": 1 } }),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["reason"] == "other_owner" || answer["reason"] == "unknown",
+        "{answer}"
+    );
 
     // Restoring the controller's version from before the stream removes it everywhere.
     // Newest first: the write of news1, then the version before it.
@@ -404,6 +477,247 @@ fn an_acknowledged_change_survives_the_loss_of_the_controller() {
                 let s = streams(c, i);
                 s.contains(&"kept".to_owned()) && s.contains(&"after".to_owned())
             })
+        },
+    );
+}
+
+/// A signed `POST path` with a JSON body from `from` to node `to` on its cluster listener.
+fn signed_post(c: &TestCluster, from: &str, to: usize, path: &str, body: &Value) -> (u16, Value) {
+    let body = serde_json::to_vec(body).unwrap();
+    let keys = SigningKeys::single(CLUSTER, SECRET.as_bytes());
+    let nonce = new_nonce().unwrap();
+    let h = keys.sign_request(
+        from,
+        &RequestFacts {
+            method: "POST",
+            path_and_query: path,
+            body_hash: &body_hash(&body),
+            audience: &format!("n{to}"),
+            range: "",
+            if_none_match: "",
+        },
+        now_ms(),
+        &nonce,
+    );
+    let mut s = std::net::TcpStream::connect(c.nodes[to].cluster_addr()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Gammity-Node: {}\r\nX-Gammity-Timestamp: {}\r\nX-Gammity-Nonce: {}\r\nX-Gammity-Signature: {}\r\n\r\n",
+        body.len(),
+        h.node,
+        h.timestamp,
+        h.nonce,
+        h.signature
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(&body).unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+/// Sets the permissions of a directory (unix).
+fn chmod(dir: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_later() {
+    let c = TestCluster::start(
+        "shared-localfail",
+        3,
+        &options(json!({ "share": ["streams"] }), &[]),
+    );
+    let all = [0, 1, 2];
+    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
+        agreed(c, &all).is_some()
+    });
+    let ctrl = agreed(&c, &all).unwrap();
+    wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
+    // The controller's config directory becomes read-only: its own write fails after the
+    // revision is committed (the shared state lives in the data directory below it).
+    let dir = c.nodes[ctrl].dir.clone();
+    chmod(&dir, 0o555);
+    if std::fs::write(dir.join("probe"), b"x").is_ok() {
+        // Running as root: permissions do not stop the write.
+        let _ = std::fs::remove_file(dir.join("probe"));
+        chmod(&dir, 0o755);
+        eprintln!("the directory stays writable (root?): skipping");
+        return;
+    }
+    let audit_before = audit(&c, ctrl).len();
+    let r = create_stream(&c, ctrl, &stream("committed", json!({})));
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert_eq!(
+        r.json()["error"]["code"],
+        "shared_committed_local_failed",
+        "{}",
+        r.body
+    );
+    let followers: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
+    wait_for(
+        &c,
+        "the change on the followers",
+        Duration::from_secs(3),
+        |c| {
+            followers
+                .iter()
+                .all(|&i| streams(c, i).contains(&"committed".to_owned()))
+        },
+    );
+    // The controller's audit log names the real actor of the committed change.
+    wait_for(&c, "the audit record", Duration::from_secs(3), |c| {
+        audit(c, ctrl).len() > audit_before
+    });
+    let record = audit(&c, ctrl)[0].clone();
+    assert_eq!(record["actor"], "loopback", "{record}");
+    assert_eq!(record["detail"]["local_write_failed"], true, "{record}");
+    // Once it can write again, the controller applies the committed revision to itself.
+    chmod(&dir, 0o755);
+    wait_for(
+        &c,
+        "the change on the controller",
+        Duration::from_secs(5),
+        |c| streams(c, ctrl).contains(&"committed".to_owned()) && in_sync(c, ctrl),
+    );
+}
+
+/// Makes node `want` the controller by stopping the others in turn (a majority stays up).
+fn make_controller(c: &mut TestCluster, want: usize) -> bool {
+    for _ in 0..8 {
+        let all: Vec<usize> = (0..c.nodes.len()).collect();
+        c.wait_until("a controller", Duration::from_secs(20), |c| {
+            agreed(c, &all).is_some()
+        });
+        let ctrl = agreed(c, &all).unwrap();
+        if ctrl == want {
+            return true;
+        }
+        c.stop(ctrl);
+        let rest: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
+        c.wait_until("a new controller", Duration::from_secs(20), |c| {
+            agreed(c, &rest).is_some()
+        });
+        c.restart(ctrl);
+    }
+    false
+}
+
+#[test]
+fn a_controller_that_refuses_its_adopted_state_takes_a_fixing_change() {
+    let source = json!({ "epg": { "sources": [{ "id": "guide", "type": "xmltv", "path": "/nonexistent/guide.xml" }] } });
+    let mut c = TestCluster::start(
+        "shared-baserefused",
+        3,
+        &options(
+            json!({ "share": ["streams"] }),
+            &[
+                (0, source.clone()),
+                (1, source.clone()),
+                (2, source.clone()),
+            ],
+        ),
+    );
+    let all = [0, 1, 2];
+    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
+        agreed(c, &all).is_some()
+    });
+    let ctrl = agreed(&c, &all).unwrap();
+    wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
+    let odd = (ctrl + 1) % 3;
+    // The odd node drops the EPG source (local), then a shared stream names it: refused there.
+    let view = api(&c, odd, "/api/v1/config");
+    let mut config = view["data"]["config"].clone();
+    config.as_object_mut().unwrap().remove("epg");
+    config["revision"] = view["revision"].clone();
+    let r = send(
+        c.nodes[odd].api(),
+        "PUT",
+        "/api/v1/config",
+        Some(&config),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = create_stream(
+        &c,
+        ctrl,
+        &stream(
+            "guided",
+            json!({ "epg": { "source": "guide", "channel": "c1" } }),
+        ),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(
+        &c,
+        "the odd node out of sync",
+        Duration::from_secs(5),
+        |c| shared(c, odd)["out_of_sync"] == true,
+    );
+    // The odd node becomes controller: it adopts a state it refuses.
+    assert!(
+        make_controller(&mut c, odd),
+        "the odd node never became controller"
+    );
+    wait_for(
+        &c,
+        "the odd controller refusing its state",
+        Duration::from_secs(10),
+        |c| {
+            let s = shared(c, odd);
+            !s["committed"].is_null() && s["out_of_sync"] == true
+        },
+    );
+    // A change that does not fix it is refused and names the problem.
+    let view = api(&c, odd, "/api/v1/config");
+    let mut config = view["data"]["config"].clone();
+    config["logging"] = json!({ "level": "debug" });
+    config["revision"] = view["revision"].clone();
+    let r = send(
+        c.nodes[odd].api(),
+        "PUT",
+        "/api/v1/config",
+        Some(&config),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert_eq!(
+        r.json()["error"]["code"],
+        "shared_base_refused",
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("guide"), "{}", r.body);
+    // A change that fixes it goes through, from the same stale view of the config, and keeps
+    // the shared stream.
+    let view = api(&c, odd, "/api/v1/config");
+    let mut config = view["data"]["config"].clone();
+    config["epg"] = source["epg"].clone();
+    config["revision"] = view["revision"].clone();
+    let r = send(
+        c.nodes[odd].api(),
+        "PUT",
+        "/api/v1/config",
+        Some(&config),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(
+        &c,
+        "every node in sync with the stream",
+        Duration::from_secs(10),
+        |c| {
+            in_sync(c, odd)
+                && (0..3).all(|i| {
+                    shared(c, i)["out_of_sync"] == false
+                        && streams(c, i).contains(&"guided".to_owned())
+                })
         },
     );
 }

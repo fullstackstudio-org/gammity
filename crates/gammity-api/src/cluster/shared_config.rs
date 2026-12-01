@@ -36,7 +36,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::controller::settings_of;
-use super::shared_store::{Refusal, SharedFiles, SharedRev, SharedState, Voter, is_majority};
+use super::shared_store::{
+    Refusal, SharedFiles, SharedRev, SharedState, Voter, admit, candidates_fingerprint, is_majority,
+};
 use super::{ClusterService, PREFIX};
 use crate::ApiState;
 use crate::dto::SharedSync;
@@ -59,6 +61,8 @@ pub struct PutBody {
     pub rev: SharedRev,
     /// The sealed state, hex.
     pub payload: String,
+    /// The fingerprint of the controller's candidate list.
+    pub candidates: String,
 }
 
 /// The body of a commit or fetch.
@@ -75,6 +79,8 @@ pub struct RevBody {
 pub struct AdoptBody {
     /// The term of the new controller.
     pub term: u64,
+    /// The fingerprint of the controller's candidate list.
+    pub candidates: String,
 }
 
 /// The answer of a candidate.
@@ -289,8 +295,31 @@ impl SharedConfig {
         Ok(answer)
     }
 
-    /// A put: `state` is opened and stored.
-    pub async fn on_put(&self, svc: &ClusterService, body: PutBody) -> VoteAnswer {
+    /// Whether this candidate hears a message of `term` from `sender` at all (see
+    /// [`admit`]); a node that is not a candidate stores nothing.
+    async fn hear(
+        &self,
+        svc: &ClusterService,
+        sender: &str,
+        term: u64,
+        fingerprint: Option<&str>,
+    ) -> Result<(), Refusal> {
+        let candidates = settings_of(&svc.current()).candidates;
+        if !candidates.iter().any(|c| *c == self.inner.own_id) {
+            return Err(Refusal::NotCandidate);
+        }
+        let known = svc.controller().known_term().await;
+        admit(sender, term, fingerprint, &candidates, known)
+    }
+
+    /// A put of `sender`: `state` is opened and stored.
+    pub async fn on_put(&self, svc: &ClusterService, sender: &str, body: PutBody) -> VoteAnswer {
+        if let Err(r) = self
+            .hear(svc, sender, body.rev.term, Some(&body.candidates))
+            .await
+        {
+            return VoteAnswer::refused(r);
+        }
         let Some(state) = open_state(svc, body.rev, &body.payload) else {
             return VoteAnswer {
                 ok: false,
@@ -299,23 +328,42 @@ impl SharedConfig {
             };
         };
         let rev = state.rev;
-        match self.vote(Some(state), |v| v.on_put(rev)).await {
+        match self.vote(Some(state), |v| v.on_put(rev, sender)).await {
             Ok(()) => VoteAnswer::ok(),
             Err(r) => VoteAnswer::refused(r),
         }
     }
 
-    /// A commit.
-    pub async fn on_commit(&self, body: &RevBody) -> VoteAnswer {
-        match self.vote(None, |v| v.on_commit(body.rev)).await {
+    /// A commit of `sender`.
+    pub async fn on_commit(
+        &self,
+        svc: &ClusterService,
+        sender: &str,
+        body: &RevBody,
+    ) -> VoteAnswer {
+        if let Err(r) = self.hear(svc, sender, body.rev.term, None).await {
+            return VoteAnswer::refused(r);
+        }
+        match self.vote(None, |v| v.on_commit(body.rev, sender)).await {
             Ok(()) => VoteAnswer::ok(),
             Err(r) => VoteAnswer::refused(r),
         }
     }
 
-    /// An adopt.
-    pub async fn on_adopt(&self, body: &AdoptBody) -> VoteAnswer {
-        match self.vote(None, |v| v.on_adopt(body.term)).await {
+    /// An adopt of `sender`.
+    pub async fn on_adopt(
+        &self,
+        svc: &ClusterService,
+        sender: &str,
+        body: &AdoptBody,
+    ) -> VoteAnswer {
+        if let Err(r) = self
+            .hear(svc, sender, body.term, Some(&body.candidates))
+            .await
+        {
+            return VoteAnswer::refused(r);
+        }
+        match self.vote(None, |v| v.on_adopt(body.term, sender)).await {
             Ok(committed) => VoteAnswer {
                 ok: true,
                 committed,
@@ -325,8 +373,11 @@ impl SharedConfig {
         }
     }
 
-    /// A fetch of a revision this candidate holds.
-    pub async fn on_fetch(&self, svc: &ClusterService, body: &RevBody) -> VoteAnswer {
+    /// A fetch of a revision this candidate holds (for a candidate that adopts).
+    pub async fn on_fetch(&self, svc: &ClusterService, sender: &str, body: &RevBody) -> VoteAnswer {
+        if let Err(r) = self.hear(svc, sender, 0, None).await {
+            return VoteAnswer::refused(r);
+        }
         let holds = self
             .inner
             .voter
@@ -383,6 +434,8 @@ impl SharedConfig {
     async fn replicate(&self, svc: &ClusterService, state: &SharedState) -> Outcome {
         let cluster = svc.current();
         let candidates = settings_of(&cluster).candidates;
+        let fingerprint = candidates_fingerprint(&candidates);
+        let fingerprint = &fingerprint;
         let n = candidates.len();
         let Some(payload) = seal_state(svc, state) else {
             return Outcome::Failed;
@@ -392,11 +445,15 @@ impl SharedConfig {
             let payload = payload.clone();
             async move {
                 let ok = if *id == self.inner.own_id {
-                    self.vote(Some(state.clone()), |v| v.on_put(rev))
+                    self.vote(Some(state.clone()), |v| v.on_put(rev, &self.inner.own_id))
                         .await
                         .is_ok()
                 } else {
-                    let body = PutBody { rev, payload };
+                    let body = PutBody {
+                        rev,
+                        payload,
+                        candidates: fingerprint.clone(),
+                    };
                     self.ask(svc, id, "put", &body, 4096)
                         .await
                         .is_some_and(|a| a.ok)
@@ -415,7 +472,9 @@ impl SharedConfig {
         }
         let commits = ackers.iter().map(|id| async move {
             if *id == self.inner.own_id {
-                self.vote(None, |v| v.on_commit(rev)).await.is_ok()
+                self.vote(None, |v| v.on_commit(rev, &self.inner.own_id))
+                    .await
+                    .is_ok()
             } else {
                 self.ask(svc, id, "commit", &RevBody { rev }, 4096)
                     .await
@@ -464,11 +523,19 @@ impl SharedConfig {
         }
         let cluster = svc.current();
         let candidates = settings_of(&cluster).candidates;
+        let fingerprint = candidates_fingerprint(&candidates);
+        let fingerprint = &fingerprint;
         let asks = candidates.iter().map(|id| async move {
             let answer = if *id == self.inner.own_id {
-                self.vote(None, |v| v.on_adopt(term)).await.ok()
+                self.vote(None, |v| v.on_adopt(term, &self.inner.own_id))
+                    .await
+                    .ok()
             } else {
-                self.ask(svc, id, "adopt", &AdoptBody { term }, 4096)
+                let body = AdoptBody {
+                    term,
+                    candidates: fingerprint.clone(),
+                };
+                self.ask(svc, id, "adopt", &body, 4096)
                     .await
                     .filter(|a| a.ok)
                     .map(|a| a.committed)
@@ -573,14 +640,16 @@ impl SharedConfig {
         open_state(svc, rev, answer.payload.as_deref()?)
     }
 
-    /// Writes a change of shared config (`before` -> `after`, validated) as the next revision.
-    /// Called by the mutation itself, under the config store's lock, so the local write
-    /// follows only an acknowledged revision.
+    /// Writes a change of shared config (`after`, validated) as the next revision on top of
+    /// the acknowledged state `base` (the one [`SharedConfig::prepare`] brought the controller
+    /// in step with). Called by the mutation itself, under the config store's lock, so the
+    /// local write follows only an acknowledged revision.
     async fn write_change(
         &self,
         svc: &ClusterService,
         after: &Config,
         actor: Option<String>,
+        base: Option<SharedRev>,
     ) -> Result<SharedRev, MutationError> {
         let mut writer = self.inner.writer.lock().await;
         let term = svc.controller().controller_term();
@@ -588,9 +657,8 @@ impl SharedConfig {
             return Err(not_ready());
         }
         let term = term.unwrap_or_default();
-        let base_rev = writer.base.as_ref().map(|b| b.rev);
-        if base_rev.is_some() && self.published().applied != base_rev {
-            // The controller's own config is not in step with the shared state yet.
+        if writer.base.as_ref().map(|b| b.rev) != base {
+            // A new term took over in between: the change was prepared on another state.
             return Err(not_ready());
         }
         let Some(cluster) = after.cluster.as_ref() else {
@@ -646,19 +714,60 @@ impl SharedConfig {
         }
     }
 
+    /// Brings `config` (the controller's running config, about to be changed) in step with
+    /// the acknowledged shared state before the change is made: when the controller has not
+    /// applied that state yet, or refused it (it does not validate here), the change is made
+    /// on top of it, so a change that fixes the problem goes through and nothing written later
+    /// can undo the state. Returns the state's revision (`None` on a node that is not the
+    /// controller, or without a state) and whether `config` was changed. Blocking.
+    pub fn prepare(
+        &self,
+        svc: &ClusterService,
+        config: &mut Config,
+    ) -> Result<Prepared, MutationError> {
+        if svc.controller().controller_term().is_none() {
+            return Ok(Prepared::default());
+        }
+        let Some(base) = self.published().committed else {
+            return Ok(Prepared::default());
+        };
+        let next = shared::overlay(config, &base.manifest, &base.docs)
+            .map_err(|problems| base_refused(base.rev, &problems))?;
+        let caught_up = next != *config;
+        if caught_up {
+            *config = next;
+        }
+        Ok(Prepared {
+            base: Some(base.rev),
+            caught_up,
+            state: Some(base),
+        })
+    }
+
     /// Checks a change of this node's config (`before` -> `after`) against the shared
     /// config: a change of local parts passes (`Ok(None)`); a change of shared parts is
     /// refused on a node that is not the controller, and written to a majority of the
-    /// candidates on the controller (`Ok(Some(revision))`). Blocking (call it from the
-    /// blocking pool, as the mutation does).
+    /// candidates on the controller (`Ok(Some(revision))`) after it passed every check the
+    /// local write makes (validation, placeholders, load-back), so a change that is reported
+    /// failed never takes effect elsewhere. Blocking (call it from the blocking pool, as the
+    /// mutation does).
     pub fn gate(
         &self,
         svc: &ClusterService,
         before: &Config,
-        after: &Config,
+        after: &mut Config,
         actor: Option<String>,
+        prepared: &Prepared,
     ) -> Result<Option<SharedRev>, MutationError> {
-        if !shared::touches_shared(before, after) {
+        if prepared.caught_up
+            && let Some(state) = &prepared.state
+        {
+            // A change made from a view without the shared state (a whole `PUT /config`)
+            // keeps the state in every shared part it did not change.
+            *after = shared::refresh_untouched(before, after, &state.manifest, &state.docs)
+                .map_err(|problems| base_refused(state.rev, &problems))?;
+        }
+        if !prepared.caught_up && !shared::touches_shared(before, after) {
             return Ok(None);
         }
         if svc.controller().controller_term().is_none() {
@@ -674,12 +783,22 @@ impl SharedConfig {
                 },
             ));
         }
-        // The result must validate for the controller itself before anything is stored.
-        gammity_config::load::finish(after.clone())
-            .map_err(|e| MutationError::Invalid(gammity_config::ConfigProblem::from_error(&e)))?;
+        // The result must validate for the controller itself, and pass the checks of the local
+        // write, before anything is stored.
+        let loaded = gammity_config::load::finish(after.clone()).map_err(|e| {
+            let problems = gammity_config::ConfigProblem::from_error(&e);
+            match (prepared.caught_up, prepared.base) {
+                (true, Some(rev)) => base_refused(
+                    rev,
+                    &problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                ),
+                _ => MutationError::Invalid(problems),
+            }
+        })?;
+        gammity_config::store::check_writable(&loaded.config)?;
         let handle = tokio::runtime::Handle::current();
         handle
-            .block_on(self.write_change(svc, after, actor))
+            .block_on(self.write_change(svc, &loaded.config, actor, prepared.base))
             .map(Some)
     }
 
@@ -696,23 +815,24 @@ impl SharedConfig {
         });
     }
 
-    /// For a restore on a node that is not the controller: the restored config keeps the
-    /// shared parts this node applied (only local keys are restored).
+    /// For a restore on a node that is not the controller: the restored `config` keeps the
+    /// shared parts of `before` (the running config the restore replaces), so only local keys
+    /// are restored. On the controller (or without shared config) it changes nothing.
     pub fn keep_shared(
-        &self,
         svc: &ClusterService,
+        before: &Config,
         config: &mut Config,
     ) -> Result<(), MutationError> {
         if svc.controller().controller_term().is_some() {
             return Ok(());
         }
-        let Some(state) = self.applied_state() else {
+        let Some(cluster) = before.cluster.as_ref().filter(|c| c.id == svc.id()) else {
             return Ok(());
         };
-        if config.cluster.as_ref().is_none_or(|c| c.id != svc.id()) {
+        if !cluster.shares_config() || config.cluster.as_ref().is_none_or(|c| c.id != svc.id()) {
             return Ok(());
         }
-        *config = shared::overlay(config, &state.manifest, &state.docs).map_err(|e| {
+        let problems = |e: Vec<String>| {
             MutationError::Invalid(
                 e.into_iter()
                     .map(|message| gammity_config::ConfigProblem {
@@ -723,7 +843,10 @@ impl SharedConfig {
                     })
                     .collect(),
             )
-        })?;
+        };
+        let pieces = shared::node_pieces(cluster, &cluster.id).map_err(problems)?;
+        let docs = shared::extract(before, &pieces);
+        *config = shared::overlay(config, &Manifest::of(cluster), &docs).map_err(problems)?;
         Ok(())
     }
 
@@ -837,6 +960,12 @@ impl SharedConfig {
             }) {
                 Ok(applied) => Ok((applied.revision.clone(), Some(applied))),
                 Err(MutationError::Conflict { .. }) => Err(ApplyError::Retry),
+                // The file could not be written (a full disk, a read-only directory): the
+                // document is fine, so it is tried again rather than refused.
+                Err(MutationError::Io(e)) => {
+                    tracing::debug!("cannot write the shared config to the config file yet: {e}");
+                    Err(ApplyError::Retry)
+                }
                 Err(MutationError::Invalid(problems)) => Err(ApplyError::Refused(
                     problems.iter().map(ToString::to_string).collect(),
                 )),
@@ -883,7 +1012,7 @@ impl SharedConfig {
                     tracing::warn!(
                         rev = %state.rev,
                         problems = problems.len(),
-                        first = problems.first().map_or("", String::as_str),
+                        reason = %out_of_sync_reason(&problems),
                         "the shared config does not validate on this node; it keeps its last good config (config_out_of_sync)"
                     );
                     api.runtime().events().send(StreamEvent {
@@ -891,7 +1020,7 @@ impl SharedConfig {
                         kind: StreamEventKind::ClusterConfigOutOfSync,
                         input: Some(state.rev.to_string()),
                         from: Some(state.controller.clone()),
-                        reason: problems.join("; "),
+                        reason: out_of_sync_reason(&problems),
                         at_ms: now_ms(),
                         switch: None,
                     });
@@ -920,9 +1049,22 @@ impl SharedConfig {
                     let mut redacted = BTreeMap::new();
                     for (key, value) in pieces.iter() {
                         let section = key.split(['.', ':', '!']).next().unwrap_or(key).to_owned();
-                        let mut wrapped = serde_json::json!({ section.clone(): value });
+                        // Redacted as a config fragment, so secrets are found by their paths:
+                        // `{ "epg": { "sources": [...] } }` for the piece `epg.sources`.
+                        let sub = key
+                            .split_once('.')
+                            .filter(|(s, _)| !s.contains([':', '!']))
+                            .map(|(_, k)| k.to_owned());
+                        let mut wrapped = match &sub {
+                            Some(k) => serde_json::json!({ section.clone(): { k.clone(): value } }),
+                            None => serde_json::json!({ section.clone(): value }),
+                        };
                         crate::convert::redact_config(&mut wrapped);
-                        redacted.insert(key.clone(), wrapped[&section].clone());
+                        let shown = match &sub {
+                            Some(k) => wrapped[&section][k].clone(),
+                            None => wrapped[&section].clone(),
+                        };
+                        redacted.insert(key.clone(), shown);
                     }
                     *pieces = redacted.into_iter().collect();
                 }
@@ -941,6 +1083,52 @@ impl SharedConfig {
 enum ApplyError {
     Refused(Vec<String>),
     Retry,
+}
+
+/// The reason of a `cluster_config_out_of_sync` event: how many problems and their config
+/// paths, never the messages (they can quote values of the config, and events leave the
+/// server through the alert exporters). The messages are in the node's cluster status.
+fn out_of_sync_reason(problems: &[String]) -> String {
+    let paths: Vec<&str> = problems
+        .iter()
+        .filter_map(|p| p.split_once(": ").map(|(path, _)| path))
+        .filter(|p| !p.is_empty() && !p.contains(' '))
+        .collect();
+    let mut reason = format!(
+        "the shared config does not validate on this node ({} problem{})",
+        problems.len(),
+        if problems.len() == 1 { "" } else { "s" }
+    );
+    if !paths.is_empty() {
+        reason.push_str(" at ");
+        reason.push_str(&paths.join(", "));
+    }
+    reason.push_str("; see GET /api/v1/cluster/shared on the node");
+    reason
+}
+
+/// What [`SharedConfig::prepare`] did.
+#[derive(Debug, Clone, Default)]
+pub struct Prepared {
+    /// The acknowledged state the change is made on (controller only).
+    pub base: Option<SharedRev>,
+    /// The controller's config was not in step with it and was brought in step.
+    pub caught_up: bool,
+    /// The state itself.
+    pub state: Option<Arc<SharedState>>,
+}
+
+/// `422 shared_base_refused`: the controller's config does not validate with the shared
+/// state it is in step with; the change must fix that.
+fn base_refused(rev: SharedRev, problems: &[String]) -> MutationError {
+    MutationError::rejected(
+        422,
+        "shared_base_refused",
+        format!(
+            "this controller does not accept shared revision {rev} with its own config: {}; a change here must fix that (or change the shared config so that it does)",
+            problems.join("; ")
+        ),
+    )
 }
 
 fn not_ready() -> MutationError {

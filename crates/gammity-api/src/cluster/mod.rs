@@ -292,10 +292,11 @@ impl ClusterService {
     pub fn shared_gate(
         &self,
         before: &gammity_config::Config,
-        after: &gammity_config::Config,
+        after: &mut gammity_config::Config,
         actor: Option<String>,
+        prepared: &shared_config::Prepared,
     ) -> Result<Option<shared_store::SharedRev>, gammity_config::MutationError> {
-        self.inner.shared.gate(self, before, after, actor)
+        self.inner.shared.gate(self, before, after, actor, prepared)
     }
 
     /// The cluster HTTP client.
@@ -892,34 +893,50 @@ async fn shared_get(State(api): State<ApiState>) -> Response {
 }
 
 /// `POST /cluster/v1/shared/put`: the controller stores a revision on this candidate.
-async fn shared_put(State(api): State<ApiState>, body: Bytes) -> Response {
+async fn shared_put(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
     match shared_body::<shared_config::PutBody>(&api, &body) {
-        Ok((c, body)) => json_answer(&c.inner.shared.on_put(&c, body).await),
+        Ok((c, body)) => json_answer(&c.inner.shared.on_put(&c, &sender, body).await),
         Err(r) => r,
     }
 }
 
 /// `POST /cluster/v1/shared/commit`: the controller commits a revision on this candidate.
-async fn shared_commit(State(api): State<ApiState>, body: Bytes) -> Response {
+async fn shared_commit(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
     match shared_body::<shared_config::RevBody>(&api, &body) {
-        Ok((c, body)) => json_answer(&c.inner.shared.on_commit(&body).await),
+        Ok((c, body)) => json_answer(&c.inner.shared.on_commit(&c, &sender, &body).await),
         Err(r) => r,
     }
 }
 
 /// `POST /cluster/v1/shared/adopt`: a new controller asks for this candidate's committed
 /// revision (and its promise to refuse older terms).
-async fn shared_adopt(State(api): State<ApiState>, body: Bytes) -> Response {
+async fn shared_adopt(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
     match shared_body::<shared_config::AdoptBody>(&api, &body) {
-        Ok((c, body)) => json_answer(&c.inner.shared.on_adopt(&body).await),
+        Ok((c, body)) => json_answer(&c.inner.shared.on_adopt(&c, &sender, &body).await),
         Err(r) => r,
     }
 }
 
 /// `POST /cluster/v1/shared/fetch`: a revision this candidate holds, sealed.
-async fn shared_fetch(State(api): State<ApiState>, body: Bytes) -> Response {
+async fn shared_fetch(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
     match shared_body::<shared_config::RevBody>(&api, &body) {
-        Ok((c, body)) => json_answer(&c.inner.shared.on_fetch(&c, &body).await),
+        Ok((c, body)) => json_answer(&c.inner.shared.on_fetch(&c, &sender, &body).await),
         Err(r) => r,
     }
 }
