@@ -577,7 +577,6 @@ pub const OPTIONS: &[OptionSpec] = &[
     // ---- mpeg2video ------------------------------------------------------------------------
     video("intra_vlc", &[Mpeg2], BOOL, "intra VLC table"),
     video("alternate_scan", &[Mpeg2], BOOL, "alternate scan order"),
-    video("intra_dc_precision", &[Mpeg2], int(0, 3), "DC precision"),
     // ---- NVENC -----------------------------------------------------------------------------
     video(
         "preset",
@@ -1116,6 +1115,7 @@ pub const TOOL_OPTIONS: &[&str] = &[
     "ac",
     "accurate_seek",
     "acodec",
+    "adrift_threshold",
     "af",
     "aframes",
     "an",
