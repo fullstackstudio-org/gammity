@@ -9,6 +9,7 @@
   import { api } from '../api';
   import { followLabel } from '../descramble';
   import { EditSession } from '../editsession.svelte';
+  import { uniqueId } from '../ids';
   import { streamKind } from '../editkinds';
   import Autocomplete from '../form/Autocomplete.svelte';
   import Field from '../form/Field.svelte';
@@ -78,7 +79,7 @@
     if (!b) return;
     untrack(() => {
       const next = clone(b) as Obj;
-      if (next.id === inputs[0]?.id) next.id = `${String(next.id)}-backup`;
+      if (next.id === inputs[0]?.id) next.id = uniqueId(String(next.id), [String(inputs[0]?.id)]);
       s.draft.inputs = [inputs[0], next].filter(Boolean);
     });
   });

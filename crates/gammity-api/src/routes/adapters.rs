@@ -22,6 +22,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::MutationError;
+use gammity_config::ids::{slug_id, unique_id};
 use serde_json::{Value, json};
 
 use gammity_dvb::ScanError;
@@ -252,8 +253,21 @@ pub(crate) async fn create(
     create_with(&api, mode, adapter).await
 }
 
-async fn create_with(api: &ApiState, mode: Mode, adapter: Value) -> Response {
-    let Some(id) = adapter.get("id").and_then(Value::as_str).map(str::to_owned) else {
+async fn create_with(api: &ApiState, mode: Mode, mut adapter: Value) -> Response {
+    let taken: Vec<String> = api
+        .config()
+        .config()
+        .adapters
+        .iter()
+        .map(|a| a.id.clone())
+        .collect();
+    // A tuner starts as `dvbt2-1`, `dvbs2-1`, ...: its delivery system.
+    let noun = adapter
+        .pointer("/tune/system")
+        .and_then(Value::as_str)
+        .unwrap_or("adapter")
+        .to_owned();
+    let Some(id) = mutate::fill_new_id(&mut adapter, &noun, &taken) else {
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -520,29 +534,11 @@ pub(crate) async fn scan_cancel(State(api): State<ApiState>, Path(id): Path<Stri
     }
 }
 
-/// A stream id from a service name: lowercase letters, digits and dashes.
+/// A stream id from a service name (`gammity_config::ids::slug_id`), short enough to leave room
+/// for the id prefix and a number.
 fn slug(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').chars().take(48).collect()
-}
-
-/// `base` made unique against `taken` (`-2`, `-3`, ...), within the 64 characters of an id.
-fn unique_id(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
-    let base: String = base.chars().take(56).collect();
-    if !taken.contains(&base) {
-        return base;
-    }
-    (2..)
-        .map(|n| format!("{base}-{n}"))
-        .find(|c| !taken.contains(c))
-        .unwrap_or(base)
+    let slug: String = slug_id(name).chars().take(48).collect();
+    slug.trim_end_matches('-').to_owned()
 }
 
 /// The placeholders of an output template replaced.
@@ -698,8 +694,13 @@ pub(crate) async fn scan_streams(
     }
 
     let config = api.config().config();
-    let mut taken: std::collections::BTreeSet<String> =
-        config.streams.iter().map(|s| s.id.clone()).collect();
+    // Streams and multiplexes share one id namespace.
+    let mut taken: Vec<String> = config
+        .streams
+        .iter()
+        .map(|s| s.id.clone())
+        .chain(config.multiplexes.iter().map(|m| m.id.clone()))
+        .collect();
     let mut streams = Vec::with_capacity(services.len());
     for (i, service) in services.iter().enumerate() {
         let name = service.name.clone().filter(|n| !n.trim().is_empty());
@@ -708,7 +709,7 @@ pub(crate) async fn scan_streams(
             None => format!("{}{id}-{}", request.id_prefix, service.pnr),
         };
         let stream_id = unique_id(&base, &taken);
-        taken.insert(stream_id.clone());
+        taken.push(stream_id.clone());
         let vars = [
             ("id", stream_id.clone()),
             ("pnr", service.pnr.to_string()),

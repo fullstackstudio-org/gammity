@@ -9,6 +9,7 @@
   import Switch from '../../lib/components/Switch.svelte';
   import TagList from '../../lib/form/TagList.svelte';
   import { DEFAULT_SHARE, REDACTED, SHARES, idProblem, keyProblem, selectorOf, shareWord } from '../../lib/link';
+  import { numberedId } from '../../lib/ids';
   import { clone } from '../../lib/streamedit';
   import KeyField from './KeyField.svelte';
   import './drawer.css';
@@ -59,7 +60,8 @@
 
   function fill() {
     const e = entry;
-    id = typeof e?.id === 'string' ? e.id : '';
+    // A new entry starts with a free id (`peer-1`) to type over.
+    id = typeof e?.id === 'string' ? e.id : numberedId('peer', taken);
     key = e ? REDACTED : '';
     generated = false;
     const s = e?.streams;

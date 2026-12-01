@@ -240,8 +240,9 @@ pub(crate) async fn create(
     create_with(&api, mode, mux).await
 }
 
-async fn create_with(api: &ApiState, mode: Mode, mux: Value) -> Response {
-    let Some(id) = mux.get("id").and_then(Value::as_str).map(str::to_owned) else {
+async fn create_with(api: &ApiState, mode: Mode, mut mux: Value) -> Response {
+    let taken = super::streams::taken_ids(api);
+    let Some(id) = mutate::fill_new_id(&mut mux, "multiplex", &taken) else {
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",

@@ -9,6 +9,7 @@
   // bypass the transcoder: the control points to the source stream instead.
   import { onMount } from 'svelte';
   import { api } from '../api';
+  import { uniqueId } from '../ids';
   import type { EditSession } from '../editsession.svelte';
   import type { TcStatus } from '../transcode/types';
 
@@ -38,9 +39,7 @@
   );
 
   function freeId(base: string): string {
-    const taken = new Set(items.filter((i) => i !== last || mode === 'none').map((i) => String(i.id)));
-    if (!taken.has(base)) return base;
-    for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+    return uniqueId(base, items.filter((i) => i !== last || mode === 'none').map((i) => String(i.id)));
   }
 
   function choose(next: Mode) {

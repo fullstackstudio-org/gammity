@@ -1388,8 +1388,9 @@ export interface CreateUserRequest {
   enabled?: boolean | null;
   /** The user must choose a new password at the first login. Default `false`. */
   must_change_password?: boolean | null;
-  /** User name (1 to 128 characters). */
-  name: string;
+  /** User name (1 to 128 characters). Left out, the server picks `user-1`, `user-2`, ... (the
+   * first not in use); the answer carries it. */
+  name?: string | null;
   /** Plain password; hashed with argon2id, never stored. */
   password: string;
   /** Role. */

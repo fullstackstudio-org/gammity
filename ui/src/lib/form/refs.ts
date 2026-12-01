@@ -3,6 +3,7 @@
 // The settings forms draw such a setting as a searchable select (SearchableSelect.svelte).
 
 import type { Choice } from './SearchableSelect.svelte';
+import { slugId, uniqueId } from '../ids';
 
 export interface RefSpec {
   /** Name of the list (`ctx.options[name]` can fill it, for example with the channels of a source). */
@@ -104,9 +105,6 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
   }
 }
 
-const SLUG = /[^a-z0-9]+/g;
-const slug = (s: string) => s.toLowerCase().replace(SLUG, '-').replace(/^-+|-+$/g, '');
-
 /** Whether a typed value looks like an XMLTV URL or a file path. */
 export function looksLikeSource(value: string): boolean {
   const v = value.trim();
@@ -120,14 +118,10 @@ export function sourceIdFor(value: string, taken: Iterable<string>): string {
   try {
     const u = new URL(v);
     const file = u.pathname.split('/').filter(Boolean).pop() ?? '';
-    base = slug(`${u.hostname.replace(/^www\./, '')} ${file.replace(/\.(xml|xmltv)(\.gz)?$/i, '')}`);
+    base = slugId(`${u.hostname.replace(/^www\./, '')} ${file.replace(/\.(xml|xmltv)(\.gz)?$/i, '')}`);
   } catch {
     const file = v.split(/[\\/]/).filter(Boolean).pop() ?? '';
-    base = slug(file.replace(/\.(xml|xmltv)(\.gz)?$/i, ''));
+    base = slugId(file.replace(/\.(xml|xmltv)(\.gz)?$/i, ''));
   }
-  base = (base || 'epg').slice(0, 56);
-  const used = new Set(taken);
-  let id = base;
-  for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
-  return id;
+  return uniqueId((base || 'epg').slice(0, 56), taken);
 }

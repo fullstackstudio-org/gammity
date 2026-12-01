@@ -7,6 +7,7 @@
   import { codecChoice, deviceOptions, familyChoice, type Caps } from '../../transcode/caps';
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import { live } from '../../live.svelte';
+  import { uniqueId } from '../../ids';
   import Field from '../../form/Field.svelte';
   import PlacementForm from '../PlacementForm.svelte';
   import FormScope from '../../form/FormScope.svelte';
@@ -81,10 +82,9 @@
 
   function addRendition() {
     const list2 = [...((entry.renditions as Obj[] | undefined) ?? [])];
-    const taken = list2.map((r) => String(r.id));
-    let n = list2.length + 1;
-    while (taken.includes(`r${n}`)) n += 1;
-    list2.push({ id: `r${n}`, video: { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 } });
+    // A rendition is called after its picture height (`720p`), `-2` when the ladder has one already.
+    const id = uniqueId('720p', list2.map((r) => String(r.id)));
+    list2.push({ id, video: { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 } });
     entry.renditions = list2;
   }
   function moveRendition(i: number, by: -1 | 1) {

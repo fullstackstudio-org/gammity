@@ -9,6 +9,7 @@
   import Switch from '../../lib/components/Switch.svelte';
   import TagList from '../../lib/form/TagList.svelte';
   import { idProblem, selectorOf } from '../../lib/link';
+  import { numberedId } from '../../lib/ids';
   import { clone } from '../../lib/streamedit';
   import './drawer.css';
 
@@ -37,7 +38,7 @@
 
   /** The outputs every derived stream gets (outputs without an address of their own). */
   const OUTPUTS = [
-    { type: 'http_ts', id: 'ts', label: 'HTTP-TS' },
+    { type: 'http_ts', id: 'http', label: 'HTTP-TS' },
     { type: 'hls', id: 'hls', label: 'HLS' },
     { type: 'preview', id: 'preview', label: 'Preview picture' },
   ] as const;
@@ -67,7 +68,8 @@
 
   function fill() {
     const e = entry;
-    id = typeof e?.id === 'string' ? e.id : '';
+    // A new entry starts with a free id (`rule-1`) to type over.
+    id = typeof e?.id === 'string' ? e.id : numberedId('rule', taken);
     from = Array.isArray(e?.from) ? [...(e.from as string[])] : upstreams.length === 1 ? [upstreams[0]] : [];
     const inc = (e?.include ?? null) as Sel | null;
     includeAll = !inc;

@@ -4,6 +4,8 @@
 // Pure functions on plain config objects; the page puts the result into its edit session, so the
 // review dialog shows it before anything is written.
 
+import { uniqueId } from '../ids';
+
 type Obj = Record<string, unknown>;
 
 export interface Preset {
@@ -52,13 +54,6 @@ export interface LadderPlan {
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'x';
 
-/** A free id: `base`, else `base-2`, `base-3`, and so on. */
-export function freeId(base: string, taken: Iterable<string>): string {
-  const used = new Set(taken);
-  if (!used.has(base)) return base;
-  for (let n = 2; ; n += 1) if (!used.has(`${base}-${n}`)) return `${base}-${n}`;
-}
-
 /** A rendition of a preset. */
 export function renditionOf(p: Preset, opts: Pick<LadderOptions, 'codec'>): Obj {
   const hevc = opts.codec === 'hevc';
@@ -103,7 +98,7 @@ export function buildLadders(opts: LadderOptions, streams: Obj[], transcoders: O
   for (const src of opts.sources) {
     const source = streams.find((s) => s.id === src);
     const srcName = typeof source?.name === 'string' && source.name !== '' ? source.name : src;
-    const tcId = freeId(slug(src), tcIds);
+    const tcId = uniqueId(slug(src), tcIds);
     tcIds.add(tcId);
 
     const usesProfile = !!opts.profile;
@@ -134,7 +129,7 @@ export function buildLadders(opts: LadderOptions, streams: Obj[], transcoders: O
     // Ids of the rendition streams, high to low (the first is the ladder entry point).
     const ids: string[] = [];
     for (const r of renditions) {
-      const id = freeId(slug(`${src}_${String(r.id)}`), streamIds);
+      const id = uniqueId(slug(`${src}_${String(r.id)}`), streamIds);
       streamIds.add(id);
       ids.push(id);
     }

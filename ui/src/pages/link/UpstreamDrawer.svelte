@@ -8,6 +8,7 @@
   import SaveButtons from '../../lib/components/SaveButtons.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { REDACTED, idProblem, keyProblem, urlProblem } from '../../lib/link';
+  import { numberedId } from '../../lib/ids';
   import { clone } from '../../lib/streamedit';
   import KeyField from './KeyField.svelte';
   import './drawer.css';
@@ -55,7 +56,8 @@
 
   function fill() {
     const e = entry;
-    id = typeof e?.id === 'string' ? e.id : '';
+    // A new entry starts with a free id (`upstream-1`) to type over.
+    id = typeof e?.id === 'string' ? e.id : numberedId('upstream', taken);
     url = typeof e?.url === 'string' ? e.url : '';
     peer = typeof e?.peer === 'string' ? e.peer : '';
     key = e ? REDACTED : '';

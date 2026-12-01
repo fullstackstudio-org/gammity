@@ -4274,8 +4274,11 @@
           ]
         },
         "name": {
-          "description": "User name (1 to 128 characters).",
-          "type": "string"
+          "description": "User name (1 to 128 characters). Left out, the server picks `user-1`, `user-2`, ... (the\nfirst not in use); the answer carries it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "password": {
           "description": "Plain password; hashed with argon2id, never stored.",
@@ -4287,7 +4290,6 @@
         }
       },
       "required": [
-        "name",
         "password",
         "role"
       ],

@@ -234,7 +234,23 @@ pub(crate) fn derived_conflict(api: &ApiState, id: &str) -> Option<Response> {
     ))
 }
 
-/// `POST /streams`: adds a stream at the end of the list.
+/// The ids a new stream or multiplex must not take: configured streams and multiplexes and the
+/// streams derived by the gammity link.
+pub(crate) fn taken_ids(api: &ApiState) -> Vec<String> {
+    let config = api.config().config();
+    let state = api.config().effective_state();
+    config
+        .streams
+        .iter()
+        .map(|s| s.id.clone())
+        .chain(config.multiplexes.iter().map(|m| m.id.clone()))
+        .chain(state.config.streams.iter().map(|s| s.id.clone()))
+        .collect()
+}
+
+/// `POST /streams`: adds a stream at the end of the list. A body without an `id` gets one from
+/// its `name` (`NPO 1` becomes `npo-1`, else `stream-1`), unique among streams and multiplexes;
+/// the answer carries it.
 pub(crate) async fn create(
     State(api): State<ApiState>,
     headers: HeaderMap,
@@ -247,8 +263,15 @@ pub(crate) async fn create(
     create_with(&api, mode, sources, stream).await
 }
 
-async fn create_with(api: &ApiState, mode: Mode, sources: NewSources, stream: Value) -> Response {
-    let Some(id) = stream.get("id").and_then(Value::as_str).map(str::to_owned) else {
+async fn create_with(
+    api: &ApiState,
+    mode: Mode,
+    sources: NewSources,
+    mut stream: Value,
+) -> Response {
+    // Streams, multiplexes and derived streams share one id namespace.
+    let taken = taken_ids(api);
+    let Some(id) = mutate::fill_new_id(&mut stream, "stream", &taken) else {
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",

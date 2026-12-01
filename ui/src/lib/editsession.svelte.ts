@@ -10,7 +10,7 @@
 import { api, ApiFailure, errorText } from './api';
 import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
-import { IdFollower, numberedId } from './ids';
+import { IdFollower, numberedId, uniqueId } from './ids';
 import { shortRevision } from './format';
 import { live } from './live.svelte';
 import { describePath } from './pathlabel';
@@ -285,6 +285,16 @@ export class EditSession {
         reply.data.id = first;
         this.raw.id = first;
         this.follower = new IdFollower(first);
+      } else if (this.mode === 'new' && typeof this.draft.id === 'string' && this.draft.id !== '') {
+        // A copy, or a start from elsewhere (a scanned service): the id it brings must be free too.
+        // A start from elsewhere keeps following its name until the id is edited.
+        const free = uniqueId(this.draft.id, this.kind.takenIds?.() ?? []);
+        if (free !== this.draft.id) {
+          this.draft.id = free;
+          reply.data.id = free;
+          this.raw.id = free;
+        }
+        if (!this.from) this.follower = new IdFollower(String(this.draft.id));
       }
       this.revision = reply.revision;
       this.baseObj = (prune(m, node, clone(reply.data)) as Obj | undefined) ?? {};

@@ -62,7 +62,6 @@
     if (!tag || tag === type) return;
     const taken = items.filter((_, n) => n !== index).map((x) => String(x?.id ?? ''));
     const next = newItem(ctx.model, itemNode, tag, taken, item);
-    if (item.id !== undefined) next.id = item.id;
     if (item.enabled === false) next.enabled = false;
     items[index] = next;
   }

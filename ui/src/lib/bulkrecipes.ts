@@ -6,6 +6,7 @@
 // No Svelte imports: the unit tests load this file too (`npm run test:unit`).
 
 import { resolve, type BulkOp } from './bulkedit.ts';
+import { typeBase } from './ids.ts';
 
 type Obj = Record<string, unknown>;
 
@@ -89,11 +90,12 @@ function whole(v: RecipeValues, key: string, label: string, errors: string[], mi
   return n;
 }
 
-const idField = (initial: string): RecipeField => ({
+/** The id field of an output of `type`: prefilled with the id the forms give a new output of that type (`hls`, `http`, `udp`). */
+const idField = (type: string): RecipeField => ({
   key: 'id',
   label: 'Output id',
   kind: 'text',
-  initial,
+  initial: typeBase(type),
   hint: 'The name of the output inside each stream. A stream that already has an output with this id is skipped.',
 });
 
@@ -184,7 +186,7 @@ const RECIPES_LIST: RecipeDef[] = [
     ],
     build(v) {
       const errors: string[] = [];
-      const item: Obj = { type: 'preview', id: 'preview' };
+      const item: Obj = { type: 'preview', id: typeBase('preview') };
       if (text(v, 'mode') === 'on_demand') item.mode = 'on_demand';
       const interval = text(v, 'mode') === 'on_demand' ? undefined : whole(v, 'interval_s', 'Seconds between pictures', errors, 1);
       if (interval !== undefined) item.interval_s = interval;
@@ -247,7 +249,7 @@ const RECIPES_LIST: RecipeDef[] = [
     title: 'Add an HTTP-TS output',
     hint: 'Every stream gets a transport stream over HTTP.',
     fields: [
-      idField('http'),
+      idField('http_ts'),
       { key: 'path', label: 'URL path', kind: 'text', placeholder: '/live/{stream.id}', hint: 'Optional. Leave empty for the default address; {stream.id} is the id of each stream.' },
       { key: 'max_clients', label: 'Most viewers', kind: 'text', placeholder: 'no limit' },
     ],
@@ -276,7 +278,7 @@ const RECIPES_LIST: RecipeDef[] = [
     title: 'Add a UDP multicast output',
     hint: 'Every stream gets its own destination: the port or the last number of the address counts up per stream.',
     fields: [
-      idField('mc'),
+      idField('udp'),
       { key: 'address', label: 'Address', kind: 'text', placeholder: '239.1.0.1', hint: 'Or a pattern such as 239.1.0.{1+n}: n is the position of the stream, from 0.' },
       { key: 'port', label: 'Port', kind: 'text', placeholder: '5000' },
       {

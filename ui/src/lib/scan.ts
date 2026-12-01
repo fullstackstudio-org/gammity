@@ -55,7 +55,7 @@ export function defaultTemplates(): Templates {
 /** The output templates of the API (`outputs` of `POST /adapters/{id}/scan/streams`). */
 export function outputsOf(t: Templates): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  if (t.httpTs) out.push({ type: 'http_ts', id: 'ts' });
+  if (t.httpTs) out.push({ type: 'http_ts', id: 'http' });
   if (t.hls) out.push({ type: 'hls', id: 'hls' });
   if (t.udp) out.push({ type: 'udp', id: 'udp', address: t.udpAddress.trim(), port: t.udpPort });
   return out;

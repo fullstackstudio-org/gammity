@@ -360,9 +360,11 @@ fn check(op: &BulkOp) -> Result<(), OpProblem> {
                     )));
                 }
             }
-            if !item.get("id").is_some_and(Value::is_string) {
+            // A missing id is made per stream when the item is added (its type, and `-2` ...
+            // where the stream has one already); an id that is given must be a string.
+            if item.get("id").is_some_and(|id| !id.is_string()) {
                 return Err(OpProblem::Bad(format!(
-                    "the new {noun} needs an \"id\" (it may use {{stream.id}})"
+                    "the new {noun} needs an \"id\" as text (it may use {{stream.id}}, or leave it out)"
                 )));
             }
         }
@@ -612,9 +614,29 @@ fn apply_op(
         BulkOpKind::Add => {
             let template = op.value.as_ref().unwrap_or(&Value::Null);
             let empty = Map::new();
-            let item = resolve(template, ctx, template.as_object().unwrap_or(&empty))
+            let mut item = resolve(template, ctx, template.as_object().unwrap_or(&empty))
                 .map_err(&rejected)?;
-            let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+            let given = item.get("id").and_then(Value::as_str).unwrap_or_default();
+            if given.is_empty() {
+                // No id: the type of the item, made unique among this stream's items.
+                let taken: Vec<&str> = items
+                    .iter()
+                    .filter_map(|i| i.get("id").and_then(Value::as_str))
+                    .collect();
+                let base = gammity_config::ids::type_base(
+                    item.get("type").and_then(Value::as_str).unwrap_or(noun),
+                );
+                let made = gammity_config::ids::unique_id(&base, taken);
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("id".to_owned(), Value::String(made));
+                }
+            }
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let id = id.as_str();
             if items
                 .iter()
                 .any(|i| i.get("id").and_then(Value::as_str) == Some(id))

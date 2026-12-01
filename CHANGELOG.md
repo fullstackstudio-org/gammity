@@ -19,6 +19,21 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Generated ids everywhere. A new entry in any dashboard form starts with a readable, free id you can type over: the
+  slug of its name once it has one (`NPO 1` becomes `npo-1`, until the id is edited by hand), else its type
+  (outputs and inputs: `hls`, `hls-2`, `udp`, `http` for `http_ts`) or its kind with a number (`stream-1`,
+  `multiplex-1`, `dvbs2-1`, `newcamd-1`, `peer-1`, `upstream-1`, `rule-1`, `node-1`, `group-1`, `transcoder-1`,
+  `profile-1`; a rendition is named after its height, `720p`; a new user `user-1`; a list keyed by a name, such as
+  the API tokens, `api-token-1`). This was done for some lists in 0.5.0; it now holds for every list: inputs and
+  outputs added from the wizard, the source picker, the fallback picker and the stream pages, the link drawers, users,
+  transcoders, profiles and renditions, a copy (`-copy` is made free), a stream started from a scanned service, the
+  bulk editor and the recipes of the bulk page (their output id field is prefilled the same way). Changing the type
+  of a new output follows the id (`hls` becomes `udp`); an id you typed stays. The rules live in one place on each
+  side (`ui/src/lib/ids.ts`, `gammity_config::ids`) and are tested with the same cases.
+- API: `POST /streams`, `POST /multiplexes` and `POST /adapters` accept a body without an `id` and make one by the same
+  rules (the answer carries it); `POST /users` does the same for `name`; an `add` of the bulk edit without an `id`
+  gives each stream its own free id of the type (`hls`, `hls-2`). A given id is used as it is. See
+  [Generated ids](docs/api.md#generated-ids).
 - Dashboard: the bulk editor of streams is a page of its own now (`#/streams/+bulk?ids=a,b,c`, so it can be
   bookmarked and shared; a selection too long for an address is kept in the dashboard instead), opened with
   **Edit n streams...** in the selection bar of the Streams list. On the left the selected streams, each with a

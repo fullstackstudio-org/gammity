@@ -5,7 +5,7 @@
   // streams you pick; "Use on transcoders" points existing transcoders at the profile.
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import type { Caps } from '../../transcode/caps';
-  import { freeId } from '../../transcode/ladder';
+  import { numberedId, uniqueId } from '../../ids';
   import { clone } from '../../streamedit';
   import ConfirmButton from '../ConfirmButton.svelte';
   import TranscoderForm from './TranscoderForm.svelte';
@@ -38,7 +38,8 @@
   }
 
   function create(from?: Obj) {
-    const id = freeId(from ? `${from.id}-copy` : 'profile', profiles.map((p) => String(p.id)));
+    const taken = profiles.map((p) => String(p.id));
+    const id = from ? uniqueId(`${from.id}-copy`, taken) : numberedId('profile', taken);
     const entry: Obj = from
       ? { ...clone(from), id }
       : { id, renditions: [{ id: '720p', video: { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 } }] };
