@@ -9,6 +9,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Stable mode for unstable internet and CDN sources (task 13.13). `stable` on an `hls`, `http`, `srt` or `udp`
+  input puts a delay buffer (`delay_s`, default 15 s) between the input and the stream: the output plays behind live
+  at the rate of the source's PCR, so stalls, slow segments and short outages are absorbed; when the buffer runs dry
+  it holds for up to `hold_s` before the normal failover takes over, and after an outage it skips forward at a
+  keyframe only past `max_delay_s` (no speed-up). Continuity counters and timestamps stay continuous across
+  reconnects, skips and discontinuities. Memory is bounded by `max_delay_s` times `max_bitrate_mbps`.
+  `stable.redundant` merges other inputs of the stream with the same programme GOP by GOP: the first complete,
+  clean GOP wins, so a loss on one source does not reach the output; sources with other timestamps serve as hot
+  standby. HLS and HTTP inputs got `mirrors` (per-segment switching with health scoring), segment retries within the
+  buffer budget, every A/AAAA address of a host, connection reuse, stuck playlist detection, a master playlist reload
+  on 401/403/410 and (HLS, `abr: true`) an adaptive variant choice; HTTP-TS reconnects within 100 ms in stable mode.
+  The stream page shows a status line per input, the API `inputs[].stable` and `inputs[].fetch`, Prometheus
+  `gammity_input_stable_*`, `gammity_input_fetch_*` and `gammity_input_mirror_*`, and the events `input_stalled`,
+  `mirror_down` and `buffer_underrun`. See `docs/inputs.md`, "Unstable internet sources".
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
   working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
   that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on

@@ -27,6 +27,7 @@
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../lib/components/DescramblePanel.svelte';
   import T2miPanel from '../lib/components/T2miPanel.svelte';
+  import StableLine from '../lib/components/StableLine.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -314,6 +315,9 @@
     gpu_degraded: 'GPU degraded',
     link_peer_refused: 'Link peer refused',
     cluster_controller_changed: 'Cluster controller changed',
+    input_stalled: 'Input stalled',
+    mirror_down: 'Mirror down',
+    buffer_underrun: 'Buffer ran dry',
   };
 
   /** Microseconds as milliseconds with one decimal. */
@@ -666,6 +670,7 @@
       {#snippet inputEntry(item: Record<string, unknown>)}
         {#if detail}
           <InputStatus input={liveInput(item)} automatic={detail.backup.automatic} busy={switching !== null} onselect={(i) => selectInput(i)} />
+          <StableLine stable={liveInput(item)?.stable} fetch={liveInput(item)?.fetch} />
         {/if}
       {/snippet}
       {#snippet inputsBody()}

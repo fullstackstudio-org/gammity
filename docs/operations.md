@@ -361,6 +361,20 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_input_up`, `gammity_input_bitrate_bps` | gauge | `stream`, `input` | data arrives / bitrate |
 | `gammity_input_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream`, `input` | errors on the input |
 | `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
+| `gammity_input_stable_buffer_seconds` | gauge | `stream`, `input` | media held by the delay buffer of a stable input (its current delay; see [inputs.md](inputs.md#unstable-internet-sources)) |
+| `gammity_input_stable_delay_seconds` | gauge | `stream`, `input` | target delay of a stable input |
+| `gammity_input_stable_buffer_bytes` | gauge | `stream`, `input` | bytes held by the buffer (at most `max_delay_s` times `max_bitrate_mbps`) |
+| `gammity_input_stable_underruns_total` | counter | `stream`, `input` | times the buffer ran dry |
+| `gammity_input_stable_stall_seconds_total` | counter | `stream`, `input` | seconds the output held after underruns |
+| `gammity_input_stable_skips_total` | counter | `stream`, `input` | skips forward to the delay after an outage |
+| `gammity_input_stable_gaps_total` | counter | `stream`, `input` | GOPs missing on every source |
+| `gammity_input_stable_source_units_total` | counter | `stream`, `input`, `source` | GOPs of each source (0 = the input, then its `redundant` partners) that went to the output |
+| `gammity_input_fetch_segments_total` | counter | `stream`, `input` | HLS segments (HTTP: connections) that delivered |
+| `gammity_input_fetch_segment_failures_total` | counter | `stream`, `input` | segments given up after their retries |
+| `gammity_input_fetch_retries_total` | counter | `stream`, `input` | requests repeated after a failure |
+| `gammity_input_fetch_refetches_total` | counter | `stream`, `input` | playlists fetched again out of turn (stuck playlist, expired token) |
+| `gammity_input_mirror_up` | gauge | `stream`, `input`, `host` | 1 while a URL (the main URL or a mirror) is usable; only for inputs with `mirrors` |
+| `gammity_input_mirror_score` | gauge | `stream`, `input`, `host` | health score (0 to 100) of a URL; only for inputs with `mirrors` |
 | `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
 | `gammity_mux_onair` | gauge | `mux` | 1 when at least one service is on air |
@@ -668,6 +682,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source (see [transcoding.md](transcoding.md)) | `input` (the transcoder), `reason` |
 | `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager-task-136)) | `input` (the transcoder), `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
+| `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#unstable-internet-sources)) | `input`, `reason` |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
