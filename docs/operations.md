@@ -553,7 +553,15 @@ input of a stream, so viewers see a slate instead of a frozen or black picture w
 ```
 
 The slate gets the lowest priority by its position (or set `priority`), so failover goes to it last and returns
-to the real input as soon as that is healthy again (`backup.return_after_s`).
+to the real input as soon as that is healthy again (`backup.return_after_s`). On the stream page, "Fallback:
+Picture" under the inputs adds or edits such a last input (and "Video" a looping `file` input instead). Give
+`path` as a full path: a relative path is resolved against the working directory of the gammity process, not
+against `settings.data_dir`.
+
+When the stream is transcoded, put the slate on the transcoder's **source** stream: it then goes through the
+transcoder and the renditions keep their codec, size, PIDs and ladder (silence fills the audio tracks the slate
+lacks); see [transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder-task-1312). A slate on
+a rendition stream bypasses the transcoder (the validation warns).
 
 | Key | Default | Meaning |
 | --- | --- | --- |

@@ -9,6 +9,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Fallback picture and video through the transcoder (task 13.12). A slate (`image` input) or a looping `file` as the
+  last input of a transcoder's source stream now goes through the transcoder without changing the renditions: the
+  feeder maps whatever the source carries onto a fixed track layout (the main input's PAT/PMT) by role (video by
+  order, audio by language then order, subtitles, teletext, SCTE-35 and data by order), keeps the PIDs and
+  continuity counters ffmpeg sees, drops tracks the layout has no place for and generates silence for audio tracks
+  the fallback lacks (MP2 and AAC built in gammity, AC-3/E-AC-3 rendered once by ffmpeg). The worker is no longer
+  restarted on a failover inside the source (before: twice per failover, and the renditions lost tracks while on
+  the fallback); only a different video codec restarts it, with the same layout. The stream page has
+  "Fallback: None / Picture / Video" under the inputs, and the validation warns about a non-rendition backup input
+  on a rendition stream. `SourceView` has a new `primary` field.
 
 - DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
   guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs

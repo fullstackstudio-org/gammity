@@ -18,6 +18,7 @@
   import DescramblePanel from '../../lib/components/DescramblePanel.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
+  import FallbackPicker from '../../lib/components/FallbackPicker.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import InputStatus from '../../lib/components/InputStatus.svelte';
   import ItemEditor from '../../lib/components/ItemEditor.svelte';
@@ -211,6 +212,8 @@
       </ol>
     {/if}
   </section>
+
+  {#if s.draft}<FallbackPicker {s} streamId={st.id} />{/if}
 
   {#if s.draft.backup}
   <KeySettings title="Failover" columns={2}>

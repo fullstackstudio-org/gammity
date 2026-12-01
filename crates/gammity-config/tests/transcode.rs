@@ -266,6 +266,38 @@ fn transcode_inputs_name_an_existing_rendition() {
 }
 
 #[test]
+fn a_rendition_stream_with_a_plain_backup_gets_a_warning() {
+    // A fallback on the rendition stream bypasses the transcoder (task 13.12).
+    let mut c = transcode_input_config();
+    c["streams"][1]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "slate", "type": "image", "path": "/srv/slate.png" }));
+    assert_warning(
+        &c,
+        "streams[1].inputs[1]",
+        "put the fallback on the source stream \"a\"",
+    );
+    // Not when the backup is disabled, nor for a second rendition as backup.
+    c["streams"][1]["inputs"][1]["enabled"] = json!(false);
+    assert!(
+        support::warnings(&c)
+            .iter()
+            .all(|w| w.path != "streams[1].inputs[1]")
+    );
+    let mut c = transcode_input_config();
+    c["streams"][1]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "t2", "type": "transcode", "transcoder": "t1", "rendition": "sd" }));
+    assert!(
+        support::warnings(&c)
+            .iter()
+            .all(|w| w.path != "streams[1].inputs[1]")
+    );
+}
+
+#[test]
 fn a_transcoder_must_not_feed_on_its_own_renditions() {
     // t1 reads stream a; a gets its input from a rendition of t1.
     let mut c = transcode_input_config();

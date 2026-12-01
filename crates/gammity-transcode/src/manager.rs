@@ -53,6 +53,8 @@ use gammity_core::{
 };
 use gammity_ts::aligner::{Aligned, TsAligner};
 use gammity_ts::timeline::TimelineRewriter;
+
+use crate::normalize::{Layout, Normalizer, SilenceCodec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::sync::{Notify, mpsc, watch};
@@ -91,6 +93,11 @@ const PANIC_PAUSE: Duration = Duration::from_secs(1);
 /// How long [`TranscoderManager::shutdown`] waits for the supervisors.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 /// Longest suffix the manager adds to the runtime directory: `/<16 hex>/<3 digits>.sock`.
+/// Checks in a row (one a second) that the main input must show another track layout before
+/// the worker is rebuilt for it (task 13.12): the stream's PSI snapshot lags a failover a little.
+const LAYOUT_CHANGE_CHECKS: u32 = 3;
+/// Longest the render of AC-3/E-AC-3 silence may take.
+const SILENCE_RENDER_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_SUFFIX: usize = 1 + 16 + 1 + 3 + 5;
 
 /// The times the supervisors work with. [`Timing::default`] is what AD-35 specifies; tests
@@ -244,6 +251,12 @@ struct Shared {
     desired: ArcSwap<Desired>,
     /// The texts of the burn-ins the API can change (task 13.7).
     overlay: Arc<OverlayState>,
+    /// The track layout of the renditions (task 13.12): the source stream's id and the
+    /// program of its main input. Kept across worker runs, so a run that starts while the
+    /// source is on a fallback still presents the main's tracks.
+    layout: Mutex<Option<(String, Layout)>>,
+    /// AC-3/E-AC-3 silence rendered by ffmpeg, by codec and channel count.
+    silence: Mutex<HashMap<(SilenceCodec, bool), Vec<u8>>>,
 }
 
 impl Shared {
@@ -541,6 +554,8 @@ impl TranscoderManager {
                         stats: TranscoderStats::default(),
                         desired: ArcSwap::new(Arc::clone(&desired)),
                         overlay: OverlayState::new(),
+                        layout: Mutex::new(None),
+                        silence: Mutex::new(HashMap::new()),
                     });
                     shared.overlay.configure(text_defaults);
                     update_renditions(&shared, ids.as_deref().unwrap_or_default());
@@ -1138,6 +1153,16 @@ async fn attempt(
             Wake::Elapsed => {}
         }
     };
+    // The track layout (task 13.12): the renditions are built for the main's tracks, and the
+    // feeder maps whatever the source carries onto them.
+    let layout = choose_layout(shared, &want.source, &view, &facts);
+    let facts = layout
+        .as_ref()
+        .map_or(facts.clone(), |(run, _)| run.facts(&facts));
+    let rendered = match &layout {
+        Some((run, _)) => render_silence(shared, &program, run).await,
+        None => HashMap::new(),
+    };
 
     // The command, with fresh socket paths.
     let seq = inner.seq.fetch_add(1, Ordering::Relaxed);
@@ -1234,11 +1259,89 @@ async fn attempt(
         notes: placement.notes,
         reservation: placement.reservation,
         overlay_plan,
+        normalizer: layout
+            .as_ref()
+            .map(|(run, _)| Normalizer::new(run.clone(), rendered)),
+        layout: layout.map(|(_, canonical)| canonical),
     };
     // The run releases the GPU sessions once the worker has exited.
     let outcome = run.run(desired, cancel).await;
     drop(slot);
     outcome
+}
+
+/// The track layout for a run (task 13.12): `(layout of this run, layout of the renditions)`.
+///
+/// The renditions' layout is the program of the source's main input. It is taken the first
+/// time, when the transcoder's source changed, and when the source is on its main input and
+/// that input's tracks differ from it. The run's layout is the same with the video declared
+/// as the source currently carries it (the decoder follows the source). `None` without the
+/// source's PAT/PMT: the run then works as before, by PID.
+fn choose_layout(
+    shared: &Shared,
+    source: &str,
+    view: &SourceView,
+    facts: &SourceFacts,
+) -> Option<(Layout, Layout)> {
+    let current = Layout::from_psi(&view.psi, facts.pnr)?;
+    let mut slot = shared.layout.lock().unwrap_or_else(PoisonError::into_inner);
+    let adopt = match &*slot {
+        None => true,
+        Some((src, layout)) => src != source || (view.primary && !layout.same_structure(&current)),
+    };
+    if adopt {
+        *slot = Some((source.to_owned(), current.clone()));
+    }
+    let canonical = slot.as_ref()?.1.clone();
+    Some((canonical.with_video_of(&current), canonical))
+}
+
+/// The AC-3/E-AC-3 silence `layout` needs, rendered once per transcoder with `program`
+/// (ffmpeg). What cannot be rendered is left out: such a track then carries nothing while the
+/// source lacks it.
+async fn render_silence(
+    shared: &Shared,
+    program: &Path,
+    layout: &Layout,
+) -> HashMap<(SilenceCodec, bool), Vec<u8>> {
+    for key in layout.rendered_silence() {
+        let cached = shared
+            .silence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key);
+        if cached {
+            continue;
+        }
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(crate::normalize::silence_render_args(key.0, key.1))
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let frame = match tokio::time::timeout(SILENCE_RENDER_TIMEOUT, cmd.output()).await {
+            Ok(Ok(out)) if out.status.success() => crate::normalize::last_syncframe(&out.stdout),
+            _ => None,
+        };
+        match frame {
+            Some(frame) => {
+                shared
+                    .silence
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key, frame);
+            }
+            None => tracing::warn!(
+                transcoder = %shared.id,
+                codec = key.0.ffmpeg_name(),
+                "cannot render silence for this audio codec"
+            ),
+        }
+    }
+    shared
+        .silence
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// A signal from a worker's helper tasks to its supervisor.
@@ -1268,6 +1371,11 @@ struct WorkerRun<'a> {
     reservation: Option<Reservation>,
     /// The logos and burn-ins of this run.
     overlay_plan: crate::overlay::OverlayPlan,
+    /// Maps the source onto the layout (task 13.12); `None` when the source's PSI is not
+    /// known (the run then restarts when the source's tracks change).
+    normalizer: Option<Normalizer>,
+    /// The layout of the renditions (the main's program).
+    layout: Option<Layout>,
 }
 
 /// Why the watch loop of a running worker ended.
@@ -1357,6 +1465,8 @@ impl WorkerRun<'_> {
         let permanent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let fault: Arc<Mutex<Option<(FaultKind, String)>>> = Arc::new(Mutex::new(None));
         let last_input = Arc::new(AtomicU64::new(0));
+        // Set by the feeder when the normalizer cannot hide a change from ffmpeg.
+        let restart_why: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         // The overlay planes are drawn by their own thread and reach ffmpeg through the feed.
         let overlay = crate::overlay::Runtime::start(
             &self.overlay_plan,
@@ -1376,6 +1486,8 @@ impl WorkerRun<'_> {
                     .tracks
                     .as_ref()
                     .map_or_else(Vec::new, |t| t.scte35.clone()),
+                self.normalizer.take(),
+                Arc::clone(&restart_why),
             ));
             tasks.spawn(write_stdin(
                 queue_rx,
@@ -1428,6 +1540,7 @@ impl WorkerRun<'_> {
                 started,
                 started_ms,
                 &last_input,
+                &restart_why,
             )
             .await;
 
@@ -1520,6 +1633,7 @@ impl WorkerRun<'_> {
         started: Instant,
         started_ms: u64,
         last_input: &AtomicU64,
+        restart_why: &Mutex<Option<String>>,
     ) -> Stop {
         let inner = self.inner;
         let shared = self.shared;
@@ -1531,6 +1645,8 @@ impl WorkerRun<'_> {
         let mut slow_since: Option<Instant> = None;
         let mut slow_raised = false;
         let mut last_check = Instant::now();
+        // Seconds in a row the main input showed another track layout.
+        let mut layout_mismatch = 0_u32;
         loop {
             tokio::select! {
                 () = cancel.cancelled() => return Stop::Cancelled,
@@ -1607,6 +1723,17 @@ impl WorkerRun<'_> {
                 return Stop::Planned("the source stream delivers nothing");
             }
 
+            // A change the normalizer cannot hide (the video codec): a short restart with the
+            // same layout, so the renditions keep their PMT.
+            if let Some(why) = restart_why
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
+                tracing::info!(transcoder = %shared.id, "restarting the worker: {why}");
+                return Stop::Planned("the video codec of the source changed");
+            }
+
             // Once a second: the source and its facts, the keep-awake of on-demand sources.
             if last_check.elapsed() >= Duration::from_secs(1) {
                 last_check = Instant::now();
@@ -1617,10 +1744,25 @@ impl WorkerRun<'_> {
                         if !view.bus.same_bus(&self.view.bus) {
                             return Stop::Planned("the source stream was rebuilt");
                         }
-                        if let Some(facts) = view.facts
-                            && facts != self.facts
-                        {
-                            return Stop::Planned("the tracks of the source changed");
+                        match &self.layout {
+                            // With a layout a fallback is mapped onto it; only the main
+                            // input's own tracks changing (for some seconds) rebuilds it.
+                            Some(layout) => {
+                                let changed = view.primary
+                                    && Layout::from_psi(&view.psi, None)
+                                        .is_some_and(|current| !layout.same_structure(&current));
+                                layout_mismatch = if changed { layout_mismatch + 1 } else { 0 };
+                                if layout_mismatch >= LAYOUT_CHANGE_CHECKS {
+                                    return Stop::Planned("the tracks of the main input changed");
+                                }
+                            }
+                            None => {
+                                if let Some(facts) = view.facts
+                                    && facts != self.facts
+                                {
+                                    return Stop::Planned("the tracks of the source changed");
+                                }
+                            }
                         }
                     }
                 }
@@ -1736,6 +1878,7 @@ async fn stop_process(
 
 /// Reads the source stream's bus and queues chunks for ffmpeg without ever waiting: the
 /// stream bus must never be held up by a slow worker.
+#[allow(clippy::too_many_arguments)]
 async fn pump(
     mut rx: BusRx,
     psi: Vec<TsChunk>,
@@ -1744,6 +1887,8 @@ async fn pump(
     token: CancellationToken,
     mut feed: Option<crate::overlay::Feed>,
     scte35_pids: Vec<u16>,
+    mut normalizer: Option<Normalizer>,
+    restart_why: Arc<Mutex<Option<String>>>,
 ) {
     // ffmpeg keeps the source timestamps (`-copyts`) and stalls when they jump: jumps are
     // folded into a continuous timeline first (only the chunks that change are copied). This
@@ -1753,7 +1898,24 @@ async fn pump(
     timeline.set_scte35_pids(&scte35_pids);
     // With overlays the chunks pass the feed, which adds the plane streams (task 13.7).
     let mut scratch = Vec::new();
-    let mut through = |chunk: TsChunk| -> TsChunk {
+    let mut normalized = Vec::new();
+    let mut through = |chunk: TsChunk| -> Option<TsChunk> {
+        // The layout first (task 13.12): PIDs by role, silence for missing audio; the
+        // timeline rewriter then folds the jump of a failover for every track at once.
+        let chunk = match normalizer.as_mut() {
+            Some(n) => {
+                normalized.clear();
+                n.push(chunk.data(), &mut normalized);
+                if let Some(why) = n.take_restart() {
+                    *restart_why.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+                }
+                if normalized.is_empty() {
+                    return None;
+                }
+                TsChunk::new_unchecked(Bytes::copy_from_slice(&normalized), chunk.recv())
+            }
+            None => chunk,
+        };
         let before = timeline.jumps();
         let chunk = match timeline.rewrite(chunk.data()) {
             Some(data) => TsChunk::new_unchecked(Bytes::from(data), chunk.recv()),
@@ -1769,14 +1931,20 @@ async fn pump(
             );
         }
         let Some(feed) = feed.as_mut() else {
-            return chunk;
+            return Some(chunk);
         };
         scratch.clear();
         feed.push(chunk.data(), &mut scratch);
-        TsChunk::new_unchecked(Bytes::copy_from_slice(&scratch), chunk.recv())
+        Some(TsChunk::new_unchecked(
+            Bytes::copy_from_slice(&scratch),
+            chunk.recv(),
+        ))
     };
     for chunk in psi {
-        if queue.try_send(through(chunk)).is_err() {
+        let Some(chunk) = through(chunk) else {
+            continue;
+        };
+        if queue.try_send(chunk).is_err() {
             break;
         }
     }
@@ -1786,7 +1954,7 @@ async fn pump(
             r = rx.recv() => r,
         };
         match r {
-            Ok(chunk) => match queue.try_send(through(chunk)) {
+            Ok(chunk) => match through(chunk).map_or(Ok(()), |c| queue.try_send(c)) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => shared.stats.input_dropped.inc(),
                 Err(mpsc::error::TrySendError::Closed(_)) => return,
