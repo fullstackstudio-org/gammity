@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gammity_api::{PlayState, router_with_play, serve_router};
 use gammity_config::model::{DashOutput, HlsOutput, StaticDrmProvider};
+use gammity_core::access::{AccessDecider, AccessRequest, Decision};
 use gammity_core::mock::{MockSourceFactory, wait_until};
 use gammity_core::{
     ApplyPlan, OutputId, OutputSpec, SessionRegistry, SourceRegistry, Supervisor, SupervisorConfig,
@@ -23,6 +24,21 @@ use gammity_segment::mp4check::{check_fragment_protection, check_init_protection
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
+
+/// An access policy that admits only the token `t0k`.
+#[derive(Debug)]
+struct TokenOnly;
+
+#[async_trait::async_trait]
+impl AccessDecider for TokenOnly {
+    async fn decide(&self, request: &AccessRequest) -> Decision {
+        if request.token.as_deref() == Some("t0k") {
+            Decision::allow(None)
+        } else {
+            Decision::forbidden("token needed")
+        }
+    }
+}
 
 const WAIT: Duration = Duration::from_secs(20);
 const KID: &str = "0123456789abcdef0123456789abcdef";
@@ -47,7 +63,23 @@ impl Reply {
     }
 }
 
+/// `path` with the token `t0k` in its query, unless it names a token already.
+fn with_token(path: &str) -> String {
+    if path.contains("token=") {
+        path.to_owned()
+    } else if path.contains('?') {
+        format!("{path}&token=t0k")
+    } else {
+        format!("{path}?token=t0k")
+    }
+}
+
 async fn send(addr: SocketAddr, method: &str, path: &str, body: &str) -> Reply {
+    raw(addr, method, &with_token(path), body).await
+}
+
+/// A request exactly as given (no token added).
+async fn raw(addr: SocketAddr, method: &str, path: &str, body: &str) -> Reply {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n\
@@ -77,6 +109,8 @@ async fn get(addr: SocketAddr, path: &str) -> Reply {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn encrypted_dash_and_hls_signal_and_serve_clearkey() {
     let sessions = SessionRegistry::new();
+    // Every request needs the token `t0k` (as a play token policy would).
+    sessions.access().set(Arc::new(TokenOnly));
     let play = PlayRegistry::new(sessions.clone());
     let provider: StaticDrmProvider = serde_json::from_value(serde_json::json!({
         "id": "test", "keys": [{ "key_id": KID, "key": KEY }]
@@ -177,13 +211,17 @@ async fn encrypted_dash_and_hls_signal_and_serve_clearkey() {
     assert_eq!(v["keys"][0]["kid"], "ASNFZ4mrze8BI0VniavN7w");
     let r = send(addr, "POST", "/dash/s1/clearkey", "{}").await;
     assert_eq!(r.status, 400);
+    // The token is checked on the licence too: without it, refused before any key.
+    let r = raw(addr, "POST", "/dash/s1/clearkey", request).await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    assert!(!r.text().contains("\"k\""));
 
     // HLS: SAMPLE-AES key tags with the identity key URI, and the key itself.
     let r = get(addr, "/hls/s1/video.m3u8").await;
     let text = r.text();
     assert!(
         text.contains(&format!(
-            "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"drm/{KID}.key\",KEYID=0x{KID},\
+            "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"drm/{KID}.key?token=t0k\",KEYID=0x{KID},\
              KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"1\""
         )),
         "{text}"
@@ -195,6 +233,24 @@ async fn encrypted_dash_and_hls_signal_and_serve_clearkey() {
     );
     let r = get(addr, &format!("/hls/s1/drm/{KID}.key")).await;
     assert_eq!(r.status, 200);
+    assert_eq!(
+        raw(addr, "GET", &format!("/hls/s1/drm/{KID}.key"), "")
+            .await
+            .status,
+        403,
+        "the identity key needs the token too"
+    );
+    assert_eq!(
+        raw(
+            addr,
+            "GET",
+            &format!("/hls/s1/drm/{KID}.key?token=nope"),
+            ""
+        )
+        .await
+        .status,
+        403
+    );
     assert_eq!(r.header("cache-control"), Some("no-store"));
     assert_eq!(
         r.body,
