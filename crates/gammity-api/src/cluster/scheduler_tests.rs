@@ -30,11 +30,12 @@ pub(crate) fn job(id: &str, group: &[&str]) -> Job {
         zone: None,
         exclusive: Vec::new(),
         spread: None,
+        slow_stop: false,
     }
 }
 
 fn exclusive(mut j: Job) -> Job {
-    j.exclusive = vec!["tuner".to_owned()];
+    j.exclusive = vec!["push output mc (udp)".to_owned()];
     j
 }
 
@@ -1118,4 +1119,70 @@ proptest! {
             let _ = old;
         }
     }
+}
+
+#[test]
+fn a_job_its_node_cannot_run_goes_elsewhere() {
+    // Task 15.7: the node reports the job `failed` (an adapter without its device).
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let jobs = [job("web", &["a", "b"])];
+    let first = run(&jobs, &nodes, &Table::default(), 0);
+    let at = node_of(&first, "web").unwrap().to_owned();
+    report(&mut nodes, &first.table);
+    let i = usize::from(at == "b");
+    nodes[i].jobs.get_mut("web").unwrap().state = JobState::Failed;
+    let second = run(&jobs, &nodes, &first.table, 1000);
+    assert_ne!(node_of(&second, "web"), Some(at.as_str()));
+    assert!(node_of(&second, "web").is_some());
+    // An exclusive one waits until the node stopped reporting it.
+    let jobs = [exclusive(job("tv", &["a", "b"]))];
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let first = run(&jobs, &nodes, &Table::default(), 0);
+    let at = node_of(&first, "tv").unwrap().to_owned();
+    report(&mut nodes, &first.table);
+    let i = usize::from(at == "b");
+    nodes[i].jobs.get_mut("tv").unwrap().state = JobState::Failed;
+    let s = settings();
+    let second = run(&jobs, &nodes, &first.table, s.fence_ms + 1000);
+    assert!(second.table.entries.is_empty());
+    assert_eq!(second.table.pending["tv"].code, PendingCode::Stopping);
+    // It applied the table: it reports the job only as one it cannot run.
+    nodes[i].jobs.get_mut("tv").unwrap().generation = 0;
+    nodes[i].table = second.table.version();
+    let third = run(&jobs, &nodes, &second.table, s.fence_ms + 2000);
+    assert_ne!(node_of(&third, "tv"), Some(at.as_str()));
+    assert!(node_of(&third, "tv").is_some());
+}
+
+#[test]
+fn a_tuner_job_of_a_silent_node_waits_the_longer_fence() {
+    // Task 15.7: a tuner or Simulcrypt job is released by stopping its stream (and its
+    // source lingers), so it gets SLOW_STOP_MS more than a gated push job.
+    let s = settings();
+    let mut tuner = job("dvb", &["a", "b"]);
+    tuner.exclusive = vec!["tuner".to_owned()];
+    tuner.slow_stop = true;
+    assert!(tuner.stops_slowly());
+    let jobs = [tuner, exclusive(job("tv", &["a", "b"]))];
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let mut first = run(&jobs, &nodes, &Table::default(), 0);
+    for e in first.table.entries.values_mut() {
+        e.node = "a".to_owned();
+    }
+    report(&mut nodes, &first.table);
+    nodes[0].health = Health::Down;
+    nodes[0].seen_ms_ago = Some(0);
+    let later = |ms: u64, nodes: &mut Vec<NodeFacts>| {
+        nodes[0].seen_ms_ago = Some(ms);
+        run(&jobs, nodes, &first.table, 100_000 + ms)
+    };
+    let at_fence = later(s.fence_ms + 1, &mut nodes);
+    assert_eq!(node_of(&at_fence, "tv"), Some("b"));
+    assert_eq!(
+        node_of(&at_fence, "dvb"),
+        Some("a"),
+        "the tuner job still waits"
+    );
+    let after = later(s.fence_ms + SLOW_STOP_MS + 1, &mut nodes);
+    assert_eq!(node_of(&after, "dvb"), Some("b"));
 }

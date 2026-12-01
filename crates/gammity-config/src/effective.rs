@@ -2,9 +2,9 @@
 //!
 //! Some config is not written by anybody: it follows from the state of the gammity link
 //! (the streams a mirror rule finds in an upstream's catalogue, the facilities an upstream
-//! offers for a stream that pulls from it) and, later, from the cluster's assignments. That
-//! config is an [`Overlay`], computed by a pure function elsewhere (`derive` in the API
-//! crate), and this module merges it with the file config:
+//! offers for a stream that pulls from it) and from the cluster's assignments ([`Stage`],
+//! task 15.7). That config is an [`Overlay`], computed by a pure function elsewhere (`derive`
+//! in the API crate), and this module merges it with the file config:
 //!
 //! ```text
 //! effective = merge(file config, overlay)
@@ -38,11 +38,13 @@ use crate::model::{Config, EpgSource, Output, Stream, StreamDvr, StreamEpg};
 
 /// The `origin` of everything the gammity link derives.
 pub const ORIGIN_LINK: &str = "link";
+/// The `origin` of the placed streams the cluster derives (task 15.7).
+pub const ORIGIN_CLUSTER: &str = "cluster";
 
 /// Where a derived thing comes from, for the API marker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Origin {
-    /// What derived it: `link` (the gammity link), later `cluster`.
+    /// What derived it: `link` (the gammity link), or `cluster` (stage derivation).
     pub origin: String,
     /// Why, in operator words (for example `mirror rule "all"`).
     pub reason: String,
@@ -63,6 +65,17 @@ impl Origin {
             reason: reason.into(),
             providers,
             rule,
+        }
+    }
+
+    /// An origin of the cluster's stage derivation.
+    #[must_use]
+    pub fn cluster(reason: impl Into<String>, providers: Vec<String>) -> Self {
+        Self {
+            origin: ORIGIN_CLUSTER.to_owned(),
+            reason: reason.into(),
+            providers,
+            rule: None,
         }
     }
 }
@@ -153,9 +166,38 @@ pub struct DerivedEpgSource {
     pub origin: Origin,
 }
 
+/// A placed stream as this node runs it (AD-48, task 15.7): it replaces the configured
+/// stream with the same id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagedStream {
+    /// The stream as it runs here.
+    pub stream: Stream,
+    /// The stage it runs as here, for the catalogue: `ingest`, `transcode` (a rendition
+    /// stream), `dvr` or `deliver`.
+    pub stage: String,
+    /// The jobs of the assignment table it carries out here (`ingest:<id>`, `dvr:<id>#<n>`,
+    /// `transcode:<t>`), sorted.
+    pub jobs: Vec<String>,
+    /// Where it comes from.
+    pub origin: Origin,
+}
+
+/// What of the placed streams and transcoders runs on this node (task 15.7). Every placed
+/// stream and transcoder that is not in here does not run here.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Stage {
+    /// The placed (and rendition) streams that run here.
+    pub streams: Vec<StagedStream>,
+    /// The placed transcoders that run here.
+    pub transcoders: Vec<String>,
+}
+
 /// Everything derived at one moment: the result of `derive`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Overlay {
+    /// The placed streams as this node runs them (cluster only), applied before everything
+    /// else: the link derivation sees them like configured streams.
+    pub stage: Stage,
     /// Whole streams, in the order they are appended.
     pub streams: Vec<DerivedStream>,
     /// Parts of streams.
@@ -171,7 +213,10 @@ impl Overlay {
     /// Whether nothing is derived (warnings do not count).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.streams.is_empty() && self.parts.is_empty() && self.epg_sources.is_empty()
+        self.streams.is_empty()
+            && self.parts.is_empty()
+            && self.epg_sources.is_empty()
+            && self.stage == Stage::default()
     }
 }
 
@@ -187,9 +232,23 @@ pub struct PartMarker {
     pub origin: Origin,
 }
 
+/// A placed stream as this node runs it, as shown in the API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StageMarker {
+    /// The stage it runs as here.
+    pub stage: String,
+    /// The jobs of the assignment table it carries out here.
+    pub jobs: Vec<String>,
+    /// Where it comes from.
+    #[serde(flatten)]
+    pub origin: Origin,
+}
+
 /// What of an overlay is in the effective config (what the API marks as derived).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Markers {
+    /// The placed streams that run here (task 15.7), by id.
+    pub staged: BTreeMap<String, StageMarker>,
     /// The derived streams, by id.
     pub streams: BTreeMap<String, Origin>,
     /// The derived parts, by stream id.
@@ -201,6 +260,12 @@ pub struct Markers {
 }
 
 impl Markers {
+    /// The stage stream `id` runs as on this node when the cluster placed it.
+    #[must_use]
+    pub fn staged(&self, id: &str) -> Option<&StageMarker> {
+        self.staged.get(id)
+    }
+
     /// The origin of stream `id` when the whole stream is derived.
     #[must_use]
     pub fn stream(&self, id: &str) -> Option<&Origin> {
@@ -245,9 +310,37 @@ impl Effective {
     }
 }
 
+/// Whether `stream` is placed by the cluster scheduler (AD-48): it has `placement`, or it is
+/// a rendition stream of a placed transcoder (a stream without `placement` with an enabled
+/// `transcode` input of a transcoder that has one), which runs where the transcoder runs.
+/// Always false outside a cluster.
+#[must_use]
+pub fn is_placed(config: &Config, stream: &Stream) -> bool {
+    config.cluster.is_some()
+        && (stream.placement.is_some() || rendition_of(config, stream).is_some())
+}
+
+/// The placed transcoder `stream` is a rendition stream of (see [`is_placed`]).
+#[must_use]
+pub fn rendition_of<'c>(config: &'c Config, stream: &Stream) -> Option<&'c str> {
+    if stream.placement.is_some() {
+        return None;
+    }
+    stream.inputs.iter().find_map(|i| match i {
+        crate::model::Input::Transcode(t) if t.enabled => config
+            .transcoders
+            .iter()
+            .find(|tc| tc.id == t.transcoder && tc.placement.is_some())
+            .map(|tc| tc.id.as_str()),
+        _ => None,
+    })
+}
+
 /// The file config with the placement of `streams[].cluster.nodes` applied (AD-55): a stream
 /// whose `nodes` does not name this node (`cluster.id`) is kept but disabled, so references
-/// to it stay valid and it does not run here. Without such a stream: `file` itself.
+/// to it stay valid and it does not run here. Placed streams and transcoders ([`is_placed`],
+/// task 15.7) are disabled the same way: they run only where the stage derivation of the
+/// cluster says so ([`Stage`]), never by default. Without such a stream: `file` itself.
 #[must_use]
 pub fn placed(file: &Arc<Config>) -> Arc<Config> {
     let Some(own) = file.cluster.as_ref().map(|c| c.id.as_str()) else {
@@ -255,17 +348,61 @@ pub fn placed(file: &Arc<Config>) -> Arc<Config> {
     };
     let elsewhere = |s: &Stream| {
         s.enabled
-            && s.cluster
+            && (s
+                .cluster
+                .as_ref()
+                .is_some_and(|c| !c.nodes.is_empty() && !c.nodes.iter().any(|n| n == own))
+                || is_placed(file, s))
+    };
+    let placed_tc = |t: &crate::model::Transcoder| t.enabled && t.placement.is_some();
+    let mux_elsewhere = |m: &crate::model::Multiplex| {
+        m.enabled
+            && m.cluster
                 .as_ref()
                 .is_some_and(|c| !c.nodes.is_empty() && !c.nodes.iter().any(|n| n == own))
     };
-    if !file.streams.iter().any(elsewhere) {
+    if !file.streams.iter().any(elsewhere)
+        && !file.transcoders.iter().any(placed_tc)
+        && !file.multiplexes.iter().any(mux_elsewhere)
+    {
         return Arc::clone(file);
     }
     let mut config = (**file).clone();
     for s in &mut config.streams {
         if elsewhere(s) {
             s.enabled = false;
+        }
+    }
+    for t in &mut config.transcoders {
+        if placed_tc(t) {
+            t.enabled = false;
+        }
+    }
+    for m in &mut config.multiplexes {
+        if mux_elsewhere(m) {
+            m.enabled = false;
+        }
+    }
+    Arc::new(config)
+}
+
+/// Applies `stage` to `base` (the result of [`placed`]): every staged stream replaces the
+/// stream with its id, every staged transcoder runs again. Pure. Without anything staged:
+/// `base` itself.
+#[must_use]
+pub fn apply_stage(base: &Arc<Config>, stage: &Stage) -> Arc<Config> {
+    if *stage == Stage::default() {
+        return Arc::clone(base);
+    }
+    let mut config = (**base).clone();
+    for staged in &stage.streams {
+        if let Some(s) = config.streams.iter_mut().find(|s| s.id == staged.stream.id) {
+            *s = staged.stream.clone();
+        }
+    }
+    for t in &mut config.transcoders {
+        if t.placement.is_some() && stage.transcoders.contains(&t.id) {
+            t.enabled = true;
         }
     }
     Arc::new(config)
@@ -275,9 +412,26 @@ pub fn placed(file: &Arc<Config>) -> Arc<Config> {
 /// itself (the same `Arc`, nothing cloned).
 #[must_use]
 pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
-    let base = placed(file);
+    let base = apply_stage(&placed(file), &overlay.stage);
+    let staged: BTreeMap<String, StageMarker> = overlay
+        .stage
+        .streams
+        .iter()
+        .filter(|s| base.streams.iter().any(|b| b.id == s.stream.id))
+        .map(|s| {
+            (
+                s.stream.id.clone(),
+                StageMarker {
+                    stage: s.stage.clone(),
+                    jobs: s.jobs.clone(),
+                    origin: s.origin.clone(),
+                },
+            )
+        })
+        .collect();
     let mut markers = Markers {
         warnings: overlay.warnings.clone(),
+        staged,
         ..Markers::default()
     };
     if overlay.is_empty() {
@@ -410,7 +564,11 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
             .insert(d.source.id.clone(), d.origin.clone());
         config.epg.sources.push(d.source.clone());
     }
-    if markers.streams.is_empty() && markers.parts.is_empty() && markers.epg_sources.is_empty() {
+    if markers.streams.is_empty()
+        && markers.parts.is_empty()
+        && markers.epg_sources.is_empty()
+        && overlay.stage == Stage::default()
+    {
         // Everything derived is shadowed by local config.
         return Effective {
             file: Arc::clone(file),

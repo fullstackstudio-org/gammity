@@ -32,6 +32,7 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use gammity_config::model::UdpOutput;
+use gammity_core::gate::SendGate;
 use gammity_core::stats::Counter;
 use gammity_core::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputStatus, TsChunk,
@@ -77,6 +78,8 @@ pub struct UdpOutputStats {
     pub pacing: ArcSwapOption<String>,
     /// Datagrams of the direct (non-CBR) unicast path sent through UDP GSO.
     pub gso_datagrams: Counter,
+    /// Datagrams dropped because the output's cluster fence was closed (task 15.7).
+    pub gated_datagrams: Counter,
 }
 
 /// CBR parameters of one UDP output.
@@ -241,6 +244,9 @@ impl Output for UdpOutputTask {
     async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
         let p = &self.params;
         let socket = open_socket(p)?;
+        // A deletion is sent only for a session that was announced (a gated output may never
+        // have announced).
+        let mut announced = false;
         let mut announcer = if p.sap {
             let name = self
                 .session_name
@@ -270,7 +276,7 @@ impl Output for UdpOutputTask {
                     shaping: cbr.shaping,
                 };
                 let name = format!("{}/{}", ctx.stream_id.as_str(), ctx.output_id.as_str());
-                let sink = Box::new(cbr_sink(p, cbr, socket, &self.stats, &name));
+                let sink = Box::new(cbr_sink(p, cbr, socket, &self.stats, &name, &ctx.gate));
                 let key = handover_key(&ctx);
                 let adopted = (cbr.shaping == Shaping::PreShaped)
                     .then(|| handover::take(&key, &cfg, &ctx.bus))
@@ -304,6 +310,7 @@ impl Output for UdpOutputTask {
                 ts_204: p.ts_size == 204,
                 stats: &self.stats,
                 errors_logged: 0,
+                gate: ctx.gate.clone(),
             }),
         };
         ctx.set_status(OutputStatus::Running);
@@ -385,6 +392,7 @@ impl Output for UdpOutputTask {
                                     socket,
                                     &self.stats,
                                     &name,
+                                    &ctx.gate,
                                 )));
                             }
                         }
@@ -400,13 +408,14 @@ impl Output for UdpOutputTask {
                     }
                 }
                 _ = sap_tick.tick(), if announcer.is_some() => {
-                    if let Some(a) = &mut announcer {
+                    if let Some(a) = announcer.as_mut().filter(|_| ctx.may_send()) {
                         a.announce(&self.stats).await;
+                        announced = true;
                     }
                 }
             }
         };
-        if let Some(a) = &announcer {
+        if let Some(a) = announcer.as_ref().filter(|_| announced) {
             a.withdraw().await;
         }
         if let (true, Some(cbr), Path::Paced(flow)) = (cancelled, &p.cbr, path)
@@ -607,6 +616,8 @@ struct Sender<'a> {
     ts_204: bool,
     stats: &'a UdpOutputStats,
     errors_logged: u64,
+    /// The cluster fence of the output (task 15.7): checked at every flush.
+    gate: SendGate,
 }
 
 impl Sender<'_> {
@@ -656,6 +667,13 @@ impl Sender<'_> {
     /// Sends every waiting datagram, in order. A full send buffer waits for room (no loss);
     /// other errors are counted and the datagram is skipped.
     async fn flush(&mut self) {
+        if !self.gate.is_open() {
+            // A lapsed cluster fence: nothing of this output may leave the node.
+            self.stats.gated_datagrams.add(self.ends.len() as u64);
+            self.buf.clear();
+            self.ends.clear();
+            return;
+        }
         let mut next = 0usize;
         while next < self.ends.len() {
             let mut batch: [&[u8]; MAX_BATCH] = [&[]; MAX_BATCH];
@@ -739,6 +757,7 @@ fn cbr_sink(
     socket: std::net::UdpSocket,
     stats: &Arc<UdpOutputStats>,
     name: &str,
+    gate: &SendGate,
 ) -> UdpSink {
     let mut txtime = None;
     let pacing = if cbr.shaping != Shaping::Pad {
@@ -761,7 +780,7 @@ fn cbr_sink(
         }
     };
     stats.pacing.store(Some(Arc::new(pacing)));
-    UdpSink::new(socket, p.rtp, Arc::clone(stats), txtime)
+    UdpSink::new(socket, p.rtp, Arc::clone(stats), txtime).with_gate(gate.clone())
 }
 
 /// Checks that the interface of the output has a qdisc that honours transmit times and turns
@@ -850,6 +869,8 @@ struct UdpSink {
     /// The `SO_TXTIME` clock when kernel pacing is on.
     txtime: Option<pacer::sys::TxClock>,
     txtimes: Vec<u64>,
+    /// The cluster fence of the output (task 15.7): checked for every batch.
+    gate: SendGate,
 }
 
 impl UdpSink {
@@ -866,7 +887,27 @@ impl UdpSink {
             errors_logged: 0,
             txtime,
             txtimes: Vec::with_capacity(MAX_BATCH),
+            gate: SendGate::open(),
         }
+    }
+
+    /// A gate for the sink.
+    fn with_gate(mut self, gate: SendGate) -> Self {
+        self.gate = gate;
+        self
+    }
+
+    /// While the gate is closed: the report of a batch that is dropped.
+    fn gated(&self, n: usize) -> Option<SendReport> {
+        if self.gate.is_open() {
+            return None;
+        }
+        self.stats.gated_datagrams.add(n as u64);
+        Some(SendReport {
+            sent: 0,
+            dropped: n,
+            errors: 0,
+        })
     }
 
     fn account(&mut self, r: pacer::sys::BatchResult) -> SendReport {
@@ -926,6 +967,9 @@ impl PacedSink for UdpSink {
     }
 
     fn send(&mut self, datagrams: &[&[u8]]) -> SendReport {
+        if let Some(r) = self.gated(datagrams.len()) {
+            return r;
+        }
         let r = pacer::sys::send_batch(&self.socket, datagrams);
         self.account(r)
     }
@@ -935,6 +979,9 @@ impl PacedSink for UdpSink {
     }
 
     fn send_at(&mut self, datagrams: &[&[u8]], departures: &[std::time::Instant]) -> SendReport {
+        if let Some(r) = self.gated(datagrams.len()) {
+            return r;
+        }
         let Some(clock) = self.txtime else {
             return self.send(datagrams);
         };

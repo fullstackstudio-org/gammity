@@ -50,7 +50,7 @@ pub use cas::{
 };
 pub use cluster::{
     Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, ClusterTransport,
-    DvrPlacement, Hop, HopSource, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
+    DvrFallback, DvrPlacement, Hop, HopSource, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
     MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
     NodeCapacity, RebalanceMode, SchedulerSettings, StreamPlacement, TranscoderPlacement,
     TransportRule, ZONE_SELECTOR,
@@ -69,10 +69,11 @@ pub use epg::{
 };
 pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
 pub use input::{
-    DvbInput, FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex,
-    HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput,
-    Input, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode,
-    StableMode, StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
+    CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FileInput, FilePace,
+    GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant,
+    HlsVariantName, HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput,
+    RtspTracks, RtspTransport, SrtInput, SrtMode, StableMode, StableRefill, StreamInput,
+    TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
     Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams,
@@ -94,10 +95,10 @@ pub use net::{Cidr, IpRule, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
-    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
-    PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput, SubtitleConfig,
-    SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
-    TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
+    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, OutputStage, PreviewMode,
+    PreviewOutput, PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput,
+    SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,
+    Subtitles, TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};

@@ -370,6 +370,7 @@ impl Validator {
         self.scrambles(c);
         self.rtmp(c);
         self.transcoding(c);
+        self.capture_inputs(c);
         self.ladders(c);
         self.cluster(c);
         self.link(c);
@@ -1308,6 +1309,8 @@ impl Validator {
             Input::Dvb(i) => self.dvb_input(base, i),
             Input::Image(i) => self.image_input(base, i),
             Input::Transcode(i) => self.transcode_input(base, i),
+            // Checked together with the other capture inputs, see `capture_inputs`.
+            Input::Capture(_) => {}
             Input::Gammity(i) => self.gammity_input(base, i),
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),

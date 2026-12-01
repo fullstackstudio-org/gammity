@@ -61,7 +61,36 @@ pub enum FakeMode {
         /// The stderr line it dies with.
         line: &'static str,
     },
+    /// A capture worker (AD-74): prints the banner of a webcam with a sound card, then writes
+    /// transport stream packets to every rendition on its own, whatever its stdin does.
+    Capture,
+    /// Like `Capture` for `after_ms`, then prints `line` (the device vanishing, say) and exits
+    /// with 1.
+    CaptureThenFail {
+        /// How long it delivers first.
+        after_ms: u64,
+        /// The stderr line it dies with.
+        line: &'static str,
+    },
+    /// Prints `line` and exits with code 1 at once (a device that is busy, say).
+    Say(&'static str),
 }
+
+/// What a capture worker prints when it has opened its devices (ffmpeg `-loglevel info`).
+const CAPTURE_BANNER: &str = "\
+Input #0, video4linux2,v4l2, from '/dev/video0':
+  Duration: N/A, start: 1764587421.123456, bitrate: 147456 kb/s
+  Stream #0:0: Video: rawvideo (YUY2 / 0x32595559), yuyv422, 1280x720, 147456 kb/s, 30 fps, 30 tbr, 1000k tbn
+Input #1, alsa, from 'hw:1,0':
+  Duration: N/A, start: 1764587421.456789, bitrate: 1536 kb/s
+  Stream #1:0: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (libx264))
+Press [q] to stop, [?] for help
+[libx264 @ 0x55d3a1c0] using cpu capabilities: MMX2 SSE2Fast
+Output #0, mpegts, to 'unix:/run/gammity/x.sock':
+  Stream #0:0: Video: h264 (libx264), yuv420p(tv, progressive), 1280x720, q=-1--1, 4000 kb/s, 30 fps, 90k tbn
+";
 
 #[derive(Debug, Default)]
 struct FakeInner {
@@ -277,6 +306,10 @@ async fn run(
             say(stderr, "[h264_nvenc @ 0x1] Cannot load libcuda.so.1\n").await;
             return CODE(1);
         }
+        FakeMode::Say(line) => {
+            say(stderr, &format!("{line}\n")).await;
+            return CODE(1);
+        }
         _ => {}
     }
     let mut sockets = Vec::new();
@@ -306,8 +339,13 @@ async fn run(
             | FakeMode::Stubborn
             | FakeMode::EchoThenFail { .. }
     );
+    let generate = matches!(mode, FakeMode::Capture | FakeMode::CaptureThenFail { .. });
+    if generate {
+        say(stderr, CAPTURE_BANNER).await;
+    }
     let fail_at = match mode {
-        FakeMode::EchoThenFail { after_ms, line } => Some((
+        FakeMode::EchoThenFail { after_ms, line }
+        | FakeMode::CaptureThenFail { after_ms, line } => Some((
             tokio::time::Instant::now() + Duration::from_millis(after_ms),
             line,
         )),
@@ -316,6 +354,8 @@ async fn run(
     let mut buf = vec![0_u8; 32 * 1024];
     let mut frames = 0_u64;
     let mut progress = tokio::time::interval(Duration::from_millis(200));
+    let mut generated = tokio::time::interval(Duration::from_millis(20));
+    let mut counter = 0_u8;
     loop {
         let term = async {
             if stubborn {
@@ -325,7 +365,7 @@ async fn run(
             }
         };
         let read = async {
-            if mode == FakeMode::Slow {
+            if mode == FakeMode::Slow || generate {
                 std::future::pending::<io::Result<usize>>().await
             } else {
                 stdin.read(&mut buf).await
@@ -346,8 +386,32 @@ async fn run(
                 }
                 return CODE(1);
             }
+            _ = generated.tick(), if generate => {
+                // Seven packets of one PID with a running continuity counter.
+                let mut data = Vec::with_capacity(7 * 188);
+                for _ in 0..7 {
+                    let mut packet = [0xFF_u8; 188];
+                    packet[0] = 0x47;
+                    packet[1] = 0x01;
+                    packet[2] = 0x00;
+                    packet[3] = 0x10 | (counter & 0x0F);
+                    counter = counter.wrapping_add(1);
+                    data.extend_from_slice(&packet);
+                }
+                for s in &mut sockets {
+                    let w = tokio::select! {
+                        () = control.kill.cancelled() => return KILLED,
+                        w = s.write_all(&data) => w,
+                    };
+                    if w.is_err() {
+                        say(stderr, "fake: broken pipe\n").await;
+                        return CODE(1);
+                    }
+                }
+                continue;
+            }
             _ = progress.tick() => {
-                if echo {
+                if echo || generate {
                     frames += 5;
                     say(stderr, &format!("frame={frames}\nfps=25\nspeed={speed}x\nprogress=continue\n")).await;
                 }

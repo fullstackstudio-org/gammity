@@ -771,9 +771,12 @@ gammity only needs to see the device nodes and the vendor's user-space libraries
   `render` group.
 - **AMD AMF.** The AMF runtime of AMD's proprietary user-space stack (`amdgpu-pro` components, `libamfrt64`) next to
   the open kernel driver, and ffmpeg with `--enable-amf`; the VAAPI part needs Mesa's VAAPI driver as above.
-- **systemd.** The unit runs as an unprivileged user: add it to `render` (and `video` on older distributions) with
-  `SupplementaryGroups=render video`. `PrivateDevices=yes` hides `/dev/dri` and `/dev/nvidia*`; use
-  `DeviceAllow=/dev/dri/renderD128 rw` (and `DeviceAllow=char-nvidia* rw` for NVIDIA) instead.
+- **systemd.** The unit runs as an unprivileged user. The packaged unit has `SupplementaryGroups=video`; `gammity service install` adds `audio` and `render` when the
+  host has those groups (it says which it left out), and for a hand-written unit add them yourself. The unit also has, because
+  `ProtectClock=` and `ProtectKernelLogs=` turn on a device allow list, `DeviceAllow=char-drm rw` (render nodes for
+  VAAPI, QSV and AMF) and `DeviceAllow=char-nvidia-frontend rw`, `char-nvidia-uvm rw`, `char-nvidia-caps rw` (NVENC).
+  The names are those of `/proc/devices`; one that is not there is ignored. Do not use `PrivateDevices=yes`: it hides
+  `/dev/dri` and `/dev/nvidia*`. Untested on real GPUs.
 - **Containers.** Docker or Podman: `--device /dev/dri/renderD128` and `--group-add $(stat -c %g
   /dev/dri/renderD128)` for QSV, VAAPI and AMF; NVIDIA through the NVIDIA Container Toolkit with `--gpus all` and
   `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (the `video` capability brings NVENC and NVDEC). Kubernetes:

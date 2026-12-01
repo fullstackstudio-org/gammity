@@ -577,9 +577,14 @@ fn prepare(
         options.push((key.clone(), value.clone()));
     }
 
-    // Filters: layout (downmix first, so the loudness is measured on what is encoded),
-    // volume, loudness.
+    // Filters: the capture clock, layout (downmix first, so the loudness is measured on what
+    // is encoded), volume, loudness.
     let mut chain = Vec::new();
+    // An ALSA device runs on its own clock: keep the samples on the wall-clock timeline the
+    // video is stamped with (AD-74).
+    if ctx.source.capture.is_some() {
+        chain.push("aresample=async=1".to_owned());
+    }
     if let Some((name, _)) = split_layout.or(wanted) {
         chain.push(format!("aformat=channel_layouts={name}"));
     }

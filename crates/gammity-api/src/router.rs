@@ -236,6 +236,7 @@ pub fn router_with_api(
                 )
                 .route("/cluster/dvr", get(routes::cluster::dvr))
                 .route("/cluster/jobs", get(routes::cluster::jobs))
+                .route("/cluster/streams/{id}", get(routes::cluster::stream))
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
                 .route("/cluster/rebalance", post(routes::cluster::rebalance))
                 .route("/servers", get(routes::servers::list))
@@ -271,6 +272,7 @@ pub fn router_with_api(
                 .route("/inputs/probe", post(routes::probe::input))
                 .route("/outputs/test", post(routes::probe::output))
                 .route("/streams/{id}/capture", get(routes::capture::get))
+                .route("/capture/devices", get(routes::capture_devices::devices))
                 .route("/streams/{id}/ecm", get(routes::helpers::ecm))
                 .route(
                     "/suggest/multicast",

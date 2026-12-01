@@ -50,6 +50,7 @@ impl Env {
             id: OutputId::new("web"),
             fingerprint: 1,
             factory: Arc::new(HttpTsFactory::new("s1", &cfg, play.clone()).unwrap()),
+            gate: gammity_core::gate::SendGate::open(),
         };
         let source = MockSourceFactory::new("mock://play");
         let mut sup = Supervisor::new(

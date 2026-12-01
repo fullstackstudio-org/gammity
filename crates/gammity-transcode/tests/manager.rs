@@ -1075,3 +1075,276 @@ async fn a_run_started_on_the_fallback_takes_the_main_layout_when_the_main_is_ba
     pump.cancel();
     rig.finish().await;
 }
+
+// ---------------------------------------------------------------------------------------
+// Capture inputs (AD-74): a device instead of a source stream, a fake device and a fake ffmpeg.
+
+fn capture_config(inputs: &[Value]) -> Config {
+    parse_value(&json!({
+        "version": 1,
+        "streams": [{
+            "id": "cam",
+            "inputs": inputs,
+            "outputs": [{ "id": "o", "type": "http_ts" }]
+        }]
+    }))
+    .unwrap()
+}
+
+fn capture_input(id: &str, video: &std::path::Path) -> Value {
+    json!({
+        "id": id, "type": "capture",
+        "video_device": video.display().to_string(),
+        "audio_device": format!("hw:{id},0"),
+        "format": "yuyv", "width": 1280, "height": 720, "fps": 30
+    })
+}
+
+/// A path for a fake device node in the rig's data directory.
+fn device_path(rig: &Rig, name: &str) -> PathBuf {
+    std::fs::create_dir_all(&rig.data_dir).unwrap();
+    rig.data_dir.join(name)
+}
+
+fn plug(path: &std::path::Path) {
+    std::fs::write(path, b"").unwrap();
+}
+
+fn unplug(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+const CAPTURE_ID: &str = "capture:cam:usb";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capture_input_waits_for_its_device_and_starts_when_it_is_plugged_in() {
+    let rig = Rig::new(FakeMode::Capture, timing());
+    let device = device_path(&rig, "video0");
+    unplug(&device);
+    rig.apply(&capture_config(&[capture_input("usb", &device)]));
+    let lease = rig.mgr.subscribe(CAPTURE_ID, "main").unwrap();
+    rig.until("waiting for the device", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::WaitingForDevice
+    })
+    .await;
+    let report = rig.mgr.capture_report(CAPTURE_ID).unwrap();
+    assert_eq!(report.state, "waiting_for_device");
+    assert!(
+        report
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("does not exist"),
+        "{report:?}"
+    );
+    assert!(report.retry_at_ms.is_some());
+    assert!(
+        rig.launcher.launches().is_empty(),
+        "nothing starts without the device"
+    );
+
+    plug(&device);
+    rig.until("running", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Running
+    })
+    .await;
+    let launches = rig.launcher.launches();
+    assert_eq!(launches.len(), 1);
+    let args = launches[0].args.join(" ");
+    assert!(
+        args.contains(&format!(
+            "-f v4l2 -input_format yuyv422 -video_size 1280x720 -framerate 30 -i {}",
+            device.display()
+        )),
+        "{args}"
+    );
+    assert!(args.contains("-f alsa -i hw:usb,0"), "{args}");
+    assert!(args.contains("-map 1:a?"), "{args}");
+    assert!(!args.contains("pipe:0"), "{args}");
+
+    // What the device negotiated is read from the log; the banner is not kept as log lines.
+    rig.until("the negotiated format", |r| {
+        r.mgr.capture_report(CAPTURE_ID).unwrap().video.is_some()
+    })
+    .await;
+    let report = rig.mgr.capture_report(CAPTURE_ID).unwrap();
+    let video = report.video.unwrap();
+    assert_eq!(
+        (video.format.as_str(), video.width, video.height, video.fps),
+        ("yuyv", Some(1280), Some(720), Some(30.0))
+    );
+    let audio = report.audio.unwrap();
+    assert_eq!((audio.sample_rate, audio.channels), (Some(48000), Some(2)));
+    assert_eq!(report.encoder.as_deref(), Some("libx264"));
+    assert!(
+        rig.mgr
+            .status(CAPTURE_ID)
+            .unwrap()
+            .log
+            .iter()
+            .all(|l| !l.text.starts_with("Input #") && !l.text.contains("libx264")),
+        "banner lines are not log lines"
+    );
+    assert_eq!(rig.mgr.processes(), 1);
+
+    // The last subscriber going away stops the worker; the device is free again.
+    drop(lease);
+    rig.until("idle", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Idle && r.launcher.live() == 0
+    })
+    .await;
+    assert!(rig.mgr.device_locks().held().is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unplugged_device_waits_and_a_replugged_one_resumes() {
+    let rig = Rig::new(
+        FakeMode::CaptureThenFail {
+            after_ms: 500,
+            line: "/dev/video0: No such device",
+        },
+        timing(),
+    );
+    let device = device_path(&rig, "video1");
+    plug(&device);
+    rig.apply(&capture_config(&[capture_input("usb", &device)]));
+    let _lease = rig.mgr.subscribe(CAPTURE_ID, "main").unwrap();
+    rig.until("running", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Running
+    })
+    .await;
+    // Unplug: the worker dies, and the input waits for the device instead of backing off.
+    unplug(&device);
+    rig.until("waiting", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::WaitingForDevice
+    })
+    .await;
+    assert!(
+        rig.mgr.device_locks().held().is_empty(),
+        "the lock is released"
+    );
+    let reason = rig
+        .mgr
+        .status(CAPTURE_ID)
+        .unwrap()
+        .reason
+        .unwrap_or_default();
+    assert!(reason.contains("gone"), "{reason}");
+    // Plug it in again (a healthy worker this time): the input resumes without any restart
+    // of the manager or a config change.
+    rig.launcher.set_default(FakeMode::Capture);
+    plug(&device);
+    rig.until("running again", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Running
+    })
+    .await;
+    assert!(rig.launcher.launches().len() >= 2);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_another_program_holds_is_waited_for() {
+    let rig = Rig::new(
+        FakeMode::Say("[video4linux2,v4l2 @ 0x1] ioctl(VIDIOC_STREAMON): Device or resource busy"),
+        timing(),
+    );
+    let device = device_path(&rig, "video2");
+    plug(&device);
+    rig.apply(&capture_config(&[capture_input("usb", &device)]));
+    let _lease = rig.mgr.subscribe(CAPTURE_ID, "main").unwrap();
+    rig.until("waiting", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::WaitingForDevice
+    })
+    .await;
+    let reason = rig
+        .mgr
+        .status(CAPTURE_ID)
+        .unwrap()
+        .reason
+        .unwrap_or_default();
+    assert!(reason.contains("busy"), "{reason}");
+    // The program lets go: the next attempt succeeds.
+    rig.launcher.set_default(FakeMode::Capture);
+    rig.until("running", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Running
+    })
+    .await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_device_feeds_one_input_even_through_a_symlink() {
+    let rig = Rig::new(FakeMode::Capture, timing());
+    let device = device_path(&rig, "video3");
+    plug(&device);
+    let alias = device_path(&rig, "by-id-video3");
+    let _ = std::fs::remove_file(&alias);
+    std::os::unix::fs::symlink(&device, &alias).unwrap();
+    let config = parse_value(&json!({
+        "version": 1,
+        "streams": [
+            { "id": "cam", "inputs": [capture_input("usb", &device)],
+              "outputs": [{ "id": "o", "type": "http_ts" }] },
+            { "id": "cam2", "inputs": [capture_input("usb", &alias)],
+              "outputs": [{ "id": "o", "type": "http_ts" }] }
+        ]
+    }))
+    .unwrap();
+    rig.apply(&config);
+    let _first = rig.mgr.subscribe("capture:cam:usb", "main").unwrap();
+    rig.until("the first runs", |r| {
+        r.state("capture:cam:usb") == TranscoderState::Running
+    })
+    .await;
+    let _second = rig.mgr.subscribe("capture:cam2:usb", "main").unwrap();
+    rig.until("the second waits", |r| {
+        r.state("capture:cam2:usb") == TranscoderState::WaitingForDevice
+    })
+    .await;
+    let reason = rig
+        .mgr
+        .status("capture:cam2:usb")
+        .unwrap()
+        .reason
+        .unwrap_or_default();
+    assert!(reason.contains("in use by cam/usb"), "{reason}");
+    assert_eq!(rig.launcher.launches().len(), 1);
+    // The capture entries are listed with their own ids, the report only for capture inputs.
+    assert!(rig.mgr.capture_report("capture:cam:usb").is_some());
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_capture_input_stops_its_worker_and_frees_the_device() {
+    let rig = Rig::new(FakeMode::Capture, timing());
+    let device = device_path(&rig, "video4");
+    plug(&device);
+    rig.apply(&capture_config(&[capture_input("usb", &device)]));
+    let _lease = rig.mgr.subscribe(CAPTURE_ID, "main").unwrap();
+    rig.until("running", |r| {
+        r.state(CAPTURE_ID) == TranscoderState::Running
+    })
+    .await;
+    rig.apply(&capture_config(&[]));
+    rig.until("gone", |r| {
+        r.mgr.status(CAPTURE_ID).is_none() && r.launcher.live() == 0
+    })
+    .await;
+    assert!(rig.mgr.device_locks().held().is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capture_worker_that_delivers_nothing_is_restarted_by_the_watchdog() {
+    let rig = Rig::new(FakeMode::Hang, timing());
+    let device = device_path(&rig, "video5");
+    plug(&device);
+    rig.apply(&capture_config(&[capture_input("usb", &device)]));
+    let _lease = rig.mgr.subscribe(CAPTURE_ID, "main").unwrap();
+    rig.until("a watchdog failure", |r| {
+        r.mgr.status(CAPTURE_ID).unwrap().stats.output_stalls >= 1
+    })
+    .await;
+    rig.finish().await;
+}

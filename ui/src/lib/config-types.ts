@@ -360,6 +360,9 @@ export type Caid = string;
 /** How the softcams of a `cam` descrambling share the work. */
 export type CamMode = "failover" | "parallel";
 
+/** Format requested from a capture device (`format`). */
+export type CaptureFormat = "auto" | "yuyv" | "mjpeg" | "nv12" | "h264";
+
 /** A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,
  * optionally, its EMM generator. */
 export interface Cas {
@@ -409,6 +412,12 @@ export interface Cluster {
   allow_plaintext?: boolean;
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
+  /** What a node does with a catch-up (DVR) request for a range its own archive lacks when
+   * another node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`
+   * to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
+   * that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
+   * Read per request, so a change applies live. */
+  dvr_fallback?: DvrFallback;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
   groups?: ClusterGroup[];
@@ -822,6 +831,10 @@ export type DrmScheme = "cenc" | "cbcs";
 
 /** A DRM system that an output signals. */
 export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
+
+/** What a node does with a catch-up request for a range only another node has
+ * (`cluster.dvr_fallback`). */
+export type DvrFallback = "redirect" | "proxy" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
@@ -1724,6 +1737,46 @@ export type Input = {
   timeout_s?: number | null;
   type: "dvb";
 } | {
+  /** Audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
+  audio?: AudioProfile | null;
+  /** The ALSA capture device that carries the sound, for example `hw:1,0`, `plughw:1,0` or
+   * `hw:CARD=Device,DEV=0` (see `GET /api/v1/capture/devices`). Without it the stream has
+   * no audio. */
+  audio_device?: string | null;
+  /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
+  device?: string | null;
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Format requested from the device. Default: `auto`. */
+  format?: CaptureFormat;
+  /** Capture frame rate. Default: the device's choice. */
+  fps?: number | null;
+  /** Keyframe interval in seconds. Default: 2. */
+  gop_s?: number | null;
+  /** Capture height in pixels; set together with `width`. */
+  height?: number | null;
+  /** Hardware pipeline for the encode. Default: `auto`. */
+  hw?: HwKind | null;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Id of a `transcode_profiles[]` entry that supplies every encode setting this input
+   * does not set itself. A profile with renditions lends the video of its first one. */
+  profile?: string | null;
+  /** Seconds without data before the input counts as failed. Default: 5. */
+  timeout_s?: number | null;
+  type: "capture";
+  /** The video of the output: `"copy"` or an encoder setup, as for a transcoder rendition.
+   * Default: H.264 (`"copy"` for `format: "h264"`). */
+  video?: Video | null;
+  /** The V4L2 video device: `/dev/videoN`, or a stable `/dev/v4l/by-id/...` or
+   * `/dev/v4l/by-path/...` path (preferred: the `videoN` numbers change with the plug
+   * order). */
+  video_device: string;
+  /** Capture width in pixels; set together with `height`. Default: the device's choice. */
+  width?: number | null;
+} | {
   /** Add a silent audio track (players and some receivers expect audio). */
   audio?: boolean;
   /** Codec of the silent audio track. */
@@ -2158,6 +2211,12 @@ export interface Multiplex {
   bitrate_kbps: number;
   /** Text encoding of the names in SDT and NIT. */
   charset?: EpgCharset;
+  /** In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
+   * every other node it is kept but not started). A multiplex with a push output (`udp`,
+   * an `srt` caller) needs it in a cluster, or every node would send the same multicast.
+   * Its outputs are not fenced (placement by the scheduler is a later step): move it to
+   * another node only while the old node is reachable, or stop it first. */
+  cluster?: StreamCluster | null;
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
   /** Free-form description. */
@@ -2391,6 +2450,12 @@ export type Output = {
   scramble?: OutputScramble | null;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
@@ -2416,6 +2481,12 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   type: "http_ts";
@@ -2463,6 +2534,12 @@ export type Output = {
    * a quarter second), so ad boundaries fall on segment boundaries. Never cuts without a
    * keyframe; segments stay at least one second long. */
   split_at_cues?: boolean;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "hls";
@@ -2508,6 +2585,12 @@ export type Output = {
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
    * HLS output). */
   split_at_cues?: boolean;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "dash";
@@ -2541,6 +2624,12 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   type: "icecast";
 } | {
   /** Connection timeout in seconds. */
@@ -2587,6 +2676,12 @@ export type Output = {
   port: number;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
@@ -2618,6 +2713,12 @@ export type Output = {
    * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
    * viewer asks for it). */
   source?: PreviewSource;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   type: "preview";
   /** Image width in pixels. */
   width?: number;
@@ -2652,6 +2753,12 @@ export type Output = {
    * wait doubles up to 30 seconds (or this value, if larger) while the server stays
    * unavailable. Default: 5. */
   reconnect_s?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   type: "rtmp";
   /** `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
    * 1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names
@@ -2688,6 +2795,12 @@ export type Output = {
   input_bitrate_kbps?: number | null;
   /** Constellation. */
   modulation?: ModulatorModulation;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Broadcast standard. */
   standard?: ModulatorStandard;
   /** DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the
@@ -2713,6 +2826,12 @@ export type Output = {
   /** Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this
    * value, if larger) while the server stays unavailable. Default: 5. */
   reconnect_s?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Seconds to wait for the connection and for each write. Default: 10. */
   timeout_s?: number;
   type: "http_push";
@@ -2735,6 +2854,12 @@ export type Output = {
   share?: LinkShare[] | null;
   /** SRT latency offered to subscribers, in milliseconds. Default: 200. */
   srt_latency_ms?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set). */
   transports?: LinkTransport[];
   type: "link";
@@ -2763,6 +2888,9 @@ export type OutputScramble = {
   pids?: ScramblePids;
   type: "biss";
 };
+
+/** `outputs[].stage`: which stage of a placed stream an output runs with (AD-48). */
+export type OutputStage = "ingest" | "deliver";
 
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
@@ -3232,7 +3360,7 @@ export interface Settings {
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
   /** Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
-   * "Update now" button). Off by default; the host also needs the update helper that
+   * "Update now" button). On by default; the host also needs the update helper that
    * `gammity service install` sets up. See `docs/operations.md` ("Updating from the
    * dashboard"). Applies live. */
   update?: UpdateSettings;
@@ -4002,7 +4130,9 @@ export type UnicablePosition = number | UnicableLetter;
 export interface UpdateSettings {
   /** Let admins start an update from the API and the dashboard. The service only writes a
    * request; the root helper `gammity-update.service` downloads, verifies and installs the
-   * signed release and rolls back when the new version does not come up healthy. */
+   * signed release and rolls back when the new version does not come up healthy. On by
+   * default; it still needs the update helper on the host (`gammity service install`).
+   * Set to `false` to take the possibility away. */
   api?: boolean;
   /** Also offer and allow releases that GitHub marks as pre-releases (for the update check
    * and for updates from the API). */

@@ -436,6 +436,7 @@ impl Output for InsertingOutput {
             status,
             cancel,
             stats,
+            gate,
         } = ctx;
         let tx = BusTx::new(BUS_CAPACITY);
         let rx = tx.subscribe();
@@ -475,6 +476,7 @@ impl Output for InsertingOutput {
                 status,
                 cancel,
                 stats,
+                gate,
             })
             .await;
         pump_cancel.cancel();

@@ -1,0 +1,5 @@
+[video4linux2,v4l2 @ 0x5581d9a4b2c0] Raw       :     yuyv422 :           YUYV 4:2:2 : 640x480 320x240 1280x720 1920x1080
+[video4linux2,v4l2 @ 0x5581d9a4b2c0] Raw       :        nv12 :         Y/UV 4:2:0 : 640x480 1280x720
+[video4linux2,v4l2 @ 0x5581d9a4b2c0] Compressed:        h264 :                H.264 : 640x480 1280x720 1920x1080
+[video4linux2,v4l2 @ 0x5581d9a4b2c0] Compressed:       mjpeg :          Motion-JPEG : 640x480 1280x720 1920x1080
+/dev/video0: Immediate exit requested

@@ -83,6 +83,7 @@ fn schema_is_strict_and_complete() {
             "rtmp",
             "file",
             "dvb",
+            "capture",
             "image",
             "stream",
             "transcode",

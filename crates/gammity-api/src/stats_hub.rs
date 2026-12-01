@@ -791,6 +791,10 @@ impl StatsHub {
                         .and_then(|i| i.factory.as_ref())
                         .and_then(|f| f.fetch_report())
                         .map(|r| convert::fetch_info(&r)),
+                    capture: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.capture_report())
+                        .map(|r| convert::capture_info(&r)),
                 }
             })
             .collect();
@@ -850,6 +854,9 @@ impl StatsHub {
                         })
                     }),
                     low_latency: self.output_low_latency(output, id),
+                    gate_open: running
+                        .filter(|o| o.gate.is_gated())
+                        .map(|o| o.gate.is_open()),
                 }
             })
             .collect();

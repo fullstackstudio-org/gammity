@@ -107,6 +107,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/audit", Level::Admin),
     // Starting an update of the server (AD-73): admins only, like the config.
     (On::Post, "/system/update", Level::Admin),
+    // Listing capture devices (AD-74) opens them and starts ffmpeg: administrators only, like
+    // the input probe.
+    (On::Get, "/capture/devices", Level::Admin),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
     // Changing a burned-in text of a transcoder while it runs (nothing is written to the
     // config); the logo files (`PUT` and `DELETE /transcoding/overlays/*`) are admin through
@@ -296,6 +299,7 @@ mod tests {
         // Session statistics: aggregates for everybody, raw records for operators.
         assert_eq!(required(&Method::GET, "/stats/summary"), Level::Read);
         assert_eq!(required(&Method::GET, "/audit"), Level::Admin);
+        assert_eq!(required(&Method::GET, "/capture/devices"), Level::Admin);
         assert_eq!(required(&Method::POST, "/system/update"), Level::Admin);
         assert_eq!(required(&Method::GET, "/system/update"), Level::Read);
         for (method, path) in [

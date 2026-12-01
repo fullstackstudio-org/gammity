@@ -145,10 +145,11 @@ Streams derived by the gammity link cannot be edited in bulk.
 **Duplicate** in the menu of a stream) opens the wizard. It writes nothing itself: the last step is the review dialog,
 and only its **Create stream** button saves.
 
-1. **Source.** One picker with four tabs: DVB services (name, program number, scrambled or not, the adapter and its
+1. **Source.** One picker with five tabs: DVB services (name, program number, scrambled or not, the adapter and its
    lock), Network (an address with the protocol's settings and, when the server can, a **Probe** that reads what the
-   source carries), File, and Other gammity servers (the channels a link upstream offers). **+ Add backup source** adds
-   a second input that takes over when the first fails.
+   source carries), File, Capture device (the webcams and capture cards of the server with their format, size, frame
+   rate and the sound card behind the same USB device; see [capture.md](capture.md)), and Other gammity servers (the
+   channels a link upstream offers). **+ Add backup source** adds a second input that takes over when the first fails.
 2. **Outputs.** Per protocol the key fields with sensible defaults; a UDP output and an SRT listener get a free address
    or port suggested.
 3. **Name & guide.** Name, id (checked for clashes), category and tags (suggestions from the existing ones), the EPG
@@ -255,6 +256,17 @@ form for the link id and the cluster. The full forms of the lists are under Adva
 **Access** holds the users, the API tokens, two-factor sign-in (`auth.require_2fa`: everyone may turn it on for their
 own account, this decides who has to), and the playback and publishing policies; the access backends and the dashboard
 session settings are under Advanced.
+
+**System** starts with the **Updates** block: the running version, the newest release the background check found
+(with its release notes) and the state of the dashboard updater with one next step. Without the update helper on the
+host it shows the command to run as root (`sudo gammity service install`, with a copy button). With the helper but with
+updating switched off it offers the switch "Allow updates from the dashboard" (saved through the review dialog like any
+setting). When ready, admins press **Update to vX.Y.Z** and confirm; the block then shows the steps (requested,
+downloading, checking the signature, installing, restarting) and the result (done, rolled back, or failed with the
+reason), and the page reloads into the new version after a successful update. Updating from the dashboard is on by
+default. Only releases newer than the running version are offered, never a downgrade, and pre-releases only with the
+"Include pre-releases" switch. The update pill in the top bar links to this block. See
+[operations.md](operations.md#updating-from-the-dashboard).
 
 Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
 to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.

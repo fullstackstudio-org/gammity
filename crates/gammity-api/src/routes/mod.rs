@@ -5,6 +5,7 @@ pub(crate) mod audit;
 pub(crate) mod bulk;
 pub(crate) mod bulk_edit;
 pub(crate) mod capture;
+pub(crate) mod capture_devices;
 pub(crate) mod cas;
 pub(crate) mod cluster;
 pub(crate) mod config;

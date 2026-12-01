@@ -182,6 +182,7 @@ impl Output for ScrambledOutput {
             status,
             cancel,
             stats,
+            gate,
         } = ctx;
         let tx = BusTx::new(STREAM_BUS_CAPACITY);
         let inner_ctx = OutputCtx {
@@ -191,6 +192,7 @@ impl Output for ScrambledOutput {
             status,
             cancel: cancel.clone(),
             stats: Arc::clone(&stats),
+            gate,
         };
         let inner = inner.run(inner_ctx);
         tokio::pin!(inner);

@@ -36,6 +36,11 @@ impl BitrateWindow {
         self.bytes
     }
 
+    /// When the open window is due to close (`None` before the first packet or roll).
+    pub fn due(&self) -> Option<Instant> {
+        self.start.map(|s| s + self.window)
+    }
+
     /// Closes the window when it is due. Returns the elapsed time of the closed window and
     /// the bytes it held; the next window starts at `now`.
     pub fn roll(&mut self, now: Instant) -> Option<(Duration, u64)> {

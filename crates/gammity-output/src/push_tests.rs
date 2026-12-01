@@ -393,8 +393,16 @@ async fn pusher(
     }));
     let registry = PushRegistry::default();
     let cancel = CancellationToken::new();
-    let pusher =
-        Pusher::start(&cfg, &registry, "s1", "o1", Arc::default(), cancel.clone()).unwrap();
+    let pusher = Pusher::start(
+        &cfg,
+        &registry,
+        "s1",
+        "o1",
+        Arc::default(),
+        cancel.clone(),
+        SendGate::open(),
+    )
+    .unwrap();
     (pusher, registry, cancel)
 }
 
@@ -491,6 +499,7 @@ async fn a_failing_destination_counts_failures_and_never_blocks_the_caller() {
         "o1",
         Arc::default(),
         CancellationToken::new(),
+        SendGate::open(),
     )
     .unwrap();
     let source = FakeSource::new();
@@ -549,6 +558,7 @@ impl Live {
             status: status_tx,
             cancel: cancel.clone(),
             stats: Arc::new(OutputStats::default()),
+            gate: gammity_core::gate::SendGate::open(),
         };
         let task = tokio::spawn(factory.create().unwrap().run(ctx));
         Self {
@@ -908,4 +918,106 @@ async fn low_latency_output_pushes_plain_playlists_and_no_parts() {
     }));
     assert_segments_precede_playlists(&seen, "index.m3u8", ".ts");
     out.stop().await;
+}
+
+static PUSH_GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn push_gate_now() -> u64 {
+    PUSH_GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Task 15.7: an HLS/DASH upload of a placed stream sends nothing while its cluster gate is
+/// closed, uploads once it opens, and stops when the gate's deadline passes.
+#[tokio::test]
+async fn a_closed_gate_uploads_nothing() {
+    let origin = FakeOrigin::start().await;
+    let cfg = push_cfg(serde_json::json!({ "url": format!("{}/live", origin.url()) }));
+    let registry = PushRegistry::default();
+    let gates = gammity_core::gate::Gates::new(push_gate_now);
+    let cell = gates.cell("s1/o1");
+    let mut pusher = Pusher::start(
+        &cfg,
+        &registry,
+        "s1",
+        "o1",
+        Arc::default(),
+        CancellationToken::new(),
+        gates.gate("s1/o1"),
+    )
+    .unwrap();
+    let source = FakeSource::new();
+    source.set(&["1.ts"], "#EXTM3U 1");
+    pusher.sync(&source);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(origin.calls().is_empty(), "closed: {:?}", origin.calls());
+    cell.set_until(push_gate_now() + 60_000);
+    source.set(&["1.ts", "2.ts"], "#EXTM3U 2");
+    pusher.sync(&source);
+    wait_calls(&origin, 2).await;
+    let before = origin.calls().len();
+    PUSH_GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    source.set(&["2.ts", "3.ts"], "#EXTM3U 3");
+    pusher.sync(&source);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(origin.calls().len(), before, "lapsed: {:?}", origin.calls());
+}
+
+/// Task 15.7: an upload dropped at the gate is queued again once the gate opens: the init
+/// segment that was being uploaded when the gate closed and the segment behind it arrive
+/// anyway.
+#[tokio::test]
+async fn uploads_dropped_at_the_gate_arrive_after_it_opens() {
+    static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+    fn now() -> u64 {
+        NOW.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    // The first request is answered slowly: the gate closes while it is under way.
+    let origin = FakeOrigin::with_script(|_, n| {
+        let mut r = Reply::status(200);
+        if n == 0 {
+            r.delay = Duration::from_millis(500);
+        }
+        r
+    })
+    .await;
+    let cfg = push_cfg(serde_json::json!({ "url": format!("{}/live", origin.url()) }));
+    let registry = PushRegistry::default();
+    let gates = gammity_core::gate::Gates::new(now);
+    let cell = gates.cell("s1/o1");
+    cell.set_until(now() + 60_000);
+    let mut pusher = Pusher::start(
+        &cfg,
+        &registry,
+        "s1",
+        "o1",
+        Arc::default(),
+        CancellationToken::new(),
+        gates.gate("s1/o1"),
+    )
+    .unwrap();
+    let source = FakeSource::new();
+    source.set(&["init.mp4", "1.m4s"], "#EXTM3U 1");
+    pusher.sync(&source);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    cell.set_until(gammity_core::gate::CLOSED);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    pusher.sync(&source);
+    let count = |file: &str| {
+        origin
+            .seen()
+            .iter()
+            .filter(|s| s.path().ends_with(file))
+            .count()
+    };
+    assert_eq!(count("1.m4s"), 0, "nothing more while closed");
+    // Open again: what was dropped and is still served is uploaded.
+    cell.set_until(now() + 60_000);
+    pusher.sync(&source);
+    assert!(
+        wait_until(Duration::from_secs(10), || count("init.mp4") >= 2
+            && count("1.m4s") >= 1)
+        .await,
+        "{:?}",
+        origin.calls()
+    );
 }

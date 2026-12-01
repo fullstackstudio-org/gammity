@@ -42,6 +42,7 @@ struct OutputSlot {
     handle: TaskHandle,
     stats: Arc<OutputStats>,
     status: watch::Receiver<OutputStatus>,
+    gate: crate::gate::SendGate,
 }
 
 /// The running outputs of one publisher. See the module docs.
@@ -90,9 +91,12 @@ impl OutputSet {
 
     /// Stops every output.
     pub(crate) async fn stop_all(&mut self, timeout: Duration) {
-        for (_, out) in self.outputs.drain() {
-            out.handle.stop(timeout).await;
-        }
+        crate::restart::stop_all(self.take_handles(), timeout).await;
+    }
+
+    /// Takes every output out of the set; the caller stops their tasks.
+    pub(crate) fn take_handles(&mut self) -> Vec<TaskHandle> {
+        self.outputs.drain().map(|(_, out)| out.handle).collect()
     }
 
     /// Read-only information, sorted by id.
@@ -104,6 +108,7 @@ impl OutputSet {
                 id: oid.clone(),
                 stats: Arc::clone(&o.stats),
                 status: o.status.clone(),
+                gate: o.gate.clone(),
             })
             .collect();
         outputs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -117,6 +122,7 @@ fn spawn(env: &OutputEnv, spec: OutputSpec) -> OutputSlot {
     let stats = Arc::new(OutputStats::default());
     let (status_tx, status_rx) = watch::channel(OutputStatus::Idle);
     let fingerprint = spec.fingerprint;
+    let gate = spec.gate.clone();
     let runner = OutputRunner {
         stream_id: env.publisher.clone(),
         spec,
@@ -136,6 +142,7 @@ fn spawn(env: &OutputEnv, spec: OutputSpec) -> OutputSlot {
         },
         stats,
         status: status_rx,
+        gate,
     }
 }
 
@@ -195,6 +202,7 @@ impl OutputRunner {
                 status: self.status.clone(),
                 cancel: self.cancel.child_token(),
                 stats: Arc::clone(&self.stats),
+                gate: self.spec.gate.clone(),
             };
             let factory = Arc::clone(&self.spec.factory);
             let started = Instant::now();

@@ -2140,6 +2140,7 @@ impl Output for HlsTask {
             status,
             cancel,
             stats,
+            gate: send_gate,
             ..
         } = ctx;
         let store_cfg = StoreConfig::new(f.window, first_sequence());
@@ -2217,6 +2218,7 @@ impl Output for HlsTask {
                     f.output.as_str(),
                     Arc::clone(&f.push_stats),
                     cancel.clone(),
+                    send_gate.clone(),
                 )
                 .map_err(|e| OutputError::Other(format!("push: {e}")))?,
             ),

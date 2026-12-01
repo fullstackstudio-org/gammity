@@ -38,6 +38,7 @@ fn udp_spec(cfg: &UdpOutput) -> (OutputSpec, Arc<gammity_output::UdpOutputStats>
             id: OutputId::new("u1"),
             fingerprint: 1,
             factory: Arc::new(factory),
+            gate: gammity_core::gate::SendGate::open(),
         },
         stats,
     )
@@ -478,6 +479,7 @@ async fn sap_announces_the_stream_on_the_sap_group() {
         id: OutputId::new("u1"),
         fingerprint: 1,
         factory: Arc::new(factory),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let source = MockSourceFactory::new("mock://udp-sap");
     let (_r, mut sup) = setup();
@@ -521,6 +523,7 @@ fn pre_shaped_spec(port: u16, bitrate_bps: u64, fingerprint: u64) -> OutputSpec 
         id: OutputId::new("u1"),
         fingerprint,
         factory: Arc::new(factory),
+        gate: gammity_core::gate::SendGate::open(),
     }
 }
 
@@ -636,4 +639,90 @@ async fn a_pre_shaped_output_with_a_new_filter_does_not_adopt_the_old_one() {
         "the new filter is ignored: {} packets of PID 0x14 after the change",
         leaked.len()
     );
+}
+
+static GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn gate_now() -> u64 {
+    GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Counts the datagrams that arrive within `window`.
+async fn count_for(sock: &UdpSocket, window: Duration) -> usize {
+    let mut buf = vec![0u8; 65536];
+    let mut n = 0;
+    let end = tokio::time::Instant::now() + window;
+    while let Ok(Ok(_)) = tokio::time::timeout_at(end, sock.recv(&mut buf)).await {
+        n += 1;
+    }
+    n
+}
+
+/// Task 15.7: a gated output sends nothing while its gate is closed, sends once it opens,
+/// and stops by itself when the gate's deadline passes (no event, no restart), on the direct
+/// path and on the CBR path (whose pacer keeps sending padding on its own clock).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_gate_sends_nothing_and_a_lapsed_one_stops_by_itself() {
+    for extra in [
+        serde_json::json!({}),
+        serde_json::json!({ "cbr_kbps": 2000 }),
+    ] {
+        let (sock, port) = receiver().await;
+        let gates = gammity_core::gate::Gates::new(gate_now);
+        let cell = gates.cell("s1/u1");
+        let cfg = udp_config(port, extra.clone());
+        let factory = UdpOutputFactory::new(&cfg).unwrap();
+        let stats = factory.stats();
+        let spec_out = OutputSpec {
+            id: OutputId::new("u1"),
+            fingerprint: 1,
+            factory: Arc::new(factory),
+            gate: gates.gate("s1/u1"),
+        };
+        let source = MockSourceFactory::new("mock://udp-gate");
+        let (_r, mut sup) = setup();
+        sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+            .await;
+        assert!(wait_until(WAIT, || source.is_running()).await);
+        let data = read_fixture("h264_aac_spts.ts");
+        let feeder = {
+            let source = source.clone();
+            tokio::spawn(async move {
+                loop {
+                    for chunk in data.chunks(7 * TS_PACKET_SIZE) {
+                        source.feed(TsChunk::new_unchecked(
+                            bytes::Bytes::copy_from_slice(chunk),
+                            std::time::Instant::now(),
+                        ));
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                }
+            })
+        };
+        // Closed (a new cell): nothing leaves.
+        assert_eq!(
+            count_for(&sock, Duration::from_millis(500)).await,
+            0,
+            "{extra}"
+        );
+        // Open until a deadline: it sends.
+        cell.set_until(gate_now() + 60_000);
+        assert!(
+            count_for(&sock, Duration::from_millis(500)).await > 0,
+            "{extra}"
+        );
+        // The deadline passes: it stops within a flush, without being told.
+        GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = count_for(&sock, Duration::from_millis(50)).await;
+        assert_eq!(
+            count_for(&sock, Duration::from_millis(500)).await,
+            0,
+            "{extra}"
+        );
+        assert!(stats.gated_datagrams.get() > 0 || extra.get("cbr_kbps").is_none());
+        feeder.abort();
+        sup.shutdown().await;
+        GATE_NOW.store(1_000, std::sync::atomic::Ordering::SeqCst);
+    }
 }

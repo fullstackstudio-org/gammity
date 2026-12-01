@@ -344,25 +344,131 @@ impl DvrProxy {
         if let Some(w) = window {
             offering.sort_by_key(|o| !o.ranges.iter().any(|r| overlaps(*r, w)));
         }
+        Self::try_in_order(&self.state, offering, file, ask, false).await
+    }
+
+    /// Relays `file` of `stream` from the cluster `nodes`, in the order given, the first that
+    /// answers winning (task 15.11, the catch-up fallback of a cluster): the nodes are the
+    /// implicit upstreams of the cluster and hold the stream under its own id. The caller
+    /// chose them from the DVR range tables, so nothing is read from a descriptor and the
+    /// stream needs no `dvr.sync` of its own. A node that answers `404` (its archive moved on
+    /// since its table was read) is not the end: the next one is asked, and the `404` is
+    /// returned only when every node answered it.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError`] when the chain is too long or no node answered.
+    pub async fn open_via(
+        &self,
+        nodes: &[String],
+        stream: &str,
+        file: &str,
+        ask: &DvrAsk,
+    ) -> Result<Relayed, RelayError> {
+        if ask.hops > MAX_HOPS {
+            return Err(RelayError::TooManyHops);
+        }
+        if nodes.is_empty() {
+            return Err(RelayError::NoProvider(
+                "no node holds this range".to_owned(),
+            ));
+        }
+        let offering = nodes
+            .iter()
+            .map(|n| Offer {
+                upstream: n.clone(),
+                at: stream.to_owned(),
+                ranges: Vec::new(),
+                state: String::new(),
+            })
+            .collect();
+        Self::try_in_order(&self.state, offering, file, ask, true).await
+    }
+
+    /// The cluster this node belongs to, when it does.
+    #[must_use]
+    pub fn cluster(&self) -> Option<&crate::cluster::ClusterService> {
+        self.state.cluster()
+    }
+
+    /// The ranges of `stream` the other nodes of the cluster hold, for a programme lookup
+    /// (task 15.11): only the ranges the fallback can serve: none outside a cluster or with
+    /// `cluster.dvr_fallback: "off"`, only nodes with a `play_url` for `redirect`, and nothing for
+    /// an encrypted archive with `proxy`.
+    #[must_use]
+    pub fn cluster_ranges(&self, stream: &str) -> Vec<(i64, i64)> {
+        use gammity_config::model::DvrFallback;
+        let Some(cluster) = self.cluster() else {
+            return Vec::new();
+        };
+        let config = self.store.effective();
+        let Some(mode) = config.cluster.as_ref().map(|c| c.dvr_fallback) else {
+            return Vec::new();
+        };
+        match mode {
+            DvrFallback::Off => Vec::new(),
+            // Only nodes a viewer can be sent to.
+            DvrFallback::Redirect => cluster.dvr_remote_ranges(stream, true),
+            // The relay is clear: an encrypted archive is never answered from another node.
+            DvrFallback::Proxy => {
+                let encrypted = config
+                    .stream(stream)
+                    .and_then(|s| s.dvr.as_ref())
+                    .is_some_and(|d| d.encryption.is_some());
+                if encrypted {
+                    Vec::new()
+                } else {
+                    cluster.dvr_remote_ranges(stream, false)
+                }
+            }
+        }
+    }
+
+    /// Asks `offering` one after the other until one answers; the last failure when none does.
+    /// With `skip_404` a `404` goes on to the next one, and is the answer only when every one
+    /// asked answered it.
+    async fn try_in_order(
+        state: &LinkState,
+        offering: Vec<Offer>,
+        file: &str,
+        ask: &DvrAsk,
+        skip_404: bool,
+    ) -> Result<Relayed, RelayError> {
         let mut last = RelayError::Unavailable(String::new());
+        let mut not_found: Option<Relayed> = None;
+        let mut other_failure = false;
         for Offer { upstream, at, .. } in offering {
-            let Some(api) = self.state.upstream(&upstream).and_then(|u| u.api()) else {
+            let Some(api) = state.upstream(&upstream).and_then(|u| u.api()) else {
                 last = RelayError::Unavailable(format!(
                     "the upstream \"{upstream}\" is not connected"
                 ));
+                other_failure = true;
                 continue;
             };
             let why = |e: &FetchError| format!("the upstream \"{upstream}\": {}", describe(e));
             match api.open_dvr(&at, file, ask).await {
                 Ok(answer) => match accept(answer, &upstream) {
-                    Err(e @ RelayError::Busy(_)) => last = e,
+                    Err(e @ RelayError::Busy(_)) => {
+                        last = e;
+                        other_failure = true;
+                    }
+                    Ok(r) if skip_404 && r.status == StatusCode::NOT_FOUND => not_found = Some(r),
                     other => return other,
                 },
-                Err(e @ FetchError::Busy) => last = RelayError::Busy(why(&e)),
-                Err(e) => last = RelayError::Unavailable(why(&e)),
+                Err(e @ FetchError::Busy) => {
+                    last = RelayError::Busy(why(&e));
+                    other_failure = true;
+                }
+                Err(e) => {
+                    last = RelayError::Unavailable(why(&e));
+                    other_failure = true;
+                }
             }
         }
-        Err(last)
+        match not_found {
+            Some(r) if !other_failure => Ok(r),
+            _ => Err(last),
+        }
     }
 }
 

@@ -166,7 +166,11 @@ What the unit (`packaging/gammity.service`) does:
 - `StateDirectory=gammity` creates `/var/lib/gammity`; point `settings.data_dir` there (stream pictures).
   `LogsDirectory=gammity` creates `/var/log/gammity` for `logging.file`; standard output goes to the journal.
 - `LimitNOFILE=1048576`: every input, output, HTTP client and HLS segment needs descriptors.
-- `SupplementaryGroups=video` gives access to `/dev/dvb/adapter*` (check the group with `ls -l /dev/dvb/*`).
+- `SupplementaryGroups=video` (plus `audio` and `render`, which `gammity service install` adds when the host has them) gives access to `/dev/dvb/adapter*` and to V4L2 capture devices (`video`),
+  ALSA capture devices (`audio`) and GPU render nodes (`render`); check the group with `ls -l /dev/dvb/* /dev/video* /dev/snd/*`.
+  `DeviceAllow=char-DVB rw`, `char-video4linux rw` and `char-alsa rw` are needed next to it: `ProtectClock=` and
+  `ProtectKernelLogs=` turn on a device allow list that hides everything else, also from the ffmpeg workers of
+  `capture` inputs (see [capture.md](capture.md)).
 - capabilities: `CAP_NET_BIND_SERVICE` for HTTP ports below 1024 and `CAP_SYS_NICE` (with
   `LimitRTPRIO=10`) so the CBR pacer can use `SCHED_FIFO`; it works without both if you drop them.
 - hardening: `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, kernel and cgroup protection, a
@@ -278,18 +282,37 @@ The setting applies on a config reload.
 
 ### Updating from the dashboard
 
-Admins can also start an update from the dashboard ("Update now" in the update notice) or with
-`POST /api/v1/system/update`. The gammity service itself never replaces its binary and gains no privilege for
-this: it only writes a request file, and a separate root helper does the work.
+Admins can update gammity from the dashboard: **Settings, System, Updates** shows the running version, the newest
+release found by the background check (with a link to its release notes) and what to do next, and the update pill in
+the top bar leads there. The same works with `POST /api/v1/system/update`. The gammity service itself never replaces
+its binary and gains no privilege for this: it only writes a request file, and a separate root helper does the work.
+
+The Updates block is always in one of these states, each with a single next step:
+
+1. **The update helper is not installed** (a host installed with `--no-api-update`, an old install, or no systemd):
+   the block explains what the helper is and shows the command to run on the host as root, with a copy button:
+   `sudo gammity service install`. It is safe to run again on an installed host (it keeps what is current; `--force`
+   replaces units that differ, keeping a `.bak`).
+2. **The helper is installed but updating from the dashboard is switched off**: the block offers the switch "Allow
+   updates from the dashboard". Flipping it opens the usual review dialog (the diff of the change and what it does to
+   the running channels) and saves with the config revision like any other setting.
+3. **Ready**: "Update to vX.Y.Z" (admins only, with a confirmation). The block then follows the update step by step
+   (requested, downloading, checking the signature, installing, restarting) and shows how it ended: done, rolled back
+   to the previous version (the new one did not come up healthy) or failed, with the reason. gammity restarts during
+   the update; the page keeps polling and reloads itself into the new version once the update is done.
+
+Updating from the dashboard is **on by default** (`settings.update.api`); it only does something once the helper is
+installed on the host. To take the possibility away, switch it off in the same block or set it in the config:
 
 ```json
-{ "settings": { "update": { "api": true } } }
+{ "settings": { "update": { "api": false } } }
 ```
 
 It needs two things:
 
-1. `settings.update.api: true` (off by default; applies live). `settings.update.pre: true` also offers releases
-   that GitHub marks as pre-releases, for the notice and for this route.
+1. `settings.update.api` on (the default; applies live). `settings.update.pre: true` also offers releases
+   that GitHub marks as pre-releases, for the notice, the block and this route; without it only stable releases are
+   offered. The dashboard only offers a release that is newer than the running version and never starts a downgrade.
 2. The update helper on the host: `gammity service install` writes and enables
    `/etc/systemd/system/gammity-update.path` and `gammity-update.service` (unless `--no-api-update`, which also
    removes them; `--force` replaces different ones as for the main unit, keeping a `.bak`). The installer
@@ -331,7 +354,7 @@ Each step is written to `/var/lib/gammity/update/status.json`, which `GET /api/v
 `api.run`: `state` (`requested`, `downloading`, `verifying`, `installing`, `restarting`, then `done`,
 `rolled_back` or `failed`), `from`, `to`, `error`, timestamps and the helper's log lines. The helper's output is
 also in `journalctl -u gammity-update`. The dashboard shows the progress in the update notice; the button is only
-offered to admins when `settings.update.api` is on and the helper was found.
+offered to admins when updating from the dashboard is on and the helper was found.
 
 To take the possibility away again, set `settings.update.api: false` or run
 `sudo gammity service install --no-api-update`.

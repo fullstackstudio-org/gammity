@@ -43,6 +43,9 @@ pub(super) struct Rendition<'a> {
     /// The rendition changes the picture size (crop, resize).
     pub frame_size_changes: bool,
     pub audio: &'a [OutAudio],
+    /// The ffmpeg input that carries the audio (0 for a transport stream, 1 for the ALSA
+    /// device of a capture input).
+    pub audio_input: usize,
     /// PIDs of the overlay plane streams the builder added to the input (task 13.7): they are
     /// subtitle streams of the input that no wildcard map may pick up.
     pub exclude: &'a [u16],
@@ -103,7 +106,7 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
         args.push("-map".to_owned());
         args.push(match &a.origin {
             Origin::Pid(pid) => format!("0:i:{pid}"),
-            Origin::AllSource => "0:a?".to_owned(),
+            Origin::AllSource => format!("{}:a?", r.audio_input),
             Origin::Label(label) => format!("[{label}]"),
         });
         let scope = if wildcard {

@@ -91,6 +91,7 @@ async fn hls_playlist_and_segments_over_http() {
         id: OutputId::new("hls"),
         fingerprint: 1,
         factory: Arc::new(HlsFactory::new("s1", &cfg, play.clone()).unwrap()),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let source = MockSourceFactory::new("mock://hls");
     let mut sup = Supervisor::new(
@@ -265,6 +266,7 @@ async fn encrypted_hls_serves_keys_after_admission() {
         id: OutputId::new("hls"),
         fingerprint: 1,
         factory: Arc::new(HlsFactory::new("s1", &cfg, play.clone()).unwrap()),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let source = MockSourceFactory::new("mock://hls-aes");
     let mut sup = Supervisor::new(

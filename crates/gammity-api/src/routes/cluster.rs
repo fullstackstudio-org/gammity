@@ -137,6 +137,23 @@ fn no_cluster() -> Response {
     )
 }
 
+/// `GET /cluster/streams/{id}` (task 15.7): where each stage of a placed stream runs.
+pub(crate) async fn stream(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let Some(c) = api.cluster() else {
+        return no_cluster();
+    };
+    let config = api.config().config();
+    match assignments::stream_view(c, &config, &id) {
+        Some(v) => ok(&api, &v),
+        None => fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no placed stream with this id",
+            &[],
+        ),
+    }
+}
+
 /// `GET /cluster/jobs` (task 15.6): every job of the placed streams and transcoders, where
 /// it runs or why it waits, and the share of each node.
 pub(crate) async fn jobs(State(api): State<ApiState>) -> Response {
