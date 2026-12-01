@@ -3891,6 +3891,26 @@
       ],
       "type": "object"
     },
+    "DvrSyncInfo": {
+      "description": "Catch-up of a stream from link upstreams (`streams[].dvr.sync`).",
+      "properties": {
+        "mode": {
+          "description": "`proxy`, `mirror` or `repair`.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The upstream catch-up comes from now, when one offers it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
     "DvrUrlSet": {
       "description": "One set of catch-up URLs (paths relative to a play listener).",
       "properties": {
@@ -13757,6 +13777,13 @@
           },
           "type": "array"
         },
+        "remote_ranges": {
+          "description": "The ranges the upstreams have recorded, oldest first (already merged into `ranges`).",
+          "items": {
+            "$ref": "#/$defs/DvrRange"
+          },
+          "type": "array"
+        },
         "retention_h": {
           "description": "Retention in hours (`dvr.retention_h`).",
           "format": "uint32",
@@ -13787,6 +13814,17 @@
         "stream": {
           "description": "Stream id.",
           "type": "string"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrSyncInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Catch-up from link upstreams (`dvr.sync`), when configured."
         },
         "to_ms": {
           "description": "End of the newest recorded data, Unix milliseconds.",

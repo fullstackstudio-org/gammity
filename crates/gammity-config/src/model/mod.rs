@@ -51,7 +51,9 @@ pub use cluster::{
     Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, MAX_LEASE_MS,
     MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity,
 };
-pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
+pub use dvr::{
+    DvrOnFull, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode, StreamDvr,
+};
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,

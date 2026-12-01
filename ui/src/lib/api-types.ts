@@ -1217,6 +1217,14 @@ export interface DvrStatus {
   to_ms?: number | null;
 }
 
+/** Catch-up of a stream from link upstreams (`streams[].dvr.sync`). */
+export interface DvrSyncInfo {
+  /** `proxy`, `mirror` or `repair`. */
+  mode: string;
+  /** The upstream catch-up comes from now, when one offers it. */
+  provider?: string | null;
+}
+
 /** One set of catch-up URLs (paths relative to a play listener). */
 export interface DvrUrlSet {
   /** Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one
@@ -4178,6 +4186,8 @@ export interface StreamDvrInfo {
   queue_depth: number;
   /** The recorded ranges, oldest first; a gap between two of them is time without data. */
   ranges: DvrRange[];
+  /** The ranges the upstreams have recorded, oldest first (already merged into `ranges`). */
+  remote_ranges?: DvrRange[];
   /** Retention in hours (`dvr.retention_h`). */
   retention_h?: number | null;
   /** Seconds of recorded data (the ranges added up). */
@@ -4188,6 +4198,8 @@ export interface StreamDvrInfo {
   state: DvrState;
   /** Stream id. */
   stream: string;
+  /** Catch-up from link upstreams (`dvr.sync`), when configured. */
+  sync?: DvrSyncInfo | null;
   /** End of the newest recorded data, Unix milliseconds. */
   to_ms?: number | null;
 }

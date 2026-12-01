@@ -41,7 +41,7 @@ use crate::auth::AuthState;
 #[path = "play_dash.rs"]
 mod dash;
 #[path = "play_dvr.rs"]
-mod dvr;
+pub(crate) mod dvr;
 #[path = "play_epg.rs"]
 mod epg;
 #[path = "play_hls.rs"]

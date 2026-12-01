@@ -2355,6 +2355,71 @@
       },
       "type": "object"
     },
+    "DvrSync": {
+      "additionalProperties": false,
+      "description": "`streams[].dvr.sync`: where catch-up the archive lacks comes from, and how.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/DvrSyncFrom",
+          "default": "input",
+          "description": "`\"input\"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids\n(`link.upstreams[]`), best first. Default: `\"input\"`."
+        },
+        "mode": {
+          "$ref": "#/$defs/DvrSyncMode",
+          "description": "`proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy\nof the upstream's archive; `repair`: record locally and fill holes from the upstream.\nOnly `proxy` is available in this version."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "DvrSyncFrom": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DvrSyncKeyword",
+          "description": "`\"input\"`."
+        },
+        {
+          "description": "Upstream ids of `link.upstreams`, best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Where [`DvrSync`] takes catch-up from."
+    },
+    "DvrSyncKeyword": {
+      "description": "The keyword of [`DvrSyncFrom`].",
+      "oneOf": [
+        {
+          "const": "input",
+          "description": "The upstreams of the stream's `gammity` inputs.",
+          "type": "string"
+        }
+      ]
+    },
+    "DvrSyncMode": {
+      "description": "How [`DvrSync`] works.",
+      "oneOf": [
+        {
+          "const": "proxy",
+          "description": "Relay catch-up requests to the upstream.",
+          "type": "string"
+        },
+        {
+          "const": "mirror",
+          "description": "Keep a byte-identical copy of the upstream's archive.",
+          "type": "string"
+        },
+        {
+          "const": "repair",
+          "description": "Record locally and fill holes from the upstream.",
+          "type": "string"
+        }
+      ]
+    },
     "Ecmg": {
       "additionalProperties": false,
       "description": "The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS.",
@@ -10269,6 +10334,17 @@
           "maximum": 30,
           "minimum": 1,
           "type": "integer"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Catch-up from another gammity over the link (AD-72 point 7). With `mode: \"proxy\"`\nevery catch-up request this archive cannot answer itself is authorised here and\nrelayed from the upstream: with `enabled: false` the stream keeps no archive at all,\nwith `enabled: true` it records and only the ranges it lacks come from the upstream.\nCannot be combined with `encryption` in `proxy` mode (use `mirror`)."
         }
       },
       "type": "object"

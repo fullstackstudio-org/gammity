@@ -66,6 +66,100 @@ pub struct StreamDvr {
     /// every segment carries its own IV in the playlist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
+    /// Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
+    /// every catch-up request this archive cannot answer itself is authorised here and
+    /// relayed from the upstream: with `enabled: false` the stream keeps no archive at all,
+    /// with `enabled: true` it records and only the ranges it lacks come from the upstream.
+    /// Cannot be combined with `encryption` in `proxy` mode (use `mirror`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<DvrSync>,
+}
+
+/// `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvrSync {
+    /// `"input"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids
+    /// (`link.upstreams[]`), best first. Default: `"input"`.
+    #[serde(default, skip_serializing_if = "DvrSyncFrom::is_input")]
+    #[schemars(transform = d::default_schema::<DvrSyncFrom>)]
+    pub from: DvrSyncFrom,
+    /// `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
+    /// of the upstream's archive; `repair`: record locally and fill holes from the upstream.
+    /// Only `proxy` is available in this version.
+    pub mode: DvrSyncMode,
+}
+
+/// Where [`DvrSync`] takes catch-up from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DvrSyncFrom {
+    /// `"input"`.
+    Keyword(DvrSyncKeyword),
+    /// Upstream ids of `link.upstreams`, best first.
+    Upstreams(Vec<String>),
+}
+
+impl Default for DvrSyncFrom {
+    fn default() -> Self {
+        Self::Keyword(DvrSyncKeyword::Input)
+    }
+}
+
+impl DvrSyncFrom {
+    /// Whether this is `"input"`.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        matches!(self, Self::Keyword(DvrSyncKeyword::Input))
+    }
+}
+
+/// The keyword of [`DvrSyncFrom`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DvrSyncKeyword {
+    /// The upstreams of the stream's `gammity` inputs.
+    Input,
+}
+
+/// How [`DvrSync`] works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DvrSyncMode {
+    /// Relay catch-up requests to the upstream.
+    Proxy,
+    /// Keep a byte-identical copy of the upstream's archive.
+    Mirror,
+    /// Record locally and fill holes from the upstream.
+    Repair,
+}
+
+impl DvrSyncMode {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proxy => "proxy",
+            Self::Mirror => "mirror",
+            Self::Repair => "repair",
+        }
+    }
+}
+
+impl StreamDvr {
+    /// Whether catch-up the archive lacks is relayed from a link upstream.
+    #[must_use]
+    pub fn proxies(&self) -> bool {
+        self.sync
+            .as_ref()
+            .is_some_and(|s| s.mode == DvrSyncMode::Proxy)
+    }
+
+    /// Whether the stream offers catch-up at all: it records, or it relays.
+    #[must_use]
+    pub fn serves(&self) -> bool {
+        self.enabled || self.proxies()
+    }
 }
 
 impl Default for StreamDvr {
@@ -79,6 +173,7 @@ impl Default for StreamDvr {
             max_clip_h: d::dvr_max_clip_h::get(),
             max_event_h: d::dvr_max_event_h::get(),
             encryption: None,
+            sync: None,
         }
     }
 }

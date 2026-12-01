@@ -26,6 +26,11 @@
 //!   preview output of its own (enabled or not: a local one wins), the output
 //!   `{ type: "preview", id: "preview", source: "link" }`, which shows the upstream's
 //!   picture without ffmpeg ([`PREVIEW_OUTPUT`]);
+//! - the **catch-up** (task 15L.8): for every stream with an enabled `gammity` input whose
+//!   `mirror.dvr` is `proxy`, whose upstream descriptor has a `dvr` block and that has no
+//!   `dvr` section of its own, the section `{ enabled: false, sync: { from: "input", mode:
+//!   "proxy" } }` ([`proxy_dvr`]): this server keeps no archive and relays every catch-up
+//!   request, authorised by its own policy, from the upstream;
 //! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the other mirrored
 //!   facilities (catch-up) and of the cluster's assignments.
 //!
@@ -41,8 +46,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gammity_config::model::{
-    Config, EpgCharset, EpgSource, GammityInput, Input, LinkMirror, LinkSelector, Output, Stream,
-    StreamEpg, inline_upstream_id,
+    Config, DvrSync, DvrSyncFrom, DvrSyncMode, EpgCharset, EpgSource, GammityDvrMirror,
+    GammityInput, Input, LinkMirror, LinkSelector, Output, Stream, StreamDvr, StreamEpg,
+    inline_upstream_id,
 };
 use gammity_config::{
     ConfigStore, DerivedEpgSource, DerivedPart, DerivedStream, MetaFill, Origin, Overlay, Part,
@@ -145,6 +151,7 @@ pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overla
         meta_parts(file, link, &mut overlay);
         epg_parts(file, link, &mut overlay);
         preview_parts(file, link, &mut overlay);
+        dvr_parts(file, link, &mut overlay);
     }
     for d in &extra.parts {
         overlay.parts.extend(d.derive(file, link));
@@ -571,6 +578,83 @@ fn preview_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
     }
 }
 
+// ---- catch-up -------------------------------------------------------------------------
+
+/// The `dvr` section of a stream whose catch-up is relayed from its upstream: no archive of
+/// its own (`enabled: false`), every catch-up request relayed (`sync.mode: "proxy"`) from
+/// the upstreams of its `gammity` inputs.
+#[must_use]
+pub fn proxy_dvr() -> StreamDvr {
+    StreamDvr {
+        enabled: false,
+        sync: Some(DvrSync {
+            from: DvrSyncFrom::default(),
+            mode: DvrSyncMode::Proxy,
+        }),
+        ..StreamDvr::default()
+    }
+}
+
+/// The upstream whose catch-up the stream `own` with the `gammity` input `g` relays: the
+/// first provider whose descriptor for the stream has a `dvr` block, when the input mirrors
+/// it as `proxy`.
+fn mirrored_dvr(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<String> {
+    if !g.enabled || g.mirror.dvr != GammityDvrMirror::Proxy {
+        return None;
+    }
+    let at = g.upstream_stream(own);
+    g.providers(own).into_iter().find(|p| {
+        link.upstreams
+            .get(p)
+            .and_then(|u| u.descriptors.get(at))
+            .is_some_and(|d| d.dvr.is_some())
+    })
+}
+
+/// The catch-up of the upstreams for the streams that relay it.
+fn dvr_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
+    let origin = |upstream: &str| {
+        let shown = if upstream.starts_with('@') {
+            "the inline upstream".to_owned()
+        } else {
+            format!("upstream \"{upstream}\"")
+        };
+        Origin::link(
+            format!("catch-up of {shown}"),
+            vec![upstream.to_owned()],
+            None,
+        )
+    };
+    for stream in file.streams.iter().filter(|s| s.enabled && s.dvr.is_none()) {
+        let Some(upstream) = stream.inputs.iter().find_map(|i| match i {
+            Input::Gammity(g) => mirrored_dvr(g, &stream.id, link),
+            _ => None,
+        }) else {
+            continue;
+        };
+        overlay.parts.push(DerivedPart {
+            stream: stream.id.clone(),
+            origin: origin(&upstream),
+            part: Part::Dvr(proxy_dvr()),
+        });
+    }
+    // The streams of the mirror rules carry their section themselves (a rule's own `dvr`
+    // wins).
+    for derived in &mut overlay.streams {
+        let stream = &mut derived.stream;
+        if stream.dvr.is_some() {
+            continue;
+        }
+        let wanted = stream.inputs.iter().any(|i| match i {
+            Input::Gammity(g) => mirrored_dvr(g, &stream.id, link).is_some(),
+            _ => false,
+        });
+        if wanted {
+            stream.dvr = Some(proxy_dvr());
+        }
+    }
+}
+
 // ---- the task -------------------------------------------------------------------------
 
 struct DeriverInner {
@@ -803,6 +887,10 @@ mod epg_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod preview_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod dvr_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

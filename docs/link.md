@@ -5,13 +5,14 @@ The gammity link is a signed, read-only server-to-server protocol under `/link/v
 edge, a backup site, or handing channels to another operator.
 
 This version ships the **publisher side** (peers, grants, `hello`, the transport stream over HTTP, the stream
-descriptor, the catalogue, the watch, the guide and the preview picture) and the **subscriber side** as a plain
+descriptor, the catalogue, the watch, the guide, the preview picture and catch-up) and the **subscriber side** as a plain
 transport stream source: the
 `link.upstreams` and the `gammity` input, with failover between upstreams and loop detection (see
 [Pulling a stream](#pulling-a-stream-the-gammity-input)). The guide follows the stream by itself (see
 [The guide](#the-guide-the-epg-of-a-linked-stream)), and so does the preview picture (see
-[The preview](#the-preview-the-picture-of-a-linked-stream)); catch-up and SRT as a transport follow in later
-versions. Any client that speaks
+[The preview](#the-preview-the-picture-of-a-linked-stream)), and so does catch-up (see
+[Catch-up](#catch-up-the-archive-of-a-linked-stream)); SRT as a transport follows in a later version. Any client
+that speaks
 the signing scheme below can pull and follow as well.
 
 The subscriber always opens the connection, so it may sit behind NAT; the publisher never needs an address or a
@@ -391,7 +392,7 @@ changed entry restarts the task of that upstream and the streams that pull from 
 | `stream` | the stream's own id | The id of the stream at the upstream. |
 | `timeout_s` | what the upstream suggests, else 10 | Seconds without data before the provider counts as failed. A hint from an upstream (`hints.timeout_s`) is never applied below `hints.start_s` + 5, which gives an on-demand stream time to start. |
 | `transport` | `auto` | As for upstreams. |
-| `mirror` | all on, `dvr: "proxy"` | Which facilities of the stream to take over (meta, guide, preview, catch-up). `meta`, `epg` and `preview` act in this version; `dvr` is accepted and takes effect with later versions. Changing it never restarts the stream. |
+| `mirror` | all on, `dvr: "proxy"` | Which facilities of the stream to take over (meta, guide, preview, catch-up). `dvr: "proxy"` relays catch-up (see [Catch-up](#catch-up-the-archive-of-a-linked-stream)), `"off"` takes none; `"mirror"` is accepted and acts with a later version. Changing it never restarts the stream. |
 | `pnr`, `priority`, `enabled` | | As for every input. |
 
 The inline `key` is a secret like every other key: `GET /config`, the history and the audit log show `***`.
@@ -450,9 +451,9 @@ Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew
 
 ### Limits of this version
 
-The input pulls the transport stream over HTTP only; the catch-up of the stream and the SRT transport follow. Of
-the `mirror` setting `meta`, `epg` and `preview` act in this version; `dvr` is accepted and acts with the package that
-brings catch-up. `latency_ms` only means something for SRT.
+The input pulls the transport stream over HTTP only; the SRT transport follows. Of the `mirror` setting `dvr:
+"mirror"` (a byte-identical copy of the archive) is accepted and acts with a later version. `latency_ms` only means
+something for SRT.
 
 ## The effective config: derived streams and parts
 
@@ -474,8 +475,8 @@ Two kinds of derived things:
 - **Parts of a configured stream**: the metadata of the upstream for a stream with a `gammity` input and
   `mirror.meta` (default on): `name`, `description`, `category`, `tags`, `tvg_id`, `logo` (only an absolute
   `http(s)` URL travels) fill the fields your stream leaves unset; and the guide (`mirror.epg`, below). An explicit
-  local value always wins. The preview (`mirror.preview`, below) is derived the same way: an output. Catch-up
-  arrives the same way with a later version.
+  local value always wins. The preview (`mirror.preview`, below) is derived the same way: an output; and so is
+  catch-up (`mirror.dvr`, below): a `dvr` section.
 - **EPG sources**: the guide of an upstream is a derived source `_link_<upstream>`. Ids that start with `_` cannot
   be configured (and neither can `link` on a source), so a derived source never clashes with one of yours.
 
@@ -603,6 +604,82 @@ How the relay works:
   `gammity` input in its stream (validation error otherwise).
 
 `mirror: { "preview": false }` on the input (or the rule) turns the derived output off.
+
+## Catch-up: the archive of a linked stream
+
+When the upstream records a stream (`streams[].dvr`) and shares catch-up with you (`dvr` share), the stream has
+catch-up on your server too, **without an archive of its own**: every catch-up request is authorised by your server
+and relayed from the upstream.
+
+**The publisher** answers `GET /link/v1/streams/{id}/dvr/<file>` for every file of the catch-up routes (see
+[DVR](dvr.md#catch-up-over-hls): playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) with
+its normal archive code in a *peer mode*: no play policy (the peer's grant is the policy), no viewer session, never
+encrypted (no `EXT-X-KEY`, no key route; the subscriber encrypts or refuses on its own side), no Flussonic alias.
+The limits stay, counted **per peer**: `max_clip_h` and `max_event_h` of the stream, at most
+`settings.dvr.max_exports` clip exports, at most the peer's `max_streams` timeshift streams, and 8 requests at a time
+for playlists, segments and thumbnails (a running timeshift stream or export does not hold one of these 8). A stream outside the peer's grant is a 404, a stream without catch-up `no_dvr`, a
+peer without the `dvr` share `not_shared` (403). The descriptor's `dvr` block lists the recorded ranges (moved at
+most every 10 s).
+
+**The subscriber** relays through a `dvr` section with `sync`:
+
+```json
+"dvr": { "enabled": false, "sync": { "from": "input", "mode": "proxy" } }
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `sync.from` | `"input"` | `"input"`: the upstreams of the stream's `gammity` inputs (the one each pulls from now first, then the others in order); or a list of upstream ids (`link.upstreams`). Only upstreams whose descriptor has a `dvr` block are asked; when one cannot be reached the next one is. |
+| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror` and `repair` are refused as "not available yet". |
+
+For every stream with a `gammity` input whose `mirror.dvr` is `proxy` (the default), whose upstream descriptor has a
+`dvr` block and that has **no `dvr` section of its own**, the effective config gets exactly the section above
+(`enabled: false`: nothing is recorded here). When the upstream stops sharing catch-up the section goes away again;
+neither restarts the stream. `mirror: { "dvr": "off" }` turns it off.
+
+**Record here and fill from the upstream.** With `enabled: true` (and a retention) next to `sync.mode: "proxy"` the
+stream records itself and only relays what its own archive lacks: a range it covers is answered from its own disk,
+a range from before it started recording (or from a hole) comes from the upstream when the upstream has it.
+
+What a relayed request goes through, in this order:
+
+1. The local checks of a local archive: the strict file-name patterns, the method, the **local** play policy
+   (`dvr.play`, else the normal precedence, with the viewer's token or login), the per-client request limit. A
+   viewer your policy refuses never causes a request to the upstream.
+2. The local limits (`max_clip_h`, `max_event_h`) and, for a clip export, a place among the local
+   `settings.dvr.max_exports`.
+3. The request to the upstream: the file name rendered again from the parsed values, and of the viewer's request only
+   a single plain `Range` and `If-None-Match`. Never the viewer's query string, cookies, `Authorization`,
+   `X-Forwarded-For` or anything else. The hop counter `X-Gammity-Link-Hops` counts servers in a chain (A → B → C);
+   more than 4 are refused (`508`).
+4. The answer: the upstream's status, `Content-Length`, `Content-Range` and `ETag`; `Content-Type` and
+   `Cache-Control` are set here from the kind of file, exactly as for a local archive, with
+   `X-Content-Type-Options: nosniff`, and a clip's `Content-Disposition` is rendered again with your stream id.
+   Playlists and thumbnail tracks are checked line by line: a catch-up file name gets the viewer's query string (so
+   a token travels along to the segments, as on a local archive), tags and cue timings pass, and anything else (an
+   address, another host, a tag with a `URI=` such as `EXT-X-KEY` or `EXT-X-MAP`) cuts the body off; their
+   `If-None-Match` and `ETag` are not relayed. A redirect to a thumbnail's keyframe is rendered again below the
+   viewer's own path (anything but a plain file name is a `502`). The viewer never sees the link key, an upstream
+   address or a link path.
+5. The local session is opened or continued exactly as for a local file (HLS session for playlists, segments and
+   thumbnails, an HTTP-TS session for the TS forms, all with output `dvr`).
+
+An upstream that cannot be reached is a `502` (`upstream_unavailable`), a busy one (`429`, `503`) a `503` with
+`Retry-After`; its `404` and `416` pass. A `HEAD` of a timeshift or clip export is answered here from the
+upstream's ranges and never starts a stream or an export there. A growing playlist (`index-{from}-now`,
+`timeshift_rel-{s}.m3u8`) keeps the source (here or upstream) it started with while the viewer keeps asking. The
+body is moved
+at the viewer's pace, at most 64 KiB at a time: a viewer that stops reading holds one piece, the upstream connection
+backs up, and after 10 s the request ends as a slow consumer. The paced forms (`timeshift_*.ts`) arrive as the
+publisher sends them.
+
+`recording_status.json`, `GET /api/v1/streams/{id}/dvr` (with `sync` and `remote_ranges`) and the `dvr` block of
+this server's own descriptor (a stream that relays is offered again to the next server) show the local ranges merged
+with the upstreams'.
+
+**Encryption needs the data here.** `dvr.encryption` together with `sync.mode: "proxy"` is a validation error (use
+`mirror` when it is available); a relayed request never answers clear content for a stream whose config demands
+encryption.
 
 ## Mirror rules: whole servers without per-stream config
 

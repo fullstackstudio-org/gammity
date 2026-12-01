@@ -530,8 +530,14 @@ async fn mp4(
     let canonical = canonical_s(&meta);
     let reachable = canonical * 1000 < meta.end_ms();
     if reachable && at_s != Some(canonical) {
-        let dir = uri.path().rsplit_once('/').map_or("", |(d, _)| d);
-        let location = format!("{dir}/{canonical}-preview.mp4{}", client.uri_suffix());
+        // A link peer gets the bare file name (relative to the request): it re-renders the
+        // address in its own layout and never shows a link path to a viewer.
+        let location = if req.peer {
+            format!("{canonical}-preview.mp4")
+        } else {
+            let dir = uri.path().rsplit_once('/').map_or("", |(d, _)| d);
+            format!("{dir}/{canonical}-preview.mp4{}", client.uri_suffix())
+        };
         let mut r = plain(StatusCode::FOUND, "see the keyframe\n");
         if let Ok(v) = HeaderValue::from_str(&location) {
             r.headers_mut().insert(header::LOCATION, v);

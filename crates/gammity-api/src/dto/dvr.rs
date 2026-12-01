@@ -128,6 +128,22 @@ pub struct StreamDvrInfo {
     /// Target segment length in seconds (`dvr.segment_s`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub segment_s: Option<u32>,
+    /// Catch-up from link upstreams (`dvr.sync`), when configured.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sync: Option<DvrSyncInfo>,
+    /// The ranges the upstreams have recorded, oldest first (already merged into `ranges`).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub remote_ranges: Vec<DvrRange>,
+}
+
+/// Catch-up of a stream from link upstreams (`streams[].dvr.sync`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DvrSyncInfo {
+    /// `proxy`, `mirror` or `repair`.
+    pub mode: String,
+    /// The upstream catch-up comes from now, when one offers it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provider: Option<String>,
 }
 
 /// One archive in `GET /dvr`.

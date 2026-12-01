@@ -224,7 +224,23 @@ curl -OJ http://host:8000/dvr/news/archive-1796040000-3600.ts
 3600 } ] }`: the state of the archive (`recording`, `disk_full`, `error`, `paused`, `disabled`, or `none` when no
 archive exists yet) and the recorded ranges merged, in Unix seconds (`from` rounded down, the end rounded up). It is
 sent with `Cache-Control: no-store`, under `/dvr/{stream}/` and, with `flussonic_urls`, at `/{stream}/`, after the same
-access check as the playlists.
+access check as the playlists. For a stream that relays catch-up from another gammity (below) the ranges are the
+local ones merged with the upstreams', and without a local archive the state is the upstream's.
+
+### Catch-up from another gammity
+
+A stream that arrives over the gammity link can offer the catch-up of its upstream without recording anything:
+
+```json
+"dvr": { "enabled": false, "sync": { "from": "input", "mode": "proxy" } }
+```
+
+Every catch-up URL of this page (thumbnails included) is then checked and authorised here (this server's `dvr.play`,
+sessions and limits) and relayed from the upstream; the viewer's query string and credentials never reach the
+upstream. With `enabled: true` and a retention the stream records too and only relays the ranges its own archive
+lacks (a time before it started recording, a hole). A stream with a `gammity` input gets the section above
+automatically when its upstream shares catch-up and it has no `dvr` section of its own. `sync.mode: "proxy"` cannot be
+combined with `encryption`. The details are in [link.md](link.md#catch-up-the-archive-of-a-linked-stream).
 
 ### Access
 
@@ -304,7 +320,7 @@ All under `/api/v1`, see [api.md](api.md).
 
 | Route | Role | Purpose |
 |---|---|---|
-| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream. 404 `dvr_not_found` when the stream has no archive. |
+| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`) and `remote_ranges` (the upstreams' ranges, already merged into `ranges`). 404 `dvr_not_found` when the stream has no archive. |
 | `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
 | `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive (see [access](#access)). |
 | `DELETE /streams/{id}/dvr?before=` | admin | Deletes the closed extents that ended at or before `before` (Unix seconds or an RFC 3339 time; required). The extent being written and every extent holding newer data stay. Answers `{ "extents", "bytes" }`. Audited as `dvr.delete`. |

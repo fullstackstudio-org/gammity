@@ -1,0 +1,196 @@
+//! `GET /link/v1/streams/{id}/dvr/<file>` (AD-72 point 7 "DVR", task 15L.8): catch-up of a
+//! stream for a verified peer with the `dvr` share.
+//!
+//! Every file form of AD-19 and of task 16.9 is answered by the archive code of the play
+//! routes in its *peer mode* ([`crate::PlayState::serve_dvr_peer`]): no play policy (the
+//! peer's grant is the policy), no viewer session, never encrypted (no `EXT-X-KEY`, no key
+//! route: the peer applies its own encryption, or refuses), no Flussonic alias; the limits of
+//! the archive stay (clip length, concurrent exports and requests counted per peer). A stream
+//! that itself relays catch-up from its own upstream (`dvr.sync.mode: "proxy"`) relays the
+//! peer's request onwards, one hop further.
+//!
+//! Order of checks, after the transport verified the peer: the peer and the stream (outside
+//! the grant: the same 404 as an unknown stream), the stream's catch-up (`no_dvr`), the share
+//! (`not_shared`), the hop counter ([`dvr_proxy::MAX_HOPS`]), then the file. Every answer of
+//! this route, whatever its status, is signed like a stream (over `streaming`): its body may
+//! be an export of hours.
+
+use axum::Extension;
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use gammity_config::model::{Config, LinkShare};
+
+use super::dvr_proxy::{self, HOPS_HEADER};
+use super::{grants, not_found};
+use crate::ApiState;
+use crate::peer::{PeerSender, refuse};
+
+/// What the checks before the archive decided.
+#[derive(Debug)]
+pub(crate) enum Admission {
+    /// Serve the file with this many hops so far.
+    Serve { hops: u32 },
+    /// Answer this.
+    Refuse(Response),
+}
+
+/// The hop count of a request (absent: a first hop; unreadable: too many).
+fn hops_of(request: &Request) -> u32 {
+    match request.headers().get(HOPS_HEADER) {
+        None => 0,
+        Some(v) => v
+            .to_str()
+            .ok()
+            .filter(|t| t.len() <= 3)
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(u32::MAX),
+    }
+}
+
+/// The checks of the module documentation, for `peer` asking for stream `id`.
+pub(crate) fn admit(config: &Config, peer: &str, id: &str, hops: u32) -> Admission {
+    let (Some(peer), Some(stream)) = (config.link.peer(peer), config.stream(id)) else {
+        return Admission::Refuse(not_found());
+    };
+    if !peer.enabled || !grants::visible(peer, stream) {
+        return Admission::Refuse(not_found());
+    }
+    let facilities = grants::facilities(stream);
+    if !facilities.contains(LinkShare::Dvr) {
+        return Admission::Refuse(refuse(
+            StatusCode::NOT_FOUND,
+            "no_dvr",
+            "this stream has no catch-up",
+        ));
+    }
+    if !grants::share(peer, stream, facilities).contains(LinkShare::Dvr) {
+        return Admission::Refuse(refuse(
+            StatusCode::FORBIDDEN,
+            "not_shared",
+            "the catch-up of this stream is not shared with you",
+        ));
+    }
+    if hops > dvr_proxy::MAX_HOPS {
+        return Admission::Refuse(refuse(
+            StatusCode::LOOP_DETECTED,
+            "too_many_hops",
+            "the catch-up request passed too many servers",
+        ));
+    }
+    Admission::Serve { hops }
+}
+
+/// The handler.
+pub(crate) async fn serve(
+    State(api): State<ApiState>,
+    Extension(sender): Extension<PeerSender>,
+    Path((id, file)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let config = api.config().effective();
+    let hops = match admit(&config, &sender.0, &id, hops_of(&request)) {
+        Admission::Serve { hops } => hops,
+        Admission::Refuse(r) => return r,
+    };
+    let max_streams = config.link.peer(&sender.0).map_or(0, |p| p.max_streams);
+    let Some(play) = api.link().play() else {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "catch-up is not served on this server",
+        );
+    };
+    play.serve_dvr_peer(
+        &id,
+        &file,
+        &sender.0,
+        hops,
+        max_streams,
+        request.method(),
+        request.headers(),
+    )
+    .await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn config(peers: &str, streams: &str) -> Config {
+        let streams = streams.replace(r#"{ "id":"#, r#"{ "inputs": [], "id":"#);
+        serde_json::from_str(&format!(
+            r#"{{ "version": 1, "link": {{ "peers": [{peers}] }}, "streams": [{streams}] }}"#
+        ))
+        .unwrap()
+    }
+
+    const KEY: &str = r#""key": "0123456789abcdef0123456789abcdef""#;
+
+    fn status(a: Admission) -> u16 {
+        match a {
+            Admission::Serve { .. } => 200,
+            Admission::Refuse(r) => r.status().as_u16(),
+        }
+    }
+
+    #[test]
+    fn share_and_grant_are_enforced() {
+        let streams = r#"
+            { "id": "rec", "dvr": { "retention_h": 1 }, "outputs": [{ "type": "link", "id": "link" }] },
+            { "id": "hidden", "dvr": { "retention_h": 1 } },
+            { "id": "live", "outputs": [{ "type": "link", "id": "link" }] },
+            { "id": "narrow", "dvr": { "retention_h": 1 },
+              "outputs": [{ "type": "link", "id": "link", "share": ["ts"] }] }"#;
+        let c = config(
+            &format!(
+                r#"{{ "id": "edge", {KEY} }},
+                   {{ "id": "tsonly", {KEY}, "share": ["ts"] }},
+                   {{ "id": "off", {KEY}, "enabled": false }}"#
+            ),
+            streams,
+        );
+        assert_eq!(status(admit(&c, "edge", "rec", 0)), 200);
+        // Outside the grant (no link output for a "linked" peer) or unknown: the same 404.
+        assert_eq!(status(admit(&c, "edge", "hidden", 0)), 404);
+        assert_eq!(status(admit(&c, "edge", "nope", 0)), 404);
+        assert_eq!(status(admit(&c, "stranger", "rec", 0)), 404);
+        assert_eq!(status(admit(&c, "off", "rec", 0)), 404);
+        // A stream without catch-up.
+        assert_eq!(status(admit(&c, "edge", "live", 0)), 404);
+        // The share of the peer, and of the stream's link output.
+        assert_eq!(status(admit(&c, "tsonly", "rec", 0)), 403);
+        assert_eq!(status(admit(&c, "edge", "narrow", 0)), 403);
+        // The hop counter.
+        assert_eq!(status(admit(&c, "edge", "rec", 4)), 200);
+        assert_eq!(status(admit(&c, "edge", "rec", 5)), 508);
+    }
+
+    #[test]
+    fn a_relaying_stream_offers_catch_up_but_not_its_raw_archive() {
+        let c = config(
+            &format!(r#"{{ "id": "edge", {KEY}, "share": ["ts", "dvr", "dvr_mirror"] }}"#),
+            r#"{ "id": "relay", "dvr": { "enabled": false, "sync": { "mode": "proxy" } },
+                 "outputs": [{ "type": "link", "id": "link" }] }"#,
+        );
+        assert_eq!(status(admit(&c, "edge", "relay", 0)), 200);
+        let f = grants::facilities(c.stream("relay").unwrap());
+        assert!(f.contains(LinkShare::Dvr) && !f.contains(LinkShare::DvrMirror));
+    }
+
+    #[test]
+    fn the_hop_header_is_read_strictly() {
+        let req = |v: Option<&str>| {
+            let mut b = axum::http::Request::builder();
+            if let Some(v) = v {
+                b = b.header(HOPS_HEADER, v);
+            }
+            b.body(axum::body::Body::empty()).unwrap()
+        };
+        assert_eq!(hops_of(&req(None)), 0);
+        assert_eq!(hops_of(&req(Some("3"))), 3);
+        assert_eq!(hops_of(&req(Some("x"))), u32::MAX);
+        assert_eq!(hops_of(&req(Some("12345"))), u32::MAX);
+    }
+}

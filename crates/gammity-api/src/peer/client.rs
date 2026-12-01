@@ -158,6 +158,8 @@ struct Extra<'a> {
     /// A JSON body: the request is a `POST` (control routes, at most
     /// [`super::CONTROL_BODY_LIMIT`] bytes).
     body: Option<&'a [u8]>,
+    /// More headers of the protocol (not signed; never anything of a third party).
+    headers: &'a [(&'static str, &'a str)],
 }
 
 /// A request that was sent and whose answer head arrived.
@@ -182,6 +184,13 @@ pub struct PeerStream {
 }
 
 impl PeerStream {
+    /// A header of the answer (as text). Only `ETag` and `Content-Range` are covered by
+    /// the signature; the others are protected by TLS.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header(&self.response, name)
+    }
+
     /// The next chunk of the body; `Ok(None)` at its end. Fails when nothing arrives for the
     /// idle timeout of the call.
     pub async fn next_chunk(&mut self) -> Result<Option<Bytes>, FetchError> {
@@ -322,6 +331,9 @@ impl PeerClient {
         }
         if let Some(v) = extra.if_none_match {
             put("if-none-match", v)?;
+        }
+        for (name, value) in extra.headers {
+            put(name, value)?;
         }
         let url = format!("{}{}", call.base_url.trim_end_matches('/'), call.path);
         let request = match extra.body {
@@ -480,8 +492,7 @@ impl PeerClient {
                 call,
                 Extra {
                     if_none_match: Some(etag),
-                    range: None,
-                    body: None,
+                    ..Extra::default()
                 },
             )
             .await?;
@@ -504,9 +515,8 @@ impl PeerClient {
             .fetch(
                 call,
                 Extra {
-                    if_none_match: None,
                     range: Some(&range),
-                    body: None,
+                    ..Extra::default()
                 },
             )
             .await?;
@@ -553,6 +563,75 @@ impl PeerClient {
             },
         )
         .await
+    }
+
+    /// A `GET` of a relay route (the link's catch-up files): every answer of such a route is
+    /// signed over the literal `streaming`, whatever its status, so any signed status comes
+    /// back as a [`PeerStream`] (`2xx`, `3xx`, `4xx`) for the caller to map; a signed
+    /// `503` is [`FetchError::Busy`], another `5xx` an `HTTP {status}` error. `range`
+    /// and `if_none_match` are signed with the request; `headers` are sent as they are.
+    pub async fn get_relay(
+        &self,
+        call: &Call<'_>,
+        idle: Duration,
+        range: Option<&str>,
+        if_none_match: Option<&str>,
+        headers: &[(&'static str, &str)],
+    ) -> Result<PeerStream, FetchError> {
+        let extra = Extra {
+            if_none_match,
+            range,
+            body: None,
+            headers,
+        };
+        let head = async {
+            let Sent {
+                mut response,
+                nonce,
+                ..
+            } = self.send(call, extra).await?;
+            let status = response.status().as_u16();
+            if status == 401 {
+                return Err(FetchError::Refused(refusal_code(&mut response).await));
+            }
+            let streamed =
+                self.signed_by_peer(call, &response, &nonce, status, ResponseBody::Streaming);
+            if status >= 500 {
+                // Refusals of the transport itself (busy) are signed over their body.
+                let signed = streamed || {
+                    let bytes = read_limited(&mut response, 64 * 1024).await?;
+                    self.signed_by_peer(
+                        call,
+                        &response,
+                        &nonce,
+                        status,
+                        ResponseBody::Bytes(&bytes),
+                    )
+                };
+                return Err(if status == 503 && signed {
+                    FetchError::Busy
+                } else if signed {
+                    FetchError::Unreachable(format!("HTTP {status}"))
+                } else {
+                    FetchError::Unreachable(format!(
+                        "HTTP {status} without a peer signature (is this a peer listener?)"
+                    ))
+                });
+            }
+            if !streamed {
+                return Err(FetchError::BadSignature);
+            }
+            Ok(PeerStream {
+                status,
+                etag: header(&response, "etag").map(str::to_owned),
+                length: response.content_length(),
+                response,
+                idle,
+            })
+        };
+        tokio::time::timeout(call.timeout, head)
+            .await
+            .map_err(|_| FetchError::Unreachable("timed out".to_owned()))?
     }
 
     async fn stream_head(
