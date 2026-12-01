@@ -3197,11 +3197,11 @@
           ]
         },
         "id": {
-          "description": "`ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`.",
+          "description": "`ingest:<stream>`, `transcode:<transcoder>`, `dvr:<stream>#<n>` or `mux:<multiplex>`.",
           "type": "string"
         },
         "kind": {
-          "description": "`ingest`, `transcode` or `dvr`.",
+          "description": "`ingest`, `transcode`, `dvr` or `mux`.",
           "type": "string"
         },
         "node": {
@@ -3249,7 +3249,7 @@
           "type": "string"
         },
         "subject": {
-          "description": "The stream or transcoder.",
+          "description": "The stream, transcoder or multiplex.",
           "type": "string"
         }
       },
@@ -11021,6 +11021,17 @@
         "analyzer": {
           "$ref": "#/$defs/AnalyzerInfo",
           "description": "Numbers of the outgoing transport stream (without the PSI model)."
+        },
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterJobView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In a cluster, for a multiplex placed by the scheduler (`placement`, or pinned to one\nnode by `cluster.nodes`): its job `mux:<id>`, where it runs or why it waits. Only in\n`GET /multiplexes/{id}/status`, not in `multiplex.detail`."
         },
         "counters": {
           "$ref": "#/$defs/MuxCounters",

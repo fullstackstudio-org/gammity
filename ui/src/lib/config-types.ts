@@ -2314,10 +2314,9 @@ export interface Multiplex {
   /** Text encoding of the names in SDT and NIT. */
   charset?: EpgCharset;
   /** In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
-   * every other node it is kept but not started). A multiplex with a push output (`udp`,
-   * an `srt` caller) needs it in a cluster, or every node would send the same multicast.
-   * Its outputs are not fenced (placement by the scheduler is a later step): move it to
-   * another node only while the old node is reachable, or stop it first. */
+   * every other node it is kept but not started). It is not a job of the scheduler and its
+   * outputs are not fenced: one node can never be a second sender. It does not move when
+   * that node fails (use `placement` for that). Exclusive with `placement`. */
   cluster?: StreamCluster | null;
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
@@ -2347,6 +2346,10 @@ export interface Multiplex {
   outputs?: Output[];
   /** Output PID assignment. */
   pids?: MuxPids;
+  /** In a cluster: the group whose nodes may run the multiplex; the controller's scheduler
+   * picks one and moves it when that node fails (AD-48). Exclusive with `cluster.nodes`
+   * and with a hot-standby pair (`cluster.standby`). */
+  placement?: MuxPlacement | null;
   /** Access policy for this multiplex; replaces `auth.play`. */
   play?: PlayPolicy | null;
   /** Default service provider name for the SDT. */
@@ -2393,6 +2396,25 @@ export interface MuxPids {
   mode?: PidMode;
   /** First PID of the first block (32..=7935, default 256). */
   start?: number;
+}
+
+/** Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):
+ * the whole multiplex (its multiplexer and every output) on exactly one node of `group`,
+ * chosen by the controller's scheduler and moved when that node fails. A multiplex with a
+ * push output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node
+ * holds the fence, so two nodes never send it at once. The streams of its services are
+ * pulled to that node from where they run. */
+export interface MuxPlacement {
+  /** Adapters (ids of `adapters[]` in a node's config, for example the card of a modulator
+   * that this multiplex feeds) the node must have: only nodes that list every one of them
+   * may run the multiplex. */
+  adapters?: string[];
+  /** The group whose nodes may run the multiplex; it must share the role `ingest`. */
+  group: string;
+  /** Higher is placed first when capacity is short (0 to 1000). Default: 0. */
+  priority?: number;
+  /** Only nodes with this `zone` may run the multiplex. */
+  zone?: string | null;
 }
 
 /** One service of a multiplex: a program of a stream. */

@@ -655,11 +655,11 @@ pub struct ClusterJobs {
 /// One job and where it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ClusterJobView {
-    /// `ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`.
+    /// `ingest:<stream>`, `transcode:<transcoder>`, `dvr:<stream>#<n>` or `mux:<multiplex>`.
     pub id: String,
-    /// `ingest`, `transcode` or `dvr`.
+    /// `ingest`, `transcode`, `dvr` or `mux`.
     pub kind: String,
-    /// The stream or transcoder.
+    /// The stream, transcoder or multiplex.
     pub subject: String,
     /// The group it is placed in (absent: not in this node's config).
     #[serde(default, skip_serializing_if = "Option::is_none")]

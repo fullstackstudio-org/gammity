@@ -615,8 +615,14 @@ impl Engine {
     async fn apply_muxes(&mut self, config: &Config) {
         let mut wanted = Vec::new();
         for m in config.multiplexes.iter().filter(|m| m.enabled) {
+            // The push outputs of a multiplex placed by the cluster send through the gate of
+            // its job.
+            let cluster = self
+                .gates
+                .as_deref()
+                .filter(|_| gammity_config::effective::is_mux_placed(config, m));
             let mut run =
-                crate::mux::build_mux(m, config, &self.play, self.standby_gates(), |id| {
+                crate::mux::build_mux(m, config, &self.play, self.standby_gates(), cluster, |id| {
                     self.live_eit(id)
                 });
             let stats = self.mux_ca.entry(m.id.clone()).or_default();

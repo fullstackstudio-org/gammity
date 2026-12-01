@@ -137,12 +137,31 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
     ok(&api, &value)
 }
 
-/// `GET /multiplexes/{id}/status`: everything about one multiplex.
+/// `GET /multiplexes/{id}/status`: everything about one multiplex; in a cluster also where
+/// its job runs when the scheduler places it.
 pub(crate) async fn status(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     match api.hub().mux_status(&id) {
-        Some(status) => ok(&api, &status),
+        Some(mut status) => {
+            status.cluster = mux_job(&api, &id);
+            ok(&api, &status)
+        }
         None => not_found_response(&id),
     }
+}
+
+/// The job `mux:<id>` of a multiplex placed by the cluster scheduler, as this node sees it.
+fn mux_job(api: &ApiState, id: &str) -> Option<crate::dto::ClusterJobView> {
+    let cluster = api.cluster()?;
+    let config = api.config().config();
+    let mux = config.multiplex(id)?;
+    if !gammity_config::effective::is_mux_placed(&config, mux) {
+        return None;
+    }
+    let job = format!("mux:{id}");
+    crate::cluster::assignments::jobs_view(cluster, &config)
+        .jobs
+        .into_iter()
+        .find(|j| j.id == job)
 }
 
 /// `GET /multiplexes/{id}/psi`: the PSI/SI tree of the outgoing stream.

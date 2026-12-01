@@ -1119,7 +1119,7 @@ until a restart).
 
 Any dashboard role. Placement (see [cluster.md](cluster.md#placement-and-the-scheduler)), from the assignment table
 this node has: `enabled`, `controller`, `is_controller`, `term`, `generation`, `rebalance` (`manual`/`auto`), `jobs`
-(per job `id`, `kind` (`ingest`, `transcode`, `dvr`), `subject`, `group`, `priority`, `exclusive` (why), `state`
+(per job `id`, `kind` (`ingest`, `transcode`, `dvr`, `mux`), `subject`, `group`, `priority`, `exclusive` (why), `state`
 (`assigned`, `moving`, `pending`), `node`, `generation`, `handover_from`, `since_ms` (on the controller only),
 `reported` (`running`, `starting`, `fenced`, `failed`), `pending` (`code`: `no_group`, `no_candidates`, `no_capacity`,
 `stopping`, `fencing`; `message`, `node`, `target`, `since_ms` on the controller only)), `nodes` (per node `state`,
@@ -2206,7 +2206,9 @@ order changed.
 - `outputs` (as for a stream), `analyzer` (numbers and PID table of the outgoing stream, no PSI model), `si` (the
   versions and sizes of PAT, SDT and NIT, the services with an EIT, the TOT and the stream time, as the analyzer reads
   them from the outgoing stream), `counters` (slots, payload, SI, EIT and null packets, skipped slots, EIT sections
-  delayed or dropped, task starts, restarts, planned restarts, panics) and `sessions`.
+  delayed or dropped, task starts, restarts, planned restarts, panics) and `sessions`;
+- `cluster` (only in `GET /multiplexes/{id}/status`, in a cluster, for a multiplex the scheduler places): its job
+  `mux:<id>` as in `GET /api/v1/cluster/jobs` (node, state, hand-over, why it waits).
 
 The counters of the multiplexer start again at zero when its task restarts; rates are differences between two
 ticks, so a restart shows as one second without rates. A multiplex that was added since the last tick answers the

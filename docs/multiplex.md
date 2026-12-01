@@ -59,6 +59,8 @@ publisher like a stream: `/play/mux-1` plays it over HTTP-TS, and its id shares 
 | `time` | `tdt` (true by default) and `tot` (`country`, `timezone`, `region_id`), see "Time" |
 | `services[]` | `stream` (required), `pnr`, `service_id` (required, unique in the multiplex), `lcn`, `visible`, `name`, `provider`, `type`, `pid_base`, `eit` (`auto`, `pass`, `off`), `scramble` (DVB Simulcrypt, see [Scrambled services](#scrambled-services)) |
 | `outputs[]` | `udp` (also RTP), `http_ts` and `srt`; `cbr_kbps` is not allowed, the multiplex sets the pace |
+| `placement` | in a cluster: `group` (role `ingest`), `priority`, `adapters[]`, `zone`; the scheduler runs the multiplex on one node of the group and moves it when that node fails, see [In a cluster](#in-a-cluster) |
+| `cluster.nodes` | in a cluster: the one node that runs the multiplex (no job, not fenced, no failover); exclusive with `placement` |
 
 `gammity check` validates everything below and reports errors with their config path, for example duplicate
 `service_id`s, an LCN used twice in the same network, a `pid_base` that overlaps another block, or SI overhead
@@ -234,6 +236,21 @@ service queues (up to `delay_ms` of each service) are not carried over; the disc
 
 Streams never restart because of a multiplex change, and a stream that restarts only makes its service
 `waiting` for a moment.
+
+## In a cluster
+
+In a cluster every node has the shared multiplexes in its config, so a multiplex needs to say where it runs:
+
+- `placement: { "group": "mux" }`: the controller's scheduler picks one node of the group (one that has every
+  adapter of `placement.adapters`, in `placement.zone` when set) and moves the multiplex when that node fails. The
+  node that runs it pulls the streams of its services from where they run; the other nodes keep it disabled.
+- `cluster: { "nodes": ["n1"] }`: always on `n1`, disabled on the other nodes. One node can never be a second
+  sender, so this is not a job of the scheduler and its outputs are not fenced; it does not move when `n1` fails.
+
+A multiplex with a push output (`udp`, an `srt` caller) or a Simulcrypt-scrambled service must have one of the two.
+With `placement` its push outputs send only while its node holds the cluster's fence, so a node that is cut off stops
+sending before another node starts: the same multicast is never sent twice. The multiplex page shows the node it runs on. Details, moves and the hot-standby pair:
+[cluster.md](cluster.md#placed-multiplexes).
 
 ## Monitoring
 

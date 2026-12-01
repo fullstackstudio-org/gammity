@@ -615,6 +615,7 @@ impl StatsHub {
             si,
             counters,
             sessions,
+            cluster: None,
         })
     }
 

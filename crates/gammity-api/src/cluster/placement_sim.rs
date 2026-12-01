@@ -1120,3 +1120,28 @@ fn without_gates_the_real_path_overlaps() {
     }
     assert!(overlaps > 0, "the simulation does not see the gates");
 }
+
+/// Multiplex jobs (`mux:<id>`): gated push multiplexes and one with a Simulcrypt service
+/// (it stops while its node is not fenced in), through the same failures and controller
+/// changes. No multiplex is ever sent by two nodes at once.
+#[test]
+fn multiplex_jobs_never_run_twice() {
+    schedules_with(300, |sim| {
+        let ids: Vec<String> = (0..sim.nodes.len()).map(|i| format!("n{i}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut jobs = Vec::new();
+        for i in 0..3 {
+            let mut j = job(&format!("mux:m{i}"), &refs);
+            j.kind = super::jobs::JobKind::Mux;
+            j.exclusive = vec!["push output mc (udp)".to_owned()];
+            jobs.push(j);
+        }
+        let mut scrambled = job("mux:scr", &refs);
+        scrambled.kind = super::jobs::JobKind::Mux;
+        scrambled.exclusive = vec!["push output mc (udp)".to_owned(), "simulcrypt".to_owned()];
+        scrambled.slow_stop = true;
+        jobs.push(scrambled);
+        jobs.push(job("ingest:web", &refs));
+        sim.jobs = jobs;
+    });
+}

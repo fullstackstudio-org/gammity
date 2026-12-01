@@ -416,7 +416,10 @@ impl ConfigStore {
             warnings: loaded.warnings.into(),
         };
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let effective = Effective::of_file(Arc::clone(&snapshot.config));
+        // Merged with the empty overlay, not the file itself: in a cluster a placed stream or
+        // multiplex never runs from the first apply, before the stage derivation ran (when this
+        // node runs nothing placed, that derivation equals the empty overlay and is no change).
+        let effective = effective::merge(&snapshot.config, &Overlay::default());
         let store = Self {
             inner: Arc::new(Inner {
                 effective: ArcSwap::from_pointee(effective),
@@ -976,6 +979,37 @@ mod tests {
         assert!(r.matches("\"BA7816BF8F01CFEA414140de5dae2223\""));
         assert!(!r.matches("ba7816bf"));
         assert!(!r.matches("ba7816bf8f01cfeb"));
+    }
+
+    /// In a cluster the config that runs from the start already has placed streams and
+    /// multiplexes disabled: a node that runs nothing placed derives the empty overlay, which
+    /// is no change, so the first apply must not run them (they would never stop).
+    #[test]
+    fn placed_streams_and_multiplexes_do_not_run_before_the_first_derivation() {
+        let dir = TempDir::new("placed");
+        std::fs::write(
+            dir.file(),
+            r#"{ "version": 1,
+              "http": { "listeners": [ { "bind": "127.0.0.1:18000" }, { "bind": "127.0.0.1:18001", "roles": ["cluster"] } ] },
+              "streams": [ { "id": "tv", "inputs": [{ "type": "file", "id": "f", "path": "/a.ts" }],
+                             "placement": { "ingest": "g" } },
+                           { "id": "local", "inputs": [{ "type": "file", "id": "f", "path": "/b.ts" }] } ],
+              "multiplexes": [ { "id": "m", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
+                  "network_id": 1, "network_name": "n",
+                  "services": [ { "stream": "local", "service_id": 1 } ],
+                  "placement": { "group": "g" } } ],
+              "cluster": { "id": "a", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+                "nodes": [ { "id": "a", "url": "http://127.0.0.1:1", "roles": ["controller", "ingest"] } ],
+                "groups": [ { "id": "g", "nodes": ["a"], "roles": ["ingest"] } ] } }"#,
+        )
+        .expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let state = store.effective_state();
+        assert!(!state.config.stream("tv").expect("tv").enabled);
+        assert!(state.config.stream("local").expect("local").enabled);
+        assert!(!state.config.multiplex("m").expect("m").enabled);
+        // The derivation of a node that runs nothing placed changes nothing.
+        assert!(!store.set_overlay(Overlay::default()));
     }
 
     #[test]

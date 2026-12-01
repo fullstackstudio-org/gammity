@@ -182,6 +182,18 @@ pub struct StagedStream {
     pub origin: Origin,
 }
 
+/// A placed multiplex that runs on this node (`multiplexes[].placement`): it runs as
+/// configured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedMux {
+    /// The multiplex id.
+    pub id: String,
+    /// The jobs of the assignment table it carries out here (`mux:<id>`).
+    pub jobs: Vec<String>,
+    /// Where it comes from.
+    pub origin: Origin,
+}
+
 /// What of the placed streams and transcoders runs on this node (task 15.7). Every placed
 /// stream and transcoder that is not in here does not run here.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -190,6 +202,8 @@ pub struct Stage {
     pub streams: Vec<StagedStream>,
     /// The placed transcoders that run here.
     pub transcoders: Vec<String>,
+    /// The placed multiplexes that run here ([`is_mux_placed`]).
+    pub muxes: Vec<StagedMux>,
 }
 
 /// Everything derived at one moment: the result of `derive`.
@@ -249,6 +263,8 @@ pub struct StageMarker {
 pub struct Markers {
     /// The placed streams that run here (task 15.7), by id.
     pub staged: BTreeMap<String, StageMarker>,
+    /// The placed multiplexes that run here, by id (stage `mux`).
+    pub staged_muxes: BTreeMap<String, StageMarker>,
     /// The derived streams, by id.
     pub streams: BTreeMap<String, Origin>,
     /// The derived parts, by stream id.
@@ -336,6 +352,24 @@ pub fn rendition_of<'c>(config: &'c Config, stream: &Stream) -> Option<&'c str> 
     })
 }
 
+/// Whether two copies of multiplex `m` would be harmful: it has an enabled push output
+/// (`udp`, an `srt` caller) or a service scrambled with Simulcrypt. In a cluster such a
+/// multiplex needs `placement` (a fenced job) or exactly one node in `cluster.nodes`.
+#[must_use]
+pub fn mux_is_exclusive(m: &crate::model::Multiplex) -> bool {
+    m.outputs.iter().any(|o| o.enabled() && o.is_push())
+        || m.services.iter().any(|s| s.scramble.is_some())
+}
+
+/// Whether multiplex `m` is placed by the cluster scheduler (`placement`, job `mux:<id>`): it
+/// then runs only where the stage derivation of the cluster says so. A multiplex that
+/// `cluster.nodes` names to one node is not placed: it simply runs on that node (it can never
+/// have a second sender). Always false outside a cluster and in a hot-standby pair.
+#[must_use]
+pub fn is_mux_placed(config: &Config, m: &crate::model::Multiplex) -> bool {
+    m.placement.is_some() && config.cluster.as_ref().is_some_and(|c| !c.is_standby())
+}
+
 /// The file config with the placement of `streams[].cluster.nodes` applied (AD-55): a stream
 /// whose `nodes` does not name this node (`cluster.id`) is kept but disabled, so references
 /// to it stay valid and it does not run here. Placed streams and transcoders ([`is_placed`],
@@ -357,9 +391,11 @@ pub fn placed(file: &Arc<Config>) -> Arc<Config> {
     let placed_tc = |t: &crate::model::Transcoder| t.enabled && t.placement.is_some();
     let mux_elsewhere = |m: &crate::model::Multiplex| {
         m.enabled
-            && m.cluster
+            && (m
+                .cluster
                 .as_ref()
                 .is_some_and(|c| !c.nodes.is_empty() && !c.nodes.iter().any(|n| n == own))
+                || is_mux_placed(file, m))
     };
     if !file.streams.iter().any(elsewhere)
         && !file.transcoders.iter().any(placed_tc)
@@ -405,6 +441,11 @@ pub fn apply_stage(base: &Arc<Config>, stage: &Stage) -> Arc<Config> {
             t.enabled = true;
         }
     }
+    for m in &mut config.multiplexes {
+        if stage.muxes.iter().any(|s| s.id == m.id) {
+            m.enabled = true;
+        }
+    }
     Arc::new(config)
 }
 
@@ -429,9 +470,26 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
             )
         })
         .collect();
+    let staged_muxes: BTreeMap<String, StageMarker> = overlay
+        .stage
+        .muxes
+        .iter()
+        .filter(|s| base.multiplexes.iter().any(|m| m.id == s.id))
+        .map(|s| {
+            (
+                s.id.clone(),
+                StageMarker {
+                    stage: "mux".to_owned(),
+                    jobs: s.jobs.clone(),
+                    origin: s.origin.clone(),
+                },
+            )
+        })
+        .collect();
     let mut markers = Markers {
         warnings: overlay.warnings.clone(),
         staged,
+        staged_muxes,
         ..Markers::default()
     };
     if overlay.is_empty() {

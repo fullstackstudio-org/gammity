@@ -254,6 +254,7 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         outputs: old_outputs,
         play: old_play,
         cluster: old_cluster,
+        placement: old_placement,
     } = old;
     let Multiplex {
         id: _,
@@ -278,6 +279,7 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         outputs,
         play,
         cluster,
+        placement,
     } = new;
 
     let mut change = MuxChange::Unchanged;
@@ -285,7 +287,8 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         change = change.max(MuxChange::UpdateMeta);
     }
     // Where it runs: on this node its push outputs change their gate (task 15.7).
-    let outputs_changed = old_outputs != outputs || old_cluster != cluster;
+    let outputs_changed =
+        old_outputs != outputs || old_cluster != cluster || old_placement != placement;
     if outputs_changed {
         change = change.max(MuxChange::ReconcileOutputs);
     }

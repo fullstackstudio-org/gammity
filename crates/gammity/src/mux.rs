@@ -284,13 +284,16 @@ fn generates_eit(config: &Config, stream: &str) -> bool {
 }
 
 /// Builds the run spec of one enabled multiplex. `live_eit` looks up the EIT handle of a
-/// running stream (the generator writes into it).
+/// running stream (the generator writes into it). `standby`: the active gate of a hot-standby
+/// pair; `cluster`: the cluster's send gates, for a multiplex placed by the scheduler (its
+/// push outputs send only while this node runs its job and holds the fence).
 #[must_use]
 pub fn build_mux(
     m: &Multiplex,
     config: &Config,
     play: &PlayRegistry,
     standby: Option<&gammity_core::gate::Gates>,
+    cluster: Option<&gammity_core::gate::Gates>,
     live_eit: impl Fn(&StreamId) -> Option<LiveEit>,
 ) -> MuxRunSpec {
     let mut warnings = Vec::new();
@@ -334,13 +337,15 @@ pub fn build_mux(
         {
             Ok(factory) => {
                 // On a node of a hot-standby pair the outputs that send only on the active
-                // node send through the pair's active gate (task 15.12).
-                let gate = match standby.filter(|_| output.active_only()) {
-                    Some(gates) => gates.gate(&gammity_core::gate::Gates::key(
-                        &format!("mux:{}", m.id),
-                        output.id(),
-                    )),
-                    None => gammity_core::gate::SendGate::open(),
+                // node send through the pair's active gate (task 15.12); the push outputs of
+                // a placed multiplex through the cluster's gate of its job.
+                let key = gammity_core::gate::Gates::key(&format!("mux:{}", m.id), output.id());
+                let gate = if let Some(gates) = standby.filter(|_| output.active_only()) {
+                    gates.gate(&key)
+                } else if let Some(gates) = cluster.filter(|_| output.is_push()) {
+                    gates.gate(&key)
+                } else {
+                    gammity_core::gate::SendGate::open()
                 };
                 // A UDP output is paced at the mux bitrate: a new bitrate restarts it.
                 let mut fingerprint = match output {
@@ -511,7 +516,7 @@ mod tests {
         let c = config(CONFIG);
         let play = PlayRegistry::new(gammity_core::SessionRegistry::new());
         let handle = LiveEit::new();
-        let run = build_mux(&c.multiplexes[0], &c, &play, None, |id| {
+        let run = build_mux(&c.multiplexes[0], &c, &play, None, None, |id| {
             (id.as_str() == "a" || id.as_str() == "b").then(|| handle.clone())
         });
         assert_eq!(run.feeds.keys().collect::<Vec<_>>(), vec!["a"]);
@@ -530,7 +535,7 @@ mod tests {
         let c = config(CONFIG);
         let play = PlayRegistry::new(gammity_core::SessionRegistry::new());
         let gates = gammity_core::gate::Gates::new(now);
-        let run = build_mux(&c.multiplexes[0], &c, &play, Some(&gates), |_| None);
+        let run = build_mux(&c.multiplexes[0], &c, &play, Some(&gates), None, |_| None);
         let gate = |id: &str| {
             run.outputs
                 .iter()
@@ -544,10 +549,45 @@ mod tests {
         assert!(!gate("http").is_gated());
         gates.set_all(gammity_core::gate::OPEN);
         assert!(gate("udp").is_open());
-        let ungated = build_mux(&c.multiplexes[0], &c, &play, None, |_| None);
+        let ungated = build_mux(&c.multiplexes[0], &c, &play, None, None, |_| None);
         assert_ne!(
             ungated.outputs[0].fingerprint, run.outputs[0].fingerprint,
             "a gated output restarts once with its gate"
         );
+    }
+
+    /// A placed multiplex: its push outputs send through the cluster's gate of its job
+    /// (`mux:<id>/<output>`), the HTTP-TS output does not.
+    #[test]
+    fn push_outputs_of_a_placed_multiplex_follow_the_cluster_gate() {
+        fn now() -> u64 {
+            0
+        }
+        let c = config(CONFIG);
+        let play = PlayRegistry::new(gammity_core::SessionRegistry::new());
+        let gates = gammity_core::gate::Gates::new(now);
+        let run = build_mux(&c.multiplexes[0], &c, &play, None, Some(&gates), |_| None);
+        let gate = |id: &str| {
+            run.outputs
+                .iter()
+                .find(|o| o.id.as_str() == id)
+                .unwrap()
+                .gate
+                .clone()
+        };
+        assert!(gate("udp").is_gated());
+        assert!(!gate("udp").is_open(), "no job: closed");
+        assert!(!gate("http").is_gated());
+        let id = &c.multiplexes[0].id;
+        assert!(
+            gates
+                .snapshot()
+                .iter()
+                .any(|(k, _)| *k == format!("mux:{id}/udp")),
+            "{:?}",
+            gates.snapshot()
+        );
+        gates.set_all(gammity_core::gate::OPEN);
+        assert!(gate("udp").is_open());
     }
 }

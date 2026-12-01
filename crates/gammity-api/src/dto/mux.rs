@@ -246,6 +246,11 @@ pub struct MuxStatus {
     pub counters: MuxCounters,
     /// Client sessions of this multiplex.
     pub sessions: Vec<SessionInfo>,
+    /// In a cluster, for a multiplex placed by the scheduler (`placement`, or pinned to one
+    /// node by `cluster.nodes`): its job `mux:<id>`, where it runs or why it waits. Only in
+    /// `GET /multiplexes/{id}/status`, not in `multiplex.detail`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cluster: Option<super::ClusterJobView>,
 }
 
 /// `GET /multiplexes/{id}/psi`.
