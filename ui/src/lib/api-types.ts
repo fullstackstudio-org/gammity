@@ -424,6 +424,16 @@ export interface AssignmentsRef {
   term?: number;
 }
 
+/** An ALSA capture device. */
+export interface AudioDevice {
+  /** ffmpeg's description (`USB Audio Device, USB Audio`). */
+  description: string;
+  /** The input that holds the device right now. */
+  in_use_by?: string | null;
+  /** The ALSA name to put in `audio_device`. */
+  name: string;
+}
+
 /** Who or what caused an audited event. */
 export type AuditActor = "user" | "token" | "loopback" | "file" | "system" | "cluster";
 
@@ -660,6 +670,78 @@ export interface CamFailoverInfo {
   reason: EcmFailureInfo;
   /** When the input left its primary softcam, Unix milliseconds. */
   since_ms: number;
+}
+
+/** The audio format of the ALSA device of a capture input. */
+export interface CaptureAudioInfo {
+  /** Number of channels. */
+  channels?: number | null;
+  /** Sample rate in Hz. */
+  sample_rate?: number | null;
+}
+
+/** The listing `GET /api/v1/capture/devices` returns. */
+export interface CaptureDevices {
+  /** The ALSA capture devices. */
+  audio: AudioDevice[];
+  /** ffmpeg was found; without it only the names are listed. */
+  ffmpeg: boolean;
+  /** Capture devices exist on this platform (Linux). */
+  supported: boolean;
+  /** The video devices. */
+  video: VideoDevice[];
+  /** Things that went wrong while listing (ffmpeg without ALSA, a device that timed out). */
+  warnings: string[];
+}
+
+/** The state and figures of a `capture` input (AD-74): the device, what it negotiated and how
+ * the worker is doing. */
+export interface CaptureInfo {
+  /** The negotiated audio format. */
+  audio?: CaptureAudioInfo | null;
+  /** The configured ALSA device. */
+  audio_device?: string | null;
+  /** How far the audio and video timestamps moved apart since the worker started, in
+   * milliseconds (positive: the audio runs ahead). */
+  av_drift_ms?: number | null;
+  /** The kernel's name for the device. */
+  device_name?: string | null;
+  /** Frames dropped since the worker started (it could not keep up with the device). */
+  dropped_frames: number;
+  /** Frames duplicated since the worker started. */
+  duplicated_frames: number;
+  /** The video encoder (`null` for a passthrough). */
+  encoder?: string | null;
+  /** The hardware pipeline of the encode (`nvenc`, `qsv`, `vaapi`, `amf`), if any. */
+  hw?: string | null;
+  /** Why the input is in this state. */
+  reason?: string | null;
+  /** The node a by-id path points at. */
+  resolved_device?: string | null;
+  /** Worker starts after the first one. */
+  restarts: number;
+  /** When the next attempt is due, Unix milliseconds. */
+  retry_at_ms?: number | null;
+  /** `idle` (no demand, the device is not opened), `queued`, `starting`, `running`,
+   * `backoff`, `failed`, `unavailable`, `disabled`, or `waiting_for_device`: the device is
+   * missing or held by something else and is looked for every second. */
+  state: string;
+  /** The negotiated video format; known after the first start. */
+  video?: CaptureVideoInfo | null;
+  /** The configured video device. */
+  video_device: string;
+}
+
+/** The video format a capture device negotiated. */
+export interface CaptureVideoInfo {
+  /** `yuyv`, `mjpeg`, `nv12`, `h264` or ffmpeg's name of another format. */
+  format: string;
+  /** Frames per second. */
+  fps?: number | null;
+  /** Height in pixels. */
+  height?: number | null;
+  /** Width in pixels. */
+  width?: number | null;
 }
 
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
@@ -2035,6 +2117,14 @@ export interface FfmpegInfo {
   version?: string | null;
 }
 
+/** One frame size a format offers. */
+export interface FrameSize {
+  /** Height in pixels. */
+  height: number;
+  /** Width in pixels. */
+  width: number;
+}
+
 /** A GPU the probe found. */
 export interface GpuDevice {
   /** Kernel driver or driver version. */
@@ -2224,6 +2314,8 @@ export interface InputInfo {
   adapter?: string | null;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
+  /** The device state of a `capture` input (AD-74). */
+  capture?: CaptureInfo | null;
   /** Descrambling of this input, when it has `descramble`. */
   descramble?: DescrambleInfo | null;
   /** Enabled in the config. */
@@ -4807,6 +4899,22 @@ export interface StateCount {
   state: NodeState;
 }
 
+/** A continuous range of frame sizes. */
+export interface Stepwise {
+  /** Largest height. */
+  max_height: number;
+  /** Largest width. */
+  max_width: number;
+  /** Smallest height. */
+  min_height: number;
+  /** Smallest width. */
+  min_width: number;
+  /** Height step. */
+  step_height: number;
+  /** Width step. */
+  step_width: number;
+}
+
 /** Datapath counters of a stream. */
 export interface StreamCounters {
   /** Input chunks missed because the stream task lagged. */
@@ -5614,6 +5722,50 @@ export interface ValidationResult {
   valid: boolean;
   /** Warnings. */
   warnings: ConfigIssue[];
+}
+
+/** A V4L2 video device. */
+export interface VideoDevice {
+  /** The ALSA device of the sound card behind the same USB device, a good `audio_device`. */
+  audio_hint?: string | null;
+  /** The bus the device sits on, `usb:1-2` or `pci:0000:03:00.0`. */
+  bus?: string | null;
+  /** Stable names below `/dev/v4l/by-id`; prefer one of these as `video_device`. */
+  by_id: string[];
+  /** Stable names below `/dev/v4l/by-path`. */
+  by_path: string[];
+  /** The kernel driver (`uvcvideo`, `v4l2 loopback`). */
+  driver?: string | null;
+  /** Why the formats could not be listed (`Permission denied`, busy by another program, ...). */
+  error?: string | null;
+  /** The formats and sizes; empty when the device is in use or could not be listed. */
+  formats: VideoFormat[];
+  /** The input that holds the device right now (`stream/input`). */
+  in_use_by?: string | null;
+  /** The kernel's name for the device (`HD Pro Webcam C920`). */
+  name: string;
+  /** The device node, `/dev/video0`. */
+  path: string;
+}
+
+/** One pixel format or compression of a video device. */
+export interface VideoFormat {
+  /** The `format` of a capture input that asks for it (`yuyv`, `nv12`, `mjpeg`, `h264`),
+   * `null` for a format gammity has no setting for. */
+  config_format?: string | null;
+  /** The driver's description (`YUYV 4:2:2`, `Motion-JPEG`). */
+  description: string;
+  /** The driver converts to this format in software. */
+  emulated: boolean;
+  /** `raw` or `compressed`. */
+  kind: string;
+  /** ffmpeg's name: `yuyv422`, `nv12`, `mjpeg`, `h264`. */
+  name: string;
+  /** The frame sizes of the device for this format. */
+  sizes: FrameSize[];
+  /** The device takes any size in this range, in steps (`min_width`, `max_width`,
+   * `step_width`, ...); `sizes` is empty then. */
+  stepwise?: Stepwise | null;
 }
 
 /** Data of a successful `PUT /config`. */

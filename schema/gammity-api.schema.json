@@ -1374,6 +1374,31 @@
       },
       "type": "object"
     },
+    "AudioDevice": {
+      "description": "An ALSA capture device.",
+      "properties": {
+        "description": {
+          "description": "ffmpeg's description (`USB Audio Device, USB Audio`).",
+          "type": "string"
+        },
+        "in_use_by": {
+          "description": "The input that holds the device right now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The ALSA name to put in `audio_device`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
     "AuditActor": {
       "description": "Who or what caused an audited event.",
       "oneOf": [
@@ -2087,6 +2112,231 @@
         "since_ms",
         "primary",
         "reason"
+      ],
+      "type": "object"
+    },
+    "CaptureAudioInfo": {
+      "description": "The audio format of the ALSA device of a capture input.",
+      "properties": {
+        "channels": {
+          "description": "Number of channels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sample_rate": {
+          "description": "Sample rate in Hz.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CaptureDevices": {
+      "description": "The listing `GET /api/v1/capture/devices` returns.",
+      "properties": {
+        "audio": {
+          "description": "The ALSA capture devices.",
+          "items": {
+            "$ref": "#/$defs/AudioDevice"
+          },
+          "type": "array"
+        },
+        "ffmpeg": {
+          "description": "ffmpeg was found; without it only the names are listed.",
+          "type": "boolean"
+        },
+        "supported": {
+          "description": "Capture devices exist on this platform (Linux).",
+          "type": "boolean"
+        },
+        "video": {
+          "description": "The video devices.",
+          "items": {
+            "$ref": "#/$defs/VideoDevice"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "Things that went wrong while listing (ffmpeg without ALSA, a device that timed out).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "supported",
+        "ffmpeg",
+        "video",
+        "audio",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "CaptureInfo": {
+      "description": "The state and figures of a `capture` input (AD-74): the device, what it negotiated and how\nthe worker is doing.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaptureAudioInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The negotiated audio format."
+        },
+        "audio_device": {
+          "description": "The configured ALSA device.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "av_drift_ms": {
+          "description": "How far the audio and video timestamps moved apart since the worker started, in\nmilliseconds (positive: the audio runs ahead).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "device_name": {
+          "description": "The kernel's name for the device.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dropped_frames": {
+          "description": "Frames dropped since the worker started (it could not keep up with the device).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duplicated_frames": {
+          "description": "Frames duplicated since the worker started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "encoder": {
+          "description": "The video encoder (`null` for a passthrough).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hw": {
+          "description": "The hardware pipeline of the encode (`nvenc`, `qsv`, `vaapi`, `amf`), if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why the input is in this state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved_device": {
+          "description": "The node a by-id path points at.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restarts": {
+          "description": "Worker starts after the first one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retry_at_ms": {
+          "description": "When the next attempt is due, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`idle` (no demand, the device is not opened), `queued`, `starting`, `running`,\n`backoff`, `failed`, `unavailable`, `disabled`, or `waiting_for_device`: the device is\nmissing or held by something else and is looked for every second.",
+          "type": "string"
+        },
+        "video": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaptureVideoInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The negotiated video format; known after the first start."
+        },
+        "video_device": {
+          "description": "The configured video device.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "video_device",
+        "dropped_frames",
+        "duplicated_frames",
+        "restarts"
+      ],
+      "type": "object"
+    },
+    "CaptureVideoInfo": {
+      "description": "The video format a capture device negotiated.",
+      "properties": {
+        "format": {
+          "description": "`yuyv`, `mjpeg`, `nv12`, `h264` or ffmpeg's name of another format.",
+          "type": "string"
+        },
+        "fps": {
+          "description": "Frames per second.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Height in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Width in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "format"
       ],
       "type": "object"
     },
@@ -6524,6 +6774,28 @@
       },
       "type": "object"
     },
+    "FrameSize": {
+      "description": "One frame size a format offers.",
+      "properties": {
+        "height": {
+          "description": "Height in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "description": "Width in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "GpuDevice": {
       "description": "A GPU the probe found.",
       "properties": {
@@ -7171,6 +7443,17 @@
             }
           ],
           "description": "Numbers of the raw TS of this input."
+        },
+        "capture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaptureInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The device state of a `capture` input (AD-74)."
         },
         "descramble": {
           "anyOf": [
@@ -15619,6 +15902,56 @@
       ],
       "type": "object"
     },
+    "Stepwise": {
+      "description": "A continuous range of frame sizes.",
+      "properties": {
+        "max_height": {
+          "description": "Largest height.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_width": {
+          "description": "Largest width.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_height": {
+          "description": "Smallest height.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_width": {
+          "description": "Smallest width.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step_height": {
+          "description": "Height step.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step_width": {
+          "description": "Width step.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min_width",
+        "max_width",
+        "step_width",
+        "min_height",
+        "max_height",
+        "step_height"
+      ],
+      "type": "object"
+    },
     "StreamCounters": {
       "description": "Datapath counters of a stream.",
       "properties": {
@@ -18219,6 +18552,137 @@
       ],
       "type": "object"
     },
+    "VideoDevice": {
+      "description": "A V4L2 video device.",
+      "properties": {
+        "audio_hint": {
+          "description": "The ALSA device of the sound card behind the same USB device, a good `audio_device`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bus": {
+          "description": "The bus the device sits on, `usb:1-2` or `pci:0000:03:00.0`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by_id": {
+          "description": "Stable names below `/dev/v4l/by-id`; prefer one of these as `video_device`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "by_path": {
+          "description": "Stable names below `/dev/v4l/by-path`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "driver": {
+          "description": "The kernel driver (`uvcvideo`, `v4l2 loopback`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the formats could not be listed (`Permission denied`, busy by another program, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "formats": {
+          "description": "The formats and sizes; empty when the device is in use or could not be listed.",
+          "items": {
+            "$ref": "#/$defs/VideoFormat"
+          },
+          "type": "array"
+        },
+        "in_use_by": {
+          "description": "The input that holds the device right now (`stream/input`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The kernel's name for the device (`HD Pro Webcam C920`).",
+          "type": "string"
+        },
+        "path": {
+          "description": "The device node, `/dev/video0`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "by_id",
+        "by_path",
+        "formats"
+      ],
+      "type": "object"
+    },
+    "VideoFormat": {
+      "description": "One pixel format or compression of a video device.",
+      "properties": {
+        "config_format": {
+          "description": "The `format` of a capture input that asks for it (`yuyv`, `nv12`, `mjpeg`, `h264`),\n`null` for a format gammity has no setting for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "The driver's description (`YUYV 4:2:2`, `Motion-JPEG`).",
+          "type": "string"
+        },
+        "emulated": {
+          "description": "The driver converts to this format in software.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "`raw` or `compressed`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "ffmpeg's name: `yuyv422`, `nv12`, `mjpeg`, `h264`.",
+          "type": "string"
+        },
+        "sizes": {
+          "description": "The frame sizes of the device for this format.",
+          "items": {
+            "$ref": "#/$defs/FrameSize"
+          },
+          "type": "array"
+        },
+        "stepwise": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stepwise"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The device takes any size in this range, in steps (`min_width`, `max_width`,\n`step_width`, ...); `sizes` is empty then."
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "description",
+        "emulated",
+        "sizes"
+      ],
+      "type": "object"
+    },
     "WriteResult": {
       "description": "Data of a successful `PUT /config`.",
       "properties": {
@@ -18292,6 +18756,9 @@
     },
     "bulk_write": {
       "$ref": "#/$defs/BulkWrite"
+    },
+    "capture_devices": {
+      "$ref": "#/$defs/CaptureDevices"
     },
     "cas_snapshot": {
       "$ref": "#/$defs/CasSnapshot"
@@ -18655,6 +19122,7 @@
     "multicast_suggestion",
     "net_interfaces",
     "transcoding_capabilities",
+    "capture_devices",
     "cluster",
     "cluster_jobs",
     "cluster_moves",

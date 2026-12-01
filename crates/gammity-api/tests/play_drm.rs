@@ -134,14 +134,14 @@ async fn encrypted_dash_and_hls_signal_and_serve_clearkey() {
         OutputSpec {
             id: OutputId::new("dash"),
             fingerprint: 1,
-            factory: Arc::new(DashFactory::new("s1", &dash, play.clone()).unwrap()),
             gate: gammity_core::gate::SendGate::open(),
+            factory: Arc::new(DashFactory::new("s1", &dash, play.clone()).unwrap()),
         },
         OutputSpec {
             id: OutputId::new("hls"),
             fingerprint: 2,
-            factory: Arc::new(HlsFactory::new("s1", &hls, play.clone()).unwrap()),
             gate: gammity_core::gate::SendGate::open(),
+            factory: Arc::new(HlsFactory::new("s1", &hls, play.clone()).unwrap()),
         },
     ];
     let source = MockSourceFactory::new("mock://drm");

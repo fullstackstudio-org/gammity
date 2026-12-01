@@ -4,6 +4,7 @@
   import type { InputInfo } from '../api-types';
   import { berText, snrText, STATE_META } from '../adapters';
   import { auth } from '../auth.svelte';
+  import { audioText, captureStateWord, negotiatedText } from '../capture';
   import { bitrate, duration, int } from '../format';
   import { live } from '../live.svelte';
   import { adapterHref } from '../router.svelte';
@@ -71,6 +72,24 @@
       <span class="bad">No signal</span>
     {/if}
     {#if input.error}<span class="bad err" title={input.error}>Error: {input.error}</span>{/if}
+    {#if input.capture}
+      {@const c = input.capture}
+      <span class="capture" data-capture={c.state}>
+        <span class="fact" class:bad={c.state === 'waiting_for_device' || c.state === 'failed' || c.state === 'unavailable'} class:ok={c.state === 'running'}>
+          <span class="k">Device</span>
+          <span class="health">{captureStateWord(c.state)}</span>
+        </span>
+        <span class="fact mono" title={c.resolved_device ? `${c.video_device} is ${c.resolved_device}` : c.video_device}>{c.device_name ? `${c.device_name} (${c.resolved_device ?? c.video_device})` : (c.resolved_device ?? c.video_device)}</span>
+        {#if c.video}<span class="fact num"><span class="k">Video</span> {negotiatedText(c)}</span>{/if}
+        {#if c.audio_device}<span class="fact num"><span class="k">Audio</span> {audioText(c) || c.audio_device}</span>{/if}
+        {#if c.encoder || c.hw}<span class="fact"><span class="k">Encode</span> {c.encoder ?? 'passthrough'}{c.hw ? ` on ${c.hw}` : ''}</span>{/if}
+        {#if c.state === 'running'}
+          <span class="fact num" class:bad={c.dropped_frames > 0}><span class="k">Dropped</span> {int(c.dropped_frames)}</span>
+          {#if c.av_drift_ms != null}<span class="fact num" class:bad={Math.abs(c.av_drift_ms) > 200}><span class="k">A/V drift</span> {c.av_drift_ms} ms</span>{/if}
+        {/if}
+        {#if c.reason && c.state !== 'running'}<span class="muted err" title={c.reason}>{c.reason}</span>{/if}
+      </span>
+    {/if}
     {#if auth.canOperate && input.enabled && !input.error && !(input.active && !automatic)}
       <button
         type="button"
@@ -132,6 +151,13 @@
   }
   .adapter-state:hover {
     text-decoration: underline;
+  }
+  .capture {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    flex-basis: 100%;
   }
   .err {
     max-width: 28rem;

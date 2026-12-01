@@ -111,6 +111,10 @@ pub struct SourceFacts {
     /// builder then maps every audio track with `-map 0:a?`, cannot select tracks, cannot keep
     /// PIDs and cannot split channels.
     pub tracks: Option<SourceTracks>,
+    /// The source is a local capture device (AD-74), not a transport stream on stdin: the
+    /// input stage reads the V4L2 and ALSA devices, the video is `0:v:0`, the sound (if any)
+    /// is input 1.
+    pub capture: Option<crate::capture::CaptureSpec>,
 }
 
 /// The elementary streams of the source service (from its PMT).
@@ -497,17 +501,28 @@ pub fn build_with(
 
     // Audio is planned for all renditions at once: a source track that needs filters (volume,
     // loudness, layout, channel split) is filtered once and fanned out to the renditions.
-    let audio = audio::plan(&audio::Context {
+    let mut audio = audio::plan(&audio::Context {
         transcoder: t,
         capabilities: req.capabilities,
         source: req.source,
     })?;
+    // A capture input without an ALSA device has no audio to map (there is no input 1).
+    let capture = req.source.capture.as_ref();
+    if capture.is_some_and(|c| c.audio_device.is_none()) {
+        audio.graph = None;
+        for tracks in &mut audio.renditions {
+            tracks.clear();
+        }
+    }
 
     let plane_pids: Vec<u16> = overlays
         .map(|o| o.planes().map(|(_, p)| p.pid).collect())
         .unwrap_or_default();
-    let mut args = input::args(&video_part.input);
-    if let Some((w, h)) = overlays.and_then(|o| o.canvas()) {
+    let mut args = match capture {
+        Some(capture) => capture.input_args(&video_part.input),
+        None => input::args(&video_part.input),
+    };
+    if let (Some((w, h)), None) = (overlays.and_then(|o| o.canvas()), capture) {
         // The canvas the plane streams (DVB subtitles of the input) are drawn on: ffmpeg
         // would otherwise take the size of the source video and scale the planes to it. It
         // is an input option, so it goes in front of `-f mpegts -i pipe:0`.
@@ -543,6 +558,11 @@ pub fn build_with(
             video_copy: plan.is_none(),
             frame_size_changes: mapping::changes_frame_size(t, &rendition.video, req.source),
             audio: tracks,
+            audio_input: if capture.is_some() {
+                crate::capture::CaptureSpec::AUDIO_INPUT
+            } else {
+                0
+            },
             exclude: &plane_pids,
         })?;
         args.extend(streams.args);

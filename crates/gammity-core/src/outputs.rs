@@ -91,9 +91,12 @@ impl OutputSet {
 
     /// Stops every output.
     pub(crate) async fn stop_all(&mut self, timeout: Duration) {
-        for (_, out) in self.outputs.drain() {
-            out.handle.stop(timeout).await;
-        }
+        crate::restart::stop_all(self.take_handles(), timeout).await;
+    }
+
+    /// Takes every output out of the set; the caller stops their tasks.
+    pub(crate) fn take_handles(&mut self) -> Vec<TaskHandle> {
+        self.outputs.drain().map(|(_, out)| out.handle).collect()
     }
 
     /// Read-only information, sorted by id.

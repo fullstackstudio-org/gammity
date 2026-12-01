@@ -114,6 +114,34 @@ impl TaskHandle {
     }
 }
 
+/// Stops many tasks at once: cancels them all, then waits for them against one deadline
+/// (1.5 x `timeout` from now) and aborts those that did not stop by then. The whole call takes
+/// at most about that however many tasks there are (task 15.7: a node whose fence ended
+/// stops every stream of its exclusive jobs within one stop timeout, not one per task).
+pub(crate) async fn stop_all(handles: Vec<TaskHandle>, timeout: Duration) {
+    for h in &handles {
+        h.cancel.cancel();
+    }
+    // A runner task stops its own attempt within `timeout` (it aborts it then): half a
+    // timeout more lets it do that before it is aborted itself, so no attempt is orphaned.
+    let deadline = tokio::time::Instant::now() + timeout + timeout / 2;
+    let mut late = 0usize;
+    for TaskHandle { mut join, .. } in handles {
+        if tokio::time::timeout_at(deadline, &mut join).await.is_err() {
+            late += 1;
+            join.abort();
+            // An aborted task completes at its next yield point.
+            let _ = join.await;
+        }
+    }
+    if late > 0 {
+        tracing::warn!(
+            tasks = late,
+            "tasks did not stop within {timeout:?}, aborted"
+        );
+    }
+}
+
 /// Sleeps for `delay` unless `cancel` fires first. Returns false when cancelled.
 pub(crate) async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
     tokio::select! {

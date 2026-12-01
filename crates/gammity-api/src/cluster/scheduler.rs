@@ -109,9 +109,10 @@ pub fn fence_ms(lease_ms: u64) -> u64 {
 /// than its gated push outputs (a tuner, Simulcrypt; task 15.7): such a job is stopped by
 /// stopping its stream, not by a gate. The budget: the node's stage loop sees the end of the
 /// fence within 250 ms, the run loop applies the change (up to 2 s behind a config change),
-/// the stream task stops within its stop timeout (1 s, then it is aborted), and its source
-/// lingers in the source registry for up to 5 s more (the node keeps reporting the job
-/// meanwhile); plus a margin.
+/// the streams of every such job stop together (their tasks and outputs are cancelled at
+/// once and get one deadline of 1.5 stop timeouts, 1.5 s, before they are aborted: the time
+/// does not grow with the number of streams), and a source lingers in the source registry
+/// for up to 5 s more (the node keeps reporting the job meanwhile): 8.75 s, plus a margin.
 pub const SLOW_STOP_MS: u64 = 10_000;
 
 /// The fence of `job`: [`Settings::fence_ms`], plus [`SLOW_STOP_MS`] for a job that stops

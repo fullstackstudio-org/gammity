@@ -165,6 +165,39 @@ pub(super) async fn wants_remote(
     Ok(!covers(&local, w) && remote.iter().any(|r| r.0 < w.1 && w.0 < r.1))
 }
 
+/// Whether the local archive answers `file` itself: a segment it has, any other form whose
+/// time it covers in one piece (the live edge with the slack of [`wants_remote`]). `false`
+/// without a local archive, and for forms about no time (status, keys, programme lookups),
+/// which the cluster fallback never takes over.
+///
+/// # Errors
+///
+/// Reading the local index failed.
+pub(super) async fn local_covers(
+    file: DvrFile,
+    reader: Option<&ArchiveReader>,
+    dvr: &StreamDvr,
+) -> io::Result<bool> {
+    let Some(reader) = reader else {
+        return Ok(false);
+    };
+    if let DvrFile::Segment { start_ms } = file {
+        return Ok(reader.segment_at_async(start_ms).await?.is_some());
+    }
+    let now = now_ms();
+    let Some(w) = window(file, now) else {
+        return Ok(true);
+    };
+    let local: Vec<(i64, i64)> = reader
+        .ranges_async()
+        .await?
+        .iter()
+        .map(|r| (r.start_ms, r.end_ms))
+        .collect();
+    let slack_ms = (i64::from(dvr.segment_s) + 2) * 2000;
+    Ok(covers(&live_edge(&local, slack_ms, now), w))
+}
+
 /// The `Content-Type` and `Cache-Control` of a relayed `file`, set here exactly as the local
 /// archive sets them: nothing of the upstream's headers decides how a client reads a body.
 fn local_type(file: DvrFile) -> (&'static str, &'static str) {
@@ -276,6 +309,9 @@ pub(super) struct ProxyRequest<'a> {
     pub(super) mode: Mode<'a>,
     pub(super) uri: &'a Uri,
     pub(super) headers: &'a HeaderMap,
+    /// Cluster nodes whose archive holds the range, best first (task 15.11): the request goes
+    /// to them instead of to the link upstreams of the stream's `dvr.sync`.
+    pub(super) via: Option<&'a [String]>,
 }
 
 impl ProxyRequest<'_> {
@@ -337,10 +373,15 @@ impl ProxyRequest<'_> {
             // A rewritten text has no entity tag of the upstream's to match.
             ask.if_none_match = None;
         }
-        let relayed = match relay
-            .open(self.stream, &name, window(file, now_ms()), &ask)
-            .await
-        {
+        let opened = match self.via {
+            Some(nodes) => relay.open_via(nodes, self.stream, &name, &ask).await,
+            None => {
+                relay
+                    .open(self.stream, &name, window(file, now_ms()), &ask)
+                    .await
+            }
+        };
+        let relayed = match opened {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(stream = %self.stream, file = %name, reason = ?e, "catch-up could not be relayed");
@@ -353,12 +394,15 @@ impl ProxyRequest<'_> {
     /// The head of a TS form (timeshift, export) without asking the upstream: what a local
     /// archive answers, `404` when the upstreams have nothing at that time.
     fn head_of_stream(&self, relay: &DvrProxy, file: DvrFile) -> Response {
-        let remote = relay.remote(self.stream);
-        let has = window(file, now_ms()).is_some_and(|w| {
-            live_edge(&remote.ranges, REMOTE_LAG_MS, now_ms())
-                .iter()
-                .any(|r| r.0 < w.1 && w.0 < r.1)
-        });
+        // Nodes chosen from the range tables hold the range by construction.
+        let has = self.via.is_some() || {
+            let remote = relay.remote(self.stream);
+            window(file, now_ms()).is_some_and(|w| {
+                live_edge(&remote.ranges, REMOTE_LAG_MS, now_ms())
+                    .iter()
+                    .any(|r| r.0 < w.1 && w.0 < r.1)
+            })
+        };
         if !has {
             return plain(StatusCode::NOT_FOUND, "nothing recorded in this range\n");
         }

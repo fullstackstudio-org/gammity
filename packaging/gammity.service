@@ -16,11 +16,26 @@ After=network-online.target
 Type=simple
 User=gammity
 Group=gammity
-# DVB adapters (/dev/dvb/adapterN/*) belong to the `video` group on most distributions.
+# DVB adapters (/dev/dvb/adapterN/*) and V4L2 capture devices (/dev/videoN) belong to the `video`
+# group. Capture inputs with ALSA audio also need the `audio` group (/dev/snd/*), and hardware
+# encoding the `render` group (/dev/dri/renderD*). They are not listed here because systemd refuses
+# to start a unit whose group does not exist: `gammity service install` adds the ones this host
+# has. By hand: `SupplementaryGroups=video audio render` (drop what `getent group` lacks).
 SupplementaryGroups=video
 # ProtectClock= and ProtectKernelLogs= below turn on a device allow list (only /dev/rtc and
-# /dev/kmsg), which makes opening /dev/dvb fail with EPERM. Allow the DVB character devices.
+# /dev/kmsg), which makes opening /dev/dvb fail with EPERM. Allow the DVB character devices,
+# and for `capture` inputs the Video4Linux and ALSA ones (the ffmpeg worker inherits the
+# list). Check the names against /proc/devices ("DVB", "video4linux", "alsa").
 DeviceAllow=char-DVB rw
+DeviceAllow=char-video4linux rw
+DeviceAllow=char-alsa rw
+# Hardware encoding of the ffmpeg workers: DRM render nodes (VAAPI, QSV, AMF; group `render`) and
+# the NVIDIA devices (NVENC; /dev/nvidiaN and /dev/nvidiactl are major `nvidia-frontend`). A name
+# that is not in /proc/devices (no NVIDIA driver) is ignored by systemd.
+DeviceAllow=char-drm rw
+DeviceAllow=char-nvidia-frontend rw
+DeviceAllow=char-nvidia-uvm rw
+DeviceAllow=char-nvidia-caps rw
 ExecStart=/usr/local/bin/gammity run -c /etc/gammity/gammity.json
 # SIGHUP reloads the config file (the file watcher does that too); running streams that did
 # not change keep running.

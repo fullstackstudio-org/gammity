@@ -14,6 +14,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
+use gammity_config::model::{CAPTURE_RENDITION, CaptureInput};
 use gammity_core::analyzer::psi::PsiSnapshot as AnalyzerPsi;
 use gammity_core::{
     RecvError, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, StreamBusTx,
@@ -129,6 +130,8 @@ pub struct TranscodeSourceFactory {
     manager: TranscoderManager,
     transcoder: String,
     rendition: String,
+    /// The factory of a `capture` input (AD-74): the key and the report differ.
+    capture: Option<(String, String)>,
 }
 
 impl TranscodeSourceFactory {
@@ -140,12 +143,28 @@ impl TranscodeSourceFactory {
             manager: manager.clone(),
             transcoder: transcoder.to_owned(),
             rendition: rendition.to_owned(),
+            capture: None,
+        }
+    }
+
+    /// The factory of the `capture` input `input` of stream `stream` (AD-74): its worker is the
+    /// manager's `capture:<stream>:<input>` entry and its one rendition is `main`.
+    #[must_use]
+    pub fn capture(manager: &TranscoderManager, stream: &str, input: &str) -> Self {
+        Self {
+            manager: manager.clone(),
+            transcoder: CaptureInput::transcoder_id(stream, input),
+            rendition: CAPTURE_RENDITION.to_owned(),
+            capture: Some((stream.to_owned(), input.to_owned())),
         }
     }
 }
 
 impl SourceFactory for TranscodeSourceFactory {
     fn key(&self) -> SourceKey {
+        if let Some((stream, input)) = &self.capture {
+            return SourceKey::public(format!("capture://{stream}/{input}"));
+        }
         // Ids are `[a-z0-9_-]`: nothing secret, nothing to normalise.
         SourceKey::public(format!(
             "transcode://{}/{}",
@@ -157,6 +176,11 @@ impl SourceFactory for TranscodeSourceFactory {
         Ok(Box::new(TranscodeSource {
             factory: self.clone(),
         }))
+    }
+
+    fn capture_report(&self) -> Option<gammity_core::capture::CaptureReport> {
+        self.capture.as_ref()?;
+        self.manager.capture_report(&self.transcoder)
     }
 }
 

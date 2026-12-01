@@ -225,6 +225,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /adapters/{id}/services` | the live service list of the transponder the adapter is tuned to |
 | `GET /adapters/devices` | the frontends found on this machine: name, systems, frequency range, `device_path`, `accessible` (with the reason when not), `used_by` (the adapter id) |
 | `POST /adapters/{id}/restart` | close and open the device again (writes nothing; admin only) |
+| `GET /capture/devices` | the V4L2 video devices and ALSA capture devices of this machine for the device picker of a `capture` input: name, driver, bus, stable by-id and by-path names, formats and sizes (from ffmpeg), the sound card behind the same USB device (`audio_hint`), `in_use_by` and `error` (admin only: it opens free devices and starts ffmpeg; see [capture.md](capture.md)) |
 | `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
 | `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
 | `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
@@ -275,7 +276,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present; `stats.update` (`latest`, `url`) when a newer release is available |
-| `GET /system/update` | the background update check (`settings.update_check`): `enabled`, `current`, `latest`, `update_available`, `url`, `checked_at_ms`, `error`, `command`, and `api`: updates started from the API (`enabled` = `settings.update.api`, `helper` = the update helper was found, `run` = the helper's status file: `state` `requested`/`downloading`/`verifying`/`installing`/`restarting`/`done`/`rolled_back`/`failed`, `from`, `to`, `error`, timestamps, `log`). Any dashboard role; see "Updating" in docs/operations.md |
+| `GET /system/update` | the background update check (`settings.update_check`): `enabled`, `current`, `latest`, `update_available`, `url`, `checked_at_ms`, `error`, `command`, and `api`: updates started from the API (`enabled` = `settings.update.api`, on by default, `helper` = the update helper was found, `run` = the helper's status file: `state` `requested`/`downloading`/`verifying`/`installing`/`restarting`/`done`/`rolled_back`/`failed`, `from`, `to`, `error`, timestamps, `log`). Any dashboard role; see "Updating" in docs/operations.md |
 | `POST /system/update` | admin only, audited as `system.update`: `{ "version": "latest" \| "vX.Y.Z" }` asks the root update helper to install that official signed release (AD-73); the service installs nothing itself. `202` with `id`, `from`, `to`, `state: "requested"`. Refusals: `400 invalid_version`, `404 release_not_found`, `409 update_api_disabled` (`settings.update.api` off), `409 update_helper_missing` (no helper: containers, `--no-api-update`), `409 update_in_progress`, `409 prerelease_refused`, `409 up_to_date`, `409 downgrade_refused` (never from the API; `gammity update --version` / `--rollback` on the host), `429 rate_limited` (one request per 10 minutes), `502 update_check_failed`. See "Updating from the dashboard" in docs/operations.md |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
 | `GET /logs?stream=&level=&limit=` | from the ring buffer (`logging.ring_size`) |
@@ -587,6 +588,19 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 (topic `cas`, see [Conditional access](#conditional-access)), `link.snapshot` and `link.update` (topic `link`: the whole
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`.
+
+## Capture devices
+
+A `capture` input (webcam, capture card, sound card; see [capture.md](capture.md)) adds a `capture` block to its row in
+`GET /streams/{id}/status` and in the `stream.detail` message of the WebSocket:
+`state` (`idle`, `starting`, `running`, `waiting_for_device`, `backoff`, `failed`, `unavailable`, `queued`, `disabled`),
+`reason`, `retry_at_ms`, `video_device`, `resolved_device`, `device_name`, `audio_device`, the negotiated `video`
+(`format`, `width`, `height`, `fps`) and `audio` (`sample_rate`, `channels`), `dropped_frames`, `duplicated_frames`,
+`av_drift_ms`, `encoder`, `hw` and `restarts`. `waiting_for_device` means the device is missing or held by another
+program or input; it is looked for every second. Capture inputs are created, changed and removed like any input
+(`PUT /config`, `POST`/`PUT`/`PATCH /streams`, change plans, the audit log and the config versions); only the stream
+that has the input restarts. The worker is also the transcoder `capture:<stream>:<input>`: `GET /transcoders/{id}` shows its ffmpeg
+command and log and `POST /transcoders/{id}/restart` restarts it (`GET /transcoders` lists the transcoders of the config only).
 
 ## DVB adapters
 

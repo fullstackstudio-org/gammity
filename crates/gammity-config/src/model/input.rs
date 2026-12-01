@@ -35,6 +35,9 @@ pub enum Input {
     File(FileInput),
     /// A DVB adapter.
     Dvb(DvbInput),
+    /// A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux
+    /// only; encoded by a supervised ffmpeg worker (AD-74).
+    Capture(CaptureInput),
     /// A still image (PNG or JPEG) turned into a low-bitrate TS: a "no signal" slate.
     Image(ImageInput),
     /// The output of another stream. Reserved for a later phase.
@@ -58,6 +61,7 @@ impl Input {
             Self::Rtmp(i) => &i.id,
             Self::File(i) => &i.id,
             Self::Dvb(i) => &i.id,
+            Self::Capture(i) => &i.id,
             Self::Image(i) => &i.id,
             Self::Stream(i) => &i.id,
             Self::Transcode(i) => &i.id,
@@ -77,6 +81,7 @@ impl Input {
             Self::Rtmp(_) => "rtmp",
             Self::File(_) => "file",
             Self::Dvb(_) => "dvb",
+            Self::Capture(_) => "capture",
             Self::Image(_) => "image",
             Self::Stream(_) => "stream",
             Self::Transcode(_) => "transcode",
@@ -96,6 +101,7 @@ impl Input {
             Self::Rtmp(i) => i.enabled,
             Self::File(i) => i.enabled,
             Self::Dvb(i) => i.enabled,
+            Self::Capture(i) => i.enabled,
             Self::Image(i) => i.enabled,
             Self::Stream(i) => i.enabled,
             Self::Transcode(i) => i.enabled,
@@ -115,6 +121,7 @@ impl Input {
             Self::Rtmp(_) => None,
             Self::File(i) => i.pnr,
             Self::Dvb(i) => i.pnr,
+            Self::Capture(_) => None,
             Self::Image(_) => None,
             Self::Stream(i) => i.pnr,
             Self::Transcode(i) => i.pnr,
@@ -135,6 +142,7 @@ impl Input {
             Self::Rtmp(_) => None,
             Self::File(i) => i.descramble.as_ref(),
             Self::Dvb(i) => i.descramble.as_ref(),
+            Self::Capture(_) => None,
             Self::Image(_) => None,
             Self::Stream(i) => i.descramble.as_ref(),
             Self::Transcode(_) => None,
@@ -196,6 +204,7 @@ impl Input {
             Self::Rtmp(i) => i.priority,
             Self::File(i) => i.priority,
             Self::Dvb(i) => i.priority,
+            Self::Capture(i) => i.priority,
             Self::Image(i) => i.priority,
             Self::Stream(i) => i.priority,
             Self::Transcode(i) => i.priority,
@@ -215,6 +224,7 @@ impl Input {
             Self::Rtmp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
             Self::Dvb(i) => i.timeout_s,
+            Self::Capture(i) => i.timeout_s,
             Self::Image(i) => i.timeout_s,
             Self::Stream(i) => i.timeout_s,
             Self::Transcode(i) => i.timeout_s,
@@ -1034,6 +1044,184 @@ pub struct TranscodeInput {
     pub transcoder: String,
     /// Id of the rendition of that transcoder.
     pub rendition: String,
+}
+
+/// Format requested from a capture device (`format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureFormat {
+    /// Let the driver pick (ffmpeg's default for the device).
+    #[default]
+    Auto,
+    /// Raw packed YUV 4:2:2 (`yuyv422`). Cheap for the CPU but heavy on USB bandwidth, so
+    /// usually limited to low frame rates at high resolutions.
+    Yuyv,
+    /// Motion-JPEG: what most USB webcams and capture sticks send at 720p and up.
+    Mjpeg,
+    /// Raw semi-planar YUV 4:2:0 (`nv12`).
+    Nv12,
+    /// H.264 produced by the device itself (UVC cameras with an encoder). Passed through
+    /// without re-encoding unless an encode is configured.
+    H264,
+}
+
+impl CaptureFormat {
+    /// The `snake_case` name used in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Yuyv => "yuyv",
+            Self::Mjpeg => "mjpeg",
+            Self::Nv12 => "nv12",
+            Self::H264 => "h264",
+        }
+    }
+}
+
+/// A local capture device (AD-74): a V4L2 video device (USB webcam, HDMI-to-USB capture
+/// stick, PCIe capture card) with an optional ALSA audio device. The picture and sound are
+/// encoded (or passed through for an H.264 device) by a supervised ffmpeg worker that only
+/// runs while the stream has demand; its output is the input of the stream.
+///
+/// One device feeds one capture input only. Linux only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// The V4L2 video device: `/dev/videoN`, or a stable `/dev/v4l/by-id/...` or
+    /// `/dev/v4l/by-path/...` path (preferred: the `videoN` numbers change with the plug
+    /// order).
+    pub video_device: String,
+    /// The ALSA capture device that carries the sound, for example `hw:1,0`, `plughw:1,0` or
+    /// `hw:CARD=Device,DEV=0` (see `GET /api/v1/capture/devices`). Without it the stream has
+    /// no audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_device: Option<String>,
+    /// Format requested from the device. Default: `auto`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<CaptureFormat>)]
+    pub format: CaptureFormat,
+    /// Capture width in pixels; set together with `height`. Default: the device's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 16, max = 8192))]
+    pub width: Option<u32>,
+    /// Capture height in pixels; set together with `width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 16, max = 8192))]
+    pub height: Option<u32>,
+    /// Capture frame rate. Default: the device's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 120))]
+    pub fps: Option<u32>,
+    /// Id of a `transcode_profiles[]` entry that supplies every encode setting this input
+    /// does not set itself. A profile with renditions lends the video of its first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Hardware pipeline for the encode. Default: `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw: Option<super::HwKind>,
+    /// GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The video of the output: `"copy"` or an encoder setup, as for a transcoder rendition.
+    /// Default: H.264 (`"copy"` for `format: "h264"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<super::Video>,
+    /// Audio encoding. Default: AAC 128 kbit/s at 48 kHz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<super::AudioProfile>,
+    /// Keyframe interval in seconds. Default: 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.1, max = 20.0))]
+    pub gop_s: Option<f64>,
+}
+
+/// Video bitrate of a capture input that sets no `video` (kbit/s).
+pub const DEFAULT_CAPTURE_BITRATE_KBPS: u32 = 4000;
+
+/// Id of the single rendition of the transcoder behind a capture input.
+pub const CAPTURE_RENDITION: &str = "main";
+
+impl CaptureInput {
+    /// The id the transcoder manager runs this input under: `capture:<stream>:<input>`.
+    #[must_use]
+    pub fn transcoder_id(stream: &str, input: &str) -> String {
+        format!("capture:{stream}:{input}")
+    }
+
+    /// The transcoder this input stands for: one rendition (`main`) with the video and audio
+    /// of the input, its profile and its hardware settings. `source` is the owning stream (it
+    /// only names the stream in events); the capture device is the real source.
+    #[must_use]
+    pub fn as_transcoder(&self, stream: &str, config: &super::Config) -> super::Transcoder {
+        use super::{PassThrough, Rendition, Transcoder, Video, VideoCodec, VideoEncode};
+        let profile = self
+            .profile
+            .as_deref()
+            .and_then(|p| config.transcode_profile(p));
+        let video = self
+            .video
+            .clone()
+            .or_else(|| {
+                profile
+                    .and_then(|p| p.renditions.first())
+                    .map(|r| r.video.clone())
+            })
+            .unwrap_or_else(|| {
+                if self.format == CaptureFormat::H264 {
+                    Video::copy()
+                } else {
+                    // 4 Mbit/s is a sound H.264 default for 720p to 1080p webcam pictures.
+                    let mut encode = VideoEncode::new(VideoCodec::H264);
+                    encode.bitrate_kbps = Some(DEFAULT_CAPTURE_BITRATE_KBPS);
+                    Video::Encode(Box::new(encode))
+                }
+            });
+        Transcoder {
+            id: Self::transcoder_id(stream, &self.id),
+            enabled: self.enabled,
+            source: stream.to_owned(),
+            profile: self.profile.clone(),
+            placement: None,
+            hw: self.hw,
+            device: self.device.clone(),
+            decode: None,
+            deinterlace: None,
+            deinterlace_rate: None,
+            crop: None,
+            gop_s: self.gop_s,
+            gop_frames: None,
+            open_gop: None,
+            fps: None,
+            logo: None,
+            burn: Vec::new(),
+            on_full: None,
+            audio: self.audio.clone(),
+            audio_tracks: Vec::new(),
+            // A capture device has no teletext, subtitle or data tracks.
+            subtitles: Some(PassThrough::Drop),
+            data: Some(PassThrough::Drop),
+            renditions: vec![Rendition {
+                id: CAPTURE_RENDITION.to_owned(),
+                video,
+                audio: None,
+            }],
+        }
+    }
 }
 
 /// What happens to the catch-up archive of a stream that arrives over the gammity link.

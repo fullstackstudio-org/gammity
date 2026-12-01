@@ -31,7 +31,7 @@ export interface Group {
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'cas-live' | 'host' | 'link';
+export type BlockKey = 'users' | 'cas-live' | 'host' | 'link' | 'updates';
 
 export interface Section {
   key: SectionKey;
@@ -197,10 +197,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'System',
         context: 'The host and the process: logging, updates and transcoding hardware.',
         kind: 'form',
-        blocks: ['host'],
+        blocks: ['updates', 'host'],
         groups: [
           { path: 'logging', title: 'Logging' },
-          { path: 'settings', title: 'Updates', only: ['update', 'update_check'] },
+          // The Updates block above shows the state and the next step; these are the plain settings behind it.
+          { path: 'settings', title: 'Update settings', only: ['update', 'update_check'] },
+          { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
           { path: 'settings', title: 'Transcoding hardware', only: ['ffmpeg_path', 'transcoding'] },
           { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.' },
           { path: 'settings', title: 'Performance', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },

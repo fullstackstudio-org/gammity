@@ -386,13 +386,6 @@ pub fn placed(file: &Arc<Config>) -> Arc<Config> {
     Arc::new(config)
 }
 
-/// Whether multiplex `m` runs on one cluster node (`multiplexes[].cluster.nodes`): its push
-/// outputs are gated on that node's fence (task 15.7).
-#[must_use]
-pub fn is_pinned_mux(config: &Config, m: &crate::model::Multiplex) -> bool {
-    config.cluster.is_some() && m.cluster.as_ref().is_some_and(|c| !c.nodes.is_empty())
-}
-
 /// Applies `stage` to `base` (the result of [`placed`]): every staged stream replaces the
 /// stream with its id, every staged transcoder runs again. Pure. Without anything staged:
 /// `base` itself.

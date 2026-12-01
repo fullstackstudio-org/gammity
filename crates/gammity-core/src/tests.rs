@@ -499,3 +499,45 @@ async fn a_stream_restart_keeps_continuity_counters_and_flags_the_discontinuity(
     registry.shutdown().await;
     assert_eq!(tracker.len(), 0);
 }
+
+/// Task 15.7: removing many streams at once (the tuner jobs of a node whose fence ended)
+/// takes about one stop timeout in all, even when every output ignores its cancellation and
+/// has to be aborted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_streams_are_removed_within_one_stop_timeout() {
+    let registry = SourceRegistry::new(TaskTracker::new());
+    let stop_timeout = Duration::from_millis(300);
+    let mut sup = Supervisor::new(
+        registry,
+        SupervisorConfig {
+            stop_timeout,
+            ..SupervisorConfig::default()
+        },
+    );
+    let mut sources = Vec::new();
+    let mut outs = Vec::new();
+    for i in 0..20 {
+        let source = MockSourceFactory::new(&format!("mock://tuner{i}"));
+        let out = MockOutputFactory::new(MockOutputMode::IgnoresCancel);
+        sup.apply(ApplyPlan::Add(spec(
+            &format!("tuner{i}"),
+            &source,
+            MockPipeline::new().as_factory(),
+            vec![output("mc", &out)],
+            StreamSettings::default(),
+        )))
+        .await;
+        sources.push(source);
+        outs.push(out);
+    }
+    assert!(mock::wait_until(WAIT, || outs.iter().all(|o| o.running() == 1)).await);
+    let started = std::time::Instant::now();
+    sup.apply_all((0..20).map(|i| ApplyPlan::Remove(StreamId::new(format!("tuner{i}")))))
+        .await;
+    let took = started.elapsed();
+    assert!(
+        took < stop_timeout * 3,
+        "20 streams took {took:?} (one stop timeout is {stop_timeout:?})"
+    );
+    assert!(mock::wait_until(WAIT, || outs.iter().all(|o| o.running() == 0)).await);
+}

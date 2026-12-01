@@ -205,6 +205,8 @@ pub enum MockOutputMode {
     Reading,
     /// Subscribes but does not read until [`MockOutputFactory::release`] is called.
     Stalled,
+    /// Ignores cancellation (a task stuck in a blocking call): only an abort ends it.
+    IgnoresCancel,
 }
 
 /// Something a mock output observed.
@@ -324,6 +326,11 @@ impl Output for MockOutput {
         s.running.fetch_add(1, Ordering::SeqCst);
         let _guard = OutputRunningGuard(s);
         ctx.set_status(OutputStatus::Running);
+        if s.mode == MockOutputMode::IgnoresCancel {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        }
         if s.mode == MockOutputMode::Stalled && !s.released.load(Ordering::SeqCst) {
             let released = s.release.notified();
             tokio::pin!(released);

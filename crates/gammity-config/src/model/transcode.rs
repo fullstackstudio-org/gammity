@@ -531,6 +531,52 @@ pub struct VideoEncode {
     pub encoder_options: BTreeMap<String, String>,
 }
 
+impl VideoEncode {
+    /// An encoder setup with the codec and every other setting at its default.
+    #[must_use]
+    pub fn new(codec: VideoCodec) -> Self {
+        Self {
+            codec,
+            width: None,
+            height: None,
+            resize: None,
+            background: None,
+            sar: None,
+            dar: None,
+            rc: None,
+            bitrate_kbps: None,
+            max_bitrate_kbps: None,
+            buffer_ms: None,
+            crf: None,
+            profile: None,
+            level: None,
+            preset: None,
+            b_frames: None,
+            refs: None,
+            interlace: None,
+            pix_fmt: None,
+            fps: None,
+            logo: None,
+            burn: Vec::new(),
+            encoder_options: BTreeMap::new(),
+        }
+    }
+}
+
+impl Video {
+    /// `"copy"`.
+    #[must_use]
+    pub fn copy() -> Self {
+        Self::Copy(CopyMarker::Copy)
+    }
+
+    /// An encode with the given codec and defaults for everything else.
+    #[must_use]
+    pub fn encode(codec: VideoCodec) -> Self {
+        Self::Encode(Box::new(VideoEncode::new(codec)))
+    }
+}
+
 /// Audio codec of an output track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

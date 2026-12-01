@@ -365,6 +365,9 @@ export type Caid = string;
 /** How the softcams of a `cam` descrambling share the work. */
 export type CamMode = "failover" | "parallel";
 
+/** Format requested from a capture device (`format`). */
+export type CaptureFormat = "auto" | "yuyv" | "mjpeg" | "nv12" | "h264";
+
 /** A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,
  * optionally, its EMM generator. */
 export interface Cas {
@@ -414,6 +417,12 @@ export interface Cluster {
   allow_plaintext?: boolean;
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
+  /** What a node does with a catch-up (DVR) request for a range its own archive lacks when
+   * another node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`
+   * to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
+   * that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
+   * Read per request, so a change applies live. */
+  dvr_fallback?: DvrFallback;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
   groups?: ClusterGroup[];
@@ -747,6 +756,10 @@ export type DrmScheme = "cenc" | "cbcs";
 
 /** A DRM system that an output signals. */
 export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
+
+/** What a node does with a catch-up request for a range only another node has
+ * (`cluster.dvr_fallback`). */
+export type DvrFallback = "redirect" | "proxy" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
@@ -1649,6 +1662,46 @@ export type Input = {
   timeout_s?: number | null;
   type: "dvb";
 } | {
+  /** Audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
+  audio?: AudioProfile | null;
+  /** The ALSA capture device that carries the sound, for example `hw:1,0`, `plughw:1,0` or
+   * `hw:CARD=Device,DEV=0` (see `GET /api/v1/capture/devices`). Without it the stream has
+   * no audio. */
+  audio_device?: string | null;
+  /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
+  device?: string | null;
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Format requested from the device. Default: `auto`. */
+  format?: CaptureFormat;
+  /** Capture frame rate. Default: the device's choice. */
+  fps?: number | null;
+  /** Keyframe interval in seconds. Default: 2. */
+  gop_s?: number | null;
+  /** Capture height in pixels; set together with `width`. */
+  height?: number | null;
+  /** Hardware pipeline for the encode. Default: `auto`. */
+  hw?: HwKind | null;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Id of a `transcode_profiles[]` entry that supplies every encode setting this input
+   * does not set itself. A profile with renditions lends the video of its first one. */
+  profile?: string | null;
+  /** Seconds without data before the input counts as failed. Default: 5. */
+  timeout_s?: number | null;
+  type: "capture";
+  /** The video of the output: `"copy"` or an encoder setup, as for a transcoder rendition.
+   * Default: H.264 (`"copy"` for `format: "h264"`). */
+  video?: Video | null;
+  /** The V4L2 video device: `/dev/videoN`, or a stable `/dev/v4l/by-id/...` or
+   * `/dev/v4l/by-path/...` path (preferred: the `videoN` numbers change with the plug
+   * order). */
+  video_device: string;
+  /** Capture width in pixels; set together with `height`. Default: the device's choice. */
+  width?: number | null;
+} | {
   /** Add a silent audio track (players and some receivers expect audio). */
   audio?: boolean;
   /** Codec of the silent audio track. */
@@ -2084,10 +2137,10 @@ export interface Multiplex {
   /** Text encoding of the names in SDT and NIT. */
   charset?: EpgCharset;
   /** In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
-   * every other node it is kept but not started). A multiplex with a `udp` output (or an
-   * `srt` caller) needs it in a cluster, or every node would send the same multicast; its
-   * push outputs send only while that node is fenced in (they are gated like an exclusive
-   * job, task 15.7). Placement by the scheduler is a later step. */
+   * every other node it is kept but not started). A multiplex with a push output (`udp`,
+   * an `srt` caller) needs it in a cluster, or every node would send the same multicast.
+   * Its outputs are not fenced (placement by the scheduler is a later step): move it to
+   * another node only while the old node is reachable, or stop it first. */
   cluster?: StreamCluster | null;
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
@@ -3220,7 +3273,7 @@ export interface Settings {
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
   /** Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
-   * "Update now" button). Off by default; the host also needs the update helper that
+   * "Update now" button). On by default; the host also needs the update helper that
    * `gammity service install` sets up. See `docs/operations.md` ("Updating from the
    * dashboard"). Applies live. */
   update?: UpdateSettings;
@@ -3990,7 +4043,9 @@ export type UnicablePosition = number | UnicableLetter;
 export interface UpdateSettings {
   /** Let admins start an update from the API and the dashboard. The service only writes a
    * request; the root helper `gammity-update.service` downloads, verifies and installs the
-   * signed release and rolls back when the new version does not come up healthy. */
+   * signed release and rolls back when the new version does not come up healthy. On by
+   * default; it still needs the update helper on the host (`gammity service install`).
+   * Set to `false` to take the possibility away. */
   api?: boolean;
   /** Also offer and allow releases that GitHub marks as pre-releases (for the update check
    * and for updates from the API). */

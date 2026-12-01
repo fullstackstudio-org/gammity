@@ -7,6 +7,12 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Breaking
+
+- Cluster configs (task 15.7): a multiplex with a push output (`udp`, an `srt` caller) must now name exactly one
+  node in `multiplexes[].cluster.nodes`; a cluster config without it is refused by validation. Placed streams (with
+  `placement`) no longer run on every node: only where the scheduler's table puts them.
+
 ### Added
 
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
@@ -21,6 +27,27 @@ All notable changes to gammity are documented in this file. The format is based 
   Dashboard sessions now also end when the role, `enabled` or `allow` of their user changes, not only the
   password, the second factor or `must_change_password`.
 
+- Catch-up from the node that has the range (task 15.11). When a catch-up request names a range this node's archive lacks
+  and the DVR range table of another cluster node holds it, `cluster.dvr_fallback` decides: `redirect` (the default)
+  answers `302` to that node's `play_url` with the same path and query plus `_r=1` (a request that carries the mark is
+  never redirected again, and the target comes only from the configured `play_url`s), `proxy` plays the other node's
+  playlists, segments, clips and thumbnails through the cluster link after this node's own access check (with every
+  safeguard of the link's catch-up relay: re-rendered file names, hop counter, local headers, rewritten playlists,
+  per-viewer limits, one source per growing playlist), and `off` keeps the old `404`. The lookup reads the range
+  tables in memory and allows for their under-claimed open end, so catch-up up to the live edge is found too. A stream
+  with `dvr: { "enabled": false }` is a delivery node: its M3U playlist offers catch-up, its programme lookups count the
+  other nodes' ranges as recorded, and its requests go to the recording nodes; with a node gone the next holder serves.
+  Outside a cluster nothing changes.
+
+- Updating from the dashboard is easy to find and on by default. Settings, System now starts with an **Updates**
+  block: the running version, the latest release with its notes, and the state of the dashboard updater with one
+  next step: the command to run as root when the update helper is missing (`sudo gammity service install`, with a
+  copy button), a switch "Allow updates from the dashboard" (saved through the review dialog) when it is off, or
+  **Update to vX.Y.Z** with confirmation, step-by-step progress (requested, downloading, checking the signature,
+  installing, restarting) and the result (done, rolled back, failed), reloading into the new version afterwards. The
+  update pill in the top bar links there, and the dashboard never offers a downgrade. **`settings.update.api` now
+  defaults to `true`** (it still needs the update helper on the host and an admin); set it to `false`, or use the
+  switch, to turn updating from the dashboard off.
 - Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
   config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
   push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from
@@ -50,7 +77,8 @@ All notable changes to gammity are documented in this file. The format is based 
   - DVR replicas (two or more) repair their archives from each other (`sync: { from: [<dvr group>], mode:
     "repair" }`, unless the stream sets `dvr.sync`).
   - In a cluster a multiplex with a `udp` or `srt` caller output must name exactly one node in the new
-    `multiplexes[].cluster.nodes`; it runs there only and its push outputs are gated on that node's fence.
+    `multiplexes[].cluster.nodes`; it runs there only (its outputs are not fenced: move it only while the old node is
+    reachable, or stop it first).
   - The output list shows `gate_open` for gated outputs (dashboard: "Cluster: held, sends nothing").
 
 - `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
@@ -99,6 +127,19 @@ All notable changes to gammity are documented in this file. The format is based 
   outputs of a protected stream without `drm`, and the ClearKey endpoint without `http.trusted_proxies`, are
   warnings. Shaka Player in headless Chromium plays `cenc` DASH and `cbcs` HLS-fMP4 with ClearKey, also with
   rotating keys (opt-in test in `tests/drm-player`). See docs/drm.md.
+
+- Capture input (task 18.2, AD-74): `type: "capture"` takes a V4L2 video device (USB webcam, HDMI-to-USB capture
+  stick, PCIe card) and an optional ALSA audio device as the input of a stream, Linux only. An ffmpeg worker per input
+  runs under the supervision of the transcoders (restart with backoff, watchdogs, process group, `max_processes`) with
+  the same hardware encoders and GPU accounting, stamps both devices from the wall clock and keeps the audio on it
+  (`aresample=async=1`); H.264 cameras are passed through. One device feeds one input (config check and a runtime lock
+  that also sees a by-id symlink as the same device); a missing or busy device is the state `waiting_for_device`,
+  looked for every second, so hot-plug works. `GET /api/v1/capture/devices` lists the devices (sysfs, `/dev/v4l`,
+  ffmpeg's `-list_formats` and `-sources alsa`, no ioctl FFI), the stream detail (REST and WebSocket) shows the state,
+  the negotiated format, dropped frames and the audio/video drift, and the dashboard has a **Capture device** tab in
+  the source picker, device fields in the input's settings and the status on the input. The service unit and
+  `gammity service install` add the `audio` group and `DeviceAllow` for Video4Linux and ALSA devices. See
+  docs/capture.md. Not tested on real capture hardware.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups
@@ -460,6 +501,12 @@ All notable changes to gammity are documented in this file. The format is based 
   `veryfast`. See docs/testing.md.
 
 ### Fixed
+
+- A stream whose input stopped sending stayed "on air" in the dashboard and the API, with the last bit rate
+  frozen, when it was restarted (for example by a config change) while the input delivered nothing: the new
+  pipeline inherited the previous "on air" and its output analyzer never closed a window without packets. A
+  new pipeline now starts off air, and the output analyzer wakes the stream when its window is due, so a
+  silent input is shown off air.
 
 - Softcam ECM storm: a program with several ECM channels for the card's CAID (seen with Irdeto, where several ChIDs
   share one ECM PID) of which the card is subscribed to one made gammity send every repetition of the unsubscribed

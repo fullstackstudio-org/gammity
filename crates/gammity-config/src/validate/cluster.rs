@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Cluster, ClusterRole, ClusterTransport, Config, ListenerRole, MAX_CLUSTER_NODES,
+    Cluster, ClusterRole, ClusterTransport, Config, DvrFallback, ListenerRole, MAX_CLUSTER_NODES,
     MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES,
     MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, ZONE_SELECTOR,
 };
@@ -15,6 +15,25 @@ use crate::secret::Secret;
 
 /// A literal cluster secret shorter than this gets a warning.
 const GOOD_SECRET_LEN: usize = 32;
+
+/// Whether `url` can be the base of redirects: scheme, host, optional port, optional path
+/// prefix of plain characters; no query, fragment, user info or `..`.
+fn valid_play_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    !authority.is_empty()
+        && !authority.contains(['@', '?', '#', ' '])
+        && !authority.starts_with(':')
+        && path
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '\\'))
+        && !path.split('/').any(|seg| seg == ".." || seg == ".")
+}
 
 impl Validator {
     pub(super) fn cluster(&mut self, c: &Config) {
@@ -46,6 +65,7 @@ impl Validator {
         self.cluster_sync(cluster);
         self.cluster_transport(c, cluster);
         self.transport_rules(c, cluster);
+        self.dvr_fallback(c, cluster);
         self.range(
             "cluster.dead_after_ms",
             cluster.dead_after_ms.into(),
@@ -158,11 +178,11 @@ impl Validator {
                 );
             }
             if let Some(play) = &node.play_url
-                && !(play.starts_with("http://") || play.starts_with("https://"))
+                && !valid_play_url(play)
             {
                 self.error(
                     &format!("{base}.play_url"),
-                    "must be an http:// or https:// URL",
+                    "must be an http:// or https:// URL with a host and optional port and an optional path prefix, and no query, fragment or user info",
                 );
             }
             if let Some(api) = &node.api_url
@@ -392,7 +412,7 @@ impl Validator {
             if pushes && nodes.len() != 1 {
                 self.error(
                     &path,
-                    "in a cluster a multiplex with a push output (udp, srt caller) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
+                    "in a cluster a multiplex with a push output (udp, an srt caller, rtmp push, http_push, hls/dash with push) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
                 );
             } else if nodes.len() > 1 {
                 self.error(
@@ -420,6 +440,30 @@ impl Validator {
         for (i, stream) in c.streams.iter().enumerate() {
             if crate::effective::is_placed(c, stream) {
                 continue;
+            }
+            // An unplaced stream runs on every node that has it (shared config: all of them),
+            // so its push outputs would send from each, unless `cluster.nodes` names one.
+            let one_node = stream
+                .cluster
+                .as_ref()
+                .is_some_and(|sc| sc.nodes.len() == 1);
+            if c.cluster.is_some()
+                && stream.enabled
+                && !one_node
+                && let Some((k, o)) = stream
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, o)| o.enabled() && o.is_push())
+            {
+                self.warn(
+                        &format!("streams[{i}].outputs[{k}]"),
+                        format!(
+                            "the push output {:?} ({}) of a stream without placement is sent by every node that runs the stream: give the stream a placement, or limit it to one node with cluster.nodes",
+                            o.id(),
+                            o.kind()
+                        ),
+                    );
             }
             for (k, o) in stream.outputs.iter().enumerate() {
                 if o.stage_setting().is_some() {
@@ -689,6 +733,34 @@ impl Validator {
         }
     }
 
+    /// `cluster.dvr_fallback` (task 15.11): `proxy` relays clear segments, which a stream with
+    /// `dvr.encryption` never answers from another node; `redirect` needs a `play_url`.
+    fn dvr_fallback(&mut self, c: &Config, cluster: &Cluster) {
+        match cluster.dvr_fallback {
+            DvrFallback::Proxy => {
+                for (i, s) in c.streams.iter().enumerate() {
+                    if s.dvr.as_ref().is_some_and(|d| d.encryption.is_some()) {
+                        self.warn(
+                            &format!("streams[{i}].dvr.encryption"),
+                            "cluster.dvr_fallback is proxy: ranges recorded on another node are not relayed for an encrypted archive (the relay is clear); use redirect",
+                        );
+                    }
+                }
+            }
+            DvrFallback::Redirect => {
+                if !cluster.nodes.iter().any(|n| n.play_url.is_some())
+                    && c.streams.iter().any(|s| s.dvr.is_some())
+                {
+                    self.warn(
+                        "cluster.dvr_fallback",
+                        "redirect needs the play_url of the nodes that record: without one, catch-up of a range recorded elsewhere answers 404",
+                    );
+                }
+            }
+            DvrFallback::Off => {}
+        }
+    }
+
     fn cluster_transport(&mut self, c: &Config, cluster: &Cluster) {
         if let Some(tls) = &cluster.tls {
             for (name, value) in [("ca", &tls.ca), ("cert", &tls.cert), ("key", &tls.key)] {
@@ -858,6 +930,93 @@ mod tests {
     }
 
     #[test]
+    fn play_urls_are_a_base_with_an_optional_path_prefix() {
+        use super::super::cluster::valid_play_url;
+        for ok in [
+            "http://n1:8000",
+            "https://tv.example.net/",
+            "https://tv.example.net/edge/a",
+            "http://127.0.0.1:8000",
+        ] {
+            assert!(valid_play_url(ok), "{ok}");
+        }
+        for bad in [
+            "ftp://n1",
+            "n1:8000",
+            "https://",
+            "https://u:p@n1",
+            "https://n1?x=1",
+            "https://n1/a?x=1",
+            "https://n1/a#f",
+            "https://n1/../x",
+            "https://n1/a b",
+            "https://:8000",
+        ] {
+            assert!(!valid_play_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn dvr_fallback_defaults_to_redirect_and_warns_where_it_cannot_work() {
+        let dvr = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                         "dvr": { "retention_h": 24 } } ]"#;
+        let enc = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                         "dvr": { "retention_h": 24, "encryption": { "method": "aes-128" } } } ]"#;
+        let warnings = |list: &[Issue]| -> Vec<String> {
+            list.iter()
+                .filter(|i| !i.is_error())
+                .map(ToString::to_string)
+                .collect()
+        };
+        let config: crate::Config =
+            serde_json::from_str(&format!(r#"{{ "version": 1, "cluster": {} }}"#, three("")))
+                .unwrap();
+        assert_eq!(
+            config.cluster.as_ref().unwrap().dvr_fallback,
+            crate::model::DvrFallback::Redirect
+        );
+        // redirect without a play_url on any node: a warning on the setting.
+        let w = warnings(&placed("", dvr, "[]")).join("\n");
+        assert!(
+            w.contains("cluster.dvr_fallback") && w.contains("play_url"),
+            "{w}"
+        );
+        // A stream without archive has nothing to redirect.
+        let none = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ] } ]"#;
+        assert!(
+            !warnings(&placed("", none, "[]"))
+                .join("\n")
+                .contains("dvr_fallback")
+        );
+        // proxy needs no play_url but cannot relay an encrypted archive; off warns about nothing.
+        let proxy = r#""dvr_fallback": "proxy","#;
+        assert!(
+            !warnings(&placed(proxy, dvr, "[]"))
+                .join("\n")
+                .contains("dvr_fallback")
+        );
+        let w = warnings(&placed(proxy, enc, "[]")).join("\n");
+        assert!(
+            w.contains("streams[0].dvr.encryption") && w.contains("redirect"),
+            "{w}"
+        );
+        let off = r#""dvr_fallback": "off","#;
+        assert!(
+            warnings(&placed(off, enc, "[]"))
+                .iter()
+                .all(|w| !w.contains("dvr_fallback"))
+        );
+        // An unknown value is refused when the file is read.
+        assert!(
+            serde_json::from_str::<crate::Config>(&format!(
+                r#"{{ "version": 1, "cluster": {} }}"#,
+                three(r#""dvr_fallback": "bounce","#)
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn transcoder_placement_and_placement_without_cluster() {
         let t = r#"[ { "id": "t1", "source": "s1", "placement": { "group": "in", "cpu": -1 } } ]"#;
         let s = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ] } ]"#;
@@ -1010,6 +1169,26 @@ mod tests {
         assert!(e.contains("exactly one"), "{e}");
         let e = check(mux(r#", "cluster": { "nodes": ["zz"] }"#)).join("\n");
         assert!(e.contains("multiplexes[0].cluster.nodes[0]"), "{e}");
+    }
+
+    #[test]
+    fn an_unplaced_stream_that_pushes_in_a_cluster_is_a_warning() {
+        let warned = |streams: &str| {
+            placed(GROUPS, streams, "[]")
+                .iter()
+                .any(|i| !i.is_error() && i.to_string().contains("sent by every node"))
+        };
+        let pushes = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 } ] } ]"#;
+        assert!(warned(pushes));
+        let one = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "cluster": { "nodes": ["a"] },
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 } ] } ]"#;
+        assert!(!warned(one));
+        let placed_stream = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "placement": { "ingest": "in", "deliver": ["edge"] },
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 } ] } ]"#;
+        assert!(!warned(placed_stream));
     }
 
     #[test]

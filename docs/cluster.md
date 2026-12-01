@@ -60,6 +60,7 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `transport` | `http` | How a node pulls a stream from another node: `http` (HTTP-TS) or `srt`. The default of every hop; see [Transport per hop](#transport-per-hop-srt-between-sites). |
 | `srt_latency_ms` | what the providing node offers | SRT latency (20 to 10000) for hops over SRT that have none of their own. |
 | `transport_rules[]` | none | Transport per pair of nodes, groups or zones: `{ "a", "b", "transport", "latency_ms" }`, at most 64. |
+| `dvr_fallback` | `redirect` | What a node does with a catch-up request for a range its own archive lacks and another node holds: `redirect`, `proxy` or `off`; see [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range). |
 
 A node (`nodes[]`):
 
@@ -79,7 +80,7 @@ Validation also requires 1, 3 or 5 nodes with the `controller` role (2 or 4 cann
 partition; none is a warning, since placement and shared configuration need a controller), at least one listener
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
-Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
+Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `dvr_fallback`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
 node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
 effect after a restart (gammity logs a warning until then).
 
@@ -656,7 +657,9 @@ closed:
 
 - UDP: for every batch of the direct path and every datagram of the CBR pacer (which keeps clocking padding);
   announcements of SAP are not sent (and a deletion only for a session that was announced);
-- a modulator: right before every write to the card, in its writer thread;
+- a modulator: right before every write to the card, in its writer thread; and the card is open only while the gate is
+  open: once the gate has been closed for 250 ms the output mutes the card (when the driver supports muting) and closes
+  the device, and opens it again when the gate opens ([modulators.md](modulators.md#in-a-cluster));
 - HTTP push (`http_push`): for every frame of the request body; a closed gate fails the body, which abandons the
   upload;
 - HLS and DASH with `push`: before every upload, and an upload in progress is abandoned when the gate closes;
@@ -679,7 +682,8 @@ scheduled ahead with kernel pacing).
 **Tuner and Simulcrypt jobs stop more slowly.** A job that is exclusive for more than its push outputs (it reads a
 tuner or scrambles with Simulcrypt, also through a rendition stream) is not derived while the node is not fenced in: the
 stage loop looks at the fence on the cluster clock every 250 ms and derives again when it lapsed, the run loop applies
-it (behind a config change that is being applied, if any), the stream task stops (within 1 s, else it is aborted) and
+it (behind a config change that is being applied, if any), and every stream that stops is cancelled at the same time,
+with its outputs, and gets one deadline in all (1.5 s, then the rest is aborted: many tuner jobs stop as fast as one) and
 the stream's Simulcrypt session ends with it. What is released then: the stream's read of the tuner (its source
 subscription, which lingers up to 5 s in the source registry before the source stops), its descrambling and its ECMG
 session. The DVB adapter itself is node configuration: it stays tuned as configured. The node keeps reporting such a
@@ -700,8 +704,11 @@ exclusive jobs close when the fence ends (and tuner and Simulcrypt jobs stop).
 **Multiplexes are not placed (yet).** A multiplex is shared config like a stream but has no `placement`: every node
 would build it and send its multicast. In a cluster a multiplex with a push output (`udp`, an `srt` caller) must
 therefore name exactly one node in `multiplexes[].cluster.nodes` (validation refuses it otherwise); it runs only on
-that node, and its push outputs are gated like an exclusive job there: they send only while the node is fenced in.
-Placement of multiplexes by the scheduler is a later task.
+that node. Its outputs are not gated on a fence (there is no job to fence), so it keeps sending while that node is cut
+off from the controller. **Moving a multiplex** (changing `cluster.nodes`) while the old node is partitioned can send
+it twice: the old node does not get the new shared config until the partition heals. Move it while the old node is
+reachable, or disable the multiplex first and enable it on the new node afterwards. Placement of multiplexes by the
+scheduler is a later task.
 
 `GET /api/v1/cluster/streams/{id}` shows a placed stream as this node sees it: the ingest job (node, handover, pending
 reason), the DVR replicas and transcoders, the deliver nodes, every involved node with its stage, state and bitrate
@@ -904,6 +911,55 @@ providers, the range tables and the view:
   archive; a restarted recorder fills its outage from the others within a few passes (the first pass runs five
   seconds after the start, then every minute). Retention is local on every node.
 
+### Catch-up from the node that has the range
+
+A viewer asks one node for catch-up (`/dvr/{stream}/index-{from}-{duration}.m3u8`, a timeshift, an export, a
+thumbnail, `programme-{unix}.m3u8`); the archive that holds the range may be on another node. When the node's own
+archive does not hold the requested time and the DVR range table of another node does, `cluster.dvr_fallback` decides
+what happens (applied per request, so a change takes effect on a reload):
+
+| `dvr_fallback` | The viewer gets |
+| --- | --- |
+| `redirect` (default) | `302` to the `play_url` of a node that has the range: the canonical path `/dvr/{stream}/{file}` (the file name rendered again from what was parsed, so the Flussonic layout lands on it), the same query, with `_r=1` added. The target serves it. |
+| `proxy` | The playlist, segments, clips and thumbnails of that node, through this node: the access policy of *this* node decides first, the request goes to the node over the cluster link, and the answer is rewritten like any catch-up the link relays ([link.md](link.md)). For nodes viewers cannot reach. |
+| `off` | Only what this node recorded itself; anything else is the `404` it always was. |
+
+- **The lookup** reads the range tables of the [replication](#dvr-replication-between-nodes) and the node states from
+  the cluster view: O(nodes), no I/O on the request path. A node qualifies when it is `up` or `draining` and one range
+  of its table holds the whole requested time; nodes are tried `up` before `draining`, then the less loaded first.
+  Because a published range end lags the truth by up to about 45 s, a range whose published end is that recent
+  counts as still recording, so catch-up right up to the live edge (a timeshift of a few seconds, the newest
+  segment) is found too; a range that ended earlier is never credited with the time since. Nodes whose published
+  ranges hold the window as they are come before those that qualify only through that allowance. A request spanning two
+  nodes' ranges, or reaching into a hole of every node, has no holder and is answered from this node alone.
+- **A redirect is never repeated.** The target of a redirect comes only from `cluster.nodes[].play_url`, never
+  from the request, and a request that already carries `_r=1` is not redirected again (the node it reached answers it
+  itself, `404` when it lacks the range). Nodes with a holder but without a `play_url` are skipped for `redirect`
+  (validation warns when no node has one). The token or query of the viewer travels with the redirect, so the nodes
+  must agree on the access policy (shared configuration, [Shared configuration](#shared-configuration)).
+- **`proxy` keeps the security properties of the link relay** (task 15L.8): the local policy decides before anything
+  is asked of another node; only the re-rendered file name, `Range` and `If-None-Match` go upstream, with the hop
+  counter one up (a request that has taken four hops is refused); the `Content-Type` and `Cache-Control` of the
+  answer are set locally with `nosniff`; playlists are rewritten and any line that is not a plain segment name ends
+  the body; the limits per peer and per viewer stay. A growing playlist (`index-{from}-now`, `timeshift_rel`) keeps its
+  node for as long as the client keeps asking, so segment names never jump between two archives. When the node asked
+  first fails or answers `404` (its archive moved on since its table was read), the next holder is asked; with none left the viewer gets `502`/`404`. A stream with `dvr.encryption`
+  is not relayed (the other node's segments are clear): use `redirect`, validation warns.
+- **A node can be a pure delivery node.** A stream whose `dvr` section has `enabled: false` (and no `sync`) keeps no
+  archive; with a cluster its catch-up is redirected or relayed to the recording nodes, its M3U playlist offers the
+  catch-up attributes, and the programme lookups (`programme-{unix}.m3u8`, `GET /streams/{id}/dvr/programmes`) and
+  `recording_status.json` count the ranges the fallback can actually serve as recorded: none with `off`, only
+  nodes with a `play_url` with `redirect`, nothing for an encrypted stream with `proxy`.
+- **Limits at the holder.** A viewer runs at most 8 archive requests at a time on a node. Another node of the
+  cluster relays the catch-up of all its viewers, so it gets a separate ceiling of 64 concurrent requests at the
+  holder (a configured link peer keeps 8). Clip exports and paced timeshift streams keep their own limits.
+- **`play_url`** is a base URL: `http(s)://host[:port]` with an optional path prefix, and no query, fragment or
+  user info (validated).
+- **Link peers are never sent on.** The fallback applies to viewers only: a request that arrives over the link
+  or cluster link from another node is answered from this node's archive (or by its own link relay) and never
+  forwarded to a third node.
+- **Outside a cluster** nothing changes: only the link relay of `dvr.sync.mode: "proxy"` exists.
+
 ## API, metrics and the command line
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the
@@ -985,3 +1041,10 @@ provider and lag, and with the recording node killed the mirror serves catch-up 
 DVR group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after
 the restart (`GAMMITY_TEST_REPAIR_DOWN_S` shortens the two-minute outage for a quick run). The provider choice is
 tested as a pure function (`cluster/dvr_ranges.rs`).
+
+`crates/gammity/tests/cluster_dvr_catchup.rs` covers the catch-up fallback with three processes (slow set): two
+recording nodes and a delivery node without an archive. The delivery node redirects to a node that has the range
+(same path and query, marked) and answers `404` for a marked request, `off` is a `404`, and `proxy` plays the
+playlist, segments and a clip through the cluster link, the programme of its guide, the programme redirect and the
+catch-up attributes of its M3U playlist; with one holder killed the other one serves it, and with both gone it is a
+`404`. The lookup and the loop guard are unit tests (`cluster/dvr_ranges.rs`, `cluster/mod.rs`, `play_dvr.rs`).

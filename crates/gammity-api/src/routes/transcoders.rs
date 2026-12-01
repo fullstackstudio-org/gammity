@@ -48,10 +48,19 @@ fn not_found(id: &str) -> Response {
     )
 }
 
-/// `GET /transcoders`.
+/// `GET /transcoders`: the transcoders of the config. The workers of `capture` inputs
+/// (`capture:<stream>:<input>`, AD-74) are not transcoders of the config and stay out of the
+/// list; `GET /transcoders/{id}` still shows them.
 pub(crate) async fn list(State(api): State<ApiState>) -> Response {
     match manager(&api) {
-        Some(m) => ok(&api, &m.list()),
+        Some(m) => {
+            let list: Vec<_> = m
+                .list()
+                .into_iter()
+                .filter(|t| !t.id.starts_with("capture:"))
+                .collect();
+            ok(&api, &list)
+        }
         None => unavailable(),
     }
 }

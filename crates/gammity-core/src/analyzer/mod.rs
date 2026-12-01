@@ -719,8 +719,12 @@ pub struct AnalyzerStage {
 }
 
 impl AnalyzerStage {
-    /// Creates a stage publishing into `handle`.
+    /// Creates a stage publishing into `handle`. The handle may outlive an earlier pipeline
+    /// of the same stream (restart, hot reload): until this pipeline has seen data, the
+    /// stream is not on air, whatever the previous one published.
     pub fn new(handle: AnalyzerHandle) -> Self {
+        handle.0.onair.set(0);
+        handle.0.bitrate_bps.set(0);
         Self {
             analyzer: Analyzer::new(handle),
         }
@@ -730,6 +734,12 @@ impl AnalyzerStage {
 impl PacketStage for AnalyzerStage {
     fn process(&mut self, batch: &mut TsBatch, ctx: &mut StageCtx) {
         self.analyzer.feed_packets(batch.iter(), ctx.now);
+    }
+
+    /// Wakes the stage chain when the window is due, so a stream whose input sends nothing
+    /// at all still closes its window and is seen as off air.
+    fn next_wakeup(&self) -> Option<Instant> {
+        self.analyzer.window.due()
     }
 }
 
@@ -823,6 +833,43 @@ mod tests {
             .expect("pid")
             .packetize(&pmt, 0, &mut data);
         data
+    }
+
+    #[test]
+    fn a_source_that_stops_sending_goes_off_air_through_the_wakeup() {
+        let h = AnalyzerHandle::new();
+        let mut stage = AnalyzerStage::new(h.clone());
+        let t0 = Instant::now();
+        // PSI plus video: on air.
+        let psi = psi_packets();
+        stage.analyzer.feed(&psi, t0);
+        stage.analyzer.feed(&pkt(0x100, 0, false), t0);
+        stage.analyzer.tick(t0 + Duration::from_secs(1));
+        assert!(h.snapshot().onair, "on air with PSI and video");
+        // Nothing arrives any more: the stage asks to be woken when the window is due and
+        // an empty run then closes the window.
+        let due = stage
+            .next_wakeup()
+            .expect("a wakeup while a window is open");
+        stage
+            .analyzer
+            .feed_packets(std::iter::empty(), due + Duration::from_millis(1));
+        let due = stage.next_wakeup().expect("the next window");
+        stage
+            .analyzer
+            .feed_packets(std::iter::empty(), due + Duration::from_millis(1));
+        assert!(
+            !h.snapshot().onair,
+            "off air once windows close without data"
+        );
+    }
+
+    #[test]
+    fn a_new_pipeline_starts_off_air() {
+        let h = AnalyzerHandle::new();
+        h.0.onair.set(1);
+        let _stage = AnalyzerStage::new(h.clone());
+        assert!(!h.snapshot().onair);
     }
 
     #[test]

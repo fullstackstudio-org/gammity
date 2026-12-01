@@ -123,6 +123,11 @@ pub struct Options {
     /// The nodes whose API listener also has the `play` role (HLS, HTTP-TS and the like are
     /// served on the API port).
     pub play: Vec<usize>,
+    /// Give the nodes in `play` a `play_url` (their API address), as redirects of the cluster
+    /// need one.
+    pub play_urls: bool,
+    /// Extra keys of the `http` section per node (merged into it, next to the listeners).
+    pub http_extra: Vec<(usize, Value)>,
 }
 
 /// One gammity process.
@@ -305,6 +310,8 @@ impl TestCluster {
                     "id": format!("n{i}"),
                     "url": format!("{scheme}://127.0.0.1:{cp}"),
                     "api_url": format!("http://127.0.0.1:{ap}"),
+                    "play_url": (options.play_urls && options.play.contains(&i))
+                        .then(|| format!("http://127.0.0.1:{ap}")),
                     "roles": options.roles.iter().find(|(k, _)| *k == i).map_or_else(
                         || if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
                         |(_, r)| r.clone(),
@@ -358,6 +365,16 @@ impl TestCluster {
                 ] },
                 "cluster": cluster,
             });
+            for (k, extra) in &options.http_extra {
+                if *k == i
+                    && let (Some(obj), Some(more)) =
+                        (config["http"].as_object_mut(), extra.as_object())
+                {
+                    for (key, value) in more {
+                        obj.insert(key.clone(), value.clone());
+                    }
+                }
+            }
             super::test_auth::add_token(&mut config);
             super::test_auth::add_user(&mut config);
             for (k, extra) in &options.extra {

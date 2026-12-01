@@ -325,7 +325,6 @@ impl Placement {
         let fence = st.fence_until.unwrap_or(gate::CLOSED);
         self.gates.update(|key| match st.gate_rules.get(key)? {
             GateRule::Open => Some(gate::OPEN),
-            GateRule::Fenced => Some(fence),
             GateRule::Job(job) => st
                 .table
                 .entries
