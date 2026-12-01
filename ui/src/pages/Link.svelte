@@ -8,7 +8,7 @@
   // review was opened at; a conflict reloads the config and reviews again instead of writing over
   // the other change. Keys are write-only: made in the browser, shown once in the hand-over, and
   // only ever the placeholder when read back.
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api, ApiFailure, errorText } from '../lib/api';
   import type { ConfigView, DvrSyncInfo, LinkOverview, StreamDvrInfo } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
@@ -144,7 +144,8 @@
     const out = ratesFrom(counters, list, at);
     counters = out.next;
     // A pull keeps its last rate until the next measurement; one that ended loses it.
-    const kept = new Map([...rates].filter(([id]) => list.some((s) => s.id === id)));
+    // `rates` is read untracked: this effect writes it, so tracking it would re-run it forever.
+    const kept = new Map([...untrack(() => rates)].filter(([id]) => list.some((s) => s.id === id)));
     for (const [id, bps] of out.rates) kept.set(id, bps);
     rates = kept;
   });

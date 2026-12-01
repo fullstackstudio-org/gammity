@@ -149,6 +149,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing access', only: ['publish'] },
           { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
+          { path: '', title: 'DRM key providers', intro: 'The content keys that streams with encryption (DRM) use. An output picks one provider by its id.', only: ['drm'], advanced: true },
           { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
         ],
       },
@@ -258,7 +259,7 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'link', 'cluster'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
-export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];
+export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble'];
 
 /** The sections whose forms or blocks edit the top-level key `key`. */
 export function homesOfTopLevel(key: string): SectionKey[] {
