@@ -128,6 +128,7 @@ pub(crate) fn merge_audio(
             loudness: None,
             split_channels: None,
             encoder_options: BTreeMap::new(),
+            extra_args: Vec::new(),
         });
     };
     AudioProfile {
@@ -172,6 +173,13 @@ pub(crate) fn merge_audio(
             .chain(&over.encoder_options)
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        // A list cannot merge item by item (an option and its value belong together): the
+        // overlay's list replaces the base's when it has one.
+        extra_args: if over.extra_args.is_empty() {
+            base.extra_args.clone()
+        } else {
+            over.extra_args.clone()
+        },
     }
 }
 

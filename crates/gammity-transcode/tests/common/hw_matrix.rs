@@ -551,7 +551,7 @@ pub fn curated() -> Vec<Case> {
         case(
             "auto_prefers_nvenc",
             Src::Progressive,
-            json!({ "renditions": one("a", json!({ "codec": "h264", "width": 640, "height": 360, "bitrate_kbps": 1500, "encoder_options": { "spatial-aq": "1" } })) }),
+            json!({ "renditions": one("a", json!({ "codec": "h264", "width": 640, "height": 360, "bitrate_kbps": 1500, "encoder_options": { "spatial-aq": "1" }, "extra_args": ["-bf", "2"] })) }),
         ),
     ]
 }

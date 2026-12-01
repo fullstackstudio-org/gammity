@@ -3,8 +3,9 @@
 //!
 //! Every tunable of a transcoder or a profile is optional: an unset field inherits from the
 //! profile a transcoder names and then from the built-in default (documented per field). The
-//! command line is built from these typed fields only; there is no free-form argument string
-//! anywhere (the one escape hatch, `encoder_options`, is checked key by key).
+//! command line is built from these typed fields; there is no shell string anywhere (the escape
+//! hatches, `encoder_options` and `extra_args`, are checked key by key and
+//! argument by argument).
 
 use std::{borrow::Cow, collections::BTreeMap, fmt};
 
@@ -529,6 +530,15 @@ pub struct VideoEncode {
     /// inputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
+    /// Extra ffmpeg arguments for this output stream, one list item per argument (never a shell
+    /// string): an option such as `-bf`, then its value `0`. gammity adds the stream specifier
+    /// (`-bf:v`) and places them after its own options, so they can override encoder settings
+    /// (`-x264-params`, `-tune`, `-bf`). Options that add inputs, outputs, files, filters or
+    /// change the timestamps or the container are refused; at most 32 arguments of at most 256
+    /// printable ASCII characters, no paths and no URLs. A wrong argument can stop the
+    /// transcoder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
 }
 
 impl VideoEncode {
@@ -559,6 +569,7 @@ impl VideoEncode {
             logo: None,
             burn: Vec::new(),
             encoder_options: BTreeMap::new(),
+            extra_args: Vec::new(),
         }
     }
 }
@@ -689,6 +700,23 @@ pub struct AudioProfile {
     /// filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
+    /// Extra ffmpeg arguments for this output stream, one list item per argument: see the
+    /// video `extra_args` (same rules). gammity adds the stream specifier (`-q:a` for `-q`)
+    /// and places them after its own options. Not with `codec: "copy"`. A transcoder that
+    /// sets them in a rendition's audio replaces the list of the transcoder's default audio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+}
+
+/// Whether an `extra_args` item is an option name (`-bf`) and not a value (`0`, `-1`, `-0.5`):
+/// it starts with `-` and the next character is not a digit or `.`.
+#[must_use]
+pub fn extra_arg_is_option(arg: &str) -> bool {
+    let mut chars = arg.chars();
+    chars.next() == Some('-')
+        && chars
+            .next()
+            .is_some_and(|c| !c.is_ascii_digit() && c != '.')
 }
 
 /// One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.

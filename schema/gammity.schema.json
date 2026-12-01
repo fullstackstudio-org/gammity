@@ -460,6 +460,13 @@
           "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: keys match\n`^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or\nfilters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
           "type": "object"
         },
+        "extra_args": {
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument: see the\nvideo `extra_args` (same rules). gammity adds the stream specifier (`-q:a` for `-q`)\nand places them after its own options. Not with `codec: \"copy\"`. A transcoder that\nsets them in a rendition's audio replaces the list of the transcoder's default audio.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "layout": {
           "anyOf": [
             {
@@ -13639,6 +13646,13 @@
           },
           "description": "Private options of the encoder, passed as separate arguments scoped to this output\nstream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add\ninputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.",
           "type": "object"
+        },
+        "extra_args": {
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. gammity adds the stream specifier\n(`-bf:v`) and places them after its own options, so they can override encoder settings\n(`-x264-params`, `-tune`, `-bf`). Options that add inputs, outputs, files, filters or\nchange the timestamps or the container are refused; at most 32 arguments of at most 256\nprintable ASCII characters, no paths and no URLs. A wrong argument can stop the\ntranscoder.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "fps": {
           "anyOf": [

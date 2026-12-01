@@ -447,6 +447,22 @@ pub enum BuildError {
     OverlayGraph(&'static str),
 }
 
+/// The `extra_args` of a stream (a validated list: an option, then at most one value, in turn)
+/// with the stream specifier `scope` (`:v`, `:a:0`) added to every option name, so each applies
+/// to its own output stream only: `["-bf", "0"]` becomes `["-bf:v", "0"]`. Values are passed
+/// as they are; no shell reads them.
+pub(crate) fn scope_extra(args: &[String], scope: &str) -> Vec<String> {
+    args.iter()
+        .map(|a| {
+            if gammity_config::model::extra_arg_is_option(a) {
+                format!("{a}{scope}")
+            } else {
+                a.clone()
+            }
+        })
+        .collect()
+}
+
 /// Builds the argument vector.
 ///
 /// # Errors

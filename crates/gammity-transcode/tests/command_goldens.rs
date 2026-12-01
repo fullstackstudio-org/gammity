@@ -930,3 +930,140 @@ fn a_copied_scte35_track_is_named_so_gammity_can_restore_it() {
     let built = build_with(&with_audio(json!({})), &unknown, |_| {}).unwrap();
     assert!(built.renditions[0].scte35_pids.is_empty());
 }
+
+// ---- extra_args and copying one track type ---------------------------------------------------
+
+fn position(args: &[String], needle: &str) -> usize {
+    args.iter()
+        .position(|a| a == needle)
+        .unwrap_or_else(|| panic!("{needle} not in {args:?}"))
+}
+
+#[test]
+fn video_extra_args_follow_gammitys_own_options_in_the_video_stream_position() {
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
+                "encoder_options": { "tune": "zerolatency" },
+                "extra_args": ["-bf", "0", "-x264-params", "keyint=50:scenecut=0"] } }
+        ]}),
+        &progressive(),
+    );
+    // Scoped to the video stream, one argument per item.
+    let bf = position(&args, "-bf:v");
+    assert_eq!(args[bf + 1], "0");
+    // After the encoder options, which come after everything gammity set.
+    assert!(bf > position(&args, "-tune:v"));
+    assert!(bf > position(&args, "-b:v"));
+    assert!(bf > position(&args, "-g:v"));
+    // The last `-x264-params:v` is the operator's: ffmpeg lets the last occurrence win.
+    let params: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == "-x264-params:v")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(params.len(), 2, "{args:?}");
+    assert_eq!(args[params[1] + 1], "keyint=50:scenecut=0");
+    // Before the audio options and the output URL.
+    assert!(params[1] < position(&args, "-c:a"));
+    assert!(args.last().unwrap().starts_with("unix:"));
+    assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1);
+}
+
+#[test]
+fn audio_extra_args_are_scoped_to_their_output_stream() {
+    // Tracks known: `-aac_coder:a:0`, after gammity's bitrate and sample rate.
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [{ "index": 1, "audio": {
+            "codec": "aac", "extra_args": ["-aac_coder", "twoloop", "-profile", "aac_low"]
+        } }]})),
+        &multi(),
+    );
+    let coder = position(&args, "-aac_coder:a:0");
+    assert_eq!(args[coder + 1], "twoloop");
+    assert!(coder > position(&args, "-b:a:0"));
+    assert!(coder > position(&args, "-ar:a:0"));
+    assert_eq!(values(&args, "-profile:a:0"), ["aac_low"]);
+    // The video stream gets none of them.
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "-aac_coder:v" || a == "-aac_coder")
+    );
+
+    // Tracks unknown: every audio stream of the output (`:a`).
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "aac", "extra_args": ["-aac_coder", "fast"] } })),
+        &progressive(),
+    );
+    assert_eq!(values(&args, "-aac_coder:a"), ["fast"]);
+}
+
+#[test]
+fn a_rendition_audio_overrides_the_default_extra_args_as_a_list() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "extra_args": ["-aac_coder", "fast"] },
+            "audio_tracks": [{ "index": 1 }],
+            "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000 },
+                  "audio": { "extra_args": ["-aac_coder", "twoloop"] } }
+            ]
+        }),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-aac_coder:a:0"), ["twoloop"]);
+}
+
+#[test]
+fn copy_video_with_transcoded_audio_maps_the_video_untouched() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "bitrate_kbps": 96 },
+            "renditions": [{ "id": "a", "video": "copy" }]
+        }),
+        &progressive(),
+    );
+    let map = position(&args, "0:v:0");
+    assert_eq!(args[map - 1], "-map");
+    assert_eq!(&args[map + 1..map + 3], ["-c:v", "copy"]);
+    // No video graph, no video encoder options.
+    assert!(!args.iter().any(|a| a == "-filter_complex"));
+    assert!(!args.iter().any(|a| a == "-b:v" || a == "-preset:v"));
+    assert_eq!(values(&args, "-c:a"), ["aac"]);
+    assert_eq!(values(&args, "-b:a"), ["96k"]);
+}
+
+#[test]
+fn transcoded_video_with_copied_audio_copies_every_audio_track() {
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "copy" } })),
+        &progressive(),
+    );
+    assert_eq!(values(&args, "-c:a"), ["copy"]);
+    assert_eq!(values(&args, "-c:v"), ["libx264"]);
+    // A copy has no encoder options, and the operator's extra arguments have no encoder either.
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.starts_with("-b:a") || a.starts_with("-ar"))
+    );
+
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "copy", "extra_args": ["-aac_coder", "fast"] } })),
+        &progressive(),
+    );
+    assert!(!args.iter().any(|a| a.starts_with("-aac_coder")));
+
+    // Per track, with the tracks known: one copied, one transcoded.
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [
+            { "index": 0, "audio": { "codec": "copy" } },
+            { "index": 1, "audio": { "codec": "aac", "bitrate_kbps": 64 } },
+        ]})),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-c:a:0"), ["copy"]);
+    assert_eq!(values(&args, "-c:a:1"), ["aac"]);
+}

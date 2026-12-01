@@ -7,7 +7,7 @@ use super::{ID_RULE, Validator, is_lang, valid_id};
 use crate::model::{
     AudioCodec, AudioProfile, AudioTrack, Burn, BurnKind, Config, Crop, Fps, HwKind, Input, Logo,
     MAX_PID, PixFmt, RateControl, Rendition, Resize, TranscodeInput, TranscodeProfile, Transcoder,
-    Video, VideoCodec, VideoEncode,
+    Video, VideoCodec, VideoEncode, extra_arg_is_option,
 };
 
 /// Option keys of `encoder_options` that are refused: they write or read files, take a free-form
@@ -66,6 +66,240 @@ const ENCODER_OPTION_DENY: &[&str] = &[
     "dcodec",
     "metadata",
 ];
+
+/// Most items of an `extra_args` list.
+const EXTRA_ARGS_MAX: usize = 32;
+/// Longest item of an `extra_args` list, in bytes.
+const EXTRA_ARG_MAX_BYTES: usize = 256;
+
+/// Option names (without the dash, lowercase) that `extra_args` refuses, with why. They add
+/// inputs, outputs or files, change the mapping, the codec or the container, or the timestamps
+/// the keyframe alignment (AD-36) relies on. Filters stay typed, so every option with `filter`
+/// in its name is refused as well (see [`extra_arg_denied`]).
+const EXTRA_ARG_DENY: &[(&str, &str)] = &[
+    ("i", "adds an input"),
+    ("f", "changes the container or format"),
+    ("y", "changes how output files are overwritten"),
+    ("n", "changes how output files are overwritten"),
+    ("map", "changes which streams are written"),
+    ("map_metadata", "changes the metadata gammity writes"),
+    ("map_chapters", "changes the chapters gammity writes"),
+    ("map_channel", "changes which streams are written"),
+    ("metadata", "changes the service identity gammity writes"),
+    ("disposition", "changes the stream layout"),
+    ("program", "changes the stream layout"),
+    ("streamid", "changes the PIDs gammity assigns"),
+    ("vf", "filters are typed settings, not arguments"),
+    ("af", "filters are typed settings, not arguments"),
+    ("sf", "filters are typed settings, not arguments"),
+    ("lavfi", "filters are typed settings, not arguments"),
+    ("attach", "adds a file"),
+    ("dump_attachment", "writes a file"),
+    ("report", "writes a log file"),
+    (
+        "progress",
+        "gammity reads the progress through its own channel",
+    ),
+    ("loglevel", "gammity reads the log through its own channel"),
+    ("v", "gammity reads the log through its own channel"),
+    ("hide_banner", "gammity sets it itself"),
+    ("nostdin", "gammity sets it itself"),
+    ("stdin", "gammity sets it itself"),
+    ("benchmark", "writes extra output"),
+    (
+        "copyts",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "start_at_zero",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "copytb",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "vsync",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "fps_mode",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "async",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "itsoffset",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "itsscale",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "output_ts_offset",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "muxdelay",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "muxpreload",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    (
+        "avoid_negative_ts",
+        "breaks the timestamps the keyframe alignment relies on (AD-36)",
+    ),
+    ("fflags", "changes how the container is written"),
+    ("ss", "cuts the stream"),
+    ("sseof", "cuts the stream"),
+    ("t", "ends the stream"),
+    ("to", "ends the stream"),
+    ("fs", "ends the stream"),
+    ("shortest", "ends the stream"),
+    ("frames", "ends the stream"),
+    ("vframes", "ends the stream"),
+    ("aframes", "ends the stream"),
+    ("dframes", "ends the stream"),
+    ("timelimit", "ends the process"),
+    ("xerror", "changes how errors end the process"),
+    ("max_error_rate", "changes how errors end the process"),
+    ("c", "changes the codec gammity chose"),
+    ("codec", "changes the codec gammity chose"),
+    ("vcodec", "changes the codec gammity chose"),
+    ("acodec", "changes the codec gammity chose"),
+    ("scodec", "changes the codec gammity chose"),
+    ("dcodec", "changes the codec gammity chose"),
+    ("an", "drops a stream gammity maps"),
+    ("vn", "drops a stream gammity maps"),
+    ("sn", "drops a stream gammity maps"),
+    ("dn", "drops a stream gammity maps"),
+    ("r", "the frame rate is the typed setting fps"),
+    ("s", "the size is the typed settings width and height"),
+    (
+        "protocol_whitelist",
+        "changes which protocols ffmpeg may open",
+    ),
+    (
+        "protocol_blacklist",
+        "changes which protocols ffmpeg may open",
+    ),
+    ("pass", "writes a statistics file"),
+    ("passlogfile", "writes a statistics file"),
+    ("init_hw_device", "changes the device gammity chose"),
+];
+
+/// Prefixes of option names that `extra_args` refuses, with why.
+const EXTRA_ARG_DENY_PREFIX: &[(&str, &str)] = &[
+    ("stats", "writes a statistics file or extra output"),
+    ("dump", "writes a dump to a file"),
+    ("debug", "writes extra output"),
+    ("hwaccel", "changes the decoder gammity chose"),
+    ("mpegts_", "container options are set by gammity"),
+    ("filter", "filters are typed settings, not arguments"),
+];
+
+/// Options that take a list of `key=value` settings of the encoder: the keys that name files are
+/// refused inside the value.
+const EXTRA_ARG_PARAM_LISTS: &[&str] = &[
+    "x264opts",
+    "x264-params",
+    "x265-params",
+    "svtav1-params",
+    "aom-params",
+    "rav1e-params",
+];
+
+/// Parts of a key inside a parameter list that mean a file or a statistics pass.
+const EXTRA_ARG_FILE_KEYS: &[&str] = &[
+    "file", "stat", "dump", "save", "load", "recon", "csv", "output", "input", "analysis",
+    "qpfile", "pass",
+];
+
+/// URL schemes and ffmpeg protocols a value must not start with (`proto:`).
+const EXTRA_ARG_PROTOCOLS: &[&str] = &[
+    "file",
+    "pipe",
+    "unix",
+    "tcp",
+    "udp",
+    "data",
+    "concat",
+    "concatf",
+    "subfile",
+    "cache",
+    "crypto",
+    "async",
+    "fd",
+    "tee",
+    "md5",
+    "srt",
+    "rtp",
+    "rtmp",
+    "rtsp",
+    "http",
+    "https",
+    "ftp",
+    "tls",
+    "ffrtmphttp",
+    "hls",
+    "mmsh",
+    "mmst",
+];
+
+/// Why `extra_args` refuses an option (`name` without the dash), if it does.
+fn extra_arg_denied(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if let Some((_, why)) = EXTRA_ARG_DENY.iter().find(|(n, _)| *n == lower) {
+        return Some(why);
+    }
+    if let Some((_, why)) = EXTRA_ARG_DENY_PREFIX
+        .iter()
+        .find(|(p, _)| lower.starts_with(p))
+    {
+        return Some(why);
+    }
+    // Filters stay typed: `reinit_filter`, `filter_threads`, `filter_complex_script`, ...
+    lower
+        .contains("filter")
+        .then_some("filters are typed settings, not arguments")
+}
+
+/// Why a value of `extra_args` is refused (a path, a URL, a protocol, a file named in a
+/// parameter list), if it is.
+fn extra_arg_value_problem(option: Option<&str>, value: &str) -> Option<String> {
+    if value.contains('/') {
+        return Some("is a path or a URL: arguments must not name files or addresses".to_owned());
+    }
+    if value.starts_with('.') || value.starts_with('@') {
+        return Some("starts with `.` or `@`: arguments must not name files".to_owned());
+    }
+    if let Some((scheme, _)) = value.split_once(':')
+        && EXTRA_ARG_PROTOCOLS
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(scheme))
+    {
+        return Some(format!(
+            "starts with `{scheme}:`: arguments must not name files or addresses"
+        ));
+    }
+    if option.is_some_and(|o| EXTRA_ARG_PARAM_LISTS.contains(&o.to_ascii_lowercase().as_str())) {
+        for item in value.split([':', ',', '~']) {
+            let key = item.split('=').next().unwrap_or_default();
+            let lower = key.to_ascii_lowercase();
+            if lower == "pass" || EXTRA_ARG_FILE_KEYS.iter().any(|k| lower.contains(k)) {
+                return Some(format!(
+                    "names the setting `{key}` inside the parameter list: it reads or writes a file"
+                ));
+            }
+        }
+    }
+    None
+}
 
 /// Longest value of an `encoder_options` entry.
 const ENCODER_OPTION_VALUE_MAX: usize = 64;
@@ -251,6 +485,43 @@ fn timezone_problem(zone: &str) -> Option<String> {
         && !zone.starts_with('/')
         && !zone.contains("..");
     (!ok).then(|| "must be `utc`, `local` or an IANA name such as Europe/Amsterdam".to_owned())
+}
+
+/// Whether every rendition of the transcoder passes the video and all the audio through.
+fn copies_everything(c: &Config, t: &Transcoder) -> bool {
+    let renditions = effective_renditions(c, t);
+    if renditions.is_empty() {
+        return false;
+    }
+    let profile = t.profile.as_deref().and_then(|p| c.transcode_profile(p));
+    let default_audio = t
+        .audio
+        .as_ref()
+        .and_then(|a| a.codec)
+        .or_else(|| profile.and_then(|p| p.audio.as_ref()).and_then(|a| a.codec))
+        .unwrap_or(AudioCodec::Aac);
+    let tracks = if t.audio_tracks.is_empty() {
+        profile.map_or(&[][..], |p| p.audio_tracks.as_slice())
+    } else {
+        t.audio_tracks.as_slice()
+    };
+    renditions.iter().all(|r| {
+        let rendition_audio = r
+            .audio
+            .as_ref()
+            .and_then(|a| a.codec)
+            .unwrap_or(default_audio);
+        matches!(r.video, Video::Copy(_))
+            && rendition_audio == AudioCodec::Copy
+            && tracks.iter().all(|track| {
+                track
+                    .audio
+                    .as_ref()
+                    .and_then(|a| a.codec)
+                    .unwrap_or(rendition_audio)
+                    == AudioCodec::Copy
+            })
+    })
 }
 
 /// The effective renditions of a transcoder: its own, else those of its profile.
@@ -455,6 +726,12 @@ impl Validator {
         }
         // `open_gop` is also refused for a transcoder that feeds `variants` of an HLS or DASH
         // output (AD-36): see `ladders`.
+        if copies_everything(c, t) {
+            self.warn(
+                &format!("{base}.renditions"),
+                "every rendition copies both video and audio: nothing is transcoded. Encode the video or the audio of at least one rendition, or read the stream directly",
+            );
+        }
     }
 
     /// A transcoder whose source depends, through `transcode` inputs, on one of its own
@@ -747,6 +1024,7 @@ impl Validator {
                 ("loudness", a.loudness.is_some()),
                 ("split_channels", a.split_channels.is_some()),
                 ("encoder_options", !a.encoder_options.is_empty()),
+                ("extra_args", !a.extra_args.is_empty()),
             ] {
                 if present {
                     self.error(
@@ -838,6 +1116,7 @@ impl Validator {
             self.real(&format!("{path}.loudness.range_lu"), l.range_lu, 1.0, 20.0);
         }
         self.encoder_options(&format!("{path}.encoder_options"), &a.encoder_options);
+        self.extra_args(&format!("{path}.extra_args"), &a.extra_args);
     }
 
     fn audio_tracks(&mut self, path: &str, tracks: &[AudioTrack]) {
@@ -971,6 +1250,7 @@ impl Validator {
         }
         self.burns(&format!("{path}.burn"), &v.burn);
         self.encoder_options(&format!("{path}.encoder_options"), &v.encoder_options);
+        self.extra_args(&format!("{path}.extra_args"), &v.extra_args);
     }
 
     fn rate_control(&mut self, path: &str, v: &VideoEncode) {
@@ -1162,6 +1442,84 @@ impl Validator {
                     &format!("{path}.pix_fmt"),
                     format!("{fmt:?} is 8-bit but the profile is a 10-bit profile").to_lowercase(),
                 );
+            }
+        }
+    }
+
+    /// `extra_args`: separate ffmpeg arguments for one output stream. An item that starts with
+    /// `-` and a letter is an option, the item after it its value; every problem names the item.
+    fn extra_args(&mut self, path: &str, args: &[String]) {
+        if args.len() > EXTRA_ARGS_MAX {
+            self.error(
+                path,
+                format!(
+                    "at most {EXTRA_ARGS_MAX} arguments are allowed (got {})",
+                    args.len()
+                ),
+            );
+        }
+        // The option the previous item named and whether it already has its value.
+        let mut open: Option<&str> = None;
+        let mut has_value = false;
+        for (i, arg) in args.iter().enumerate() {
+            let at = format!("{path}[{i}]");
+            if arg.is_empty() || arg.len() > EXTRA_ARG_MAX_BYTES {
+                self.error(
+                    &at,
+                    format!("each argument must be 1 to {EXTRA_ARG_MAX_BYTES} bytes"),
+                );
+                continue;
+            }
+            if !arg.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                self.error(&at, format!("argument {arg:?} must be printable ASCII"));
+                continue;
+            }
+            if extra_arg_is_option(arg) {
+                let name = &arg[1..];
+                let name_ok = name
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                    && name.len() <= 48
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+                if !name_ok {
+                    self.error(
+                        &at,
+                        format!(
+                            "{arg:?} is not a plain option name: use `-name` with letters, digits, `_` and `-` only; gammity adds the stream specifier itself"
+                        ),
+                    );
+                } else if let Some(why) = extra_arg_denied(name) {
+                    self.error(&at, format!("{arg:?} is not allowed: it {why}"));
+                }
+                open = Some(name);
+                has_value = false;
+                continue;
+            }
+            // A value.
+            let Some(option) = open else {
+                self.error(
+                    &at,
+                    format!(
+                        "{arg:?} is a value without an option: start with an option such as -bf"
+                    ),
+                );
+                continue;
+            };
+            if has_value {
+                self.error(
+                    &at,
+                    format!(
+                        "{arg:?} follows the value of -{option}: every option takes at most one value, so start the next with `-`"
+                    ),
+                );
+                continue;
+            }
+            has_value = true;
+            if let Some(why) = extra_arg_value_problem(Some(option), arg) {
+                self.error(&at, format!("{arg:?} {why}"));
             }
         }
     }

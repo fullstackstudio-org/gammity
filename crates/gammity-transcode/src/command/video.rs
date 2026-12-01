@@ -3,7 +3,8 @@
 //! Every video option is scoped with `:v` so it can never reach an audio encoder. Settings the
 //! encoder takes through a parameter string (`-x264-params`, `-x265-params`,
 //! `-svtav1-params`) are collected into one string of `key=value` pairs built from numbers and
-//! enums only. The user's `encoder_options` come last, as separate `-key:v value` arguments.
+//! enums only. The user's `encoder_options` and then `extra_args` come last, as separate `-key:v value`
+//! arguments.
 
 use gammity_config::model::{Interlace, PixFmt, RateControl, Resize, VideoCodec, VideoEncode};
 
@@ -478,6 +479,8 @@ pub(super) fn plan(
     for (key, value) in &v.encoder_options {
         opt(&mut args, key, value);
     }
+    // Free arguments come after everything gammity set, so they can override it.
+    args.extend(super::scope_extra(&v.extra_args, ":v"));
     Ok(EncodePlan {
         ordinal,
         encoder,

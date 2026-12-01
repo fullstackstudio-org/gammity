@@ -118,6 +118,8 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
             args.push(format!("-{name}{scope}"));
             args.push(value.clone());
         }
+        // After gammity's own options, so the operator's arguments can override them.
+        args.extend(super::scope_extra(&a.extra, &scope));
         if wildcard {
             if let Some(l) = a.language.as_deref() {
                 args.extend(language_args(None, Some(l)));

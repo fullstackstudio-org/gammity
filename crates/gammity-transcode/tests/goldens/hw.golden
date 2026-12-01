@@ -1229,6 +1229,7 @@
 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
 -forced-idr:v 1
 -spatial-aq:v 1
+-bf:v 2
 -map 0:a?
 -c:a aac
 -ar:a 48000

@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Transcoding: copy one track type and custom ffmpeg options. In the dashboard every rendition has **Video:
+  Transcode | Copy from source** and **Audio: Transcode | Copy from source** (the default audio and each mapped
+  audio track too; copying hides the encoder fields), subtitles and data tracks are Copy or Drop, and a ladder
+  that copies everything gets a hint (and a validation warning). Under Advanced: "Extra encoder options" (the
+  existing `encoder_options`, checked while typing with the allowed pattern in the help text) and the new
+  "Custom ffmpeg arguments". New `extra_args` on `video` and `audio`: separate ffmpeg arguments (never a shell
+  string) placed after gammity's own options in the stream's position, so they can override encoder settings
+  (`-bf 0`, `-x264-params ...`, `-tune`). Options that add inputs, outputs or files, filters, or change the
+  mapping, container or timestamps (AD-36) are refused, as are URLs, paths and file names; at most 32 arguments of
+  256 printable ASCII bytes. The effective command shows under "Counters and command" and in the transcoder
+  status. See docs/transcoding.md, "Copy one track type, custom options".
 - "Keep me signed in" for the dashboard: the sign-in page offers a checkbox that keeps the browser signed in for
   `auth.remember_days` (new, default 30, `0` turns it off; Settings, Access) after its last visit, also across a
   restart of gammity. The server keeps only SHA-256 hashes of the random tokens in `<data_dir>/auth/remember.json`

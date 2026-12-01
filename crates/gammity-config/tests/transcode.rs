@@ -1108,3 +1108,267 @@ fn the_example_config_is_valid() {
     assert!(found.is_empty(), "{}", support::render(&found));
     assert_eq!(loaded.config.transcoders.len(), 1);
 }
+
+// ---- extra_args -----------------------------------------------------------------------------
+
+fn args(list: &[&str]) -> Value {
+    json!(list)
+}
+
+#[test]
+fn extra_args_accept_encoder_overrides() {
+    let at = format!("{HD}.extra_args");
+    assert_valid(&with(&at, args(&["-bf", "0"])));
+    assert_valid(&with(&at, args(&["-tune", "zerolatency"])));
+    assert_valid(&with(
+        &at,
+        args(&["-x264-params", "keyint=50:bframes=0:scenecut=0"]),
+    ));
+    // A negative number is a value, not an option; an option may stand without a value.
+    assert_valid(&with(
+        &at,
+        args(&["-qmin", "-1", "-strict", "experimental"]),
+    ));
+    assert_valid(&with(&at, args(&["-bf", "0", "-flags", "+cgop"])));
+    assert_valid(&with(&at, args(&[])));
+}
+
+#[test]
+fn extra_args_refuse_every_denied_class() {
+    let at = format!("{HD}.extra_args");
+    for denied in [
+        "-i",
+        "-f",
+        "-y",
+        "-n",
+        "-map",
+        "-filter_complex",
+        "-lavfi",
+        "-filter_script",
+        "-vf",
+        "-af",
+        "-filter",
+        "-reinit_filter",
+        "-progress",
+        "-report",
+        "-stats",
+        "-stats_period",
+        "-stats_enc_pre",
+        "-dump",
+        "-dump_attachment",
+        "-attach",
+        "-copyts",
+        "-start_at_zero",
+        "-protocol_whitelist",
+        "-vsync",
+        "-fps_mode",
+        "-c",
+        "-codec",
+        "-metadata",
+        "-shortest",
+        "-t",
+        "-ss",
+        "-an",
+        "-hwaccel",
+        "-mpegts_flags",
+    ] {
+        let found = errors(&with(&at, args(&[denied, "1"])));
+        assert!(
+            found
+                .iter()
+                .any(|i| i.path == format!("{at}[0]") && i.message.contains("not allowed")),
+            "{denied} must be refused: {found:?}"
+        );
+    }
+    assert_error(
+        &with(&at, args(&["-i", "x"])),
+        &format!("{at}[0]"),
+        "\"-i\" is not allowed",
+    );
+    assert_error(
+        &with(&at, args(&["-bf", "0", "-vf", "scale=1:1"])),
+        &format!("{at}[2]"),
+        "filters are typed",
+    );
+    assert_error(&with(&at, args(&["-copyts"])), &format!("{at}[0]"), "AD-36");
+}
+
+#[test]
+fn extra_args_refuse_urls_paths_and_files() {
+    let at = format!("{HD}.extra_args");
+    for bad in [
+        "http://example.invalid/x",
+        "rtmp://example.invalid/live",
+        "/etc/passwd",
+        "dir/file",
+        "../x",
+        ".hidden",
+        "@list",
+        "file:out.txt",
+        "pipe:1",
+        "unix:sock",
+    ] {
+        let found = errors(&with(&at, args(&["-tune", bad])));
+        assert!(
+            found.iter().any(|i| i.path == format!("{at}[1]")),
+            "value {bad:?} must be refused: {found:?}"
+        );
+    }
+    // A file named inside a parameter list.
+    assert_error(
+        &with(&at, args(&["-x264-params", "stats=run.log:bframes=0"])),
+        &format!("{at}[1]"),
+        "inside the parameter list",
+    );
+    assert_error(
+        &with(&at, args(&["-x265-params", "pass=2"])),
+        &format!("{at}[1]"),
+        "inside the parameter list",
+    );
+}
+
+#[test]
+fn extra_args_have_shape_and_limits() {
+    let at = format!("{HD}.extra_args");
+    // A value without an option, and two values in a row.
+    assert_error(
+        &with(&at, args(&["0"])),
+        &format!("{at}[0]"),
+        "value without an option",
+    );
+    assert_error(
+        &with(&at, args(&["-bf", "0", "1"])),
+        &format!("{at}[2]"),
+        "at most one value",
+    );
+    // The stream specifier is gammity's.
+    assert_error(
+        &with(&at, args(&["-bf:v", "0"])),
+        &format!("{at}[0]"),
+        "plain option name",
+    );
+    assert_error(
+        &with(&at, args(&["--bf", "0"])),
+        &format!("{at}[0]"),
+        "plain option name",
+    );
+    // Printable ASCII, 1 to 256 bytes, at most 32 items.
+    assert_error(
+        &with(&at, args(&["-tune", "caf\u{e9}"])),
+        &format!("{at}[1]"),
+        "printable ASCII",
+    );
+    assert_error(
+        &with(&at, args(&["-tune", "a\nb"])),
+        &format!("{at}[1]"),
+        "printable ASCII",
+    );
+    assert_error(
+        &with(&at, args(&["-tune", ""])),
+        &format!("{at}[1]"),
+        "1 to 256 bytes",
+    );
+    let long = "a".repeat(257);
+    assert_error(
+        &with(&at, args(&["-tune", &long])),
+        &format!("{at}[1]"),
+        "1 to 256 bytes",
+    );
+    assert_valid(&with(&at, args(&["-tune", &"a".repeat(256)])));
+    let many: Vec<String> = (0..33).map(|n| format!("-o{n}")).collect();
+    assert_error(&with(&at, json!(many)), &at, "at most 32 arguments");
+    let ok: Vec<String> = (0..32).map(|n| format!("-o{n}")).collect();
+    assert_valid(&with(&at, json!(ok)));
+}
+
+#[test]
+fn audio_extra_args_follow_the_same_rules() {
+    let aud = "transcoders[0].audio";
+    let extra = |list: Value| with(aud, json!({ "codec": "aac", "extra_args": list }));
+    assert_valid(&extra(json!(["-aac_coder", "twoloop"])));
+    assert_error(
+        &extra(json!(["-af", "volume=2"])),
+        &format!("{aud}.extra_args[0]"),
+        "not allowed",
+    );
+    assert_error(
+        &extra(json!(["-q", "/x"])),
+        &format!("{aud}.extra_args[1]"),
+        "path or a URL",
+    );
+    // A copy has no encoder.
+    assert_error(
+        &with(
+            aud,
+            json!({ "codec": "copy", "extra_args": ["-aac_coder", "fast"] }),
+        ),
+        &format!("{aud}.extra_args"),
+        "copy",
+    );
+    // Per-track and per-rendition audio is checked too.
+    assert_error(
+        &with(
+            "transcoders[0].audio_tracks",
+            json!([{ "index": 0, "audio": { "extra_args": ["-map", "1"] } }]),
+        ),
+        "transcoders[0].audio_tracks[0].audio.extra_args[0]",
+        "not allowed",
+    );
+    assert_error(
+        &with(
+            "transcoders[0].renditions[0].audio",
+            json!({ "extra_args": ["-i", "1"] }),
+        ),
+        "transcoders[0].renditions[0].audio.extra_args[0]",
+        "not allowed",
+    );
+}
+
+#[test]
+fn a_ladder_that_copies_everything_is_warned_about() {
+    let mut c = config();
+    c["transcoders"][0]["renditions"] = json!([
+        { "id": "a", "video": "copy", "audio": { "codec": "copy" } },
+        { "id": "b", "video": "copy" }
+    ]);
+    // `b` has the default audio (AAC): it still encodes.
+    assert!(
+        support::warnings(&c)
+            .iter()
+            .all(|w| !w.message.contains("nothing is transcoded"))
+    );
+    c["transcoders"][0]["audio"] = json!({ "codec": "copy" });
+    assert_warning(&c, "transcoders[0].renditions", "nothing is transcoded");
+    // Copy video with transcoded audio is the audio-only transcode.
+    c["transcoders"][0]["renditions"] =
+        json!([{ "id": "a", "video": "copy", "audio": { "codec": "aac", "bitrate_kbps": 96 } }]);
+    assert_valid(&c);
+    assert!(
+        support::warnings(&c)
+            .iter()
+            .all(|w| !w.message.contains("nothing is transcoded"))
+    );
+}
+
+#[test]
+fn extra_args_round_trip() {
+    let mut c = config();
+    set(&mut c, &format!("{HD}.extra_args"), args(&["-bf", "0"]));
+    set(
+        &mut c,
+        "transcoders[0].audio",
+        json!({ "codec": "aac", "extra_args": ["-aac_coder", "fast"] }),
+    );
+    let cfg = load_str(&c.to_string()).unwrap().config;
+    let t = &cfg.transcoders[0];
+    let Video::Encode(v) = &t.renditions[0].video else {
+        panic!("encode")
+    };
+    assert_eq!(v.extra_args, ["-bf", "0"]);
+    assert_eq!(t.audio.as_ref().unwrap().extra_args, ["-aac_coder", "fast"]);
+    let again = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(
+        again["transcoders"][0]["renditions"][0]["video"]["extra_args"],
+        json!(["-bf", "0"])
+    );
+}

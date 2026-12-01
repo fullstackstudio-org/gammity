@@ -1152,6 +1152,7 @@ fn device_plan(
     for (key, value) in &v.encoder_options {
         video::opt(&mut args, key, value);
     }
+    args.extend(super::scope_extra(&v.extra_args, ":v"));
     Ok(EncodePlan {
         ordinal,
         encoder,

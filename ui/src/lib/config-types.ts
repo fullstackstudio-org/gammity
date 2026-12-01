@@ -129,6 +129,11 @@ export interface AudioProfile {
    * `^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or
    * filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`. */
   encoder_options?: Record<string, string>;
+  /** Extra ffmpeg arguments for this output stream, one list item per argument: see the
+   * video `extra_args` (same rules). gammity adds the stream specifier (`-q:a` for `-q`)
+   * and places them after its own options. Not with `codec: "copy"`. A transcoder that
+   * sets them in a rendition's audio replaces the list of the transcoder's default audio. */
+  extra_args?: string[];
   /** Channel layout; exclusive with `channels`. */
   layout?: ChannelLayout | null;
   /** Loudness normalisation. */
@@ -4235,6 +4240,14 @@ export interface VideoEncode {
    * stream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add
    * inputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`. */
   encoder_options?: Record<string, string>;
+  /** Extra ffmpeg arguments for this output stream, one list item per argument (never a shell
+   * string): an option such as `-bf`, then its value `0`. gammity adds the stream specifier
+   * (`-bf:v`) and places them after its own options, so they can override encoder settings
+   * (`-x264-params`, `-tune`, `-bf`). Options that add inputs, outputs, files, filters or
+   * change the timestamps or the container are refused; at most 32 arguments of at most 256
+   * printable ASCII characters, no paths and no URLs. A wrong argument can stop the
+   * transcoder. */
+  extra_args?: string[];
   /** Output frame rate. Default: the source rate. */
   fps?: Fps | null;
   /** Height in pixels (even). */

@@ -1,15 +1,20 @@
 <script lang="ts">
-  // One rendition of a ladder: its id, the video (copy, or an encoder setup whose codec is
-  // checked against the probe) and an audio setup of its own. The key settings are in front; the
-  // rest of the video settings (profile level, B-frames, interlace, encoder options, logo,
-  // burn-ins, ...) sit under "More options", drawn from the config schema.
+  // One rendition of a ladder: its id, the video (transcode it, with a codec checked against the
+  // probe, or copy it from the source) and the audio (use the default of the transcoder, transcode
+  // it or copy it from the source). Copying hides the encoder fields. The key settings are in
+  // front; the rest of the video settings (profile level, B-frames, interlace, logo, burn-ins, ...)
+  // sit under "More options", and the private encoder options and custom ffmpeg arguments under
+  // "Advanced".
   import { codecChoice, type Caps } from '../../transcode/caps';
   import type { FormContext } from '../../form/context.svelte';
   import Field from '../../form/Field.svelte';
-  import { clone } from '../../streamedit';
+  import { audioMode } from '../../transcode/copy';
   import type { SchemaModel } from '../../schema';
+  import AdvancedEncoder from './AdvancedEncoder.svelte';
+  import AudioEditor from './AudioEditor.svelte';
   import FlagSelect from './FlagSelect.svelte';
   import FpsInput from './FpsInput.svelte';
+  import Segmented from './Segmented.svelte';
 
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -44,7 +49,6 @@
   const uid = $props.id();
   const isCopy = $derived(value.video === 'copy');
   const videoNode = { $ref: '#/$defs/VideoEncode' };
-  const audioNode = { $ref: '#/$defs/AudioProfile' };
   const idProps = $derived(model.shape(model.def('Rendition') ?? {}).node.properties ?? {});
   const CODECS = ['h264', 'hevc', 'mpeg2', 'av1'];
   const options = $derived(
@@ -54,11 +58,12 @@
     }),
   );
   const summary = $derived.by(() => {
-    if (isCopy) return 'video copied';
+    const audio = { inherit: '', encode: ', audio transcoded', copy: ', audio copied' }[audioMode(value.audio)];
+    if (isCopy) return `video copied${audio}`;
     const v = value.video ?? {};
     const size = v.width || v.height ? `${v.width ?? 'auto'}x${v.height ?? 'auto'}` : 'source size';
     const rate = v.bitrate_kbps ? `${v.bitrate_kbps} kbit/s` : v.crf != null ? `crf ${v.crf}` : 'default rate';
-    return `${v.codec ?? 'h264'}, ${size}, ${rate}`;
+    return `${v.codec ?? 'h264'}, ${size}, ${rate}${audio}`;
   });
 
   function setCopy(copy: boolean) {
@@ -82,22 +87,30 @@
   <div class="body">
     <div class="grid">
       <Field node={idProps.id} bind:value={value.id} path="{path}.id" required label="Rendition id" />
-      <label class="inl copy"><input type="checkbox" {disabled} checked={isCopy} onchange={(e) => setCopy(e.currentTarget.checked)} /> Copy the source video (no video encoding)</label>
     </div>
+
+    <Segmented
+      label="Video"
+      value={isCopy ? 'copy' : 'encode'}
+      options={[
+        { value: 'encode', label: 'Transcode' },
+        { value: 'copy', label: 'Copy from source' },
+      ]}
+      {disabled}
+      onchange={(v) => setCopy(v === 'copy')}
+      hint={isCopy ? 'The source video is passed through untouched: no decoding, no encoder settings, the same picture size and keyframes as the source.' : undefined}
+    />
 
     {#if !isCopy && value.video && typeof value.video === 'object'}
       <div class="grid">
         <FlagSelect id="{uid}-codec" label="Codec" bind:value={value.video.codec} {options} {disabled} />
         <FpsInput id="{uid}-fps" label="Frame rate" bind:value={value.video.fps} {disabled} error={ctx.at(`${path}.video.fps`).join(' ') || undefined} />
       </div>
-      <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={['codec', 'fps']} bare />
+      <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={['codec', 'fps', 'encoder_options', 'extra_args']} bare />
+      <AdvancedEncoder target={value.video} path="{path}.video" {disabled} />
     {/if}
 
-    <details class="aud" open={value.audio !== undefined && value.audio !== null}>
-      <summary>Audio of this rendition</summary>
-      <p class="t-small hint">Without its own audio the rendition uses the default audio of the transcoder.</p>
-      <Field node={audioNode} bind:value={value.audio} path="{path}.audio" label="Audio for this rendition" />
-    </details>
+    <AudioEditor bind:value={value.audio} path="{path}.audio" label="Audio" inheritable {caps} {disabled} />
   </div>
 </div>
 
@@ -137,27 +150,5 @@
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
     gap: 14px 18px;
     align-items: start;
-  }
-  .inl {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 14px;
-    cursor: pointer;
-  }
-  .copy {
-    align-self: center;
-    grid-column: span 2;
-  }
-  .aud summary {
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--accent);
-    width: fit-content;
-  }
-  .aud .hint {
-    margin: 6px 0 10px;
-    color: var(--muted);
   }
 </style>
