@@ -618,6 +618,80 @@ https://tv.example.net/hls/news/index.m3u8?token=...
   `X-Forwarded-Proto: https`); without a `Host` header they are relative.
 - A playlist never starts an on-demand stream.
 
+## Embeddable player and track selection
+
+A stream with an HLS output has a player page that works in an `<iframe>` on any site, and every play protocol
+that carries MPEG-TS takes a per-request track selection.
+
+### The player page
+
+```html
+<iframe src="https://tv.example.net/embed/news?token=..." allow="autoplay; fullscreen"
+        style="border:0;width:100%;aspect-ratio:16/9"></iframe>
+```
+
+`GET /embed/{stream}` and `GET /{stream}/embed.html` (a stream called `embed` uses `/embed/embed`) are on every
+listener with the `play` role. The stream page of the dashboard shows the address and the `<iframe>` code under the
+preview (the Player tab). The page is a `<video>` with a small control bar (play, mute, full screen, and a seek
+bar where there is something to seek in); it is light, bundled in the binary and makes no request to any other
+site. The script is a few KiB; hls.js (a separate file) is only loaded when a browser has no native HLS.
+
+| Query parameter | Effect |
+| --- | --- |
+| `token` | Passed on to every media request, like for any other play address. |
+| `tracks`, `alang` | Track selection, see below; passed on to every media request. |
+| `from` | Plays the archive from that moment to the live edge (needs a `dvr` section). Unix seconds, `-300` (five minutes ago) or an ISO time (`2026-12-01T10:00:00Z`). The seek bar covers the archive and a "Go live" button comes back to the edge. |
+| `mode=realtime` | Plays over WebRTC (WHEP) when the stream offers it, else HLS. |
+| `autoplay=1`, `muted=1` | Start at once (always muted: browsers allow nothing else) and start muted. Without `autoplay` a play button starts the stream, so a page that nobody watches opens no session and starts no on-demand stream. |
+
+Keyboard: space or `k` plays and pauses, the arrow keys seek 10 seconds, `m` mutes, `f` goes full screen.
+
+- **Access** is the access of a play request. The page asks the access gate (`auth.play`, `streams[].play`, an
+  HLS output's `play`, tokens, users, access backends) the question its media requests will ask, with protocol
+  `hls`, and gives a refused viewer the same status and reason as a refused HLS client. It takes no connection slot
+  and starts nothing: the viewer's session starts with the first playlist request.
+- **Which output**: the stream's HLS output with TS segments, else its HLS output with fMP4 segments (not with a
+  track selection, which filters TS packets). A stream with no HLS output but a `dvr` section serves the page for
+  `from=` only. Anything else is a 404.
+- **Framing**: only pages of the same origin can put the player in a frame, unless `http.embed_origins` lists the
+  origin of the page that does (`"http": { "embed_origins": ["https://www.example.net"] }`, exact
+  `scheme://host[:port]`). The page sends `Content-Security-Policy: frame-ancestors 'self' <origins>`, and
+  `X-Frame-Options: SAMEORIGIN` while the list is empty. The same policy keeps the page to its own origin: no
+  third-party script, style, image, media or connection, and no inline script or style. A change of the list is a
+  change of `http`, which restarts the listeners.
+- The page is never cached (its address carries the token) and is not indexed (`noindex`, `no-referrer`).
+
+### Track selection: `tracks` and `alang`
+
+```
+https://tv.example.net/play/news?tracks=v1a2          HTTP-TS: the first video and the second audio stream
+https://tv.example.net/hls/news/index.m3u8?alang=nld  HLS: the video and the Dutch audio (add tracks=v1)
+https://tv.example.net/embed/news?tracks=a2           the player, with the second audio stream only
+```
+
+- `tracks` is a list of selectors, a letter and a number counted from 1 in the order of the programme's PMT
+  (the Flussonic convention): `v1` the first video stream, `a2` the second audio stream, `t1` the first text
+  stream (DVB subtitles and teletext). Separators (`,`, `-`, `_`) are optional: `a2v1` and `v1,a2` are the same.
+- `alang=nld,eng` selects audio streams by language (ISO 639-2, three letters) and adds them to `tracks`.
+- **Only what is named is delivered**: `tracks=a2` is the second audio stream alone, `tracks=v1` has no audio. The
+  PAT and PMT are rewritten to list exactly those streams, every other table (SDT, EIT, NIT, TDT) and CA stream is
+  left out, and nothing else is copied. A selection that names a stream the programme does not have delivers the
+  tables and no stream. The continuity counters of the delivered streams are the input's, so they stay continuous. A
+  PCR that sits on a stream that is not selected keeps flowing as packets with a PCR and no payload, so the clock
+  survives (an audio-only selection of a stream with the PCR on the video PID shows the video PID with those
+  packets only).
+- A malformed value (`tracks=a0`, `tracks=x1`, `alang=nl`, more than 16 selectors) is a `400`, never ignored: a
+  player that asks for one audio stream must not get all of them.
+- Works on **HTTP-TS** (the connection is filtered continuously and joins the output's own `filter`: it gets what both
+  let through), on **HLS with TS segments** (every segment of the request is filtered; the playlist keeps the query on
+  its segment URIs, so the selection travels along, and the segment lengths are the filtered ones), and on the **DVR
+  catch-up playlists and segments** (`/dvr/{stream}/...`) under the same rule. Everything that cannot be filtered
+  refuses a selection with `400` instead of delivering all streams: HLS with `encryption`, an archive with
+  `encryption`, fMP4 and DASH outputs and the archive's other forms (`timeshift_*.ts`, `archive-*.ts`, MP4, DASH). A selection is part of the URL, so a CDN caches one
+  copy per selection.
+- RTMP and RTSP play are not covered yet: both serve one conversion that all players share (RTMP carries a single
+  audio and video track); a per-player selection there needs a conversion per selection.
+
 ## "No signal" slate: the `image` input
 
 An `image` input turns a still picture (PNG or JPEG) into a transport stream: H.264 video of the picture, scaled

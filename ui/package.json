@@ -6,7 +6,7 @@
   "license": "Apache-2.0 OR MIT",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.embed.config.ts",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test:unit": "node --test test/*.test.ts",

@@ -9,7 +9,7 @@ export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'push';
 
 export interface PlayUrl {
   group: PlayGroup;
-  /** Protocol badge: `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `UDP`, `RTP`. */
+  /** Protocol badge: `Player` (the embeddable page), `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `UDP`, `RTP`. */
   protocol: string;
   /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
   output: string;
@@ -77,6 +77,10 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
     switch (o.type) {
       case 'hls':
         out.push({ group: 'web', protocol: 'HLS', output: o.id, url: `${base}${path().replace(/\/$/, '')}/index.m3u8`, enabled });
+        // The player page (task 16.10) plays the first HLS output of the stream.
+        if (!out.some((u) => u.protocol === 'Player')) {
+          out.push({ group: 'web', protocol: 'Player', output: o.id, url: `${base}/embed/${stream.id}`, enabled });
+        }
         break;
       case 'dash':
         out.push({ group: 'web', protocol: 'DASH', output: o.id, url: `${base}${path().replace(/\/$/, '')}/manifest.mpd`, enabled });
@@ -139,6 +143,8 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
 /** Embed code for a player page: HLS plays natively in Safari, DASH needs dash.js. */
 export function embedCode(protocol: string, url: string): string | null {
   switch (protocol) {
+    case 'Player':
+      return `<iframe src="${url}" allow="autoplay; fullscreen" style="border:0;width:100%;aspect-ratio:16/9"></iframe>`;
     case 'HLS':
       return `<video controls autoplay muted playsinline src="${url}"></video>`;
     case 'DASH':

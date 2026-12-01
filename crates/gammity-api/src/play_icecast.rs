@@ -72,6 +72,7 @@ pub(super) async fn serve(
             user_agent: client.user_agent.clone(),
             user: client.user.clone(),
             query: client.query.clone(),
+            filter: None,
         },
         meta,
     );

@@ -32,6 +32,8 @@ More about HLS elsewhere:
 - SCTE-35 ad markers (`ad_markers`, `split_at_cues`): [scte35.md](scte35.md).
 - Subtitle renditions: [subtitles.md](subtitles.md).
 - The M3U playlist of all channels: [operations.md](operations.md#m3u-playlists).
+- The embeddable player page and `?tracks=` / `?alang=` (only some of the streams in the segments of an output with TS
+  segments): [operations.md](operations.md#embeddable-player-and-track-selection).
 - Testing in a browser (hls.js): [testing.md](testing.md#hls-in-hlsjs).
 - ABR ladders (`variants`): [below](#abr-ladders-variants) and
   [transcoding.md](transcoding.md#adaptive-bitrate-task-139).

@@ -360,6 +360,12 @@ pub struct HttpConfig {
     /// `ui.servers`. Cookie sessions are never accepted from these origins. Default: none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cors_origins: Vec<String>,
+    /// Origins (`https://www.example.net`) whose pages may show the embeddable player
+    /// (`/embed/{stream}`, `/{stream}/embed.html`) in a frame. The player page sends
+    /// `Content-Security-Policy: frame-ancestors` with these origins (and its own); without
+    /// any, only pages of the same origin can frame it. Default: none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub embed_origins: Vec<String>,
     /// Serve `/metrics` (Prometheus) on listeners with the `play` role without any
     /// authentication. Off by default: `/metrics` is then only served on listeners with the
     /// `api` role, to API tokens and users of any dashboard role (and to localhost while no

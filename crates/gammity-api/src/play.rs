@@ -44,6 +44,8 @@ mod dash;
 pub(crate) mod dvr;
 #[cfg(test)]
 pub(crate) use dvr::{DvrFile, parse_file as dvr_parse_file};
+#[path = "play_embed.rs"]
+mod embed;
 #[path = "play_epg.rs"]
 mod epg;
 #[path = "play_hls.rs"]
@@ -68,6 +70,8 @@ pub struct PlayState {
     exports: Option<gammity_epg::ExportManager>,
     /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
+    /// `http.embed_origins`: the origins whose pages may frame the embeddable player.
+    embed_origins: Arc<ArcSwap<Vec<String>>>,
     /// The guide, for `programme-{unix}.m3u8` of the archive routes, see
     /// [`PlayState::with_epg_store`].
     epg: Option<gammity_epg::EpgStore>,
@@ -93,6 +97,7 @@ impl PlayState {
             auth: None,
             exports: None,
             epg: None,
+            embed_origins: Arc::new(ArcSwap::from_pointee(Vec::new())),
             trusted_proxies: Arc::new(ArcSwap::from_pointee(Vec::new())),
             cors_origin: Arc::new(arc_swap::ArcSwapOption::from_pointee(
                 HeaderValue::from_static("*"),
@@ -157,6 +162,12 @@ impl PlayState {
     /// (`http.trusted_proxies`). Takes effect for the next client, on all clones of this state.
     pub fn set_trusted_proxies(&self, proxies: Vec<Cidr>) {
         self.trusted_proxies.store(Arc::new(proxies));
+    }
+
+    /// Sets the origins whose pages may show the embeddable player in a frame
+    /// (`http.embed_origins`). Takes effect for the next page, on all clones of this state.
+    pub fn set_embed_origins(&self, origins: Vec<String>) {
+        self.embed_origins.store(Arc::new(origins));
     }
 
     /// Serves the XMLTV exports with `http: true` at `/epg/{id}.xml` and `/epg/{id}.xml.gz`
@@ -297,6 +308,9 @@ async fn serve_once(
         if let Some(response) = preview::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }
+        if let Some(response) = embed::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
         if let Some(response) = hls::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }
@@ -360,6 +374,12 @@ async fn serve_once(
         return Some(hls::refusal(&decision));
     }
 
+    // The tracks the client asked for (`?tracks=a2v1`, `?alang=nld`); a malformed value is a
+    // 400 (after the access check, so a refused client learns nothing from it).
+    let selection = match gammity_output::tracks::parse_query(uri.query()) {
+        Ok(selection) => selection,
+        Err(e) => return Some(bad_tracks(&e)),
+    };
     // A stream or a multiplex: they share the id space (MUX-AD-2).
     let Some(info) = state.view.publisher(endpoint.stream()) else {
         return Some(unavailable("stream not available"));
@@ -377,6 +397,7 @@ async fn serve_once(
             user_agent,
             user: decision.user.clone(),
             query,
+            filter: selection.filter(),
         },
     ) {
         Ok(client) => {
@@ -485,6 +506,14 @@ pub fn forwarded_client(
         Some(ip) => Some(SocketAddr::new(ip.to_canonical(), 0)),
         None => peer,
     }
+}
+
+/// `400` for a malformed `tracks` or `alang` parameter.
+pub(crate) fn bad_tracks(error: &gammity_output::tracks::TrackError) -> Response {
+    let mut r = (StatusCode::BAD_REQUEST, format!("{error}\n")).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 fn unavailable(message: &'static str) -> Response {

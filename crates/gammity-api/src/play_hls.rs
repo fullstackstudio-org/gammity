@@ -111,6 +111,22 @@ pub(super) async fn serve(
         Ok(client) => client,
         Err(response) => return Some(with_cors(state, *response)),
     };
+    // `?tracks=` / `?alang=`: the TS segments of this request carry only the chosen streams
+    // (the playlists keep the query on every segment URI, so the choice travels along).
+    let selection = match gammity_output::tracks::parse_query(uri.query()) {
+        Ok(selection) => selection,
+        Err(e) => return Some(with_cors(state, super::bad_tracks(&e))),
+    };
+    let tracks = selection.filter();
+    if tracks.is_some() && endpoint.cipher().is_some() {
+        return Some(with_cors(
+            state,
+            no_store(
+                StatusCode::BAD_REQUEST,
+                "tracks cannot be combined with the encryption of this output\n".to_owned(),
+            ),
+        ));
+    }
     // An on-demand output starts its segmenter now and a playlist request waits for the
     // first segments (after the access check: a refused request starts nothing).
     endpoint.demand(&resource).await;
@@ -136,6 +152,21 @@ pub(super) async fn serve(
             r
         }
         HlsReply::Segment { parts, len } => {
+            let (parts, len) = match &tracks {
+                Some(filter) => {
+                    // A low-latency part has no PAT or PMT of its own: the programme comes
+                    // from the stream's snapshot.
+                    let seed = state
+                        .view
+                        .publisher(endpoint.stream())
+                        .map(|info| info.psi.chunks())
+                        .unwrap_or_default();
+                    let parts = gammity_output::tracks::filter_segment(&parts, filter, &seed);
+                    let len = gammity_output::tracks::total_len(&parts);
+                    (parts, len)
+                }
+                None => (parts, len),
+            };
             let body = if head {
                 Body::empty()
             } else {
@@ -151,6 +182,10 @@ pub(super) async fn serve(
             h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
             r
         }
+        HlsReply::Mp4(_) if tracks.is_some() => no_store(
+            StatusCode::BAD_REQUEST,
+            "tracks selection works on TS segments only (not on fMP4 outputs)\n".to_owned(),
+        ),
         HlsReply::Mp4(data) => mp4_response(data, "video/mp4", head),
         HlsReply::WebVtt(text) => mp4_response(Bytes::from(text), "text/vtt; charset=utf-8", head),
         HlsReply::Srt(text) => srt_response(text, head),

@@ -44,6 +44,15 @@ impl Validator {
                 );
             }
         }
+        for (i, origin) in c.http.embed_origins.iter().enumerate() {
+            if !is_origin(origin) {
+                self.error(
+                    &format!("http.embed_origins[{i}]"),
+                    "must be an origin: http:// or https://, a host and an optional port, \
+                     without a path or a trailing slash",
+                );
+            }
+        }
         if c.settings
             .data_dir
             .as_deref()

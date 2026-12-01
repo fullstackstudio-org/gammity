@@ -14,6 +14,9 @@ export default defineConfig({
   outputDir: 'e2e/.run/results',
   use: {
     baseURL: `http://127.0.0.1:${port}`,
+    // GAMMITY_E2E_CHANNEL=chrome runs the tests in an installed Google Chrome instead of the
+    // Playwright download (no `playwright install` needed).
+    channel: process.env.GAMMITY_E2E_CHANNEL || undefined,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

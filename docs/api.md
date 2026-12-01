@@ -1481,6 +1481,9 @@ Any dashboard role. What is on and next for one channel: `source`, `channel`, `a
 GET /metrics
 GET /playlist.m3u8
 GET /playlist.m3u
+GET /embed/{stream}
+GET /{stream}/embed.html
+GET /embed-assets/{file}
 ```
 
 `GET /metrics` is the Prometheus text format; same login rules as the API (any dashboard role or API token). On a
@@ -1488,6 +1491,12 @@ listener with only the `play` role it is served without login when `http.metrics
 [operations.md](operations.md). `GET /playlist.m3u8` and `/playlist.m3u` are the M3U playlist of the streams the
 requester may play, on listeners with the `play` role when `http.playlist.enabled` is true; see
 [operations.md](operations.md).
+
+`GET /embed/{stream}` and `GET /{stream}/embed.html` are the embeddable player page of a stream with an HLS output
+(or an archive, for `?from=`), `GET /embed-assets/{file}` its script and styles; on listeners with the `play` role,
+under the access rules of a play request. `?tracks=` and `?alang=` on the HTTP-TS, HLS and DVR segment routes
+deliver only the chosen streams (`400` for a malformed value). The framing origins are `http.embed_origins`. See
+[operations.md](operations.md#embeddable-player-and-track-selection).
 
 `/link/v1/...` is the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing
 else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:

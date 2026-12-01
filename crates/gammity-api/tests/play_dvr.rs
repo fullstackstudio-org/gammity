@@ -325,6 +325,48 @@ async fn vod_playlist_segments_and_the_flussonic_alias() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_track_selection_travels_through_the_playlist_to_the_archived_segments() {
+    let f = fixture("dvr-tracks").await;
+    let from_s = f.t0 / 1000 + 3;
+    let r = get(
+        f.addr,
+        &format!("/dvr/news/index-{from_s}-60.m3u8?token=t&tracks=a1"),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let text = r.text();
+    let uris = segment_uris(&text);
+    assert!(!uris.is_empty());
+    assert!(
+        uris.iter().all(|u| u.ends_with(".ts?token=t&tracks=a1")),
+        "{text}"
+    );
+
+    // The recorded test segments carry no PAT or PMT, so the filter cannot tell what the streams
+    // are and delivers none; the answer is still honest about its own length.
+    let r = get(f.addr, &format!("/dvr/news/{}", uris[0])).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("video/mp2t"));
+    assert_eq!(r.header("content-length"), Some("0"));
+    assert!(r.body.is_empty());
+    // Without a selection the archived bytes come back as before.
+    let r = get(f.addr, &format!("/dvr/news/{}.ts", f.t0)).await;
+    assert_eq!(r.status, 200);
+    assert!(!r.body.is_empty());
+    // A malformed selection is refused for playlist and segment alike.
+    for path in [
+        format!("/dvr/news/index-{from_s}-60.m3u8?tracks=a0"),
+        format!("/dvr/news/{}.ts?alang=nl", f.t0),
+        // Forms that cannot be filtered refuse a selection too.
+        format!("/dvr/news/archive-{from_s}-30.ts?tracks=a1"),
+        format!("/dvr/news/timeshift_abs-{from_s}.ts?tracks=a1"),
+    ] {
+        let r = get(f.addr, &path).await;
+        assert_eq!(r.status, 400, "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn event_and_sliding_playlists() {
     let f = fixture("dvr-live").await;
     // EVENT from inside the second run to the live edge.

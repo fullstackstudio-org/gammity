@@ -7,7 +7,7 @@
 
   let { urls }: { urls: PlayUrl[] } = $props();
 
-  const ORDER = ['HLS', 'DASH', 'HTTP-TS'];
+  const ORDER = ['HLS', 'Player', 'DASH', 'HTTP-TS'];
   const players = $derived(
     urls
       .filter((u) => u.group === 'web' && u.protocol !== 'JPEG' && u.enabled)
@@ -49,7 +49,9 @@
       <p class="note">
         {current.protocol === 'HLS'
           ? 'Plays natively in Safari; other browsers need an HLS player library such as hls.js.'
-          : 'Uses the dash.js player, loaded from its own site.'}
+          : current.protocol === 'Player'
+            ? 'A light player page that needs nothing from other sites. Another site can only frame it when its origin is in Settings > Network > Cross-origin and proxies (embed origins). Add ?token=… for a stream that needs one, and ?tracks=a2 or ?from=-300 to choose tracks or start in the archive.'
+            : 'Uses the dash.js player, loaded from its own site.'}
       </p>
     {:else}
       <p class="note">Open this address in a media player such as VLC or ffplay.</p>

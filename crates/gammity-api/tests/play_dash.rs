@@ -217,6 +217,13 @@ async fn dash_manifest_and_segments_over_http() {
     assert_eq!(r.header("access-control-allow-origin"), Some("*"));
     assert_eq!(request(addr, "/dash/nope/manifest.mpd").await.status, 404);
     assert_eq!(request(addr, "/dash/s1/what.txt").await.status, 404);
+    // A track selection filters TS packets: DASH refuses it instead of delivering everything.
+    let r = request(addr, "/dash/s1/manifest.mpd?tracks=a1").await;
+    assert_eq!(r.status, 400, "{}", r.text());
+    assert_eq!(
+        request(addr, "/dash/s1/manifest.mpd?alang=xx").await.status,
+        400
+    );
 
     // The fixture (2 s, a keyframe every second) at its own bit rate, so the media timeline
     // follows the wall clock as with a live source.

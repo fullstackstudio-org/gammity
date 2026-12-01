@@ -51,6 +51,10 @@ pub enum PidRef {
     AudioLang(Lang),
     /// The n-th audio stream of the input PMT, counted from 0.
     AudioIndex(u32),
+    /// The n-th video stream of the input PMT, counted from 0.
+    VideoIndex(u32),
+    /// The n-th text stream (DVB subtitles and teletext) of the input PMT, counted from 0.
+    TextIndex(u32),
     /// Every DVB subtitle stream.
     Subtitle,
     /// DVB subtitle streams in this language.
@@ -173,17 +177,13 @@ impl<'a> Facts<'a> {
                     out.push(pmt.pcr_pid);
                 }
             }
-            PidRef::AudioIndex(n) => {
-                let nth = pmt
-                    .streams
-                    .iter()
-                    .zip(&self.kinds)
-                    .filter(|(_, k)| **k == StreamKind::Audio)
-                    .nth(usize::try_from(n).unwrap_or(usize::MAX));
-                if let Some((s, _)) = nth {
-                    out.push(s.pid);
-                }
-            }
+            PidRef::AudioIndex(n) => self.nth_of(n, |k| k == StreamKind::Audio, out),
+            PidRef::VideoIndex(n) => self.nth_of(n, |k| k == StreamKind::Video, out),
+            PidRef::TextIndex(n) => self.nth_of(
+                n,
+                |k| matches!(k, StreamKind::Subtitle | StreamKind::Teletext),
+                out,
+            ),
             _ => {
                 for (i, s) in pmt.streams.iter().enumerate() {
                     if self.stream_matches(r, i) {
@@ -191,6 +191,21 @@ impl<'a> Facts<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// The PID of the `n`-th stream (counted from 0, PMT order) whose kind passes `want`.
+    fn nth_of(&self, n: u32, want: impl Fn(StreamKind) -> bool, out: &mut Vec<u16>) {
+        let nth = self
+            .input
+            .pmt
+            .streams
+            .iter()
+            .zip(&self.kinds)
+            .filter(|(_, k)| want(**k))
+            .nth(usize::try_from(n).unwrap_or(usize::MAX));
+        if let Some((s, _)) = nth {
+            out.push(s.pid);
         }
     }
 
@@ -216,7 +231,12 @@ impl<'a> Facts<'a> {
                 kind == Some(StreamKind::Data)
                     && self.codecs.get(i) != Some(&Codec::Other(gammity_ts::scte35::STREAM_TYPE))
             }
-            PidRef::Pid(_) | PidRef::Pmt | PidRef::Pcr | PidRef::AudioIndex(_) => false,
+            PidRef::Pid(_)
+            | PidRef::Pmt
+            | PidRef::Pcr
+            | PidRef::AudioIndex(_)
+            | PidRef::VideoIndex(_)
+            | PidRef::TextIndex(_) => false,
         }
     }
 
