@@ -4,8 +4,19 @@
 //!   memory ([`session`]) and the browser holds a random token in the `gammity_session`
 //!   cookie (`HttpOnly; SameSite=Strict; Path=/`, plus `Secure` when the request arrived over
 //!   HTTPS through a trusted proxy).
+//! - A user with two-factor authentication ([`totp`]) sends the code of the authenticator
+//!   app (or a recovery code) with the password in the same login request; without it the
+//!   login answers `401 two_factor_required` once the password is right (the usual pattern:
+//!   only someone who knows the password learns that it is right). Codes and passwords share
+//!   the login rate limit.
+//! - A session can be *pending* ([`Pending`]): the user must first choose a new password
+//!   (`must_change_password`, set for the default `admin` account) or set up two-factor
+//!   authentication (`auth.require_2fa`). Until then the session may only read `GET /auth/me`,
+//!   do that one step and log out; every other API route answers 403
+//!   (`password_change_required` / `two_factor_setup_required`) and play routes treat it as
+//!   not logged in.
 //! - Scripts use API tokens: `Authorization: Bearer <token>`, checked against the SHA-256
-//!   hashes in `api_tokens[]` ([`AuthState::identify`]).
+//!   hashes in `api_tokens[]` ([`AuthState::identify`]). Tokens are never pending.
 //! - Roles are enforced per route by the router's guard with the matrix in [`roles`].
 //! - CSRF: mutating requests must pass the `Origin` check (same host or loopback, see the
 //!   router) and, when authenticated by the session cookie, carry the session's CSRF token in
@@ -16,6 +27,10 @@
 //! - Sessions are checked against the *current* config on every request: a user that was
 //!   removed, disabled or whose `allow` list no longer contains the client loses access at
 //!   the next request after a reload; [`AuthState::prune`] also frees their memory.
+//! - There is no anonymous access. A config without users gets the default account
+//!   [`DEFAULT_USER`] / [`DEFAULT_PASSWORD`] at the first start (written by `gammity run`);
+//!   while a config has no users at all the API and the UI additionally only serve loopback
+//!   clients (see the router).
 //! - Stream access (play routes, SRT listener outputs, SRT publishers) goes through the
 //!   [`gammity_core::AccessGate`]; [`play_policy::PolicyDecider`] is the policy, which asks
 //!   the access backends of `auth.backends` ([`backend`]) when a policy names one.
@@ -29,14 +44,17 @@ pub mod rate_limit;
 pub mod refusal;
 pub mod roles;
 pub mod session;
+pub mod totp;
+pub(crate) mod two_factor;
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, header};
 use gammity_config::ConfigStore;
-use gammity_config::model::{Config, IpRule, Role};
+use gammity_config::model::{Config, IpRule, Role, User};
 
 use crate::dto::UserRole;
 use crate::play::forwarded_client;
@@ -47,12 +65,18 @@ pub use play_policy::PolicyDecider;
 pub const SESSION_COOKIE: &str = "gammity_session";
 /// Header carrying the CSRF token.
 pub const CSRF_HEADER: &str = "x-csrf-token";
+/// The account created at the first start of a config without users.
+pub const DEFAULT_USER: &str = "admin";
+/// The initial password of [`DEFAULT_USER`]; it must be changed at the first login.
+pub const DEFAULT_PASSWORD: &str = "gammity";
+/// How long a started two-factor setup waits for its confirmation.
+const ENROLMENT_TTL: Duration = Duration::from_secs(600);
+/// Upper bound of remembered entries per in-memory table (setups, used codes, hash checks).
+const MAX_ENTRIES: usize = 10_000;
 
 /// How a request was authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
-    /// No users are configured and the client is on localhost: anonymous administrator.
-    Loopback,
     /// Dashboard session cookie.
     Session {
         /// The cookie value (needed to log out).
@@ -64,35 +88,86 @@ pub enum Via {
     ApiToken,
 }
 
+/// What a session must do before it may use the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// Choose a new password (`must_change_password`).
+    PasswordChange,
+    /// Set up two-factor authentication (`auth.require_2fa`).
+    TwoFactorSetup,
+}
+
+impl Pending {
+    /// The error code of a refused request.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::PasswordChange => "password_change_required",
+            Self::TwoFactorSetup => "two_factor_setup_required",
+        }
+    }
+
+    /// The message of a refused request.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PasswordChange => "set a new password first (POST /api/v1/auth/password)",
+            Self::TwoFactorSetup => {
+                "set up two-factor authentication first (POST /api/v1/auth/2fa/setup)"
+            }
+        }
+    }
+
+    /// Whether a pending session may call `method` `path` (relative to `/api/v1`) besides the
+    /// public routes.
+    #[must_use]
+    pub fn allows(self, method: &axum::http::Method, path: &str) -> bool {
+        if method != axum::http::Method::POST {
+            return false;
+        }
+        match self {
+            Self::PasswordChange => path == "/auth/password",
+            Self::TwoFactorSetup => path == "/auth/2fa/setup" || path == "/auth/2fa/confirm",
+        }
+    }
+}
+
 /// The authenticated caller of a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
-    /// User or token name; `None` for [`Via::Loopback`].
+    /// User or token name.
     pub user: Option<String>,
     /// Role.
     pub role: Role,
     /// How the caller was authenticated.
     pub via: Via,
+    /// What the session must do first; always `None` for API tokens.
+    pub pending: Option<Pending>,
 }
 
 impl Principal {
-    /// The anonymous localhost administrator of the no-users mode.
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self {
-            user: None,
-            role: Role::Admin,
-            via: Via::Loopback,
-        }
-    }
-
     /// The CSRF token, for session logins.
     #[must_use]
     pub fn csrf(&self) -> Option<&str> {
         match &self.via {
             Via::Session { csrf, .. } => Some(csrf),
-            _ => None,
+            Via::ApiToken => None,
         }
+    }
+}
+
+/// What a session of `user` must do first under `config`. Users with the stream role have no
+/// dashboard, so nothing is forced on them.
+#[must_use]
+pub fn pending_of(config: &Config, user: &User) -> Option<Pending> {
+    if user.role == Role::Stream {
+        None
+    } else if user.must_change_password {
+        Some(Pending::PasswordChange)
+    } else if user.totp.is_none() && config.auth.require_2fa.applies_to(user.role) {
+        Some(Pending::TwoFactorSetup)
+    } else {
+        None
     }
 }
 
@@ -119,11 +194,32 @@ pub fn user_role(role: Role) -> UserRole {
     }
 }
 
+/// A started two-factor setup: the secret waits here until a code confirms it.
+#[derive(Debug)]
+struct Enrolment {
+    secret: zeroize::Zeroizing<Vec<u8>>,
+    started: Instant,
+}
+
+#[derive(Debug, Default)]
+struct TwoFactorState {
+    /// Started setups per user name.
+    enrolments: HashMap<String, Enrolment>,
+    /// The last TOTP step each user logged in (or confirmed a setup) with: a code of that
+    /// step or an earlier one is refused (replay). In memory only: after a restart a code
+    /// that was used in the last minute could be used once more.
+    used_steps: HashMap<String, u64>,
+}
+
 #[derive(Debug)]
 struct Inner {
     config: ConfigStore,
     sessions: session::SessionStore,
     limiter: rate_limit::LoginLimiter,
+    two_factor: Mutex<TwoFactorState>,
+    /// Whether a password hash is one of [`DEFAULT_PASSWORD`] (argon2 is slow, so every
+    /// hash is checked once).
+    default_hashes: Mutex<HashMap<String, bool>>,
 }
 
 /// Login sessions, the login rate limit and credential checks. Cheap to clone; clones share
@@ -131,6 +227,10 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct AuthState {
     inner: Arc<Inner>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl AuthState {
@@ -142,6 +242,8 @@ impl AuthState {
                 config,
                 sessions: session::SessionStore::default(),
                 limiter: rate_limit::LoginLimiter::default(),
+                two_factor: Mutex::new(TwoFactorState::default()),
+                default_hashes: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -164,8 +266,8 @@ impl AuthState {
         Duration::from_secs(u64::from(self.inner.config.config().auth.session_ttl_s))
     }
 
-    /// Whether login is in effect (the config has users). Without users the API and the UI
-    /// are loopback-only and the localhost client is an anonymous administrator.
+    /// Whether the config has users. Without users nobody can log in (API tokens still work)
+    /// and the API and the UI are loopback-only.
     #[must_use]
     pub fn enabled(&self) -> bool {
         !self.inner.config.config().users.is_empty()
@@ -199,8 +301,9 @@ impl AuthState {
 
     /// The caller of a request from its credentials: a Bearer API token or the session
     /// cookie, checked against the current config. `Ok(None)` without (valid) credentials;
-    /// an invalid Bearer token is an error so scripts learn about it. Does not apply the
-    /// no-users loopback rule (see [`Principal::loopback`]).
+    /// an invalid Bearer token is an error so scripts learn about it. A session that still
+    /// has to change its password or set up two-factor authentication comes back with
+    /// [`Principal::pending`] set.
     pub fn identify(
         &self,
         headers: &HeaderMap,
@@ -237,6 +340,7 @@ impl AuthState {
                     token: token.to_owned(),
                     csrf: session.csrf,
                 },
+                pending: pending_of(&config, user),
             })),
             Some(_) => Ok(None),
             None => {
@@ -246,13 +350,22 @@ impl AuthState {
         }
     }
 
+    /// [`Self::identify`] for stream delivery: a pending session counts as not logged in,
+    /// and an invalid token as no credentials.
+    #[must_use]
+    pub fn identify_for_play(&self, headers: &HeaderMap, ip: Option<IpAddr>) -> Option<Principal> {
+        self.identify(headers, ip)
+            .ok()
+            .flatten()
+            .filter(|p| p.pending.is_none())
+    }
+
     /// Whether `principal` is still valid under the current config (for long-lived
     /// connections such as the WebSocket).
     #[must_use]
     pub fn still_valid(&self, principal: &Principal) -> bool {
         let config = self.inner.config.config();
         match &principal.via {
-            Via::Loopback => config.users.is_empty(),
             Via::ApiToken => principal.user.as_deref().is_some_and(|name| {
                 config
                     .api_tokens
@@ -266,7 +379,9 @@ impl AuthState {
                     .sessions
                     .peek(token, Instant::now())
                     .is_some_and(|s| {
-                        active_user(&config, &s.user).is_some_and(|u| u.role == principal.role)
+                        active_user(&config, &s.user).is_some_and(|u| {
+                            u.role == principal.role && pending_of(&config, u).is_none()
+                        })
                     })
             }
         }
@@ -279,7 +394,123 @@ impl AuthState {
         self.inner
             .sessions
             .retain(Instant::now(), |user| active_user(&config, user).is_some());
+        let mut state = lock(&self.inner.two_factor);
+        state
+            .enrolments
+            .retain(|user, _| active_user(&config, user).is_some());
+        state
+            .used_steps
+            .retain(|user, _| active_user(&config, user).is_some_and(|u| u.totp.is_some()));
     }
+
+    /// Starts (or restarts) the two-factor setup of `user` with `secret`.
+    pub(crate) fn start_enrolment(&self, user: &str, secret: Vec<u8>) {
+        let now = Instant::now();
+        let mut state = lock(&self.inner.two_factor);
+        state
+            .enrolments
+            .retain(|_, e| now.duration_since(e.started) < ENROLMENT_TTL);
+        if state.enrolments.len() >= MAX_ENTRIES {
+            return;
+        }
+        state.enrolments.insert(
+            user.to_owned(),
+            Enrolment {
+                secret: zeroize::Zeroizing::new(secret),
+                started: now,
+            },
+        );
+    }
+
+    /// The secret of the started setup of `user` when `code` is valid for it; the setup
+    /// ends and the step counts as used. `Err(true)` when there is no (live) setup,
+    /// `Err(false)` for a wrong code.
+    pub(crate) fn confirm_enrolment(
+        &self,
+        user: &str,
+        code: &str,
+        now_step: u64,
+    ) -> Result<Vec<u8>, bool> {
+        let mut state = lock(&self.inner.two_factor);
+        let live = state
+            .enrolments
+            .get(user)
+            .filter(|e| e.started.elapsed() < ENROLMENT_TTL);
+        let Some(enrolment) = live else {
+            state.enrolments.remove(user);
+            return Err(true);
+        };
+        let Some(step) = totp::verify(&enrolment.secret, code, now_step, None) else {
+            return Err(false);
+        };
+        let secret = enrolment.secret.to_vec();
+        state.enrolments.remove(user);
+        record_step(&mut state, user, step);
+        Ok(secret)
+    }
+
+    /// Checks a TOTP `code` of `user` against `key` and, when valid and not used before,
+    /// records its step (atomically, so two parallel logins cannot both use one code).
+    pub(crate) fn accept_totp(&self, user: &str, key: &[u8], code: &str, now_step: u64) -> bool {
+        let mut state = lock(&self.inner.two_factor);
+        let last = state.used_steps.get(user).copied();
+        match totp::verify(key, code, now_step, last) {
+            Some(step) => {
+                record_step(&mut state, user, step);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Forgets the used steps and the started setup of `user` (2FA turned off or reset).
+    pub(crate) fn forget_two_factor(&self, user: &str) {
+        let mut state = lock(&self.inner.two_factor);
+        state.used_steps.remove(user);
+        state.enrolments.remove(user);
+    }
+
+    /// Whether an enabled user still has to replace the initial [`DEFAULT_PASSWORD`]: a
+    /// user flagged `must_change_password` whose hash verifies the default password. Each
+    /// hash is verified once and remembered.
+    pub async fn default_password_in_use(&self) -> bool {
+        let candidates: Vec<String> = self
+            .inner
+            .config
+            .config()
+            .users
+            .iter()
+            .filter(|u| u.enabled && u.must_change_password)
+            .map(|u| u.password_hash.clone())
+            .collect();
+        for hash in candidates {
+            let known = lock(&self.inner.default_hashes).get(&hash).copied();
+            let is_default = match known {
+                Some(v) => v,
+                None => {
+                    let v = password::verify(DEFAULT_PASSWORD.to_owned(), Some(hash.clone())).await;
+                    let mut memo = lock(&self.inner.default_hashes);
+                    if memo.len() >= MAX_ENTRIES {
+                        memo.clear();
+                    }
+                    memo.insert(hash, v);
+                    v
+                }
+            };
+            if is_default {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn record_step(state: &mut TwoFactorState, user: &str, step: u64) {
+    if state.used_steps.len() >= MAX_ENTRIES && !state.used_steps.contains_key(user) {
+        state.used_steps.clear();
+    }
+    let entry = state.used_steps.entry(user.to_owned()).or_insert(step);
+    *entry = (*entry).max(step);
 }
 
 /// The enabled user called `name`. Every user is compared (in constant time per name), so
@@ -315,6 +546,7 @@ fn api_token(config: &Config, token: &str) -> Option<Principal> {
         user: Some(t.name.clone()),
         role: t.role,
         via: Via::ApiToken,
+        pending: None,
     })
 }
 

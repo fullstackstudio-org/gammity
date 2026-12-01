@@ -1,0 +1,636 @@
+//! The default account, the forced password change and two-factor authentication (task
+//! 18.4): the first start writes `admin` / `gammity`, a flagged session may only change its
+//! password, the password rules, TOTP setup and login (RFC 6238 codes, replay, recovery
+//! codes, rate limit), `auth.require_2fa`, the admin reset and the local CLI resets.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::net::SocketAddr;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use argon2::Argon2;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Method, Request, StatusCode, header};
+use common::Server;
+use gammity_api::auth::totp;
+use gammity_config::base32;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ANN_PASSWORD: &str = "ann's long password";
+const TOKEN: &str = "gmt_first_start_admin_token";
+
+fn hash(password: &str) -> String {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .unwrap()
+        .to_string()
+}
+
+fn verifies(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|p| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &p)
+            .is_ok()
+    })
+}
+
+/// A config with the default account (still flagged), `ann` (admin), `otto` (operator) and an
+/// admin API token; `auth` is merged into the `auth` section.
+fn config(auth: &Value) -> String {
+    let admin = gammity::first_start::default_admin().unwrap();
+    let mut auth_section = json!({ "login_rate_limit": 3 });
+    if let (Some(a), Some(extra)) = (auth_section.as_object_mut(), auth.as_object()) {
+        for (k, v) in extra {
+            a.insert(k.clone(), v.clone());
+        }
+    }
+    json!({
+        "version": 1,
+        "auth": auth_section,
+        "users": [
+            serde_json::to_value(&admin).unwrap(),
+            { "name": "ann", "role": "admin", "password_hash": hash(ANN_PASSWORD) },
+            { "name": "otto", "role": "operator", "password_hash": hash(ANN_PASSWORD) },
+        ],
+        "api_tokens": [{
+            "name": "ci", "role": "admin",
+            "token_hash": gammity_api::auth::crypto::sha256_hex(TOKEN.as_bytes()),
+        }],
+    })
+    .to_string()
+}
+
+#[derive(Debug)]
+struct Reply {
+    status: StatusCode,
+    body: Value,
+    cookie: Option<String>,
+}
+
+/// A logged-in browser: the session cookie and its CSRF token.
+#[derive(Debug, Clone)]
+struct Session {
+    cookie: String,
+    csrf: String,
+}
+
+async fn request(
+    s: &Server,
+    method: Method,
+    uri: &str,
+    session: Option<&Session>,
+    extra: &[(&str, &str)],
+    body: Option<Value>,
+) -> Reply {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(session) = session {
+        builder = builder
+            .header(header::COOKIE, &session.cookie)
+            .header("x-csrf-token", &session.csrf);
+    }
+    for (k, v) in extra {
+        builder = builder.header(*k, *v);
+    }
+    let body = match body {
+        Some(b) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(b.to_string())
+        }
+        None => Body::empty(),
+    };
+    let mut request = builder.body(body).unwrap();
+    let peer: SocketAddr = "192.0.2.7:50000".parse().unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    let response = s.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::to_owned);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        status,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        cookie,
+    }
+}
+
+async fn login(s: &Server, user: &str, password: &str, code: Option<&str>) -> Reply {
+    let mut body = json!({ "user": user, "password": password });
+    if let Some(code) = code {
+        body["code"] = json!(code);
+    }
+    request(s, Method::POST, "/api/v1/auth/login", None, &[], Some(body)).await
+}
+
+fn session_of(r: &Reply) -> Session {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    Session {
+        cookie: r.cookie.clone().expect("cookie"),
+        csrf: r.body["data"]["csrf_token"].as_str().unwrap().to_owned(),
+    }
+}
+
+async fn get(s: &Server, uri: &str, session: &Session) -> Reply {
+    request(s, Method::GET, uri, Some(session), &[], None).await
+}
+
+async fn post(s: &Server, uri: &str, session: &Session, body: Value) -> Reply {
+    request(s, Method::POST, uri, Some(session), &[], Some(body)).await
+}
+
+fn now_step() -> u64 {
+    totp::step_of(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+}
+
+/// Sets up two-factor authentication for a session; the secret and the recovery codes.
+async fn enrol(s: &Server, session: &Session) -> (Vec<u8>, Vec<String>, u64) {
+    let r = post(s, "/api/v1/auth/2fa/setup", session, json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let secret = r.body["data"]["secret"].as_str().unwrap().to_owned();
+    let uri = r.body["data"]["otpauth_uri"].as_str().unwrap();
+    assert!(uri.starts_with("otpauth://totp/gammity:"), "{uri}");
+    assert!(uri.contains(&format!("secret={secret}")), "{uri}");
+    assert!(
+        r.body["data"]["qr_svg"]
+            .as_str()
+            .is_some_and(|svg| svg.contains("<svg"))
+    );
+    let key = base32::decode(&secret).unwrap();
+    assert_eq!(key.len(), 20);
+    // A wrong code does not confirm.
+    let r = post(
+        s,
+        "/api/v1/auth/2fa/confirm",
+        session,
+        json!({ "code": "000000" }),
+    )
+    .await;
+    if r.status != StatusCode::OK {
+        assert_eq!(r.body["error"]["code"], "invalid_code", "{}", r.body);
+    }
+    let step = now_step();
+    let r = post(
+        s,
+        "/api/v1/auth/2fa/confirm",
+        session,
+        json!({ "code": totp::code_at(&key, step) }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let codes: Vec<String> = r.body["data"]["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes.len(), 10);
+    (key, codes, step)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flagged_session_may_only_change_its_password() {
+    let s = Server::start("fs-flag", &config(&json!({}))).await;
+    let r = login(&s, "admin", "gammity", None).await;
+    let admin = session_of(&r);
+    assert_eq!(r.body["data"]["must_change_password"], true);
+    assert_eq!(r.body["data"]["default_password"], true);
+
+    // Everything but me, the password change and logout is refused.
+    for uri in ["/api/v1/streams", "/api/v1/config", "/api/v1/users"] {
+        let r = get(&s, uri, &admin).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{uri}: {}", r.body);
+        assert_eq!(r.body["error"]["code"], "password_change_required");
+    }
+    let r = post(&s, "/api/v1/auth/2fa/setup", &admin, json!({})).await;
+    assert_eq!(r.body["error"]["code"], "password_change_required");
+    let r = get(&s, "/api/v1/auth/me", &admin).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["data"]["must_change_password"], true);
+    // The WebSocket is refused as well.
+    let r = get(&s, "/api/v1/ws", &admin).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // API tokens are not affected.
+    let bearer = format!("Bearer {TOKEN}");
+    let r = request(
+        &s,
+        Method::GET,
+        "/api/v1/streams",
+        None,
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // The password rules.
+    for (new, code) in [
+        ("short one", "weak_password"),
+        ("gammity", "weak_password"),
+        ("ADMIN", "weak_password"),
+        ("  Gammity ", "weak_password"),
+    ] {
+        let r = post(
+            &s,
+            "/api/v1/auth/password",
+            &admin,
+            json!({ "current_password": "gammity", "new_password": new }),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{new}: {}", r.body);
+        assert_eq!(r.body["error"]["code"], code, "{new}");
+    }
+    let r = post(
+        &s,
+        "/api/v1/auth/password",
+        &admin,
+        json!({ "current_password": "wrong", "new_password": "a much better passphrase" }),
+    )
+    .await;
+    assert_eq!(r.body["error"]["code"], "wrong_password");
+    let r = post(
+        &s,
+        "/api/v1/auth/password",
+        &admin,
+        json!({ "current_password": "gammity", "new_password": "a much better passphrase" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // The flag is gone: the same session may use the dashboard now.
+    let user = s.store.config().users[0].clone();
+    assert!(!user.must_change_password);
+    assert!(verifies(&user.password_hash, "a much better passphrase"));
+    let r = get(&s, "/api/v1/streams", &admin).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = get(&s, "/api/v1/auth/me", &admin).await;
+    assert_eq!(r.body["data"]["must_change_password"], false);
+    assert_eq!(r.body["data"]["default_password"], false);
+    // The same password again is refused (it equals the current one).
+    let r = post(
+        &s,
+        "/api/v1/auth/password",
+        &admin,
+        json!({ "current_password": "a much better passphrase",
+                "new_password": "a much better passphrase" }),
+    )
+    .await;
+    assert_eq!(r.body["error"]["code"], "same_password", "{}", r.body);
+    let users = get(&s, "/api/v1/users", &admin).await;
+    assert_eq!(users.body["data"][0]["must_change_password"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn totp_setup_login_replay_and_recovery_codes() {
+    let s = Server::start("fs-totp", &config(&json!({ "login_rate_limit": 20 }))).await;
+    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (key, codes, step) = enrol(&s, &ann).await;
+    let me = get(&s, "/api/v1/auth/me", &ann).await;
+    assert_eq!(me.body["data"]["two_factor_enabled"], true);
+    // Set up already: a second setup is refused.
+    let r = post(&s, "/api/v1/auth/2fa/setup", &ann, json!({})).await;
+    assert_eq!(r.body["error"]["code"], "two_factor_enabled");
+
+    // The config keeps the secret and only hashes of the codes; views redact both.
+    let stored = s.store.config().users[1].totp.clone().unwrap();
+    assert_eq!(stored.secret.raw(), base32::encode(&key));
+    assert_eq!(stored.recovery_codes.len(), 10);
+    assert!(!stored.recovery_codes.contains(&codes[0]));
+    let view = get(&s, "/api/v1/config", &ann).await;
+    let totp_view = &view.body["data"]["config"]["users"][1]["totp"];
+    assert_eq!(totp_view["secret"], "***", "{totp_view}");
+    assert!(
+        totp_view["recovery_codes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c == "***")
+    );
+    let users = get(&s, "/api/v1/users", &ann).await;
+    assert_eq!(users.body["data"][1]["two_factor"], true);
+
+    // Login: the password alone asks for the code (only once the password is right).
+    let r = login(&s, "ann", ANN_PASSWORD, None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.body["error"]["code"], "two_factor_required");
+    let r = login(&s, "ann", "wrong", None).await;
+    assert_eq!(r.body["error"]["code"], "invalid_credentials");
+    let r = login(&s, "ann", "wrong", Some(&totp::code_at(&key, step + 1))).await;
+    assert_eq!(r.body["error"]["code"], "invalid_credentials");
+    // The code that confirmed the setup was used: refused within its window.
+    let r = login(&s, "ann", ANN_PASSWORD, Some(&totp::code_at(&key, step))).await;
+    assert_eq!(r.body["error"]["code"], "invalid_code", "{}", r.body);
+    // The next step's code (clock drift of one step) works once...
+    let next = totp::code_at(&key, step + 1);
+    let r = login(&s, "ann", ANN_PASSWORD, Some(&next)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // ...and not twice.
+    let r = login(&s, "ann", ANN_PASSWORD, Some(&next)).await;
+    assert_eq!(r.body["error"]["code"], "invalid_code");
+    let r = login(&s, "ann", ANN_PASSWORD, Some("123")).await;
+    assert_eq!(r.body["error"]["code"], "invalid_code");
+
+    // A recovery code works once (in any spelling) and is removed from the config.
+    let spelled = codes[4].to_uppercase().replace('-', " ");
+    let r = login(&s, "ann", ANN_PASSWORD, Some(&spelled)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        s.store.config().users[1]
+            .totp
+            .as_ref()
+            .unwrap()
+            .recovery_codes
+            .len(),
+        9
+    );
+    let r = login(&s, "ann", ANN_PASSWORD, Some(&codes[4])).await;
+    assert_eq!(r.body["error"]["code"], "invalid_code");
+    let r = login(&s, "ann", ANN_PASSWORD, Some(&codes[5])).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Turning it off needs the password.
+    let r = post(
+        &s,
+        "/api/v1/auth/2fa/disable",
+        &ann,
+        json!({ "password": "wrong" }),
+    )
+    .await;
+    assert_eq!(r.body["error"]["code"], "wrong_password");
+    let r = post(
+        &s,
+        "/api/v1/auth/2fa/disable",
+        &ann,
+        json!({ "password": ANN_PASSWORD }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(s.store.config().users[1].totp.is_none());
+    let r = login(&s, "ann", ANN_PASSWORD, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrong_codes_count_towards_the_login_rate_limit() {
+    let s = Server::start("fs-rate", &config(&json!({}))).await;
+    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (_key, _codes, _) = enrol(&s, &ann).await;
+    // A missing code is no failed attempt.
+    for _ in 0..5 {
+        let r = login(&s, "ann", ANN_PASSWORD, None).await;
+        assert_eq!(r.body["error"]["code"], "two_factor_required");
+    }
+    // Wrong codes are: three of them (login_rate_limit) block the address.
+    for _ in 0..3 {
+        let r = login(&s, "ann", ANN_PASSWORD, Some("000000")).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    }
+    let r = login(&s, "ann", ANN_PASSWORD, Some("000000")).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn require_2fa_forces_the_setup_and_admins_can_reset_it() {
+    let s = Server::start("fs-require", &config(&json!({ "require_2fa": "admins" }))).await;
+    // An admin without 2FA can only set it up.
+    let r = login(&s, "ann", ANN_PASSWORD, None).await;
+    let ann = session_of(&r);
+    assert_eq!(r.body["data"]["two_factor_setup_required"], true);
+    let r = get(&s, "/api/v1/streams", &ann).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.body["error"]["code"], "two_factor_setup_required");
+    // The operator is not concerned by "admins".
+    let otto = session_of(&login(&s, "otto", ANN_PASSWORD, None).await);
+    assert_eq!(
+        get(&s, "/api/v1/streams", &otto).await.status,
+        StatusCode::OK
+    );
+    let (_key, _codes, _) = enrol(&s, &ann).await;
+    assert_eq!(
+        get(&s, "/api/v1/streams", &ann).await.status,
+        StatusCode::OK
+    );
+    // Required: turning it off is refused.
+    let r = post(
+        &s,
+        "/api/v1/auth/2fa/disable",
+        &ann,
+        json!({ "password": ANN_PASSWORD }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.body["error"]["code"], "two_factor_required");
+
+    // An admin resets the second factor of another user (with the revision).
+    let revision = s.revision();
+    let bearer = format!("Bearer {TOKEN}");
+    let r = request(
+        &s,
+        Method::POST,
+        "/api/v1/users/ann/2fa/reset",
+        None,
+        &[("authorization", &bearer), ("if-match", &revision)],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(s.store.config().users[1].totp.is_none());
+    // The open session of ann is pending again.
+    let r = get(&s, "/api/v1/streams", &ann).await;
+    assert_eq!(r.body["error"]["code"], "two_factor_setup_required");
+    // An operator may not reset anybody.
+    let r = request(
+        &s,
+        Method::POST,
+        "/api/v1/users/ann/2fa/reset",
+        Some(&otto),
+        &[("if-match", &s.revision())],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // "all" concerns the operator too.
+    let mut text: Value = serde_json::from_str(&std::fs::read_to_string(&s.path).unwrap()).unwrap();
+    text["auth"]["require_2fa"] = json!("all");
+    s.write_config(&text.to_string());
+    let otto_pending = async || {
+        get(&s, "/api/v1/streams", &otto).await.body["error"]["code"] == "two_factor_setup_required"
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !otto_pending().await {
+        assert!(Instant::now() < deadline, "require_2fa all not applied");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// ---- the binary ----------------------------------------------------------------------
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("gammity-fs-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Runs `gammity run` on `config` until its health check answers, then stops it; the log.
+fn run_once(config: &std::path::Path, port: u16, extra: &[&str]) -> String {
+    let log = config.with_extension("log");
+    let file = std::fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gammity"))
+        .args(["run", "-c"])
+        .arg(config)
+        .args(extra)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let up = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut s| {
+            use std::io::{Read, Write};
+            let _ = s.write_all(b"GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n");
+            let mut text = String::new();
+            let _ = s.read_to_string(&mut text);
+            text.starts_with("HTTP/1.1 200") || text.starts_with("HTTP/1.0 200")
+        });
+        if up {
+            break;
+        }
+        assert!(Instant::now() < deadline, "gammity did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+fn minimal(port: u16) -> String {
+    json!({
+        "version": 1,
+        "http": { "listeners": [{ "bind": format!("127.0.0.1:{port}") }] },
+    })
+    .to_string()
+}
+
+#[test]
+fn the_first_start_writes_the_default_account_and_warns_until_it_is_changed() {
+    let dir = temp_dir("first");
+    let port = free_port();
+    let path = dir.join("gammity.json");
+    std::fs::write(&path, minimal(port)).unwrap();
+    let log = run_once(&path, port, &[]);
+    assert!(log.contains("created the account 'admin'"), "{log}");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let users = file["users"].as_array().unwrap();
+    assert_eq!(users.len(), 1, "{file}");
+    assert_eq!(users[0]["name"], "admin");
+    assert_eq!(users[0]["role"], "admin");
+    assert_eq!(users[0]["must_change_password"], true);
+    let hash = users[0]["password_hash"].as_str().unwrap();
+    assert!(hash.starts_with("$argon2id$"), "{hash}");
+    assert!(verifies(hash, "gammity"));
+
+    // Every later start warns while the default password is in use, and writes nothing.
+    let before = std::fs::read_to_string(&path).unwrap();
+    let log = run_once(&path, port, &[]);
+    assert!(log.contains("still has the default password"), "{log}");
+    assert!(!log.contains("created the account"), "{log}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_only_config_gets_no_default_account() {
+    let dir = temp_dir("readonly");
+    let port = free_port();
+    let path = dir.join("gammity.json");
+    std::fs::write(&path, minimal(port)).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let log = run_once(&path, port, &["--read-only-config"]);
+    assert!(log.contains("configuration is read-only"), "{log}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cli_resets_a_password_and_two_factor_authentication() {
+    let dir = temp_dir("cli");
+    let path = dir.join("gammity.json");
+    let mut text: Value = serde_json::from_str(&config(&json!({}))).unwrap();
+    text["users"][1]["totp"] = json!({
+        "secret": base32::encode(&[7u8; 20]),
+        "recovery_codes": [gammity_api::auth::crypto::sha256_hex(b"abcd")],
+    });
+    std::fs::write(&path, text.to_string()).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gammity"))
+        .args(["user", "reset-password", "ann", "-c"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let password = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("New password of 'ann': "))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["users"][1]["must_change_password"], true);
+    assert!(verifies(
+        file["users"][1]["password_hash"].as_str().unwrap(),
+        &password
+    ));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gammity"))
+        .args(["user", "reset-2fa", "ann", "-c"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(file["users"][1].get("totp").is_none(), "{file}");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gammity"))
+        .args(["user", "reset-password", "nobody", "-c"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not exist"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

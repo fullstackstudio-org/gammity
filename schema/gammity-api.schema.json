@@ -1360,7 +1360,7 @@
         },
         {
           "const": "loopback",
-          "description": "The anonymous localhost administrator of the no-users mode.",
+          "description": "The anonymous localhost administrator of the former no-users mode (only in records\nof older versions; there is no anonymous access any more).",
           "type": "string"
         },
         {
@@ -3065,6 +3065,13 @@
         },
         "enabled": {
           "description": "Default `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "must_change_password": {
+          "description": "The user must choose a new password at the first login. Default `false`.",
           "type": [
             "boolean",
             "null"
@@ -7883,6 +7890,13 @@
       "additionalProperties": false,
       "description": "`POST /auth/login` request body.",
       "properties": {
+        "code": {
+          "description": "The second factor of a user with two-factor authentication: the 6-digit code of the\nauthenticator app or one of the recovery codes. Without it such a login answers\n`401 two_factor_required` (only when the password is right).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "password": {
           "description": "Password.",
           "type": "string"
@@ -7949,7 +7963,7 @@
       "description": "`GET /auth/me` and `POST /auth/login`: who the client is.",
       "properties": {
         "auth_enabled": {
-          "description": "Whether login is in effect (false: no users configured, localhost only).",
+          "description": "Whether the config has users (always true once the default account exists).",
           "type": "boolean"
         },
         "csrf_token": {
@@ -7959,12 +7973,32 @@
             "null"
           ]
         },
+        "default_password": {
+          "default": false,
+          "description": "An account still has the initial password of the first start (`admin` / `gammity`).",
+          "type": "boolean"
+        },
+        "must_change_password": {
+          "default": false,
+          "description": "The session must set a new password first (`POST /auth/password`); every other route\nanswers `403 password_change_required` until then.",
+          "type": "boolean"
+        },
         "role": {
           "$ref": "#/$defs/UserRole",
           "description": "Role."
         },
+        "two_factor_enabled": {
+          "default": false,
+          "description": "The logged-in user has two-factor authentication.",
+          "type": "boolean"
+        },
+        "two_factor_setup_required": {
+          "default": false,
+          "description": "The session must set up two-factor authentication first (`auth.require_2fa`); every\nother route answers `403 two_factor_setup_required` until then.",
+          "type": "boolean"
+        },
         "user": {
-          "description": "User (or API token) name; `None` for the anonymous localhost administrator when no\nusers are configured.",
+          "description": "User (or API token) name.",
           "type": [
             "string",
             "null"
@@ -13272,6 +13306,13 @@
       "additionalProperties": false,
       "description": "`POST /users/{name}/password` request body.",
       "properties": {
+        "must_change_password": {
+          "description": "The user must replace it at the next login (a temporary password). Default `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "password": {
           "description": "New plain password.",
           "type": "string"
@@ -15531,6 +15572,99 @@
         }
       ]
     },
+    "TwoFactorConfirmRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/2fa/confirm` request body.",
+      "properties": {
+        "code": {
+          "description": "A current code of the authenticator app.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "TwoFactorConfirmed": {
+      "description": "`POST /auth/2fa/confirm`: two-factor authentication is on.",
+      "properties": {
+        "name": {
+          "description": "The user name.",
+          "type": "string"
+        },
+        "recovery_codes": {
+          "description": "The one-time recovery codes, shown only now (the server keeps their hashes).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "recovery_codes"
+      ],
+      "type": "object"
+    },
+    "TwoFactorDisableRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/2fa/disable` request body.",
+      "properties": {
+        "password": {
+          "description": "The current password.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "password"
+      ],
+      "type": "object"
+    },
+    "TwoFactorSetupInfo": {
+      "description": "`POST /auth/2fa/setup`: what the authenticator app needs. Nothing is stored before\n`POST /auth/2fa/confirm`.",
+      "properties": {
+        "digits": {
+          "description": "Digits of a code.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "otpauth_uri": {
+          "description": "The `otpauth://totp/...` URI (the content of the QR code).",
+          "type": "string"
+        },
+        "period_s": {
+          "description": "Seconds per code.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "qr_svg": {
+          "description": "The QR code of the URI as an SVG document.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret": {
+          "description": "The secret in base32, for typing it into the app.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret",
+        "otpauth_uri",
+        "digits",
+        "period_s"
+      ],
+      "type": "object"
+    },
     "UiServerInfo": {
       "description": "One entry of `GET /servers`: another gammity instance of `ui.servers`.",
       "properties": {
@@ -15812,6 +15946,13 @@
             "null"
           ]
         },
+        "must_change_password": {
+          "description": "Require (or stop requiring) a new password at the next login.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "password": {
           "description": "New plain password.",
           "type": [
@@ -15847,6 +15988,10 @@
           "description": "Disabled users cannot log in.",
           "type": "boolean"
         },
+        "must_change_password": {
+          "description": "The user must choose a new password at the next login.",
+          "type": "boolean"
+        },
         "name": {
           "description": "User name.",
           "type": "string"
@@ -15854,13 +15999,19 @@
         "role": {
           "$ref": "#/$defs/Role",
           "description": "Role."
+        },
+        "two_factor": {
+          "description": "The user has two-factor authentication (TOTP).",
+          "type": "boolean"
         }
       },
       "required": [
         "name",
         "role",
         "enabled",
-        "allow"
+        "allow",
+        "must_change_password",
+        "two_factor"
       ],
       "type": "object"
     },
@@ -16202,6 +16353,18 @@
     "transcoding_capabilities": {
       "$ref": "#/$defs/TranscodingCapabilities"
     },
+    "two_factor_confirm": {
+      "$ref": "#/$defs/TwoFactorConfirmRequest"
+    },
+    "two_factor_confirmed": {
+      "$ref": "#/$defs/TwoFactorConfirmed"
+    },
+    "two_factor_disable": {
+      "$ref": "#/$defs/TwoFactorDisableRequest"
+    },
+    "two_factor_setup": {
+      "$ref": "#/$defs/TwoFactorSetupInfo"
+    },
     "ui_server": {
       "$ref": "#/$defs/UiServerInfo"
     },
@@ -16255,6 +16418,10 @@
     "update_user",
     "set_password",
     "change_password",
+    "two_factor_setup",
+    "two_factor_confirm",
+    "two_factor_confirmed",
+    "two_factor_disable",
     "user_write",
     "stream_write",
     "bulk_request",

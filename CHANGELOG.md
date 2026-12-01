@@ -9,6 +9,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Default account, forced password change and optional two-factor authentication (task 18.4). A config without users
+  gets the account `admin` / `gammity` at the first start of `gammity run`, written to the config file with
+  `must_change_password: true` (a read-only config gets none: the new password could not be stored; see
+  `docs/operations.md`, "First start"). A flagged session may only read `GET /auth/me`, change its password and log
+  out (403 `password_change_required` otherwise, the dashboard shows a "Set a new password" page); every start warns
+  and the dashboard shows a banner while an account still has the password `gammity`. A password a user chooses
+  needs 12 characters and must not be `gammity`, `admin`, the user name or the current one. Optional TOTP per user
+  (RFC 6238, SHA-1, 6 digits, 30 s, one step of drift): set up under the user menu with a QR code (rendered by the
+  server as SVG) and the secret, confirmed with a code, ten one-time recovery codes shown once and stored as SHA-256;
+  the login takes the code in the same request (`code`, 401 `two_factor_required` / `invalid_code`), a used code is
+  refused within its window, wrong codes share the login rate limit, a used recovery code is removed from the
+  config. `auth.require_2fa: false | "admins" | "all"`; admins reset another user's 2FA (`POST
+  /users/{name}/2fa/reset`). Secrets and recovery code hashes are `***` in every config view. CLI for lock-outs:
+  `gammity user reset-password <name>` (a temporary password, printed once) and `gammity user reset-2fa <name>`.
+  `must_change_password` is also settable when an admin creates a user or sets a password. See `docs/api.md`
+  (Authentication).
+
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
   working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
   that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on
@@ -153,6 +170,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Removed
 
+- The anonymous localhost administrator: without users the API used to treat every localhost client as an admin.
+  Every API request now needs a login or an API token; while a config has no users at all, the API and the
+  dashboard additionally stay localhost-only with the DNS-rebinding `Host` check. The last user cannot be deleted
+  any more (409 `last_admin`). `gammity cluster status` needs `--token` (or `GAMMITY_TOKEN`) on localhost too.
 - Access control is now only the IP allow list, a `static` backend (tokens and users) and an `http` backend. A config
   that still uses a removed feature is refused when it is loaded, with an error that names the path and the
   replacement (`docs/auth-backend.md`, "Removed features"). The dashboard forms follow.

@@ -5,6 +5,7 @@ pub mod dvb;
 pub mod dvr;
 pub mod engine;
 pub mod epg;
+pub mod first_start;
 pub mod http;
 pub mod logging;
 pub mod mux;

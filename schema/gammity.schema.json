@@ -629,6 +629,11 @@
           "default": {},
           "description": "Default access policy for senders that publish to SRT listener inputs; an input can\noverride it with its own `publish`. Only `allow` and `backend` apply."
         },
+        "require_2fa": {
+          "$ref": "#/$defs/Require2fa",
+          "default": false,
+          "description": "Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is\nforced; everyone may set it up), `\"admins\"` or `\"all\"`. A user who must but has not\nset it up yet can only set it up after logging in."
+        },
         "session_ttl_s": {
           "default": 43200,
           "description": "Lifetime of a dashboard session in seconds.",
@@ -9018,6 +9023,22 @@
       ],
       "type": "object"
     },
+    "Require2fa": {
+      "anyOf": [
+        {
+          "const": false,
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "admins",
+            "all"
+          ],
+          "type": "string"
+        }
+      ],
+      "description": "Who must use two-factor authentication: `false` (nobody is forced), `\"admins\"` or `\"all\"`."
+    },
     "Resize": {
       "description": "How the picture is fitted to `width` x `height`.",
       "oneOf": [
@@ -11924,6 +11945,10 @@
           "description": "Disabled users cannot log in.",
           "type": "boolean"
         },
+        "must_change_password": {
+          "description": "The user has to choose a new password at the next login; until then the session can\nonly change the password. Set for the default `admin` account created at the first\nstart and by `gammity user reset-password`.",
+          "type": "boolean"
+        },
         "name": {
           "description": "Unique user name.",
           "type": "string"
@@ -11935,12 +11960,44 @@
         "role": {
           "$ref": "#/$defs/Role",
           "description": "Role of the user."
+        },
+        "totp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserTotp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Two-factor authentication (TOTP) of the user, set up from the dashboard."
         }
       },
       "required": [
         "name",
         "password_hash",
         "role"
+      ],
+      "type": "object"
+    },
+    "UserTotp": {
+      "additionalProperties": false,
+      "description": "The TOTP second factor of a user (RFC 6238: SHA-1, 6 digits, 30-second steps).",
+      "properties": {
+        "recovery_codes": {
+          "description": "SHA-256 hashes (64 hexadecimal characters) of the unused one-time recovery codes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "The shared secret, base32 (RFC 4648, at least 16 bytes once decoded)."
+        }
+      },
+      "required": [
+        "secret"
       ],
       "type": "object"
     },

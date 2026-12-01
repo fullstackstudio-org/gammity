@@ -52,6 +52,11 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Fix the account of a dashboard user that is locked out (edits the config file).
+    User {
+        #[command(subcommand)]
+        command: UserCommand,
+    },
     /// Convert the configuration of another restreamer (Cesbo Astra) to a gammity config.
     ///
     /// Prints the config (canonical JSON) on stdout or to `-o`, and a report of what could
@@ -123,8 +128,8 @@ enum ClusterCommand {
         /// Base URL of the API instead (default: http://127.0.0.1:8000).
         #[arg(long, value_name = "URL")]
         url: Option<String>,
-        /// API token (any dashboard role) [env: GAMMITY_TOKEN]. Not needed on localhost while
-        /// no users are configured.
+        /// API token (any dashboard role) [env: GAMMITY_TOKEN]; create one with
+        /// `gammity token create`.
         #[arg(long, value_name = "TOKEN")]
         token: Option<String>,
         /// Print the answer as JSON.
@@ -281,6 +286,28 @@ enum TokenCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum UserCommand {
+    /// Give the user a new random password (printed once) that must be changed at the next
+    /// login.
+    ResetPassword {
+        /// The user name.
+        name: String,
+        /// Path to the JSON configuration file.
+        #[arg(short, long, value_name = "PATH")]
+        config: PathBuf,
+    },
+    /// Turn off the two-factor authentication of the user (lost phone and recovery codes).
+    #[command(name = "reset-2fa")]
+    Reset2fa {
+        /// The user name.
+        name: String,
+        /// Path to the JSON configuration file.
+        #[arg(short, long, value_name = "PATH")]
+        config: PathBuf,
+    },
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum CollisionArg {
     /// Leave the existing object, do not add the imported one.
@@ -425,6 +452,12 @@ fn main() -> ExitCode {
         },
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
+        },
+        Command::User { command } => match command {
+            UserCommand::ResetPassword { name, config } => {
+                report(cli::user::reset_password(&config, &name))
+            }
+            UserCommand::Reset2fa { name, config } => report(cli::user::reset_2fa(&config, &name)),
         },
     }
 }

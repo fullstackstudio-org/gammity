@@ -18,7 +18,8 @@ pub enum AuditActor {
     User,
     /// An API token.
     Token,
-    /// The anonymous localhost administrator of the no-users mode.
+    /// The anonymous localhost administrator of the former no-users mode (only in records
+    /// of older versions; there is no anonymous access any more).
     Loopback,
     /// An edit of the config file itself (editor, deployment tool, `SIGHUP`).
     File,
@@ -158,7 +159,6 @@ impl Who {
         match principal {
             Some(p) => Self {
                 actor: match p.via {
-                    Via::Loopback => AuditActor::Loopback,
                     Via::Session { .. } => AuditActor::User,
                     Via::ApiToken => AuditActor::Token,
                 },

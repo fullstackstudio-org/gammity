@@ -7,6 +7,7 @@
 //! contains no network or stream runtime code: applying a diff is the runtime's job.
 
 pub mod alert_template;
+pub mod base32;
 pub mod diff;
 pub mod effective;
 pub mod history;

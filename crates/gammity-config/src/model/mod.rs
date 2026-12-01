@@ -38,7 +38,7 @@ pub use adapter::{
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
-    PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
+    PlayRequire, Require2fa, Role, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,

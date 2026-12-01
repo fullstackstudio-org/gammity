@@ -80,8 +80,13 @@ fn request(addr: SocketAddr, method: &str, path: &str) -> (u16, String) {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
+    let auth = if path.starts_with("/api/") {
+        format!("Authorization: {}\r\n", support::test_auth::BEARER)
+    } else {
+        String::new()
+    };
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{auth}Content-Length: 0\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).unwrap();
     let mut response = Vec::new();

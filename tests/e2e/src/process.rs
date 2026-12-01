@@ -189,6 +189,7 @@ impl Gammity {
                 config.insert(k.clone(), v.clone());
             }
         }
+        crate::auth::add_credentials(&mut config);
         let config_path = dir.path().join("gammity.json");
         std::fs::write(
             &config_path,

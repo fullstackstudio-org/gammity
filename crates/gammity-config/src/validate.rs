@@ -486,6 +486,33 @@ impl Validator {
                     "not a valid argon2id hash, create one with `gammity hash-password`",
                 );
             }
+            if let Some(totp) = &u.totp {
+                match totp.secret.kind() {
+                    crate::SecretKind::Literal => {
+                        if crate::base32::decode(totp.secret.raw())
+                            .is_none_or(|key| key.len() < crate::base32::MIN_TOTP_KEY)
+                        {
+                            self.error(
+                                &format!("{base}.totp.secret"),
+                                "must be base32 (RFC 4648) of at least 16 bytes",
+                            );
+                        }
+                    }
+                    crate::SecretKind::Env(_) => {}
+                    crate::SecretKind::Invalid => self.error(
+                        &format!("{base}.totp.secret"),
+                        crate::SecretError::InvalidReference.to_string(),
+                    ),
+                }
+                for (j, code) in totp.recovery_codes.iter().enumerate() {
+                    if code.len() != 64 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        self.error(
+                            &format!("{base}.totp.recovery_codes[{j}]"),
+                            "must be a SHA-256 of 64 hexadecimal characters",
+                        );
+                    }
+                }
+            }
         }
 
         let mut seen: HashMap<&str, usize> = HashMap::new();

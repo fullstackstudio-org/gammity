@@ -968,6 +968,8 @@ export interface CreateUserRequest {
   allow?: IpRule[] | null;
   /** Default `true`. */
   enabled?: boolean | null;
+  /** The user must choose a new password at the first login. Default `false`. */
+  must_change_password?: boolean | null;
   /** User name (1 to 128 characters). */
   name: string;
   /** Plain password; hashed with argon2id, never stored. */
@@ -2461,6 +2463,10 @@ export interface LogLine {
 
 /** `POST /auth/login` request body. */
 export interface LoginRequest {
+  /** The second factor of a user with two-factor authentication: the 6-digit code of the
+   * authenticator app or one of the recovery codes. Without it such a login answers
+   * `401 two_factor_required` (only when the password is right). */
+  code?: string | null;
   /** Password. */
   password: string;
   /** User name. */
@@ -2485,14 +2491,23 @@ export interface LufsSeries {
 
 /** `GET /auth/me` and `POST /auth/login`: who the client is. */
 export interface MeInfo {
-  /** Whether login is in effect (false: no users configured, localhost only). */
+  /** Whether the config has users (always true once the default account exists). */
   auth_enabled: boolean;
   /** Token to send in `X-CSRF-Token` on mutating requests (session logins only). */
   csrf_token?: string | null;
+  /** An account still has the initial password of the first start (`admin` / `gammity`). */
+  default_password?: boolean;
+  /** The session must set a new password first (`POST /auth/password`); every other route
+   * answers `403 password_change_required` until then. */
+  must_change_password?: boolean;
   /** Role. */
   role: UserRole;
-  /** User (or API token) name; `None` for the anonymous localhost administrator when no
-   * users are configured. */
+  /** The logged-in user has two-factor authentication. */
+  two_factor_enabled?: boolean;
+  /** The session must set up two-factor authentication first (`auth.require_2fa`); every
+   * other route answers `403 two_factor_setup_required` until then. */
+  two_factor_setup_required?: boolean;
+  /** User (or API token) name. */
   user?: string | null;
 }
 
@@ -4018,6 +4033,8 @@ export interface SessionsUpdate {
 
 /** `POST /users/{name}/password` request body. */
 export interface SetPasswordRequest {
+  /** The user must replace it at the next login (a temporary password). Default `false`. */
+  must_change_password?: boolean | null;
   /** New plain password. */
   password: string;
 }
@@ -4704,6 +4721,43 @@ export type Tune = {
   system: "dvbc";
 };
 
+/** `POST /auth/2fa/confirm` request body. */
+export interface TwoFactorConfirmRequest {
+  /** A current code of the authenticator app. */
+  code: string;
+}
+
+/** `POST /auth/2fa/confirm`: two-factor authentication is on. */
+export interface TwoFactorConfirmed {
+  /** The user name. */
+  name: string;
+  /** The one-time recovery codes, shown only now (the server keeps their hashes). */
+  recovery_codes: string[];
+  /** The new short revision. */
+  revision: string;
+}
+
+/** `POST /auth/2fa/disable` request body. */
+export interface TwoFactorDisableRequest {
+  /** The current password. */
+  password: string;
+}
+
+/** `POST /auth/2fa/setup`: what the authenticator app needs. Nothing is stored before
+ * `POST /auth/2fa/confirm`. */
+export interface TwoFactorSetupInfo {
+  /** Digits of a code. */
+  digits: number;
+  /** The `otpauth://totp/...` URI (the content of the QR code). */
+  otpauth_uri: string;
+  /** Seconds per code. */
+  period_s: number;
+  /** The QR code of the URI as an SVG document. */
+  qr_svg?: string | null;
+  /** The secret in base32, for typing it into the app. */
+  secret: string;
+}
+
 /** One entry of `GET /servers`: another gammity instance of `ui.servers`. */
 export interface UiServerInfo {
   /** Whether the config holds an API token for it. */
@@ -4785,6 +4839,8 @@ export interface UpdateUserRequest {
   allow?: IpRule[] | null;
   /** Enable or disable the user. */
   enabled?: boolean | null;
+  /** Require (or stop requiring) a new password at the next login. */
+  must_change_password?: boolean | null;
   /** New plain password. */
   password?: string | null;
   /** New role. */
@@ -4797,10 +4853,14 @@ export interface UserInfo {
   allow: IpRule[];
   /** Disabled users cannot log in. */
   enabled: boolean;
+  /** The user must choose a new password at the next login. */
+  must_change_password: boolean;
   /** User name. */
   name: string;
   /** Role. */
   role: Role;
+  /** The user has two-factor authentication (TOTP). */
+  two_factor: boolean;
 }
 
 /** Role of a dashboard user or API token. */

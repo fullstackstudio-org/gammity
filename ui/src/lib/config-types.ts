@@ -182,6 +182,10 @@ export interface Auth {
   /** Default access policy for senders that publish to SRT listener inputs; an input can
    * override it with its own `publish`. Only `allow` and `backend` apply. */
   publish?: PlayPolicy;
+  /** Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is
+   * forced; everyone may set it up), `"admins"` or `"all"`. A user who must but has not
+   * set it up yet can only set it up after logging in. */
+  require_2fa?: Require2fa;
   /** Lifetime of a dashboard session in seconds. */
   session_ttl_s?: number;
 }
@@ -2683,6 +2687,9 @@ export interface Rendition {
   video: Video;
 }
 
+/** Who must use two-factor authentication: `false` (nobody is forced), `"admins"` or `"all"`. */
+export type Require2fa = false | ("admins" | "all");
+
 /** How the picture is fitted to `width` x `height`. */
 export type Resize = "scale" | "fit" | "crop";
 
@@ -3562,12 +3569,26 @@ export interface User {
   allow?: IpRule[];
   /** Disabled users cannot log in. */
   enabled?: boolean;
+  /** The user has to choose a new password at the next login; until then the session can
+   * only change the password. Set for the default `admin` account created at the first
+   * start and by `gammity user reset-password`. */
+  must_change_password?: boolean;
   /** Unique user name. */
   name: string;
   /** Argon2id hash in PHC format; create one with `gammity hash-password`. */
   password_hash: string;
   /** Role of the user. */
   role: Role;
+  /** Two-factor authentication (TOTP) of the user, set up from the dashboard. */
+  totp?: UserTotp | null;
+}
+
+/** The TOTP second factor of a user (RFC 6238: SHA-1, 6 digits, 30-second steps). */
+export interface UserTotp {
+  /** SHA-256 hashes (64 hexadecimal characters) of the unused one-time recovery codes. */
+  recovery_codes?: string[];
+  /** The shared secret, base32 (RFC 4648, at least 16 bytes once decoded). */
+  secret: Secret;
 }
 
 /** Video of one rendition: `"copy"` or an encoder setup. */

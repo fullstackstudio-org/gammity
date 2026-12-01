@@ -3,9 +3,10 @@
 //! through the test-only fault hook of the cluster client (`GAMMITY_CLUSTER_FAULTS`): every
 //! node gets a fault file, and the node drops its traffic to the node ids listed there.
 //!
-//! Every node has an API listener (role `api`, loopback, no users: the loopback client is an
-//! administrator) and a cluster listener (role `cluster`). The processes are killed and the
-//! directories removed when the [`TestCluster`] is dropped.
+//! Every node has an API listener (role `api`, loopback; the test token of [`super::test_auth`]
+//! is the administrator, sent by [`get`] when a request names no headers) and a cluster
+//! listener (role `cluster`). The processes are killed and the directories removed when the
+//! [`TestCluster`] is dropped.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
@@ -203,6 +204,10 @@ pub fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Option<Rep
     for (n, v) in headers {
         head.push_str(&format!("{n}: {v}\r\n"));
     }
+    // The test token, for API requests that bring no headers of their own.
+    if headers.is_empty() && (path.starts_with("/api/") || path.starts_with("/metrics")) {
+        head.push_str(&format!("Authorization: {}\r\n", super::test_auth::BEARER));
+    }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).ok()?;
     let mut response = Vec::new();
@@ -291,6 +296,8 @@ impl TestCluster {
                 ] },
                 "cluster": cluster,
             });
+            super::test_auth::add_token(&mut config);
+            super::test_auth::add_user(&mut config);
             for (k, extra) in &options.extra {
                 if *k == i
                     && let (Some(obj), Some(more)) = (config.as_object_mut(), extra.as_object())
