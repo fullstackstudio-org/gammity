@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>gammity DRM player test</title>
+</head>
+<body>
+<video id="video" muted autoplay playsinline width="640" height="360"></video>
+<script>
+// `?debug` loads the debug build of Shaka with its debug log (DRM_DEBUG=1 in the test).
+const debug = location.search.includes('debug');
+document.write(`<script src="/shaka${debug ? '-debug' : ''}.js"><\/script>`);
+</script>
+<script>
+if (location.search.includes('debug')) shaka.log.setLevel(shaka.log.Level.DEBUG);
+
+// Plays `manifest` with ClearKey from `licence` until the video has played `seconds`, then
+// reports what happened: the playback time, Shaka errors, licence requests (with the key ids
+// asked for) and decoded and dropped frames. (Chromium does not let a page read the pixels
+// of a video with MediaKeys, so the test proves decryption by decoding: wrongly decrypted
+// samples fail in the decoder, see the wrong-key case.)
+window.play = async (manifest, licence, seconds) => {
+  shaka.polyfill.installAll();
+  const video = document.getElementById('video');
+  const player = new shaka.Player();
+  await player.attach(video);
+  const errors = [];
+  player.addEventListener('error', (e) => errors.push(`${e.detail.code} ${JSON.stringify(e.detail.data).slice(0, 300)}`));
+  const kids = new Set();
+  let licences = 0;
+  player.getNetworkingEngine().registerRequestFilter((type, request) => {
+    if (type !== shaka.net.NetworkingEngine.RequestType.LICENSE) return;
+    licences += 1;
+    try {
+      const body = JSON.parse(new TextDecoder().decode(request.body));
+      for (const kid of body.kids ?? []) kids.add(kid);
+    } catch (_) {
+      // Not a JSON ClearKey request.
+    }
+  });
+  player.configure({
+    drm: { servers: { 'org.w3.clearkey': licence }, parseInbandPsshEnabled: true },
+  });
+  try {
+    await player.load(manifest);
+  } catch (e) {
+    errors.push(`load ${e.code}`);
+  }
+  video.play().catch(() => {});
+  const start = performance.now();
+  // Count from the first picture played at the live edge (the load seeks there first).
+  await new Promise((resolve) => {
+    if (video.readyState >= 3 && !video.paused) resolve();
+    video.addEventListener('playing', resolve, { once: true });
+    setTimeout(resolve, 60_000);
+  });
+  const startTime = video.currentTime;
+  while (video.currentTime - startTime < seconds && !errors.length && performance.now() - start < 90_000) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const quality = video.getVideoPlaybackQuality();
+  const result = {
+    played: video.currentTime - startTime,
+    errors,
+    licences,
+    kids: [...kids],
+    keySystem: player.keySystem(),
+    frames: quality.totalVideoFrames,
+    dropped: quality.droppedVideoFrames,
+    width: video.videoWidth,
+    now: video.currentTime,
+    buffered: player.getBufferedInfo(),
+    readyState: video.readyState,
+    stats: (({ width, height, decodedFrames, droppedFrames, streamBandwidth }) =>
+      ({ width, height, decodedFrames, droppedFrames, streamBandwidth }))(player.getStats()),
+    variant: (player.getVariantTracks().find((t) => t.active) ?? {}).videoCodec ?? null,
+  };
+  await player.destroy();
+  return result;
+};
+</script>
+</body>
+</html>

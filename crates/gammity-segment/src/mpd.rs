@@ -48,6 +48,10 @@ pub struct MpdOptions<'a> {
     pub text_ttml: bool,
     /// Subtitle segments (oldest first); a period lists those of its own segments.
     pub subtitle_segments: &'a [Arc<SubtitleSegment>],
+    /// The URL of the ClearKey licence endpoint (relative to the manifest or absolute), written
+    /// with [`Self::uri_suffix`] as the `dashif:laurl` of the ClearKey `ContentProtection` of
+    /// encrypted periods (AD-67). `None` writes no licence URL.
+    pub clearkey_licence: Option<&'a str>,
 }
 
 /// The format of a text representation.
@@ -254,6 +258,7 @@ fn timeline(track: usize, segments: &[&Arc<CmafSegment>]) -> Vec<(u64, u64, u32)
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn adaptation_set(
     out: &mut String,
     id: usize,
@@ -262,8 +267,10 @@ fn adaptation_set(
     period: &Period,
     segments: &[&Arc<CmafSegment>],
     suffix: &str,
+    licence: Option<&str>,
 ) {
     adaptation_set_head(out, id, track);
+    content_protection(out, period, licence, suffix);
     representation(
         out,
         index,
@@ -275,6 +282,67 @@ fn adaptation_set(
         "$RepresentationID$",
     );
     out.push_str("    </AdaptationSet>\n");
+}
+
+/// The `ContentProtection` elements of an adaptation set of an encrypted period (AD-67):
+/// `mp4protection` with the scheme and `cenc:default_KID` (the key id of the init
+/// segments' `tenc`), then one element per signalled system with its `cenc:pssh` (ClearKey:
+/// also the `dashif:laurl` of `licence`; PlayReady: also `mspr:pro`). Nothing for a clear
+/// period.
+fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, suffix: &str) {
+    use crate::cmaf::encrypt::{DrmSystem, base64, uuid};
+    let Some(enc) = &period.drm else {
+        return;
+    };
+    let key_period = enc.key_period(period.start_90k);
+    // With rotating keys the manifest names no key: the key of each fragment is in its `seig`
+    // group and `pssh` (players that read key ids from the manifest would not follow).
+    let default_kid = if enc.rotates() {
+        String::new()
+    } else {
+        format!(" cenc:default_KID=\"{}\"", uuid(&enc.kid(key_period)))
+    };
+    let _ = writeln!(
+        out,
+        "      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" \
+         value=\"{}\"{default_kid}/>",
+        enc.scheme().as_str(),
+    );
+    for &system in enc.systems() {
+        let Some(pssh) = enc.pssh(system, key_period) else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "      <ContentProtection schemeIdUri=\"{}\" value=\"{}\">",
+            system.dash_scheme(),
+            system.dash_value()
+        );
+        // With rotating keys the `pssh` of each key comes in the fragments: a `pssh` in the
+        // manifest would name only the first key, and players (Shaka) then ignore the ones in
+        // the segments.
+        if !enc.rotates() {
+            let _ = writeln!(out, "        <cenc:pssh>{}</cenc:pssh>", base64(&pssh));
+        }
+        match system {
+            DrmSystem::ClearKey => {
+                if let Some(url) = licence {
+                    let _ = writeln!(
+                        out,
+                        "        <dashif:laurl>{}</dashif:laurl>",
+                        escape(&format!("{url}{suffix}"))
+                    );
+                }
+            }
+            DrmSystem::PlayReady => {
+                if let Some(pro) = enc.system_data(system) {
+                    let _ = writeln!(out, "        <mspr:pro>{}</mspr:pro>", base64(pro));
+                }
+            }
+            DrmSystem::Widevine => {}
+        }
+        out.push_str("      </ContentProtection>\n");
+    }
 }
 
 fn adaptation_set_head(out: &mut String, id: usize, track: &TrackInfo) {
@@ -413,9 +481,16 @@ pub fn render_ladder(
     let depth = segment_s * opts.window.max(1) as f64;
     let delay = (segment_s * 3.0).min(depth);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    // The namespaces of the `ContentProtection` children, when a period is encrypted.
+    let drm_ns = if segments.iter().any(|s| s.period.drm.is_some()) {
+        " xmlns:cenc=\"urn:mpeg:cenc:2013\" xmlns:dashif=\"https://dashif.org/CPS\" \
+         xmlns:mspr=\"urn:microsoft:playready\""
+    } else {
+        ""
+    };
     let _ = writeln!(
         out,
-        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" \
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"{drm_ns} \
          profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"dynamic\" \
          availabilityStartTime=\"{}\" publishTime=\"{}\" minimumUpdatePeriod=\"{}\" \
          minBufferTime=\"{}\" timeShiftBufferDepth=\"{}\" suggestedPresentationDelay=\"{}\">",
@@ -453,10 +528,12 @@ pub fn render_ladder(
                     period,
                     &group,
                     opts.uri_suffix,
+                    opts.clearkey_licence,
                 );
                 continue;
             }
             adaptation_set_head(&mut out, index + 1, track);
+            content_protection(&mut out, period, opts.clearkey_licence, opts.uri_suffix);
             representation(
                 &mut out,
                 index,
@@ -557,5 +634,137 @@ mod tests {
         assert_eq!(xs_duration(4.0), "PT4S");
         assert_eq!(xs_duration(12.5), "PT12.5S");
         assert_eq!(xs_duration(0.04), "PT0.04S");
+    }
+
+    fn audio_period(drm: Option<crate::cmaf::encrypt::Encryptor>) -> Arc<Period> {
+        use crate::cmaf::audio::AudioConfig;
+        use crate::cmaf::boxes::SampleEntry;
+        Arc::new(Period {
+            id: 100,
+            ordinal: 0,
+            start_90k: 0,
+            tracks: vec![TrackInfo {
+                name: "audio0".into(),
+                key: "audio0_100".into(),
+                kind: TrackKind::Audio,
+                pid: 0x101,
+                codecs: "mp4a.40.2".into(),
+                timescale: 48_000,
+                language: None,
+                entry: SampleEntry::Audio {
+                    config: AudioConfig::Aac {
+                        asc: [0x11, 0x90],
+                        object_type: 2,
+                    },
+                    sample_rate: 48_000,
+                    channels: 2,
+                },
+                frame_duration: 0,
+                init: bytes::Bytes::from_static(b"init"),
+            }],
+            drm: drm.map(|e| crate::cmaf::encrypt::SharedEncryptor(Arc::new(e))),
+        })
+    }
+
+    fn segment(period: &Arc<Period>) -> Arc<CmafSegment> {
+        Arc::new(CmafSegment {
+            sequence: 100,
+            period: Arc::clone(period),
+            fragments: vec![crate::cmaf::TrackFragment {
+                data: bytes::Bytes::from_static(&[0; 100]),
+                base_time: 0,
+                duration: 192_000,
+                samples: 1,
+                source_dts: 0,
+            }],
+            start_90k: 0,
+            duration_90k: 360_000,
+            availability_start: UNIX_EPOCH,
+            key_period: None,
+            drm_period: period.drm.as_ref().map(|_| 0),
+        })
+    }
+
+    fn opts(licence: Option<&str>) -> MpdOptions<'_> {
+        MpdOptions {
+            segment_s: 4,
+            window: 5,
+            now: UNIX_EPOCH + Duration::from_secs(10),
+            uri_suffix: "?t=1&u=2",
+            subtitle_tracks: &[],
+            text_wvtt: false,
+            text_ttml: false,
+            subtitle_segments: &[],
+            clearkey_licence: licence,
+        }
+    }
+
+    /// The manifest is well-formed XML (every element closed, namespaces declared).
+    fn well_formed(xml: &str) {
+        let mut reader = quick_xml::Reader::from_str(xml);
+        let mut depth = 0i32;
+        loop {
+            match reader.read_event() {
+                Ok(quick_xml::events::Event::Start(_)) => depth += 1,
+                Ok(quick_xml::events::Event::End(_)) => depth -= 1,
+                Ok(quick_xml::events::Event::Eof) => break,
+                Ok(_) => {}
+                Err(e) => panic!("{e}: {xml}"),
+            }
+        }
+        assert_eq!(depth, 0, "{xml}");
+    }
+
+    #[test]
+    fn encrypted_periods_get_content_protection() {
+        use crate::cmaf::encrypt::{Scheme, test_encryptor};
+        let p = audio_period(Some(test_encryptor(Scheme::Cenc, 1, 0)));
+        let xml = render(&[segment(&p)], &opts(Some("clearkey")));
+        well_formed(&xml);
+        assert!(xml.contains(
+            "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:cenc=\"urn:mpeg:cenc:2013\" \
+             xmlns:dashif=\"https://dashif.org/CPS\" xmlns:mspr=\"urn:microsoft:playready\" "
+        ));
+        let expected = "      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" \
+             value=\"cenc\" cenc:default_KID=\"01010101-0101-0101-0101-010101010101\"/>\n\
+             \x20     <ContentProtection schemeIdUri=\"urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e\" \
+             value=\"ClearKey1.0\">\n\
+             \x20       <cenc:pssh>AAAANHBzc2gBAAAAEHfv7MCyTQKs4zweUuL7SwAAAAEBAQEBAQEBAQEBAQEBAQEBAAAAAA==</cenc:pssh>\n\
+             \x20       <dashif:laurl>clearkey?t=1&amp;u=2</dashif:laurl>\n\
+             \x20     </ContentProtection>\n\
+             \x20     <ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\" \
+             value=\"Widevine\">\n\
+             \x20       <cenc:pssh>AAAAInBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAAIIAQ==</cenc:pssh>\n\
+             \x20     </ContentProtection>\n\
+             \x20     <ContentProtection schemeIdUri=\"urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95\" \
+             value=\"MSPR 2.0\">\n\
+             \x20       <cenc:pssh>AAAAInBzc2gAAAAAmgTweZhAQoarkuZb4IhflQAAAAKquw==</cenc:pssh>\n\
+             \x20       <mspr:pro>qrs=</mspr:pro>\n\
+             \x20     </ContentProtection>\n\
+             \x20     <Representation id=\"audio0_100\"";
+        assert!(xml.contains(expected), "{xml}");
+        // cbcs, no licence URL.
+        let p = audio_period(Some(test_encryptor(Scheme::Cbcs, 1, 0)));
+        let xml = render(&[segment(&p)], &opts(None));
+        well_formed(&xml);
+        assert!(xml.contains("value=\"cbcs\" cenc:default_KID="), "{xml}");
+        assert!(!xml.contains("laurl"), "{xml}");
+        // Rotating keys: the manifest names no key (no default_KID, no pssh), so players take
+        // the key of each fragment from its pssh; the licence URL stays.
+        let p = audio_period(Some(test_encryptor(Scheme::Cenc, 2, 4)));
+        let xml = render(&[segment(&p)], &opts(Some("clearkey")));
+        well_formed(&xml);
+        assert!(
+            xml.contains("mp4protection:2011\" value=\"cenc\"/>"),
+            "{xml}"
+        );
+        assert!(
+            !xml.contains("default_KID") && !xml.contains("cenc:pssh"),
+            "{xml}"
+        );
+        assert!(xml.contains("<dashif:laurl>"), "{xml}");
+        // A clear manifest is unchanged: no namespaces, no protection.
+        let xml = render(&[segment(&audio_period(None))], &opts(Some("clearkey")));
+        assert!(!xml.contains("cenc") && !xml.contains("ContentProtection"));
     }
 }

@@ -1735,6 +1735,8 @@ impl LlEndpoint {
             ads: None,
             gate: None,
             cipher: None,
+            drm: None,
+            drm_registry: crate::drm::DrmRegistry::default(),
             part_target_90k: Some(45_000),
             registry: play.hls().clone(),
             variants: Vec::new(),

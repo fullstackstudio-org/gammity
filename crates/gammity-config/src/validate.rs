@@ -25,6 +25,7 @@ use crate::{
 mod adapters;
 mod cas;
 mod cluster;
+mod drm;
 mod dvr;
 mod filter;
 mod ladder;
@@ -351,6 +352,7 @@ impl Validator {
         }
         self.settings(c);
         self.http(c);
+        self.drm(c);
         self.auth(c);
         self.logging(c);
         self.monitoring(c);
@@ -1196,12 +1198,14 @@ impl Validator {
                      `gammity` input",
                 );
             }
+            self.output_drm(c, &obase, output);
             if let Output::Hls(o) = output
                 && o.encryption.is_some()
             {
                 self.hls_encryption(c, &format!("{obase}.encryption"));
             }
         }
+        self.drm_siblings(base, s);
 
         if let Some(play) = &s.play {
             self.play_policy(&format!("{base}.play"), play);

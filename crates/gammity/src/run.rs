@@ -211,6 +211,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let config = store.effective();
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
     crate::wiring::configure_hls_keys(engine.play(), &config, store.path());
+    crate::wiring::configure_drm(engine.play(), &config);
     engine.apply(Arc::clone(&config)).await;
     epg::apply(&epg, &config);
     epg::apply_eit(&mut eit, &engine, &config);
@@ -401,6 +402,7 @@ async fn apply_streams(
     config: &Arc<Config>,
 ) {
     crate::wiring::configure_hls_keys(engine.play(), config, store.path());
+    crate::wiring::configure_drm(engine.play(), config);
     let diff = engine.apply(Arc::clone(config)).await;
     epg::apply(epg, config);
     epg::apply_eit(eit, engine, config);

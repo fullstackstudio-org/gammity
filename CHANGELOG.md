@@ -38,6 +38,23 @@ All notable changes to gammity are documented in this file. The format is based 
   `GET /api/v1/cluster/dvr` shows per stream and node the mode, provider, lag, holes and bytes behind, and the node
   status carries `dvr_lag_ms` for the topology view. The catalogue entry now says `has_dvr` for streams a node
   records. See "DVR replication between nodes" in docs/cluster.md.
+
+- Common encryption of HLS (fMP4) and DASH outputs (task 16.3, AD-67): `drm: { "provider", "scheme", "systems",
+  "rotate_s" }` on an output encrypts its CMAF segments with `cenc` (AES-128-CTR) or `cbcs` (AES-128-CBC, 1:9
+  pattern), with keys from `drm.providers[]` of type `static` (key ids and keys in the config, keys shown as `***`,
+  optional Widevine and PlayReady `pssh` data). Video is encrypted per NAL unit with the NAL and slice headers clear (the slice header measured
+  bit-exact with the SPS/PPS; an unmeasurable one keeps a 1024-byte clear margin, counted), audio as whole samples; init segments carry `encv`/`enca` with `sinf`/`tenc` and `pssh`, every fragment and every
+  LL-HLS chunk `senc`/`saiz`/`saio`. Key rotation by media time (`rotate_s`, a `seig` sample group and `pssh` per
+  fragment; DASH then names no key in the manifest, HLS gets a new `EXT-X-KEY` and a per-key init segment behind a
+  new `EXT-X-MAP`); a changed key provider restarts the outputs that use it. DASH manifests get `ContentProtection` (`mp4protection` with `cenc:default_KID`,
+  ClearKey with `dashif:laurl`, Widevine, PlayReady), HLS playlists `EXT-X-KEY` and `EXT-X-SESSION-KEY` with
+  `SAMPLE-AES-CTR`/`SAMPLE-AES` and the `KEYFORMAT` of each system. `settings.clearkey_licence` switches on a
+  ClearKey licence endpoint for tests (`POST {path}/clearkey`, HLS `{path}/drm/{kid}.key`; loopback only unless
+  `allow` says otherwise; only outputs that signal `clearkey`). Validation: `drm` with `encryption` or with TS
+  segments, unknown providers, systems without `pssh` data and ABR ladder members with another `drm` are errors;
+  outputs of a protected stream without `drm`, and the ClearKey endpoint without `http.trusted_proxies`, are
+  warnings. Shaka Player in headless Chromium plays `cenc` DASH and `cbcs` HLS-fMP4 with ClearKey, also with
+  rotating keys (opt-in test in `tests/drm-player`). See docs/drm.md.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups

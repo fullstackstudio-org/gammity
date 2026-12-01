@@ -108,6 +108,7 @@ use gammity_core::{
     Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
     SessionProtocol, StreamId,
 };
+use gammity_segment::cmaf::encrypt::Encryptor;
 use gammity_segment::ladder::{self, VariantInfo};
 use gammity_segment::subtitles::{Selection, SubtitlePipeline, SubtitleStore, webvtt};
 use gammity_segment::{
@@ -304,6 +305,9 @@ pub enum HlsResource {
     Srt(String),
     /// `{track}/init.mp4` (fMP4).
     Init(String),
+    /// `{track}/init-{p}.mp4`: the init segment of a track for common encryption key period
+    /// `p` (rotating keys, AD-67).
+    InitKey(String, u64),
     /// `{track}/{sequence}.m4s` (fMP4).
     Fragment(String, u64),
     /// `{track}/{sequence}.{part}.m4s`: a part (one CMAF chunk) of a media segment (fMP4,
@@ -311,6 +315,11 @@ pub enum HlsResource {
     FragmentPart(String, u64, u32),
     /// `key/{period}.key`: the AES-128 key of a period (outputs with `encryption`).
     Key(u64),
+    /// `drm/{kid}.key`: a content key in the clear (`identity` key format; outputs with
+    /// `drm`, while the ClearKey test endpoint is on, AD-67).
+    DrmKey([u8; 16]),
+    /// `clearkey`: the ClearKey licence endpoint (`POST`; outputs with `drm`, AD-67).
+    ClearKeyLicence,
     /// `v/{stream}/...`: a resource of variant `stream` of an ABR ladder (`variants`).
     Variant(String, Box<HlsResource>),
 }
@@ -357,6 +366,9 @@ impl HlsResource {
         if name == hls_playlist::TS_MEDIA_PLAYLIST {
             return Some(Self::TsMedia);
         }
+        if name == crate::drm::CLEARKEY_LICENCE {
+            return Some(Self::ClearKeyLicence);
+        }
         if let Some(track) = name.strip_suffix(".srt") {
             return valid_subtitle_name(track).then(|| Self::Srt(track.to_owned()));
         }
@@ -386,11 +398,20 @@ impl HlsResource {
         if track == KEY_DIR {
             return parse_sequence(name, ".key").map(Self::Key);
         }
+        if track == crate::drm::CLEARKEY_DIR {
+            return crate::drm::parse_key_name(name).map(Self::DrmKey);
+        }
         if !valid_track_key(track) {
             return None;
         }
         if name == "init.mp4" {
             return Some(Self::Init(track.to_owned()));
+        }
+        if let Some(p) = name
+            .strip_prefix("init-")
+            .and_then(|n| parse_sequence(n, ".mp4"))
+        {
+            return Some(Self::InitKey(track.to_owned(), p));
         }
         if let Some(n) = parse_sequence(name, ".vtt") {
             return Some(Self::WebVtt(track.to_owned(), n));
@@ -439,6 +460,8 @@ pub enum HlsReply {
     Srt(String),
     /// The 16 bytes of an AES-128 key (never shown by `Debug`).
     Key(HlsKey),
+    /// What the ClearKey test endpoint answered to a `drm/{kid}.key` request (AD-67).
+    ClearKey(crate::drm::ClearKeyReply),
     /// Fewer than [`MIN_SEGMENTS`] segments exist yet; retry after this many seconds.
     NotReady {
         /// Seconds to wait.
@@ -485,6 +508,10 @@ pub struct HlsEndpoint {
     gate: Option<Arc<DemandGate>>,
     /// Present for an output with `encryption`.
     cipher: Option<Arc<SegmentCipher>>,
+    /// Present for an output with `drm` (AD-67).
+    drm: Option<Arc<Encryptor>>,
+    /// The ClearKey policy (AD-67).
+    drm_registry: crate::drm::DrmRegistry,
     /// The part target (90 kHz) of an output with `low_latency`.
     part_target_90k: Option<u64>,
     /// Where the outputs of the variants are found.
@@ -548,6 +575,20 @@ impl HlsEndpoint {
     /// Number of client sessions (live or refused).
     pub fn client_count(&self) -> usize {
         self.clients.len()
+    }
+
+    /// Answers a ClearKey licence request (`POST {base}/clearkey`, AD-67) of an admitted
+    /// client.
+    pub fn clearkey_licence(&self, client: &HlsClient, body: &[u8]) -> crate::drm::ClearKeyReply {
+        if self.cancel.is_cancelled() {
+            return crate::drm::ClearKeyReply::NotFound;
+        }
+        crate::drm::licence(
+            &self.drm_registry,
+            self.drm.as_deref(),
+            client.remote.map(|a| a.ip()),
+            body,
+        )
     }
 
     /// The cipher of an output with `encryption`.
@@ -1080,6 +1121,14 @@ impl HlsEndpoint {
         if let HlsResource::Key(period) = resource {
             return self.serve_key(period, &client, head, clients);
         }
+        if let HlsResource::DrmKey(kid) = resource {
+            return HlsReply::ClearKey(crate::drm::raw_key(
+                &self.drm_registry,
+                self.drm.as_deref(),
+                client.remote.map(|a| a.ip()),
+                &kid,
+            ));
+        }
         let reply = match &self.fmp4 {
             None => self.serve_ts(&resource, &client),
             Some(fmp4) => self.serve_fmp4(fmp4, resource, &client),
@@ -1340,6 +1389,10 @@ impl HlsEndpoint {
                 .store
                 .init(&track)
                 .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            HlsResource::InitKey(track, p) => fmp4
+                .store
+                .init_for_key(&track, p)
+                .map_or(HlsReply::NotFound, HlsReply::Mp4),
             HlsResource::Fragment(track, sequence) => fmp4
                 .store
                 .fragment(&track, sequence)
@@ -1354,6 +1407,8 @@ impl HlsEndpoint {
             | HlsResource::WebVtt(..)
             | HlsResource::Srt(_)
             | HlsResource::Key(_)
+            | HlsResource::DrmKey(_)
+            | HlsResource::ClearKeyLicence
             | HlsResource::Variant(..) => HlsReply::NotFound,
         }
     }
@@ -1730,6 +1785,8 @@ pub struct HlsFactory {
     on_demand: bool,
     idle_s: u32,
     cipher: Option<Arc<SegmentCipher>>,
+    /// Common encryption of an output with `drm` (AD-67).
+    drm: Option<Arc<Encryptor>>,
     /// HTTP push of the output, and its counters (shared over restarts).
     push: Option<PushConfig>,
     push_stats: Arc<PushStats>,
@@ -1781,8 +1838,30 @@ impl HlsFactory {
             }
             None => None,
         };
+        let drm = match &cfg.drm {
+            Some(d) => {
+                if cfg.container != HlsContainer::Fmp4 {
+                    return Err(OutputBuildError::Invalid(
+                        "drm needs container \"fmp4\"".into(),
+                    ));
+                }
+                if cfg.encryption.is_some() {
+                    return Err(OutputBuildError::Invalid(
+                        "drm cannot be combined with encryption".into(),
+                    ));
+                }
+                Some(
+                    registry
+                        .drm()
+                        .encryptor(d)
+                        .map_err(OutputBuildError::Invalid)?,
+                )
+            }
+            None => None,
+        };
         Ok(Self {
             stream: StreamId::new(stream_id),
+            drm,
             output: OutputId::new(&cfg.id),
             base,
             segment_s: cfg.segment_s,
@@ -1865,6 +1944,7 @@ impl HlsRun {
                 Arc::clone(&m.unsupported),
                 resume,
             )
+            .with_encryption(f.drm.clone())
             .with_subtitles(subs.take())
             .with_ad_markers(ads.take())
             .with_ladder(f.ladder.clone())
@@ -2103,6 +2183,8 @@ impl Output for HlsTask {
             ads: shared,
             gate: gate.clone(),
             cipher: f.cipher.clone(),
+            drm: f.drm.clone(),
+            drm_registry: f.registry.drm().clone(),
             part_target_90k: f
                 .part
                 .map(|p| u64::try_from(p.as_micros()).unwrap_or(u64::MAX) * PTS_HZ / 1_000_000),

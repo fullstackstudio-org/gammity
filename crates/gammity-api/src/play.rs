@@ -196,6 +196,69 @@ pub(crate) async fn serve(
     answer
 }
 
+/// Whether a `POST` to `path` may be a ClearKey licence request (`{base}/clearkey` of an HLS
+/// or DASH output with `drm`, AD-67): the router then reads the body (at most
+/// [`gammity_output::drm::MAX_LICENCE_REQUEST`] bytes) and calls [`serve_clearkey`].
+pub(crate) fn is_clearkey_path(method: &Method, path: &str) -> bool {
+    method == Method::POST
+        && path
+            .rsplit_once('/')
+            .is_some_and(|(_, last)| last == gammity_output::drm::CLEARKEY_LICENCE)
+}
+
+/// Answers a ClearKey licence request (`POST {base}/clearkey`, AD-67) after the output's
+/// access check. `None` when no HLS or DASH output serves the path.
+pub(crate) async fn serve_clearkey(
+    state: &PlayState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    body: &[u8],
+) -> Option<Response> {
+    let path = uri.path();
+    if let Some((endpoint, gammity_output::HlsResource::ClearKeyLicence)) =
+        state.registry.hls().lookup(path)
+    {
+        let client = match hls::admit(
+            state,
+            uri,
+            headers,
+            peer,
+            endpoint.stream(),
+            endpoint.output(),
+            AccessProtocol::Hls,
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(response) => return Some(hls::with_cors(state, *response)),
+        };
+        let reply = endpoint.clearkey_licence(&client, body);
+        return Some(hls::with_cors(state, hls::clearkey_response(reply, false)));
+    }
+    if let Some((endpoint, gammity_output::DashResource::ClearKeyLicence)) =
+        state.registry.dash().lookup(path)
+    {
+        let client = match hls::admit(
+            state,
+            uri,
+            headers,
+            peer,
+            endpoint.stream(),
+            endpoint.output(),
+            AccessProtocol::Dash,
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(response) => return Some(hls::with_cors(state, *response)),
+        };
+        let reply = endpoint.clearkey_licence(&client, body);
+        return Some(hls::with_cors(state, hls::clearkey_response(reply, false)));
+    }
+    None
+}
+
 async fn serve_once(
     state: &PlayState,
     method: &Method,

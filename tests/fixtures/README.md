@@ -23,6 +23,7 @@ longer stream, so there is no separate long variant.
 | `h264_opus_spts.ts` | SPTS made with ffmpeg 8 (libx264, libopus): 2 s, 50 pictures at 25 Hz, program 1, PMT PID `0x1000`, H.264 on `0x100`, Opus (stereo, 20 ms packets, language `eng`) as private stream `0x06` with the `Opus` registration descriptor and the Opus audio extension descriptor on `0x101`. |
 | `mpts_3programs.ts` | MPTS with three programs, PMT PIDs from `0x0300`: program 101 (H.264 + AAC), 102 (MPEG-2 + MP2) and 103 (AAC only), ES PIDs from `0x0400`. |
 | `si_tables.ts` | DVB SI only (no PAT/PMT, no audio/video), made with TSDuck from the XML in `si_tables/`: CAT (PID `0x01`), NIT actual + other (`0x10`, with network name, service list and LCN in EACEM and NorDig v1 form), SDT actual + other (`0x11`), EIT p/f actual, p/f other and schedule `0x50` (`0x12`, with short/extended event, content and parental rating) and TDT + TOT with local time offset (`0x14`). |
+| `slice_headers/` | H.264 and HEVC elementary streams (12 pictures, 320x240) with the expected end of every slice header as ffmpeg's `trace_headers` reads it (`*.headers`): x264 with weighted prediction, B-pyramid (MMCO), list modification and three slices; x264 interlaced CAVLC with two slices; x265 with wavefront entry points, weighted prediction and two slices. Made by `scripts/gen-slice-header-fixtures.sh` (other encoder versions give other bytes; regenerate both together). |
 
 ## Subtitles: `subtitles_spts.ts`
 

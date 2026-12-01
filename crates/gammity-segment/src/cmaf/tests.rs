@@ -125,16 +125,29 @@ fn run_timed(looper: Looper, passes: u64, target_s: u64, pass_secs: f64) -> Vec<
 
 /// [`run_timed`] with the source away for `outage.1` seconds before pass `outage.0`.
 fn run_with_outage(
-    mut looper: Looper,
+    looper: Looper,
     passes: u64,
     target_s: u64,
     pass_secs: f64,
     outage: Option<(u64, f64)>,
 ) -> Vec<Packaged> {
+    run_encrypted(looper, passes, target_s, pass_secs, outage, None)
+}
+
+/// [`run_with_outage`] with common encryption (AD-67) when `drm` is set.
+fn run_encrypted(
+    mut looper: Looper,
+    passes: u64,
+    target_s: u64,
+    pass_secs: f64,
+    outage: Option<(u64, f64)>,
+    drm: Option<Arc<encrypt::Encryptor>>,
+) -> Vec<Packaged> {
     let mut cutter = Cutter::new(CutterConfig::new(Duration::from_secs(target_s)));
     let mut packager = Packager::new(PackagerConfig {
         target: Duration::from_secs(target_s),
-    });
+    })
+    .with_encryption(drm);
     let start = Instant::now();
     let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let mut out = Vec::new();
@@ -626,11 +639,23 @@ struct LlRun {
 
 /// [`run_timed`] with parts of `part_ms`: the cutter reports parts and the packager makes
 /// chunks of them ([`Packager::push_part`], [`Packager::finish_segment`]).
-fn run_ll(mut looper: Looper, passes: u64, target_s: u64, part_ms: u64, pass_secs: f64) -> LlRun {
+fn run_ll(looper: Looper, passes: u64, target_s: u64, part_ms: u64, pass_secs: f64) -> LlRun {
+    run_ll_with(looper, passes, target_s, part_ms, pass_secs, None)
+}
+
+/// [`run_ll`] with common encryption (AD-67) when `drm` is set.
+fn run_ll_with(
+    mut looper: Looper,
+    passes: u64,
+    target_s: u64,
+    part_ms: u64,
+    pass_secs: f64,
+    drm: Option<Arc<encrypt::Encryptor>>,
+) -> LlRun {
     let target = Duration::from_secs(target_s);
     let mut cutter =
         Cutter::new(CutterConfig::new(target).with_part(Duration::from_millis(part_ms)));
-    let mut packager = Packager::new(PackagerConfig { target });
+    let mut packager = Packager::new(PackagerConfig { target }).with_encryption(drm);
     let start = Instant::now();
     let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let mut run = LlRun {
@@ -1066,4 +1091,338 @@ fn encrypting_store_and_parts_out_of_order_keep_no_parts() {
     store.push(s.clone());
     assert!(store.part_window().complete.is_empty());
     assert_eq!(store.live_edge("video").latest_parts, None);
+}
+
+// --- Common encryption (AD-67) ---
+
+const KEY_A: [u8; 16] = [0x3a; 16];
+const KEY_B: [u8; 16] = [0x5b; 16];
+
+fn test_encryptor(scheme: encrypt::Scheme, keys: usize, rotate_s: u32) -> Arc<encrypt::Encryptor> {
+    let all = [([0xa1; 16], KEY_A), ([0xb2; 16], KEY_B)];
+    Arc::new(
+        encrypt::Encryptor::with_constant_iv(
+            encrypt::CencConfig {
+                scheme,
+                keys: all[..keys]
+                    .iter()
+                    .map(|(kid, key)| encrypt::ContentKey::new(*kid, *key))
+                    .collect(),
+                rotate_s,
+                systems: vec![encrypt::DrmSystem::ClearKey],
+                pssh_data: Vec::new(),
+            },
+            [0x77; 16],
+        )
+        .unwrap(),
+    )
+}
+
+fn key_of(kid: &[u8; 16]) -> [u8; 16] {
+    if *kid == [0xb2; 16] { KEY_B } else { KEY_A }
+}
+
+/// The samples of every chunk of a clear media segment, in order.
+fn clear_samples(data: &[u8]) -> Vec<Vec<u8>> {
+    let boxes = crate::mp4check::parse_boxes(data, 0).unwrap();
+    let mut out = Vec::new();
+    for (i, b) in boxes.iter().enumerate().filter(|(_, b)| b.kind == "moof") {
+        let mdat = &boxes[i + 1];
+        let info = check_fragment(&data[b.offset..mdat.offset + mdat.size]).unwrap();
+        let mut at = 0;
+        for size in info.sizes {
+            out.push(mdat.payload[at..at + size as usize].to_vec());
+            at += size as usize;
+        }
+    }
+    out
+}
+
+/// Checks the protection boxes of the encrypted segments, decrypts them and compares them
+/// with the segments of the same input packaged in the clear.
+fn assert_decrypts_to(enc: &[CmafSegment], clear: &[CmafSegment], scheme: encrypt::Scheme) {
+    assert_eq!(enc.len(), clear.len());
+    let mut changed = 0;
+    for (e, c) in enc.iter().zip(clear) {
+        assert_eq!(e.sequence, c.sequence);
+        assert!(e.drm_period.is_some() && c.drm_period.is_none());
+        assert!(e.period.drm.is_some() && c.period.drm.is_none());
+        for ((t, ef), (ct, cf)) in e
+            .period
+            .tracks
+            .iter()
+            .zip(&e.fragments)
+            .zip(c.period.tracks.iter().zip(&c.fragments))
+        {
+            let what = format!("{} {} {scheme:?}", t.key, e.sequence);
+            let p = crate::mp4check::check_init_protection(&t.init)
+                .unwrap_or_else(|err| panic!("{what}: {err}"))
+                .unwrap_or_else(|| panic!("{what}: clear init"));
+            assert!(
+                crate::mp4check::check_init_protection(&ct.init)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(p.scheme, scheme.as_str());
+            assert_eq!(
+                p.original_format,
+                check_init(&ct.init).unwrap().sample_entry,
+                "{what}"
+            );
+            let video = t.kind == TrackKind::Video;
+            assert_eq!(p.sample_entry, if video { "encv" } else { "enca" });
+            assert_eq!(p.pssh_systems, vec![encrypt::COMMON_SYSTEM_ID]);
+            match scheme {
+                encrypt::Scheme::Cenc => assert_eq!((p.iv_size, p.pattern), (8, (0, 0))),
+                encrypt::Scheme::Cbcs => {
+                    assert_eq!(p.iv_size, 0);
+                    assert_eq!(p.constant_iv, Some([0x77; 16]));
+                    assert_eq!(p.pattern, if video { (1, 9) } else { (1, 0) });
+                }
+            }
+            // Same timing, same sizes.
+            let ei = merged(&check_chunked(&ef.data).unwrap());
+            let ci = merged(&check_chunked(&cf.data).unwrap());
+            assert_eq!(ei, ci, "{what}");
+            let chunks = crate::mp4check::check_fragment_protection(&ef.data, p.iv_size)
+                .unwrap_or_else(|err| panic!("{what}: {err}"));
+            let plain = clear_samples(&cf.data);
+            let mut k = 0;
+            for chunk in &chunks {
+                let kid = chunk.seig_kid.unwrap_or(p.kid);
+                for ((iv, subs), data) in chunk.samples.iter().zip(&chunk.data) {
+                    let aux = boxes::SampleAux {
+                        iv: iv.clone(),
+                        subsamples: subs
+                            .iter()
+                            .map(|(clear, protected)| boxes::Subsample {
+                                clear: *clear,
+                                protected: *protected,
+                            })
+                            .collect(),
+                    };
+                    assert_eq!(video, !aux.subsamples.is_empty(), "{what}");
+                    let back = encrypt::decrypt_sample(
+                        scheme,
+                        &key_of(&kid),
+                        &[0x77; 16],
+                        &aux,
+                        data,
+                        video,
+                    );
+                    assert_eq!(back, plain[k], "{what} sample {k}");
+                    if *data != plain[k] {
+                        changed += 1;
+                    }
+                    k += 1;
+                }
+            }
+            assert_eq!(k, plain.len(), "{what}");
+        }
+    }
+    assert!(changed > 0, "nothing was encrypted");
+}
+
+#[test]
+fn encrypted_segments_decrypt_to_the_clear_ones() {
+    for name in ["h264_aac_spts.ts", "hevc_ac3_spts.ts"] {
+        let clear = segments(run_timed(
+            Looper::new(fixture(name), PASS_90K, 0),
+            4,
+            1,
+            2.0,
+        ));
+        for scheme in [encrypt::Scheme::Cenc, encrypt::Scheme::Cbcs] {
+            let e = test_encryptor(scheme, 1, 0);
+            let enc = segments(run_encrypted(
+                Looper::new(fixture(name), PASS_90K, 0),
+                4,
+                1,
+                2.0,
+                None,
+                Some(Arc::clone(&e)),
+            ));
+            validate(&enc);
+            assert_decrypts_to(&enc, &clear, scheme);
+            // Every slice header of the fixtures was measured (no fallback margin).
+            assert_eq!(e.stats(), encrypt::EncryptionStats::default(), "{name}");
+            // cbcs audio (constant IV, whole samples) has no auxiliary information boxes.
+            let audio = &enc[0].fragments[1].data;
+            let has = |b: &[u8; 4]| audio.windows(4).any(|w| w == b);
+            assert_eq!(
+                has(b"senc") || has(b"saiz") || has(b"saio"),
+                scheme == encrypt::Scheme::Cenc,
+                "{name} {scheme:?}"
+            );
+            // Without rotation the fragments name no key and carry no pssh.
+            let iv_size = if scheme == encrypt::Scheme::Cenc {
+                8
+            } else {
+                0
+            };
+            let p = crate::mp4check::check_fragment_protection(&enc[0].fragments[0].data, iv_size)
+                .unwrap();
+            assert!(p[0].seig_kid.is_none() && p[0].pssh_systems.is_empty());
+        }
+    }
+}
+
+/// The decoded frames of a track file as `ffmpeg -f framemd5` lists them (with
+/// `-decryption_key` when `key` is set); `None` when ffmpeg is not installed.
+fn ffmpeg_frames(file: &std::path::Path, key: Option<&[u8; 16]>) -> Option<String> {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-xerror"]);
+    if let Some(key) = key {
+        cmd.args(["-decryption_key", &encrypt::hex(key)]);
+    }
+    let out = cmd
+        .arg("-i")
+        .arg(file)
+        .args(["-map", "0", "-f", "framemd5", "-"])
+        .output()
+        .ok()?;
+    assert!(
+        out.status.success(),
+        "ffmpeg failed on {}: {}",
+        file.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // Only the frame lines (the header names the input).
+    Some(
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// An independent decryptor: ffmpeg (`-decryption_key`, when installed) decodes every track
+/// of `cenc` and `cbcs` output to the same frames as the clear output.
+#[test]
+fn ffmpeg_decrypts_and_decodes_the_encrypted_tracks() {
+    let dir = std::env::temp_dir().join(format!("gammity-cenc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |segs: &[CmafSegment], i: usize, name: &str| {
+        let mut data = segs[0].period.tracks[i].init.to_vec();
+        for s in segs {
+            data.extend_from_slice(&s.fragments[i].data);
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, data).unwrap();
+        path
+    };
+    'outer: for name in ["h264_aac_spts.ts", "hevc_ac3_spts.ts"] {
+        let clear = segments(run_timed(
+            Looper::new(fixture(name), PASS_90K, 0),
+            3,
+            1,
+            2.0,
+        ));
+        for scheme in [encrypt::Scheme::Cenc, encrypt::Scheme::Cbcs] {
+            let enc = segments(run_encrypted(
+                Looper::new(fixture(name), PASS_90K, 0),
+                3,
+                1,
+                2.0,
+                None,
+                Some(test_encryptor(scheme, 1, 0)),
+            ));
+            for (i, t) in clear[0].period.tracks.iter().enumerate() {
+                let what = format!("{name} {} {scheme:?}", t.name);
+                let c = file(&clear, i, "clear.mp4");
+                let e = file(&enc, i, "enc.mp4");
+                let Some(want) = ffmpeg_frames(&c, None) else {
+                    eprintln!("ffmpeg not installed, skipping");
+                    break 'outer;
+                };
+                assert!(want.lines().count() >= 20, "{what}: {want}");
+                let got = ffmpeg_frames(&e, Some(&KEY_A)).unwrap();
+                assert_eq!(got, want, "{what}");
+                // The wrong key does not give the same frames (the test is not vacuous).
+                let wrong = std::process::Command::new("ffmpeg")
+                    .args([
+                        "-v",
+                        "quiet",
+                        "-decryption_key",
+                        &encrypt::hex(&KEY_B),
+                        "-i",
+                    ])
+                    .arg(&e)
+                    .args(["-map", "0", "-f", "framemd5", "-"])
+                    .output()
+                    .unwrap();
+                let wrong = String::from_utf8_lossy(&wrong.stdout);
+                let wrong: Vec<&str> = wrong.lines().filter(|l| !l.starts_with('#')).collect();
+                assert_ne!(
+                    wrong.join("\n"),
+                    want,
+                    "{what}: decrypts with the wrong key"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn encrypted_low_latency_chunks_decrypt_and_concatenate() {
+    let clear = run_ll(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        6,
+        2,
+        500,
+        2.0,
+    );
+    for scheme in [encrypt::Scheme::Cenc, encrypt::Scheme::Cbcs] {
+        let run = run_ll_with(
+            Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+            6,
+            2,
+            500,
+            2.0,
+            Some(test_encryptor(scheme, 1, 0)),
+        );
+        validate_ll(&run);
+        assert!(run.parts.iter().all(|p| p.drm_period == Some(0)));
+        assert_decrypts_to(&run.segments, &clear.segments, scheme);
+    }
+}
+
+#[test]
+fn key_rotation_names_the_key_of_every_fragment() {
+    // Two keys, a new key period every 2 s of media (1 s segments).
+    let clear = segments(run_timed(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        5,
+        1,
+        2.0,
+    ));
+    let enc = segments(run_encrypted(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        5,
+        1,
+        2.0,
+        None,
+        Some(test_encryptor(encrypt::Scheme::Cbcs, 2, 2)),
+    ));
+    validate(&enc);
+    assert_decrypts_to(&enc, &clear, encrypt::Scheme::Cbcs);
+    let mut kids = std::collections::HashSet::new();
+    for s in &enc {
+        let period = s.drm_period.unwrap();
+        assert_eq!(period, s.start_90k / PTS_HZ / 2);
+        let want = if period % 2 == 0 {
+            [0xa1; 16]
+        } else {
+            [0xb2; 16]
+        };
+        for f in &s.fragments {
+            let chunks = crate::mp4check::check_fragment_protection(&f.data, 0).unwrap();
+            assert_eq!(chunks[0].seig_kid, Some(want), "seq {}", s.sequence);
+            assert_eq!(chunks[0].pssh_systems, vec![encrypt::COMMON_SYSTEM_ID]);
+        }
+        kids.insert(want);
+    }
+    assert_eq!(kids.len(), 2, "both keys used");
 }

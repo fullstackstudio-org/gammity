@@ -126,6 +126,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<NetSettings>)]
     pub net: NetSettings,
+    /// The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.
+    /// It hands out content keys in the clear, so it is for tests and players under your
+    /// control; by default only loopback clients get keys. Default: off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearkey_licence: Option<super::drm::ClearKeyLicence>,
 }
 
 /// `settings.update`: updates started from the API (AD-73).
@@ -292,6 +297,7 @@ impl Default for Settings {
             transcoding: TranscodingSettings::default(),
             dvr: DvrSettings::default(),
             net: NetSettings::default(),
+            clearkey_licence: None,
         }
     }
 }
