@@ -7,6 +7,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Breaking
 
 - Cluster configs (task 15.7): a multiplex with a push output (`udp`, an `srt` caller) must now name exactly one
