@@ -519,7 +519,7 @@ pub fn chunk_protected(
         }
     }
     w.end(); // trun
-    let saio = protection.map(|p| sample_encryption(&mut w, p, samples.len()));
+    let saio = protection.and_then(|p| sample_encryption(&mut w, p, samples.len()));
     w.end(); // traf
     w.end(); // moof
     let moof_len = w.len() - moof_start;
@@ -693,8 +693,13 @@ fn protect_entry(w: &mut BoxWriter, start: usize, video: bool, p: &InitProtectio
 
 /// Writes the sample encryption boxes of a `traf` (`sbgp` + `sgpd` with a `seig` entry,
 /// `saiz`, `saio`, `senc`). Returns where the `saio` offset goes and where the first
-/// sample's entry in `senc` starts (both positions in the writer).
-fn sample_encryption(w: &mut BoxWriter, p: &FragmentProtection, count: usize) -> (usize, usize) {
+/// sample's entry in `senc` starts (both positions in the writer); `None` when the samples
+/// have no auxiliary information (then only the sample group is written).
+fn sample_encryption(
+    w: &mut BoxWriter,
+    p: &FragmentProtection,
+    count: usize,
+) -> Option<(usize, usize)> {
     let count32 = u32::try_from(count).unwrap_or(u32::MAX);
     if let Some(seig) = &p.seig {
         w.begin_full(b"sbgp", 0, 0);
@@ -715,6 +720,11 @@ fn sample_encryption(w: &mut BoxWriter, p: &FragmentProtection, count: usize) ->
         w.end();
     }
     let sizes: Vec<usize> = p.aux.iter().map(|a| a.size(p.subsamples)).collect();
+    if sizes.iter().all(|s| *s == 0) {
+        // Full-sample encryption with a constant IV (`cbcs` audio): there is no auxiliary
+        // information, so no `saiz`, `saio` or `senc` (the `tenc`/`seig` defaults apply).
+        return None;
+    }
     let uniform = sizes
         .first()
         .copied()
@@ -753,7 +763,7 @@ fn sample_encryption(w: &mut BoxWriter, p: &FragmentProtection, count: usize) ->
         }
     }
     w.end();
-    (saio_at, senc_data)
+    Some((saio_at, senc_data))
 }
 
 #[cfg(test)]

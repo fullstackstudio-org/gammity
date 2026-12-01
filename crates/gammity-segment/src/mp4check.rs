@@ -565,22 +565,34 @@ pub fn check_fragment_protection(data: &[u8], iv_size: u8) -> Result<Vec<ChunkPr
             .ok_or("moof without mdat")?;
         let info = check_fragment(&data[moof.offset..mdat.offset + mdat.size])?;
         let traf = find(&moof.children, "traf")?;
-        let senc = child(traf, "senc")?;
-        let (samples, entry_sizes) = parse_senc(&senc.payload, iv_size, &info.sizes)?;
-        check_saiz(&child(traf, "saiz")?.payload, &entry_sizes)?;
-        let o = &child(traf, "saio")?.payload;
-        if be32(o, 4)? != 1 {
-            return Err("saio must have one offset".into());
-        }
-        let offset = if o.first() == Some(&1) {
-            be64(o, 8)? as usize
-        } else {
-            be32(o, 8)? as usize
+        let samples = match child(traf, "senc") {
+            Ok(senc) => {
+                let (samples, entry_sizes) = parse_senc(&senc.payload, iv_size, &info.sizes)?;
+                check_saiz(&child(traf, "saiz")?.payload, &entry_sizes)?;
+                let o = &child(traf, "saio")?.payload;
+                if be32(o, 4)? != 1 {
+                    return Err("saio must have one offset".into());
+                }
+                let offset = if o.first() == Some(&1) {
+                    be64(o, 8)? as usize
+                } else {
+                    be32(o, 8)? as usize
+                };
+                let expected = senc.offset + 16 - moof.offset;
+                if offset != expected {
+                    return Err(format!("saio offset {offset}, senc entries at {expected}"));
+                }
+                samples
+            }
+            // Full-sample encryption with a constant IV has no auxiliary information.
+            Err(_) if iv_size == 0 => {
+                if child(traf, "saiz").is_ok() || child(traf, "saio").is_ok() {
+                    return Err("saiz or saio without senc".into());
+                }
+                vec![(Vec::new(), Vec::new()); info.sizes.len()]
+            }
+            Err(e) => return Err(e),
         };
-        let expected = senc.offset + 16 - moof.offset;
-        if offset != expected {
-            return Err(format!("saio offset {offset}, senc entries at {expected}"));
-        }
         let seig_kid = seig_kid(traf, samples.len())?;
         let pssh_systems = moof
             .children

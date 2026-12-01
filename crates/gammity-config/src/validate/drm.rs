@@ -94,6 +94,14 @@ impl Validator {
                 let ip = n.addr();
                 !ip.is_loopback() || (n.prefix() == 0)
             });
+            if c.http.trusted_proxies.is_empty() {
+                self.warn(
+                    "settings.clearkey_licence",
+                    "http.trusted_proxies is empty: behind a reverse proxy on this host every \
+                     client arrives from loopback and gets content keys; list the proxy in \
+                     http.trusted_proxies (or keep the play listener off loopback proxies)",
+                );
+            }
             if open {
                 self.warn(
                     "settings.clearkey_licence.allow",
@@ -247,6 +255,7 @@ mod tests {
                 "pssh": { "widevine": "CAESEAEjRWeJq83vASNFZ4mrze8=" }
             }]},
             "settings": { "clearkey_licence": {} },
+            "http": { "trusted_proxies": ["10.0.0.1"] },
             "streams": [{
                 "id": "s1",
                 "inputs": [{ "type": "udp", "id": "in", "address": "239.1.1.1", "port": 1234 }],
@@ -326,6 +335,7 @@ mod tests {
             { "type": "hls", "id": "off", "enabled": false }
         ]));
         cfg["settings"] = serde_json::json!({});
+        cfg["http"] = serde_json::json!({});
         let list = issues(cfg);
         assert!(errors(&list).is_empty(), "{list:?}");
         let warned: Vec<&str> = list.iter().map(|(p, _, _)| p.as_str()).collect();
@@ -340,6 +350,21 @@ mod tests {
         );
         assert!(
             warned.contains(&"streams[0].outputs[0].drm.systems[0]"),
+            "{list:?}"
+        );
+    }
+
+    #[test]
+    fn clearkey_without_trusted_proxies_is_a_warning() {
+        let mut cfg = base(serde_json::json!([
+            { "type": "dash", "id": "d", "drm": { "provider": "test" } }
+        ]));
+        cfg["http"] = serde_json::json!({});
+        let list = issues(cfg);
+        assert!(
+            list.iter().any(|(p, s, m)| p == "settings.clearkey_licence"
+                && *s == Severity::Warning
+                && m.contains("trusted_proxies")),
             "{list:?}"
         );
     }

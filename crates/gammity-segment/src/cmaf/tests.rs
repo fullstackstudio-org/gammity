@@ -1246,6 +1246,14 @@ fn encrypted_segments_decrypt_to_the_clear_ones() {
             assert_decrypts_to(&enc, &clear, scheme);
             // Every slice header of the fixtures was measured (no fallback margin).
             assert_eq!(e.stats(), encrypt::EncryptionStats::default(), "{name}");
+            // cbcs audio (constant IV, whole samples) has no auxiliary information boxes.
+            let audio = &enc[0].fragments[1].data;
+            let has = |b: &[u8; 4]| audio.windows(4).any(|w| w == b);
+            assert_eq!(
+                has(b"senc") || has(b"saiz") || has(b"saio"),
+                scheme == encrypt::Scheme::Cenc,
+                "{name} {scheme:?}"
+            );
             // Without rotation the fragments name no key and carry no pssh.
             let iv_size = if scheme == encrypt::Scheme::Cenc {
                 8
