@@ -49,22 +49,47 @@ pub trait KeyFetcher: Send + Sync + fmt::Debug {
     async fn fetch(&self, req: &KeyRequest) -> Result<Vec<(u64, PeriodKey)>, FetchError>;
 }
 
-/// The key id of `period` of `content_id` at provider `provider`: the first 16 bytes of
-/// `SHA-256("gammity-drm-kid\0" provider "\0" content_id "\0" period_be)`. Deterministic, so
-/// a restart, another output or another node asks for the same key ids.
+/// The key id of `period` of `content_id` at provider `provider` for an output with
+/// `scheme` and `rotate_s`: the first 16 bytes of
+/// `SHA-256("gammity-drm-kid\0" provider "\0" content_id "\0" scheme "\0" rotate_s_be period_be)`.
+/// Deterministic, so a restart, another output with the same settings or another node asks
+/// for the same key ids; a `cenc` and a `cbcs` output (or two rotation lengths) of one content
+/// never share a key id (and so never a key).
 #[must_use]
-pub fn derive_kid(provider: &str, content_id: &str, period: u64) -> [u8; 16] {
+pub fn derive_kid(
+    provider: &str,
+    content_id: &str,
+    scheme: Scheme,
+    rotate_s: u32,
+    period: u64,
+) -> [u8; 16] {
     let mut h = Sha256::new();
     h.update(b"gammity-drm-kid\0");
     h.update(provider.as_bytes());
     h.update([0]);
     h.update(content_id.as_bytes());
     h.update([0]);
+    h.update(scheme.as_str().as_bytes());
+    h.update([0]);
+    h.update(rotate_s.to_be_bytes());
     h.update(period.to_be_bytes());
     let d = h.finalize();
     let mut kid = [0u8; 16];
     kid.copy_from_slice(&d[..16]);
     kid
+}
+
+/// The key period of now (AD-67: keys of a key provider follow the wall clock): UTC seconds
+/// divided by `rotate_s`, or 0 without rotation.
+#[must_use]
+pub fn wall_period(rotate_s: u32) -> u64 {
+    if rotate_s == 0 {
+        return 0;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        / u64::from(rotate_s)
 }
 
 /// The settings of a source.
@@ -130,13 +155,7 @@ impl ProviderSource {
         fetcher: Arc<dyn KeyFetcher>,
         status: Arc<ProviderStatus>,
     ) -> Arc<Self> {
-        let first = if cfg.rotate_s > 0 {
-            gammity_segment::cmaf::TIMELINE_START
-                / gammity_segment::PTS_HZ
-                / u64::from(cfg.rotate_s)
-        } else {
-            0
-        };
+        let first = wall_period(cfg.rotate_s);
         Arc::new(Self {
             cfg,
             fetcher,
@@ -186,7 +205,13 @@ impl ProviderSource {
             content_id: self.cfg.content_id.clone(),
             periods: periods
                 .iter()
-                .map(|&p| (p, derive_kid(&self.cfg.provider, &self.cfg.content_id, p)))
+                .map(|&p| (p, derive_kid(
+                        &self.cfg.provider,
+                        &self.cfg.content_id,
+                        self.cfg.scheme,
+                        self.cfg.rotate_s,
+                        p,
+                    )))
                 .collect(),
             rotating: self.cfg.rotate_s > 0,
             scheme: self.cfg.scheme,

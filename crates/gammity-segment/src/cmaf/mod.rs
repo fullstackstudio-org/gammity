@@ -74,7 +74,6 @@ const MAX_AUDIO_TRACKS: usize = 8;
 /// Decode time of the first segment on the timeline. Leaves room for audio that starts
 /// before the video: broadcast multiplexes carry audio up to a few seconds ahead of the
 /// pictures it belongs with, so the first segment's audio can start that much earlier.
-/// (A key provider prefetches the key of its key period before the first segment.)
 pub const TIMELINE_START: u64 = 10 * PTS_HZ;
 /// A timeline that moves more than this ahead of where the previous segment ended is
 /// treated as a discontinuity even when the cutter did not flag one.
@@ -896,9 +895,30 @@ impl Packager {
         self.drm.as_ref()
     }
 
-    /// The key period of a segment that starts at `start_90k`, when encrypting.
-    fn drm_period(&self, start_90k: u64) -> Option<u64> {
-        self.drm.as_ref().map(|e| e.key_period(start_90k))
+    /// The key period of a segment that starts at `start_90k` and lasts `duration_90k`,
+    /// when encrypting. Keys of a key provider follow the wall clock (AD-67): the segment's
+    /// program time (the availability start of the timeline plus its start; the ladder's
+    /// shared one, or, before the first segment, the one it will get) in UTC seconds divided
+    /// by `rotate_s`, so periods never repeat across restarts and agree between nodes.
+    fn drm_period(&self, start_90k: u64, duration_90k: u64, now: SystemTime) -> Option<u64> {
+        let enc = self.drm.as_ref()?;
+        if !enc.has_source() {
+            return Some(enc.key_period(start_90k));
+        }
+        let ast = self
+            .availability_start
+            .or_else(|| self.anchor.as_ref().and_then(TimelineAnchor::availability_start))
+            .unwrap_or_else(|| {
+                let end = Duration::from_micros(
+                    start_90k.saturating_add(duration_90k).saturating_mul(1_000_000) / PTS_HZ,
+                );
+                now.checked_sub(end).unwrap_or(now)
+            });
+        let wall = ast + Duration::from_micros(start_90k.saturating_mul(1_000_000) / PTS_HZ);
+        let unix_s = wall
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Some(enc.wall_key_period(unix_s))
     }
 
     /// Makes the next segment start a new period: the output left media out before it (an
@@ -1261,8 +1281,9 @@ impl Packager {
         entries: &[(usize, SampleEntry)],
         sequence: u64,
         start_90k: u64,
+        drm_period: Option<u64>,
     ) -> Arc<Period> {
-        let drm_period = self.drm_period(start_90k).unwrap_or(0);
+        let drm_period = drm_period.unwrap_or(0);
         let tracks = entries
             .iter()
             .map(|(i, entry)| {
@@ -1347,7 +1368,7 @@ impl Packager {
         let ts = self.tracks[anchor].timescale();
         let start_90k = rescale(runs[anchor_index].1.base, ts, PTS_HZ as u32);
         let duration_90k = rescale(runs[anchor_index].1.duration, ts, PTS_HZ as u32);
-        let drm_period = self.drm_period(start_90k);
+        let drm_period = self.drm_period(start_90k, duration_90k, now);
         if let Err(reason) = self.prepare_key(drm_period) {
             return Packaged::KeyUnavailable(reason);
         }
@@ -1362,7 +1383,7 @@ impl Packager {
 
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,
-            None => self.new_period(&entries, sequence, start_90k),
+            None => self.new_period(&entries, sequence, start_90k, drm_period),
         };
         let availability_start = self.segment_done(start_90k, duration_90k, now);
         Packaged::Segment(CmafSegment {
@@ -1764,14 +1785,14 @@ impl Packager {
         };
         let ts = self.tracks[anchor].timescale();
         let start_90k = rescale(anchor_run.base, ts, PTS_HZ as u32);
-        let drm_period = self.drm_period(start_90k);
+        let drm_period = self.drm_period(start_90k, span_90k, now);
         if let Err(reason) = self.prepare_key(drm_period) {
             return PartOutcome::KeyUnavailable(reason);
         }
         let anchor_chunk = self.finish_chunk(anchor, &mut anchor_run, 0, drm_period);
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,
-            None => self.new_period(&entries, sequence, start_90k),
+            None => self.new_period(&entries, sequence, start_90k, drm_period),
         };
         let mut chunks: Vec<Option<TrackChunk>> = vec![None; slots.len()];
         chunks[anchor_slot] = Some(anchor_chunk);

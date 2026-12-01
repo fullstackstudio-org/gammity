@@ -294,7 +294,10 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
     let Some(enc) = &period.drm else {
         return;
     };
-    let key_period = enc.key_period(period.start_90k);
+    // Keys of a key provider rotate on the wall clock (AD-67): the manifest names no key of
+    // them (each fragment carries its own `pssh`), so no period key is looked at.
+    let signalled = (!(enc.rotates() && enc.has_source())).then(|| enc.key_period(period.start_90k));
+    let key_period = signalled.unwrap_or(0);
     // With rotating keys the manifest names no key: the key of each fragment is in its `seig`
     // group and `pssh` (players that read key ids from the manifest would not follow).
     let default_kid = match enc.kid(key_period) {
@@ -308,9 +311,13 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
         enc.scheme().as_str(),
     );
     for &system in enc.systems() {
-        let Some(pssh) = enc.pssh(system, key_period) else {
+        if system == DrmSystem::FairPlay {
             continue;
-        };
+        }
+        let pssh = signalled.and_then(|p| enc.pssh(system, p));
+        if signalled.is_some() && pssh.is_none() {
+            continue;
+        }
         let _ = writeln!(
             out,
             "      <ContentProtection schemeIdUri=\"{}\" value=\"{}\">",
@@ -320,7 +327,7 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
         // With rotating keys the `pssh` of each key comes in the fragments: a `pssh` in the
         // manifest would name only the first key, and players (Shaka) then ignore the ones in
         // the segments.
-        if !enc.rotates() {
+        if let Some(pssh) = pssh.filter(|_| !enc.rotates()) {
             let _ = writeln!(out, "        <cenc:pssh>{}</cenc:pssh>", base64(&pssh));
         }
         match system {
@@ -334,7 +341,7 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
                 }
             }
             DrmSystem::PlayReady => {
-                if let Some(pro) = enc.system_data(system, key_period) {
+                if let Some(pro) = signalled.and_then(|p| enc.system_data(system, p)) {
                     let _ = writeln!(out, "        <mspr:pro>{}</mspr:pro>", base64(&pro));
                 }
             }
@@ -824,5 +831,31 @@ mod tests {
             !xml.contains("FairPlay") && !xml.contains("94ce86fb"),
             "{xml}"
         );
+    }
+
+    /// Rotating keys of a key provider (wall-clock periods): the manifest still names every
+    /// DASH system, without a key (no default_KID, no pssh, no mspr:pro), whatever periods
+    /// were prepared.
+    #[test]
+    fn rotating_provider_keys_signal_systems_without_a_key() {
+        use crate::cmaf::encrypt::{DrmSystem, MapSource, Scheme, source_encryptor};
+        let enc = source_encryptor(
+            Scheme::Cenc,
+            60,
+            vec![DrmSystem::Widevine, DrmSystem::PlayReady, DrmSystem::FairPlay],
+            MapSource::new(Vec::new()),
+            [0; 16],
+        );
+        let p = audio_period(Some(enc));
+        let xml = render(&[segment(&p)], &opts(None));
+        well_formed(&xml);
+        assert!(xml.contains("mp4protection:2011\" value=\"cenc\"/>"), "{xml}");
+        assert!(xml.contains("value=\"Widevine\">"), "{xml}");
+        assert!(xml.contains("value=\"MSPR 2.0\">"), "{xml}");
+        assert!(
+            !xml.contains("cenc:pssh") && !xml.contains("mspr:pro") && !xml.contains("default_KID"),
+            "{xml}"
+        );
+        assert!(!xml.contains("FairPlay"), "{xml}");
     }
 }

@@ -614,12 +614,12 @@ impl DrmRegistry {
             });
         }
         let content = "gammity-test".to_owned();
-        let kid = source::derive_kid(id, &content, 0);
         let scheme = if wanted.contains(&CfgSystem::Fairplay) {
             Scheme::Cbcs
         } else {
             Scheme::Cenc
         };
+        let kid = source::derive_kid(id, &content, scheme, 0, 0);
         let req = KeyRequest {
             content_id: content,
             periods: vec![(0, kid)],

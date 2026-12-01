@@ -92,9 +92,14 @@ FairPlay from one CPIX answer.
 
 ### How keys are fetched
 
+- **Key periods follow the wall clock**: with a key provider, the key period of a segment is its program time in
+  UTC seconds divided by `rotate_s` (without `rotate_s` there is one period, 0). A restart, a reload or another node
+  never comes back to an earlier period, so a rotating key is never used again after its period.
 - **Key ids** are made by gammity: the first 16 bytes of `SHA-256("gammity-drm-kid\0" provider "\0" content_id "\0"
-  key_period)`. They are the same after a restart, for every output with the same content id and on every node, so a
-  key server that keeps its keys per key id answers the same key again (CPIX key servers do).
+  scheme "\0" rotate_s key_period)`. They are the same after a restart, for every output with the same content id,
+  scheme and `rotate_s`, and on every node, so a key server that keeps its keys per key id answers the same key again
+  (CPIX key servers do). A `cenc` and a `cbcs` output of one stream never share a key. Without `rotate_s` the key of a
+  content id stays the same for good: rotate when the key must change.
 - `content_id` (default `{stream}`) is what the key server sees as the content (its licence policies are usually set
   per content id); `{stream}` and `{output}` are replaced.
 - **Ahead of time**: a background task asks for the key of the first key period before the output's first segment,
@@ -140,7 +145,7 @@ Common fields of `cpix` and `widevine`: `timeout_s`, `retries`, `max_stale_s`.
 
 What gammity sends: a CPIX 2.3 document with one `ContentKey` (with `commonEncryptionScheme`) per key period, one
 `DRMSystem` per key and signalled system (Widevine and PlayReady: `PSSH` and `ContentProtectionData`; FairPlay:
-`URIExtXKey` and `HLSSignalingData`), with rotation a `ContentKeyPeriod` per key (`index` = gammity's key period) and
+`URIExtXKey` and `HLSSignalingData`), with rotation a `ContentKeyPeriod` per key (`index` = the key period, UTC seconds divided by `rotate_s`) and
 usage rules with a `KeyPeriodFilter`. What it takes from the answer: the key (`pskc:PlainValue`), `explicitIV` (with
 `cbcs`: the constant IV of that key), the `pssh` boxes as they came (the MPD `cenc:pssh`, the init segment, the HLS
 `data:` URIs; PlayReady's object also as `mspr:pro`), a `URIExtXKey` as the HLS key URI of its system, and for
@@ -277,8 +282,9 @@ signing, and keys per track type (one key encrypts all tracks of an output).
   the key id) and the `pssh` boxes of the signalled systems (ClearKey: the W3C common format with the key id). Every
   fragment and every LL-HLS chunk has `senc`, `saiz` and `saio`, except `cbcs` audio without rotation, which has no
   auxiliary information (whole samples, constant IV).
-- **Key rotation**: the key period of a segment is its start on the media timeline divided by `rotate_s`; period
-  `p` uses key `p` modulo the number of keys. With rotation every fragment names its key in a `seig` sample group
+- **Key rotation**: with static keys the key period of a segment is its start on the media timeline divided by
+  `rotate_s`, and period `p` uses key `p` modulo the number of keys; with a key provider it is the segment's program
+  time (UTC seconds) divided by `rotate_s`, one key per period. With rotation every fragment names its key in a `seig` sample group
   (`sbgp` + `sgpd`) and carries the `pssh` boxes of that key. The members of an ABR ladder share one timeline, so
   they change keys at the same segment.
 - Low-latency HLS: every CMAF chunk is encrypted as it is made; the key tags of a segment come before its parts.

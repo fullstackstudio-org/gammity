@@ -663,6 +663,18 @@ impl Encryptor {
         }
     }
 
+    /// The key period of a segment whose program time is `unix_s` (UTC seconds), for keys of
+    /// a key provider (AD-67): `unix_s / rotate_s`, or 0 without rotation. Wall-clock
+    /// periods never repeat after a restart and are the same on every node.
+    #[must_use]
+    pub fn wall_key_period(&self, unix_s: u64) -> u64 {
+        if self.rotates() {
+            unix_s / u64::from(self.rotate_s)
+        } else {
+            0
+        }
+    }
+
     /// Makes sure the key of `period` is known before anything is encrypted with it (the
     /// packager calls this first; with a key provider it pins the provider's answer).
     ///

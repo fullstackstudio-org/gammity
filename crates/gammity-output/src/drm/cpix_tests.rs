@@ -507,7 +507,7 @@ async fn wait_key(src: &ProviderSource, period: u64) -> Arc<PeriodKey> {
 async fn rotation_prefetches_the_next_periods() {
     let kms = FakeKms::start(false, |r| Response::ok(fake_cpix_answer(&r.body, 0))).await;
     let (src, status) = source(&kms, 4, Duration::from_secs(60), vec![DrmSystem::Widevine]);
-    let first = gammity_segment::cmaf::TIMELINE_START / gammity_segment::PTS_HZ / 4;
+    let first = crate::drm::source::wall_period(4);
     let k0 = wait_key(&src, first).await;
     // Ahead: first + 1 and first + 2 are there without being asked.
     for _ in 0..200 {
@@ -523,7 +523,7 @@ async fn rotation_prefetches_the_next_periods() {
     assert_ne!(k0.key(), k1.key());
     assert_eq!(
         k0.kid(),
-        &crate::drm::source::derive_kid("kms", "tv1", first)
+        &crate::drm::source::derive_kid("kms", "tv1", Scheme::Cbcs, 4, first)
     );
     assert_eq!(kms.seen().len(), requests, "answered from memory");
     // A jump to a later period: the newest key stands in for it at once (the provider
@@ -531,7 +531,7 @@ async fn rotation_prefetches_the_next_periods() {
     let k5 = src.key(first + 5).unwrap();
     assert_eq!(
         k5.kid(),
-        &crate::drm::source::derive_kid("kms", "tv1", first + 2)
+        &crate::drm::source::derive_kid("kms", "tv1", Scheme::Cbcs, 4, first + 2)
     );
     assert_eq!(src.key(first + 5).unwrap().kid(), k5.kid(), "pinned");
     for _ in 0..200 {
@@ -543,7 +543,7 @@ async fn rotation_prefetches_the_next_periods() {
     let k6 = src.key(first + 6).unwrap();
     assert_eq!(
         k6.kid(),
-        &crate::drm::source::derive_kid("kms", "tv1", first + 6)
+        &crate::drm::source::derive_kid("kms", "tv1", Scheme::Cbcs, 4, first + 6)
     );
     assert_eq!(status.snapshot().state, ProviderState::Ok);
     assert!(status.snapshot().keys >= 4);
@@ -561,31 +561,37 @@ async fn a_failing_provider_goes_stale_then_fails_closed_then_recovers() {
         s => Response::status(s),
     })
     .await;
-    // Long key periods: the first is period 0, periods 1 and 2 are fetched ahead.
+    // Long key periods: the current one and the next two are fetched ahead.
     let (src, status) = source(
         &kms,
         1000,
         Duration::from_millis(600),
         vec![DrmSystem::Widevine],
     );
-    let k = wait_key(&src, 0).await;
-    let _ = wait_key(&src, 2).await;
+    let base = crate::drm::source::wall_period(1000);
+    for _ in 0..200 {
+        if status.snapshot().keys >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let k = src.key(base).unwrap();
+    assert_eq!(k.kid(), &crate::drm::source::derive_kid("kms", "tv1", Scheme::Cbcs, 1000, base));
     fail.store(500, Ordering::Relaxed);
     // Known periods keep their keys whatever happens.
-    assert_eq!(src.key(0).unwrap().kid(), k.kid());
+    assert_eq!(src.key(base).unwrap().kid(), k.kid());
     // A new period within the stale limit: the newest key goes on.
-    let newest = src.key(2).unwrap();
-    assert_eq!(src.key(5).unwrap().kid(), newest.kid());
+    let newest = src.key(base + 2).unwrap();
+    assert_eq!(src.key(base + 5).unwrap().kid(), newest.kid());
     assert_eq!(status.snapshot().stale_uses, 1);
     // Past the stale limit: fail closed.
     tokio::time::sleep(Duration::from_millis(900)).await;
-    let e = src.key(9).unwrap_err();
+    let e = src.key(base + 9).unwrap_err();
     assert!(e.contains("kms") && e.contains("500"), "{e}");
     assert_eq!(status.snapshot().state, ProviderState::Error);
     assert!(status.snapshot().last_error.unwrap().contains("500"));
     // Recovery.
     fail.store(0, Ordering::Relaxed);
-    let _ = wait_key(&src, 0).await;
     for _ in 0..200 {
         if status.snapshot().state == ProviderState::Ok {
             break;
@@ -675,9 +681,28 @@ async fn a_configured_buydrm_provider_feeds_encryptors_and_reports_status() {
     assert!(ready, "no key from the fake BuyDRM server");
     b.prepare(0).unwrap();
     assert_eq!(a.kid(0), b.kid(0));
+    // A cenc output of the same stream gets other key ids (and so other keys).
+    let mut cenc = drm.clone();
+    cenc.scheme = gammity_config::model::DrmScheme::Cenc;
+    cenc.systems = vec![gammity_config::model::DrmSystem::Widevine];
+    let c = reg.encryptor(&cenc, "tv1", "dash-cenc").unwrap();
+    let mut ready = false;
+    for _ in 0..200 {
+        if c.prepare(0).is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ready);
+    assert_ne!(c.kid(0), a.kid(0));
+    assert_eq!(
+        c.kid(0),
+        Some(crate::drm::source::derive_kid("buydrm", "tv1", Scheme::Cenc, 0, 0))
+    );
     assert_eq!(
         a.kid(0),
-        Some(crate::drm::source::derive_kid("buydrm", "tv1", 0))
+        Some(crate::drm::source::derive_kid("buydrm", "tv1", Scheme::Cbcs, 0, 0))
     );
     assert!(
         a.key_uri(DrmSystem::FairPlay, 0)
@@ -689,13 +714,13 @@ async fn a_configured_buydrm_provider_feeds_encryptors_and_reports_status() {
         .iter()
         .filter(|r| String::from_utf8_lossy(&r.body).contains("contentId=\"tv1\""))
         .count();
-    assert_eq!(content_requests, 1, "one shared source, one request");
+    assert_eq!(content_requests, 2, "one request per source (cbcs, cenc)");
     assert!(kms.seen()[0].target.ends_with("?auth-token=jwt-from-keyos"));
 
     let list = reg.providers();
     assert_eq!(list[0].id, "buydrm");
     assert_eq!(list[0].status.state, ProviderState::Ok);
-    assert_eq!(list[0].sources, 1);
+    assert_eq!(list[0].sources, 2);
     assert!(
         list[1]
             .config_error
