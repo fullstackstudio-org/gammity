@@ -10533,6 +10533,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "dvr_lag_ms": {
+          "description": "The largest replication lag of this node's archive copies (`dvr.sync` mirrors), in\nmilliseconds; absent while the node copies nothing (the topology view shows it).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "groups": {
           "default": [],
           "description": "Groups the node is a member of.",

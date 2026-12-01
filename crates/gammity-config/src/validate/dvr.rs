@@ -188,8 +188,24 @@ impl Validator {
                     let at = format!("{path}.from[{k}]");
                     if !seen.insert(id.as_str()) {
                         self.error(&at, format!("\"{id}\" is named twice"));
+                    } else if self.cluster_names.own.as_deref() == Some(id.as_str()) {
+                        self.error(
+                            &at,
+                            format!("\"{id}\" is this node: an archive is not copied from itself"),
+                        );
+                    } else if self.cluster_names.is_node_or_group(id) {
+                        // A node or group of the cluster (task 15.10); a name that is also an
+                        // upstream id is reported at the upstream.
                     } else if !self.link_upstreams.iter().any(|(u, _)| u == id) {
-                        self.error(&at, format!("no upstream \"{id}\" in link.upstreams"));
+                        let message = if self.cluster_names.own.is_some() {
+                            format!(
+                                "no upstream, node or group \"{id}\" in link.upstreams, \
+                                 cluster.nodes or cluster.groups"
+                            )
+                        } else {
+                            format!("no upstream \"{id}\" in link.upstreams")
+                        };
+                        self.error(&at, message);
                     }
                 }
             }

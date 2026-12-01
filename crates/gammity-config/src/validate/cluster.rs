@@ -665,6 +665,31 @@ mod tests {
         assert!(e.contains("streams[0].placement.bitrate_mbps"), "{e}");
     }
 
+    fn synced(from: &str) -> Vec<Issue> {
+        let stream = format!(
+            r#"[ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ],
+                  "dvr": {{ "retention_h": 24, "sync": {{ "mode": "mirror", "from": {from} }} }} }} ]"#
+        );
+        placed(GROUPS, &stream, "[]")
+    }
+
+    #[test]
+    fn dvr_sync_names_nodes_and_groups_of_the_cluster() {
+        // Nodes and groups are providers of an archive copy (task 15.10).
+        let ok = synced(r#"["b", "all"]"#);
+        assert!(errors(&ok).is_empty(), "{ok:?}");
+        // Not this node, and not a name that exists nowhere.
+        let e = errors(&synced(r#"["a", "nope"]"#)).join("\n");
+        assert!(
+            e.contains("dvr.sync.from[0]") && e.contains("this node"),
+            "{e}"
+        );
+        assert!(
+            e.contains("dvr.sync.from[1]") && e.contains("cluster.groups"),
+            "{e}"
+        );
+    }
+
     #[test]
     fn transcoder_placement_and_placement_without_cluster() {
         let t = r#"[ { "id": "t1", "source": "s1", "placement": { "group": "in", "cpu": -1 } } ]"#;

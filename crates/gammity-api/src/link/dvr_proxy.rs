@@ -259,7 +259,11 @@ impl DvrProxy {
                 }
             }
             DvrSyncFrom::Upstreams(ids) => {
-                for id in ids {
+                // Groups of the cluster stand for their member nodes (without this node,
+                // task 15.10); a node holds the stream under its own id.
+                let ids = crate::cluster::derive::ClusterContext::of(config)
+                    .map_or_else(|| ids.clone(), |c| c.expand(ids));
+                for id in &ids {
                     // The id at that upstream: what an input pulling from it names.
                     let at = inputs
                         .iter()

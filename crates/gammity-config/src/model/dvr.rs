@@ -87,7 +87,9 @@ pub struct StreamDvr {
 #[serde(deny_unknown_fields)]
 pub struct DvrSync {
     /// `"input"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids
-    /// (`link.upstreams[]`), best first. Default: `"input"`.
+    /// (`link.upstreams[]`), best first. In a cluster the list may also name nodes and groups
+    /// (a group stands for its other members; the node whose archive holds the most of the
+    /// retention window is copied from first). Default: `"input"`.
     #[serde(default, skip_serializing_if = "DvrSyncFrom::is_input")]
     #[schemars(transform = d::default_schema::<DvrSyncFrom>)]
     pub from: DvrSyncFrom,
@@ -107,7 +109,7 @@ pub struct DvrSync {
 pub enum DvrSyncFrom {
     /// `"input"`.
     Keyword(DvrSyncKeyword),
-    /// Upstream ids of `link.upstreams`, best first.
+    /// Upstream ids of `link.upstreams`, cluster node ids and cluster group ids, best first.
     Upstreams(Vec<String>),
 }
 

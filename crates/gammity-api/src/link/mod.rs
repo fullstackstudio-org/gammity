@@ -911,6 +911,18 @@ impl LinkPublisher {
         self.inner.generations.generation_of(id)
     }
 
+    /// The recorded ranges of the archive of stream `id` in Unix seconds, as the descriptor
+    /// carries them (bounded, read from the archive at most every ten seconds); empty while
+    /// unknown. The cluster's DVR range table is made of these.
+    #[must_use]
+    pub fn archive_ranges_of(&self, id: &str) -> Vec<(u64, u64)> {
+        self.inner
+            .generations
+            .snapshot(id)
+            .map(|s| s.facts.dynamic.ranges.as_ref().clone())
+            .unwrap_or_default()
+    }
+
     /// Makes sure the grants of the registry are those of `config` (a request after a config
     /// change must not see the grants of the one before it).
     pub(crate) fn ensure_current(&self, config: &Arc<Config>) {

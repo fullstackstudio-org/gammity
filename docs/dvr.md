@@ -276,6 +276,10 @@ players go on). Two servers that record the same
 source and name each other this way keep each other complete. Until a hole is filled, catch-up of it is relayed from
 the upstream (when it also shares `dvr`). See [link.md](link.md#repair-fill-the-holes-of-a-recorded-archive).
 
+In a cluster `sync.from` also names **nodes and groups** of the cluster; the replication copies from the node whose
+archive holds the most of the retention window and shows its state per node in `GET /cluster/dvr`. See
+[cluster.md](cluster.md#dvr-replication-between-nodes).
+
 ### Access
 
 Every request (playlist, segment, key, status) is decided by the access gate with output id `dvr` and protocol `hls`, and the TS forms with protocol `http_ts`:

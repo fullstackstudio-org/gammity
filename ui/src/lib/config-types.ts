@@ -740,7 +740,9 @@ export interface DvrSettings {
 /** `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how. */
 export interface DvrSync {
   /** `"input"`: the upstreams of the stream's `gammity` inputs; or a list of upstream ids
-   * (`link.upstreams[]`), best first. Default: `"input"`. */
+   * (`link.upstreams[]`), best first. In a cluster the list may also name nodes and groups
+   * (a group stands for its other members; the node whose archive holds the most of the
+   * retention window is copied from first). Default: `"input"`. */
   from?: DvrSyncFrom;
   /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
    * of the upstream's archive and serve catch-up from it (needs `enabled: true` and the

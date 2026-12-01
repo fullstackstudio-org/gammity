@@ -14,7 +14,7 @@ use crate::ApiState;
 use crate::cluster::assignments::{self, StepError};
 use crate::cluster::scheduler::{MoveRequest, Requests};
 use crate::cluster::view::PROTOCOL;
-use crate::dto::{ClusterJobs, ClusterNodeView, ClusterOverview};
+use crate::dto::{ClusterDvr, ClusterJobs, ClusterNodeView, ClusterOverview};
 use crate::router::{fail, ok};
 
 /// `GET /cluster`.
@@ -112,6 +112,20 @@ pub(crate) async fn shared(State(api): State<ApiState>) -> Response {
         "storage_error": c.shared().storage_error(),
     });
     ok(&api, &value)
+}
+
+/// `GET /cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster, what
+/// every node holds and how the copies stand (mode, provider, lag, holes, bytes behind), from
+/// the range tables this node already has. Without a `cluster` section `enabled: false`.
+pub(crate) async fn dvr(State(api): State<ApiState>) -> Response {
+    let answer = match api.cluster() {
+        Some(c) => c.dvr_overview(),
+        None => ClusterDvr {
+            enabled: false,
+            streams: Vec::new(),
+        },
+    };
+    ok(&api, &answer)
 }
 
 fn no_cluster() -> Response {

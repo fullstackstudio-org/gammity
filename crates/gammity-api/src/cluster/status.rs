@@ -143,6 +143,7 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         config_revision: f.revision.to_owned(),
         catalogue_gen: f.catalogue_gen,
         dvr_gen: f.dvr_gen,
+        dvr_lag_ms: None,
     }
 }
 

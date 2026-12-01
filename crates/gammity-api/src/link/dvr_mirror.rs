@@ -208,7 +208,19 @@ impl ProviderSource for LinkProviders {
     fn providers(&self) -> Providers {
         let config = self.store.effective();
         let mut out = Providers::default();
-        for (upstream, at) in self.proxy.candidates(&config, &self.stream) {
+        let mut candidates = self.proxy.candidates(&config, &self.stream);
+        if let Some(cluster) = self.state.cluster() {
+            // Nodes of the cluster first, the one whose archive holds most of the retention
+            // window leading (task 15.10); a node that does not answer is not asked.
+            let to = now_ms();
+            let from = config
+                .stream(&self.stream)
+                .and_then(|s| s.dvr.as_ref())
+                .and_then(|d| d.retention_h)
+                .map_or(0, |h| to.saturating_sub(u64::from(h) * 3_600_000));
+            candidates = cluster.order_dvr_sources(&self.stream, candidates, from, to);
+        }
+        for (upstream, at) in candidates {
             let Some(up) = self.state.upstream(&upstream) else {
                 continue;
             };
