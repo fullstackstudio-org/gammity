@@ -191,13 +191,13 @@ impl Host {
     }
 
     /// The trimmed text of a file, or why it could not be read.
-    fn read(&self, rel: &str) -> Result<String, String> {
+    pub(crate) fn read(&self, rel: &str) -> Result<String, String> {
         std::fs::read_to_string(self.root.join(rel))
             .map(|s| s.trim().to_string())
             .map_err(|e| format!("cannot read /{rel}: {}", describe(&e)))
     }
 
-    fn read_u64(&self, rel: &str) -> Result<u64, String> {
+    pub(crate) fn read_u64(&self, rel: &str) -> Result<u64, String> {
         let text = self.read(rel)?;
         text.split_whitespace()
             .next()
@@ -206,7 +206,7 @@ impl Host {
     }
 
     /// The sorted names of the entries of a directory (empty when unreadable).
-    fn list(&self, rel: &str) -> Vec<String> {
+    pub(crate) fn list(&self, rel: &str) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.root.join(rel))
             .into_iter()
             .flatten()
@@ -217,18 +217,18 @@ impl Host {
         names
     }
 
-    fn exists(&self, rel: &str) -> bool {
+    pub(crate) fn exists(&self, rel: &str) -> bool {
         self.root.join(rel).exists()
     }
 
     /// Number of online CPUs (`/sys/devices/system/cpu/online`).
-    fn cores(&self) -> Option<usize> {
+    pub(crate) fn cores(&self) -> Option<usize> {
         let text = self.read("sys/devices/system/cpu/online").ok()?;
         parse_cpu_list(&text)
     }
 
     /// Interfaces that carry traffic: everything but `lo` that is not administratively down.
-    fn active_interfaces(&self) -> Vec<Interface> {
+    pub(crate) fn active_interfaces(&self) -> Vec<Interface> {
         self.list("sys/class/net")
             .into_iter()
             .filter(|n| n != "lo")
@@ -247,10 +247,10 @@ impl Host {
 }
 
 #[derive(Debug, Clone)]
-struct Interface {
-    name: String,
+pub(crate) struct Interface {
+    pub(crate) name: String,
     /// Backed by a device (a NIC), as opposed to veth, bridge, dummy, tun, ...
-    physical: bool,
+    pub(crate) physical: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -263,7 +263,7 @@ fn real_qdiscs() -> Result<Vec<(String, Vec<String>)>, String> {
     Err("Linux only".to_string())
 }
 
-fn describe(e: &std::io::Error) -> String {
+pub(crate) fn describe(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "not available on this host".to_string(),
         std::io::ErrorKind::PermissionDenied => "permission denied (needs root)".to_string(),
@@ -272,7 +272,7 @@ fn describe(e: &std::io::Error) -> String {
 }
 
 /// `0-3,8,10-11` -> number of CPUs.
-fn parse_cpu_list(text: &str) -> Option<usize> {
+pub(crate) fn parse_cpu_list(text: &str) -> Option<usize> {
     let mut n = 0usize;
     for part in text.trim().split(',') {
         let part = part.trim();
@@ -314,7 +314,7 @@ fn cpu_mask(n: usize) -> String {
     parts.join(",")
 }
 
-fn format_bytes(v: u64) -> String {
+pub(crate) fn format_bytes(v: u64) -> String {
     if v >= 1 << 20 && v.is_multiple_of(1 << 20) {
         format!("{v} ({} MiB)", v >> 20)
     } else if v >= 1 << 10 && v.is_multiple_of(1 << 10) {

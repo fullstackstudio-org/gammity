@@ -213,6 +213,10 @@ $ sudo gammity-tune status        # what is installed, how many backups, how man
 $ gammity doctor net              # the read-only report; look for warnings that remain
 ```
 
+The dashboard shows the same in *Settings, Optimize* ([Optimize page](../operations.md#optimize-page)): every check there
+recommends exactly the values this script sets, with the command to fix what is off, and a counter of dropped UDP
+datagrams that tells you whether the loss is still happening.
+
 Run `gammity doctor net` while the load is on. Drop counters run since boot, so compare them before and after.
 
 ## Go back

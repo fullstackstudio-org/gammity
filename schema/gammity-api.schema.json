@@ -11738,6 +11738,220 @@
       ],
       "type": "object"
     },
+    "OptimizeCategory": {
+      "description": "What a check looks at.",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "Socket buffers, queues, interfaces.",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "File limits, time, disks, memory, CPU.",
+          "type": "string"
+        },
+        {
+          "const": "gpu",
+          "description": "ffmpeg and transcoding hardware.",
+          "type": "string"
+        },
+        {
+          "const": "dvb",
+          "description": "DVB adapters.",
+          "type": "string"
+        }
+      ]
+    },
+    "OptimizeCheck": {
+      "description": "One check of the Optimize page.",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/OptimizeCategory",
+          "description": "The group of the page."
+        },
+        "current": {
+          "description": "What was found; for `unknown` the reason it could not be read.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Why it matters for gammity.",
+          "type": "string"
+        },
+        "fix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptimizeFix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to change. Absent when there is nothing to do."
+        },
+        "id": {
+          "description": "Stable identifier, `<category>.<name>` (`network.rmem`).",
+          "type": "string"
+        },
+        "recommended": {
+          "description": "The value or state to aim for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/OptimizeStatus",
+          "description": "The verdict."
+        },
+        "title": {
+          "description": "What the check looks at.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "title",
+        "status",
+        "current",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "OptimizeFix": {
+      "description": "What the operator can do about a check.",
+      "properties": {
+        "command": {
+          "description": "The command to run on the host, when there is one. Several lines are several commands.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "docs": {
+          "description": "A documentation page with the background.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "What to do, in a sentence or two.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "OptimizeReport": {
+      "description": "`GET /system/optimize`.",
+      "properties": {
+        "checks": {
+          "description": "The checks, grouped by category in page order.",
+          "items": {
+            "$ref": "#/$defs/OptimizeCheck"
+          },
+          "type": "array"
+        },
+        "generated_at_ms": {
+          "description": "When the report was made, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "platform": {
+          "description": "`linux`, or `not linux` (most checks are then `unknown`).",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/OptimizeSummary",
+          "description": "Counts per status."
+        }
+      },
+      "required": [
+        "generated_at_ms",
+        "platform",
+        "summary",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "OptimizeStatus": {
+      "description": "Verdict of one check.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "The value is fine.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Holds delivery back or risks loss under load.",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "Is losing data now or will fail at moderate load.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Worth knowing; no action needed for most hosts.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The check could not run (not Linux, not readable without root, not installed).",
+          "type": "string"
+        }
+      ]
+    },
+    "OptimizeSummary": {
+      "description": "Counts per status.",
+      "properties": {
+        "fail": {
+          "description": "Problems.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "info": {
+          "description": "Informational checks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "description": "Checks that are fine.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown": {
+          "description": "Checks that could not run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warn": {
+          "description": "Warnings.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ok",
+        "warn",
+        "fail",
+        "info",
+        "unknown"
+      ],
+      "type": "object"
+    },
     "OutputEncryption": {
       "description": "The segment encryption of an output, in the stream detail.",
       "properties": {
@@ -19858,6 +20072,9 @@
     "net_interfaces": {
       "$ref": "#/$defs/NetInterfaces"
     },
+    "optimize_report": {
+      "$ref": "#/$defs/OptimizeReport"
+    },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
     },
@@ -20002,6 +20219,7 @@
     "stream_quality",
     "session",
     "system",
+    "optimize_report",
     "update_status",
     "system_update_request",
     "system_update_accepted",

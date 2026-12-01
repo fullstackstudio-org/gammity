@@ -149,7 +149,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except the routes of the next rows | yes | yes | yes | no |
 | `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable`, `GET /auth/devices`, `DELETE /auth/devices`, `DELETE /auth/devices/{id}` (own account, dashboard sessions only) | yes | yes | yes | no |
 | `GET /streams/{id}/capture`, `GET /system/interfaces`, `GET /stats/sessions`, `GET /stats/export.csv` | yes | yes | no | no |
-| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `POST /system/optimize/refresh`, `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
 | `GET /users`, `GET /audit`, `GET /config/history` and its sub-routes, `GET /cluster/shared`, `GET /monitoring`, `GET /drm/providers`, `GET /capture/devices`, `POST /drm/providers/{id}/test`, `POST /monitoring/exporters/{id}/test`, `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `DELETE /users/{name}/devices`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 `POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
@@ -1271,6 +1271,46 @@ curl -X POST https://gammity.example:8000/api/v1/system/update \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"version":"latest"}'
 ```
+
+`GET /api/v1/system/optimize`
+
+Any dashboard role. The Optimize page: checks of whether this host is set up well for gammity (network settings, file
+limits, time, disks, ffmpeg, GPUs, DVB adapters), see [Optimize page](operations.md#optimize-page). Read-only: the
+checks read `/proc`, `/sys` and `/dev` without root, and what cannot be read is `unknown` with the reason. The report
+is cached for five seconds. Answers
+
+```json
+{
+  "generated_at_ms": 1796133626040,
+  "platform": "linux",
+  "summary": { "ok": 12, "warn": 3, "fail": 1, "info": 4, "unknown": 2 },
+  "checks": [
+    {
+      "id": "network.rmem",
+      "category": "network",
+      "title": "Receive socket buffers",
+      "status": "warn",
+      "current": "rmem_max 208 KiB, rmem_default 208 KiB",
+      "recommended": "rmem_max 64 MiB, rmem_default 4 MiB",
+      "detail": "rmem_max caps the receive buffer of every UDP, RTP and SRT input; ...",
+      "fix": {
+        "text": "Set the values now with sysctl (lost at the next reboot), or run the tune script, ...",
+        "command": "sudo sysctl -w net.core.rmem_max=67108864 net.core.rmem_default=4194304",
+        "docs": "https://gammity.com/docs/quick-start/tune"
+      }
+    }
+  ]
+}
+```
+
+`category` is `network`, `system`, `gpu` or `dvb` (the checks come grouped in that order); `status` is `ok`, `warn`,
+`fail`, `info` or `unknown`. `id` is stable (`<category>.<name>`). For `unknown`, `current` holds the reason.
+`recommended` and `fix` are absent when there is nothing to say or do; `fix.command` may hold several lines and is
+for the operator to run, gammity never runs it.
+
+`POST /api/v1/system/optimize/refresh`
+
+Operator. Reads the host again (and runs the ffmpeg and GPU probe again) and answers like the `GET`.
 
 `GET /api/v1/system/interfaces`
 

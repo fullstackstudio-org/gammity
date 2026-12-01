@@ -721,6 +721,58 @@ at once on `POST /api/v1/transcoding/capabilities/refresh`. Installing ffmpeg th
 preview decoder and the transcoder capability probe share one detection (the `settings.ffmpeg_path` file, a name
 looked up in `PATH`, else `ffmpeg` in `PATH`).
 
+## Optimize page
+
+*Settings, Optimize* checks whether the host is set up well for gammity and says what to change. It is a list of
+small checks in four groups (Network, System, GPU and transcoding, DVB); each shows what was found, the value to aim
+for and, when something is off, the command that fixes it (with a copy button). The summary line counts the checks:
+`12 ok, 3 warnings, 1 problem`; notes and checks that could not run are counted after it.
+
+| Status | Meaning |
+| --- | --- |
+| OK | The value is fine. |
+| Warning | Holds delivery back or risks loss under load. |
+| Problem | Loses data now (for example UDP datagrams dropped on a full socket buffer that keep rising) or will fail at moderate load. |
+| Note | Worth knowing; most hosts need no action (the swap in use, a consumer GPU's session limit). |
+| Not checked | The check could not run: not Linux, a file that only root can read, a tool that is not installed. The row says why and, where there is one, which command to run yourself. |
+
+The page only reads. It looks at `/proc`, `/sys`, `/dev` and, for the NIC ring sizes, runs `ethtool -g` (which needs no
+root). It never changes a setting and never runs the commands it shows: they are for you to run, usually as root. Every
+dashboard role sees the report, which is cached for five seconds; *Refresh* (operators and administrators) reads the
+host again and also runs the ffmpeg and GPU probe again, like *Transcoders*. The same report is served at
+`GET /api/v1/system/optimize` and `POST /api/v1/system/optimize/refresh` ([API](api.md#get-apiv1systemoptimize)).
+
+What it looks at:
+
+- **Network.** The socket buffers (`rmem_max`, `rmem_default`, `wmem_max`, `wmem_default`), `udp_mem` against the RAM, the
+  input queue and softirq budget, UDP datagrams dropped on full buffers (the counter since boot; a counter that rose
+  since the last report on the page is a *Problem*), NIC link speed and duplex, NIC ring sizes against the card's
+  maximum, TCP congestion control, and what [`gammity doctor net`](perf.md#tuning-guide-gammity-doctor-net-task-173)
+  reports about packet drops in the input queues, interface counters, queues, qdiscs, the multicast route, the reverse
+  path filter and the IGMP version. The page and the command share one implementation, so they say the same.
+- **System.** The open-files limit of the running gammity process, the kernel file limits, time synchronisation
+  (systemd-timesyncd, chrony or ntpd running; the DVR, the EPG and the cluster's clock skew depend on the clock), free
+  memory, swap in use, free space of the data directory and the DVR directory (a warning below 10 %), the CPU
+  frequency governor, the clock source, the kernel version and whether `irqbalance` runs.
+- **GPU and transcoding.** ffmpeg and its version (older than 6.1 is a warning), the encoders of this build and whether
+  every GPU has one, the NVIDIA driver version (older than the 535 branch is a warning), the NVENC session limit of
+  GeForce and TITAN cards, and the VAAPI render nodes with their kernel driver and whether the gammity user may open
+  them. See [Driver and permission setup](transcoding.md#driver-and-permission-setup).
+- **DVB.** The adapters the kernel lists with their driver module and version, whether the device nodes can be opened,
+  and firmware errors in the kernel log (only when the log is readable without root, otherwise the row says to run
+  `dmesg | grep -i firmware`).
+
+The recommended values are exactly those of the [tune script](quick-start/tune.md) (`packaging/tune.sh`): 64 MiB for
+`rmem_max` and `wmem_max`, 4 MiB and 1 MiB for the defaults, `udp_mem` from the RAM, a backlog of 32768, a budget of 600
+and 8000 µs, `LimitNOFILE` 1048576 and so on. A test compares the page's values with the script, so they cannot drift
+apart. `sudo bash tune.sh install` sets all of them at once and keeps them after a reboot; the page links to its guide.
+
+A consumer NVIDIA card allows only a few concurrent NVENC sessions. The page says so and links the community project
+[nvidia-patch](https://github.com/keylase/nvidia-patch), which removes the limit. That is a third-party patch that
+gammity neither ships nor endorses: evaluate it yourself, and remember it must be applied again after a driver update.
+Whether the limit is lifted is only known once a GPU has run more sessions than the stock limit; before that the row
+says it is unknown.
+
 ## Mosaic
 
 `#/mosaic` is a multiviewer wall of every stream (filter by category or tag, choose the number of columns, put

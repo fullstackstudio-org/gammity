@@ -269,8 +269,9 @@ category or tag, with a full-screen mode for a wall. Logs is the live server log
 ## Settings
 
 Settings has a vertical list of sections and one view per section: General, Network, Stream defaults, DVB & CAS, EPG,
-Access, Link & cluster, Alerts, Storage & DVR, System and Backup & history. Every setting of the config is in exactly
-one of them. A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
+Access, Link & cluster, Alerts, Storage & DVR, System, Optimize and Backup & history. Every setting of the config is in
+exactly one of them (Optimize has none: it is a read-only report of how well the host is set up, see
+[Optimize page](operations.md#optimize-page)). A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
 sits next to the setting it belongs to (the users in Access, the softcam state in DVB & CAS, the host in System). The
 save bar is a band at the bottom of the page with Revert and Save (review first); where the server can test what
 you saved (softcams, EPG sources, access backends, exporters, link peers) the primary button is **Save & test**, which

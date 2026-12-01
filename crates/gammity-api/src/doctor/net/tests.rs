@@ -539,7 +539,7 @@ fn json_golden() {
     let json = serde_json::to_string_pretty(&report).unwrap() + "\n";
     let golden: &Path = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/cli/doctor/net/golden_bad_host.json"
+        "/src/doctor/net/golden_bad_host.json"
     ));
     if std::env::var_os("GAMMITY_UPDATE_GOLDEN").is_some() {
         std::fs::write(golden, &json).unwrap();

@@ -16,6 +16,7 @@ pub mod cluster;
 mod conn_limit;
 mod convert;
 pub mod cors;
+pub mod doctor;
 pub mod dto;
 pub mod dvr;
 mod dvr_programmes;
@@ -25,6 +26,7 @@ pub mod link;
 pub mod logs;
 pub mod metrics;
 pub mod monitoring;
+pub mod optimize;
 pub mod peer;
 pub mod plan;
 pub mod play;
@@ -120,6 +122,7 @@ struct ApiInner {
     dvr: Option<gammity_dvr::DvrHandle>,
     monitoring: monitoring::Board,
     transcode_probe: gammity_transcode::ProbeCache,
+    optimize: optimize::cache::Cache,
     cluster: Arc<std::sync::OnceLock<cluster::ClusterService>>,
     link: link::LinkPublisher,
     sources: Option<gammity_core::SourceRegistry>,
@@ -172,6 +175,7 @@ impl ApiState {
                 dvr: None,
                 monitoring: monitoring::Board::default(),
                 transcode_probe: gammity_transcode::ProbeCache::new(),
+                optimize: optimize::cache::Cache::default(),
                 cluster: Arc::new(std::sync::OnceLock::new()),
                 link,
                 sources: None,
@@ -208,6 +212,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -244,6 +249,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: Some(sources),
@@ -297,6 +303,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -334,6 +341,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -369,6 +377,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -405,6 +414,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -468,6 +478,7 @@ impl ApiState {
                 dvr: Some(handle),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -549,6 +560,7 @@ impl ApiState {
                 dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                optimize: inner.optimize.clone(),
                 cluster: Arc::clone(&inner.cluster),
                 link: inner.link.clone(),
                 sources: inner.sources.clone(),
@@ -618,6 +630,12 @@ impl ApiState {
     #[must_use]
     pub fn transcode_probe(&self) -> &gammity_transcode::ProbeCache {
         &self.inner.transcode_probe
+    }
+
+    /// The last report of the Optimize page and the baseline of its UDP counters.
+    #[must_use]
+    pub fn optimize(&self) -> &optimize::cache::Cache {
+        &self.inner.optimize
     }
 
     /// The statistics of finished client sessions (records, events, counters).
