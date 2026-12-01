@@ -429,10 +429,48 @@ On `/metrics`, labelled with `stream` (the archive name, which is the stream id,
 | `gammity_dvr_sync_bytes_total` | counter | Of a mirrored or repaired archive: bytes copied from the upstream since the mirror or the repair started. |
 | `gammity_dvr_repair_holes` | gauge | Of a repaired archive (`sync.mode: "repair"`), after the last pass, by disjoint `state`: `pending` (an upstream covers them, not filled yet), `unfillable` (no free sequence numbers), `open` (no upstream covers them now). |
 
-## Dashboard
+## In the dashboard
 
-The stream table has a DVR column: the state of the recorder and how far back the archive reaches (`Archive from ...`),
-or muted *Archive disabled* for a stream without DVR. The DVR tab of a stream shows the state, the recorded ranges, size,
-dropped segments and limits, the recording settings as a form and, for operators, *Play from archive*: pick a start
-time, a length and a timeshift delay and get the catch-up, from-then-to-now, timeshift, TS timeshift, *Download clip* and thumbnail addresses to copy, open or download, with the picture at the start time shown above them. Administrators also get *Delete before...* (the files that end before the
-chosen time; they go whole, so some minutes before the time may remain).
+**Stream table.** A DVR column (in the Columns menu) shows the state of the recorder and how far back the archive
+reaches (`Archive from ...`), or muted *Archive disabled* for a stream without DVR.
+
+**Overview.** Under Advanced, *Recording* holds the state, how far back the archive reaches, size, dropped segments
+and the limits, the recording settings as a form and, for a stream that has recordings, the way on to the Archive tab.
+
+**Archive tab.** A stream that records (or still has an archive) has an *Archive* tab next to Analysis. Everyone who
+can see the stream can use it; operators get the address builder and administrators the trimming.
+
+- *State.* The state of the recorder with advice, the span of the archive, recorded time, size, dropped segments and
+  what it keeps. A stream that gets its archive over the link shows how (`proxy`, `mirror`, `repair`), from where, how
+  far a copy is behind and what is still to copy; in a cluster a table lists every node that holds the archive, how it
+  keeps it, how much it holds and its lag or open holes.
+- *Timeline.* A window of one hour, one day or one week on the archive (it opens at the smallest that shows all of it
+  and follows the present until you move it; *Now* goes back). Recorded ranges are solid, **holes** (the stream was off
+  air, gammity was stopped, segments were dropped) are hatched in red, ranges that only an upstream holds are drawn
+  lighter, and the green line is now. With a guide the programmes of the window are on lanes below the ruler: solid for
+  fully recorded ones, hatched for partly recorded ones, dashed and disabled for those that are not recorded. Click a
+  point to play from there, drag to move the window, Shift+drag to mark a range for export, use + and - (or the zoom
+  buttons) to zoom. Times are in the browser's time zone; hovering a time shows it in UTC. A click in a hole plays from
+  the start of the next recording and says so; a click before the archive starts plays from its start.
+- *Keyboard.* The timeline is one slider: Left and Right move the cursor (Shift: ten times further; the step follows
+  the zoom), Page Up and Page Down move half a window, Home and End go to the oldest and newest recording, Enter plays
+  from the cursor, I and O mark the start and end of a clip, + and - zoom and Escape clears the mark.
+- *Player.* The video element plays the growing playlist `index-{from}-now.m3u8` from the chosen moment (a fixed
+  `index-{from}-{duration}.m3u8` when the moment is older than `max_event_h`, and the programme's own playlist for a
+  programme). Safari plays HLS itself; other browsers load hls.js the first time something is played (a separate
+  chunk, about 160 kB compressed, fetched only then). The access rules of the stream (`dvr.play`, then `play`) apply to
+  the player like to any other viewer; a refusal is shown in words.
+- *Export a clip.* The range comes from Shift+drag, I and O, a programme, or the From and To fields. The tool shows its
+  length, how much of it is recorded, the gaps in it and an estimate of the size (the archive's average bytes per
+  second times the recorded seconds), then *Download clip* fetches `archive-{from}-{duration}.ts` from the play
+  listener, exactly the files of the archive. It refuses ranges longer than the stream's `max_clip_h` and ranges
+  without any recording. A *Format* select appears when more than one clip format is available; today there is only
+  MPEG-TS, so it is hidden.
+- *Catch-up addresses* (operators). The catch-up, from-then-to-now, timeshift, TS timeshift, clip download and
+  thumbnail addresses of the chosen range from `POST /streams/{id}/dvr/urls`, to copy or open, with whether the archive
+  needs a logged-in user.
+- *Delete recordings* (administrators). Deletes the files that end before a chosen time (they go whole, so some
+  minutes before the time may remain), after a confirmation.
+
+Without any recording the tab says so, with the state of the recorder and a link to the recording settings; a stream
+without a `dvr` section says that it is not recorded and how to turn it on.

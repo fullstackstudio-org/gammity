@@ -646,6 +646,35 @@ reason a device is not accessible), creating an adapter and a DVB stream on the 
 `current` scan, two of three services chosen, two running streams in one config revision, and the clash notice
 before anything is sent when a stream id is taken), and an observer without the controls.
 
+`ui/e2e/archive.spec.ts` covers the Archive tab of a stream. Most tests answer `GET /streams/second/dvr` and its
+`/programmes` from a mock (two recordings with a hole of ten minutes between them and two programmes, one running
+through the hole) and answer the playlists and the clip download themselves, so what they check is exact: the
+ranges, the hole and the programmes render and the zoom levels change their width; a click on a recorded moment
+asks for `index-{from}-now.m3u8` at that time and the player element gets that playlist, a click in the hole says so
+and plays from the next recording; the timeline works from the keyboard (arrows, Shift+arrows, Home, Enter, I and O,
+Escape; an observer plays and downloads but gets no address builder and no trimming); a programme plays through its
+own playlist and fills the export, which shows length, recorded time and a size estimate and downloads exactly
+`archive-{from}-{duration}.ts` (the format select stays hidden while TS is the only format); a range marked with
+Shift+drag is exported with its own start and length and warns about the gap; a stream without an archive says how
+to turn it on. The last test runs against the real archive of the stream `second` and plays it through the real play
+listener (the server answers the growing playlist). The timeline arithmetic (ranges and pixels, zoom, panning,
+holes, programme rows, ticks, keyboard steps, clip estimate) is unit tested in `ui/test/timeline.test.ts`
+(`npm run test:unit`). The tests need a built binary because `ui/dist` is embedded: `serve.mjs` runs
+`cargo build -p gammity`, and `npm run build` must have run after the last UI change.
+
+### Manual smoke test: the Archive tab on the test VM
+
+1. Run a stream with `dvr` (`retention_h: 2`) on the VM and let it record for at least ten minutes.
+2. Open its Archive tab. The timeline shows one recorded range ending at the now marker; with a guide (`epg`) the
+   programmes are on a second lane.
+3. Click a moment two minutes back. The player starts within a few seconds from that moment (the dashed marker
+   shows where it is). Press Home, then Enter: it plays from the oldest recording.
+4. Shift+drag a range of 30 seconds, or press I and O at its ends. Under *Export a clip* the length reads about
+   30 s and the size an estimate; *Download clip* saves a `.ts` file. Check it with
+   `ffprobe second-<from>-30.ts` (30 seconds, no errors; `ffplay` plays it).
+5. Stop the stream's input for a minute and start it again: the hole shows hatched on the timeline, and a click in
+   it plays from the next recording with the notice.
+
 ## Fixtures
 
 The fixtures in `tests/fixtures` are small and synthetic (see `tests/fixtures/README.md`). Regenerate
