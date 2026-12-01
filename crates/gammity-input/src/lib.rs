@@ -35,6 +35,7 @@ macro_rules! info_on_air {
     };
 }
 
+mod fetch;
 mod file;
 mod hls;
 mod hls_playlist;
