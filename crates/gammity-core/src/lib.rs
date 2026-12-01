@@ -26,6 +26,10 @@
 //! - [`stable`]: stable mode for unstable network sources (delay buffer, redundant merge).
 #![forbid(unsafe_code)]
 
+/// The `User-Agent` gammity sends on its own outgoing HTTP, RTSP and SAT>IP requests when no
+/// other one is configured: `gammity/<version>`.
+pub const USER_AGENT: &str = concat!("gammity/", env!("CARGO_PKG_VERSION"), "");
+
 pub mod access;
 pub mod analyzer;
 pub mod batch;

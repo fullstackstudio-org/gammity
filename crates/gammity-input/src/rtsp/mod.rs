@@ -199,7 +199,7 @@ impl SourceFactory for RtspFactory {
                     .input
                     .user_agent
                     .clone()
-                    .unwrap_or_else(|| concat!("gammity/", env!("CARGO_PKG_VERSION")).to_owned()),
+                    .unwrap_or_else(|| gammity_core::USER_AGENT.to_owned()),
                 connect_timeout: Duration::from_secs(u64::from(
                     self.input.connect_timeout_s.max(1),
                 )),

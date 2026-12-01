@@ -166,7 +166,7 @@ pub async fn fetch(dir: &Path) -> Result<Vec<Fetched>, ModelError> {
         .timeout(Duration::from_secs(300))
         .https_only(true)
         .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION"), ""))
         .build()
         .map_err(|e| ModelError::Download {
             url: String::new(),

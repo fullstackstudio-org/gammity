@@ -1631,7 +1631,7 @@ pub async fn fetch_overview(
 ) -> Result<ClusterOverview, String> {
     crate::auth::backend::install_crypto_provider();
     let http = reqwest::Client::builder()
-        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+        .user_agent(gammity_core::USER_AGENT)
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()

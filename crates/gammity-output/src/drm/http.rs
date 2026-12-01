@@ -188,7 +188,7 @@ impl KeyClient {
     pub fn new(timeout: Duration, retries: u32, tls: TlsMaterial) -> Result<Self, String> {
         let config = tls_config(tls)?;
         let client = Client::builder()
-            .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+            .user_agent(gammity_core::USER_AGENT)
             .connect_timeout(timeout)
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())

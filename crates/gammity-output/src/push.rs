@@ -314,7 +314,7 @@ impl Uploader {
             }
         });
         let client = Client::builder()
-            .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+            .user_agent(gammity_core::USER_AGENT)
             .connect_timeout(cfg.timeout)
             .redirect(policy)
             .build()

@@ -166,7 +166,7 @@ impl SourceFactory for HttpFactory {
             .input
             .user_agent
             .clone()
-            .unwrap_or_else(|| concat!("gammity/", env!("CARGO_PKG_VERSION")).to_owned());
+            .unwrap_or_else(|| gammity_core::USER_AGENT.to_owned());
         let client = Client::builder()
             .user_agent(user_agent)
             .default_headers(headers)

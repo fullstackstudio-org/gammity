@@ -37,7 +37,7 @@ gammity check --verbose gammity.json
 
 | Option | Field | Notes |
 |---|---|---|
-| `ua` | `user_agent` | sent as the `User-Agent` header |
+| `ua` | `user_agent` | sent as the `User-Agent` header (default `gammity/<version>`) |
 | `timeout` | `timeout_s` | seconds without data before the input counts as failed |
 | `pnr` | `pnr` | program number to select |
 | `no_reload` | none | accepted for Astra configs, with a warning: gammity only restarts inputs whose configuration changed |
@@ -54,7 +54,7 @@ field is kept; credentials in the user info are hidden in the API and logs, but 
 
 | Option | Field | Notes |
 |---|---|---|
-| `ua` | `user_agent` | sent as the `User-Agent` header |
+| `ua` | `user_agent` | sent as the `User-Agent` header (default `gammity/<version>`) |
 | `tcp` / `udp` | `transport` | RTP interleaved in the RTSP connection (default) or over UDP |
 | `transport` | `transport` | `tcp` or `udp` |
 | `tracks` | `tracks` | `all`, `video` or `audio` |

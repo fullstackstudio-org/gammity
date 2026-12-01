@@ -85,7 +85,7 @@ fn client() -> Option<&'static reqwest::Client> {
         .get_or_init(|| {
             crate::auth::backend::install_crypto_provider();
             reqwest::Client::builder()
-                .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+                .user_agent(gammity_core::USER_AGENT)
                 .timeout(REMOTE_TIMEOUT)
                 // A redirect could carry the token to another host.
                 .redirect(reqwest::redirect::Policy::none())

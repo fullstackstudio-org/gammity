@@ -245,7 +245,7 @@ impl Drop for TempPicture {
 async fn fetch_picture(url: &str) -> Result<Vec<u8>, SourceError> {
     crate::http_ts::install_crypto_provider();
     let client = reqwest::Client::builder()
-        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+        .user_agent(gammity_core::USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()

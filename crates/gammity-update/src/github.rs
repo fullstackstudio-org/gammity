@@ -127,7 +127,7 @@ impl GitHub {
             .connect_timeout(CONNECT_TIMEOUT)
             .https_only(!loopback_http)
             .redirect(reqwest::redirect::Policy::limited(5))
-            .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION"), ""))
             .build()
             .map_err(|e| UpdateError::Http(format!("cannot build the HTTP client: {e}")))?;
         Ok(Self {

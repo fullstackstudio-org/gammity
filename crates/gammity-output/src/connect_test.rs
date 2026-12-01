@@ -211,7 +211,7 @@ async fn http(url: &str) -> ConnectTest {
     };
     crate::push::install_crypto_provider();
     let client = match reqwest::Client::builder()
-        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+        .user_agent(gammity_core::USER_AGENT)
         .connect_timeout(STEP)
         .timeout(STEP * 2)
         .redirect(reqwest::redirect::Policy::none())

@@ -94,7 +94,7 @@ fn pct(value: &str) -> String {
 fn http_client(timeout: Duration) -> Result<reqwest::Client, String> {
     crate::auth::backend::install_crypto_provider();
     reqwest::Client::builder()
-        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+        .user_agent(gammity_core::USER_AGENT)
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()

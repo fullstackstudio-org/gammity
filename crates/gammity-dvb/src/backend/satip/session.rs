@@ -42,7 +42,7 @@ use super::{
 use crate::backend::{FeStatus, FilterOutcome, FilterPlan, SignalReading, TsSource};
 
 /// What the server sees of us.
-const USER_AGENT: &str = concat!("gammity/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = gammity_core::USER_AGENT;
 /// Size of one TS packet.
 const TS: usize = 188;
 /// RTP packets queued for the DVR reader before new ones are dropped (about 5 MB).

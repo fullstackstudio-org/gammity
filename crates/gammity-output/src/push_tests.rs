@@ -61,10 +61,7 @@ async fn put_sends_body_content_type_and_headers() {
     assert_eq!(seen[0].body, b"abc");
     assert_eq!(seen[0].header("content-type"), Some("video/mp2t"));
     assert_eq!(seen[0].header("x-api-key"), Some("k1"));
-    assert_eq!(
-        seen[0].header("user-agent"),
-        Some(concat!("gammity/", env!("CARGO_PKG_VERSION")))
-    );
+    assert_eq!(seen[0].header("user-agent"), Some(gammity_core::USER_AGENT));
 }
 
 #[tokio::test]

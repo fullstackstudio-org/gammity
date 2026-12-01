@@ -328,7 +328,7 @@ impl HttpBackend {
         let timeout = Duration::from_millis(u64::from(cfg.timeout_ms.max(1)));
         install_crypto_provider();
         let client = reqwest::Client::builder()
-            .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+            .user_agent(gammity_core::USER_AGENT)
             .default_headers(headers)
             .timeout(timeout)
             // A redirect could carry the request fields (tokens) to another host.

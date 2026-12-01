@@ -172,7 +172,7 @@ pub fn build_client(timeout: Duration) -> Result<Client, LoadError> {
         .read_timeout(timeout)
         .timeout(MAX_DOWNLOAD_TIME)
         .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
-        .user_agent(concat!("gammity/", env!("CARGO_PKG_VERSION")))
+        .user_agent(gammity_core::USER_AGENT)
         .build()
         .map_err(|e| LoadError::Http(format!("cannot build the HTTP client: {e}")))
 }
