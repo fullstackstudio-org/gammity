@@ -30,7 +30,10 @@
 //!   `mirror.dvr` is `proxy`, whose upstream descriptor has a `dvr` block and that has no
 //!   `dvr` section of its own, the section `{ enabled: false, sync: { from: "input", mode:
 //!   "proxy" } }` ([`proxy_dvr`]): this server keeps no archive and relays every catch-up
-//!   request, authorised by its own policy, from the upstream;
+//!   request, authorised by its own policy, from the upstream; with `mirror.dvr: "mirror"`
+//!   the section `{ enabled: true, retention_h, sync: { from: "input", mode: "mirror" } }`
+//!   ([`mirror_dvr`], task 15L.9): this server keeps a byte-identical copy of the upstream's
+//!   archive and serves catch-up from it;
 //! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the other mirrored
 //!   facilities (catch-up) and of the cluster's assignments.
 //!
@@ -595,23 +598,48 @@ pub fn proxy_dvr() -> StreamDvr {
     }
 }
 
-/// The upstream whose catch-up the stream `own` with the `gammity` input `g` relays: the
-/// first provider whose descriptor for the stream has a `dvr` block, when the input mirrors
-/// it as `proxy`.
-fn mirrored_dvr(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<String> {
-    if !g.enabled || g.mirror.dvr != GammityDvrMirror::Proxy {
+/// The `dvr` section of a stream that keeps a copy of its upstream's archive
+/// (`mirror.dvr: "mirror"`, task 15L.9): an archive of its own (`enabled: true`) that the
+/// mirror fills (`sync.mode: "mirror"`), kept as long as the upstream keeps its own
+/// (`retention_h` of the descriptor, [`MIRROR_RETENTION_H`] when it names none).
+#[must_use]
+pub fn mirror_dvr(retention_h: Option<u32>) -> StreamDvr {
+    StreamDvr {
+        enabled: true,
+        retention_h: Some(retention_h.unwrap_or(MIRROR_RETENTION_H)),
+        sync: Some(DvrSync {
+            from: DvrSyncFrom::default(),
+            mode: DvrSyncMode::Mirror,
+        }),
+        ..StreamDvr::default()
+    }
+}
+
+/// The retention of a derived mirror whose upstream names none (it limits its archive by size
+/// only): a week.
+pub const MIRROR_RETENTION_H: u32 = 168;
+
+/// The upstream whose catch-up the stream `own` with the `gammity` input `g` takes over and
+/// the section that does it: the first provider whose descriptor for the stream has a `dvr`
+/// block, when the input mirrors it as `proxy` or `mirror`. (A mirror whose upstream does not
+/// share the raw archive is derived all the same: its status says `not_shared`, and it never
+/// relays instead.)
+fn mirrored_dvr(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<(String, StreamDvr)> {
+    if !g.enabled || g.mirror.dvr == GammityDvrMirror::Off {
         return None;
     }
     let at = g.upstream_stream(own);
-    g.providers(own).into_iter().find(|p| {
-        link.upstreams
-            .get(p)
-            .and_then(|u| u.descriptors.get(at))
-            .is_some_and(|d| d.dvr.is_some())
+    g.providers(own).into_iter().find_map(|p| {
+        let block = link.upstreams.get(&p)?.descriptors.get(at)?.dvr.as_ref()?;
+        let section = match g.mirror.dvr {
+            GammityDvrMirror::Mirror => mirror_dvr(block.retention_h),
+            _ => proxy_dvr(),
+        };
+        Some((p, section))
     })
 }
 
-/// The catch-up of the upstreams for the streams that relay it.
+/// The catch-up of the upstreams for the streams that relay or mirror it.
 fn dvr_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
     let origin = |upstream: &str| {
         let shown = if upstream.starts_with('@') {
@@ -626,7 +654,7 @@ fn dvr_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
         )
     };
     for stream in file.streams.iter().filter(|s| s.enabled && s.dvr.is_none()) {
-        let Some(upstream) = stream.inputs.iter().find_map(|i| match i {
+        let Some((upstream, section)) = stream.inputs.iter().find_map(|i| match i {
             Input::Gammity(g) => mirrored_dvr(g, &stream.id, link),
             _ => None,
         }) else {
@@ -635,7 +663,7 @@ fn dvr_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
         overlay.parts.push(DerivedPart {
             stream: stream.id.clone(),
             origin: origin(&upstream),
-            part: Part::Dvr(proxy_dvr()),
+            part: Part::Dvr(section),
         });
     }
     // The streams of the mirror rules carry their section themselves (a rule's own `dvr`
@@ -645,12 +673,12 @@ fn dvr_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
         if stream.dvr.is_some() {
             continue;
         }
-        let wanted = stream.inputs.iter().any(|i| match i {
-            Input::Gammity(g) => mirrored_dvr(g, &stream.id, link).is_some(),
-            _ => false,
+        let wanted = stream.inputs.iter().find_map(|i| match i {
+            Input::Gammity(g) => mirrored_dvr(g, &stream.id, link),
+            _ => None,
         });
-        if wanted {
-            stream.dvr = Some(proxy_dvr());
+        if let Some((_, section)) = wanted {
+            stream.dvr = Some(section);
         }
     }
 }

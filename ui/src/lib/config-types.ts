@@ -705,6 +705,11 @@ export interface DvrSettings {
   min_free_gb?: number;
   /** What happens when the disk is full and nothing is old enough to delete. */
   on_full?: DvrOnFull;
+  /** Bandwidth cap in Mbit/s for copying archives from link upstreams
+   * (`streams[].dvr.sync.mode: "mirror"`), over all mirrored streams together. Default: no
+   * cap. At most 2 transfers run against one upstream at a time either way. Takes effect at
+   * once (no restart). */
+  sync_mbps?: number | null;
 }
 
 /** `streams[].dvr.sync`: where catch-up the archive lacks comes from, and how. */
@@ -713,8 +718,9 @@ export interface DvrSync {
    * (`link.upstreams[]`), best first. Default: `"input"`. */
   from?: DvrSyncFrom;
   /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
-   * of the upstream's archive; `repair`: record locally and fill holes from the upstream.
-   * Only `proxy` is available in this version. */
+   * of the upstream's archive and serve catch-up from it (needs `enabled: true` and the
+   * upstream's `dvr_mirror` share; this server does not record the stream itself);
+   * `repair`: record locally and fill holes from the upstream (not available yet). */
   mode: DvrSyncMode;
 }
 
@@ -3726,7 +3732,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "dvr_sync_lag";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

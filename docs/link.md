@@ -630,7 +630,7 @@ most every 10 s).
 | Field | Default | Meaning |
 |---|---|---|
 | `sync.from` | `"input"` | `"input"`: the upstreams of the stream's `gammity` inputs (the one each pulls from now first, then the others in order); or a list of upstream ids (`link.upstreams`). Only upstreams whose descriptor has a `dvr` block are asked; when one cannot be reached the next one is. |
-| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror` and `repair` are refused as "not available yet". |
+| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror`: keep a byte-identical copy of the upstream's archive here (below). `repair` is refused as "not available yet". |
 
 For every stream with a `gammity` input whose `mirror.dvr` is `proxy` (the default), whose upstream descriptor has a
 `dvr` block and that has **no `dvr` section of its own**, the effective config gets exactly the section above
@@ -678,8 +678,71 @@ this server's own descriptor (a stream that relays is offered again to the next 
 with the upstreams'.
 
 **Encryption needs the data here.** `dvr.encryption` together with `sync.mode: "proxy"` is a validation error (use
-`mirror` when it is available); a relayed request never answers clear content for a stream whose config demands
-encryption.
+`mirror`); a relayed request never answers clear content for a stream whose config demands encryption.
+
+### Mirror: a copy of the upstream's archive
+
+With `sync.mode: "mirror"` your server keeps a **byte-identical copy** of the upstream's archive in its own DVR and
+serves catch-up from it like from a recorded archive: encryption (`dvr.encryption`), thumbnails, the programme list
+and every catch-up URL work locally, and keep working when the upstream is gone. Your server does not record the
+stream itself (no recorder output); the mirror writes the archive.
+
+```json
+"dvr": { "retention_h": 168, "sync": { "from": "input", "mode": "mirror" } }
+```
+
+- `enabled` must stay `true` (a mirror keeps an archive) and, as for any archive, `retention_h` or `max_size_gb` is
+  needed; retention is local (the copy is trimmed by your retention, not the upstream's).
+- The upstream must share the **raw archive**: the peer entry there needs `dvr_mirror` in its `share` (never part of
+  the default), and so must the stream's `link` output when it narrows the share. Without it the mirror copies
+  nothing, its state is `not_shared`, and catch-up is **not** relayed instead.
+- `mirror: { "dvr": "mirror" }` on a `gammity` input (or a mirror rule) derives the section for a stream that has no
+  `dvr` of its own: `{ "enabled": true, "retention_h": <the upstream's>, "sync": { "from": "input", "mode": "mirror" } }`
+  (a week when the upstream names no retention).
+
+**What is copied.** The publisher offers `GET /link/v1/streams/{id}/dvr/extents?from=&to=` (Unix seconds, optional):
+every extent with its start and end, first and last sequence, whether it is sealed, the committed length of its data
+and its index, its record count and, for a sealed extent, the SHA-256 of its data. Then ranged reads of one file,
+`GET /link/v1/streams/{id}/dvr/extents/{YYYY-MM-DD}/{HHMMSS}.idx` or `.ts` (`day` and `name` are parsed as digits
+only, nothing else can name a file): only committed bytes (of the extent being written, up to its last complete
+record and the data that record names), at most 8 MiB per request, `206` with `Content-Range` (the total is `*` while
+the extent grows), `416` past the end; `?wait=1` on an index read waits up to 2 s for bytes beyond the range start.
+Reads never go through the recorder, so a mirror cannot slow a recording; every answer is signed like a stream. A
+stream that only relays catch-up has no raw archive (`no_dvr`).
+
+**How it is copied.** One worker per mirrored stream, with at most two transfers against one upstream at a time:
+
+- the **live tail** follows the upstream's open extent: it long-polls the index and copies the data of every new
+  record, data first, then a sync of the data, then the record (the recorder's order, so a crash of your server
+  leaves exactly the state a crash of a recorder leaves; recovery at the next start cuts and seals it as usual). When
+  the upstream rolls to a new extent the tail takes it over.
+- the **backfill** downloads the sealed extents that are missing, oldest first, within your retention (with a
+  minute of margin, and under `max_size_gb` only what fits in 90 % of it). Downloads go to resumable part files in
+  `<archive>/.mirror/`, are verified (header, every record's CRC and offset, the seal, the lengths, the SHA-256) and
+  are then moved into place: data, checksum, index last. A crash before the index is in place leaves nothing that
+  recovery keeps; a part file is continued at the next start.
+- Names, times and sequence numbers are the upstream's. A sealed local extent is never rewritten or deleted by the
+  mirror (retention deletes as usual). When your server restarts in the middle of an extent, its recovery seals what
+  it has; the rest of that extent arrives as a *continuation*, a new local extent named after its first record. So
+  every extent is byte-identical to the upstream's except the one that was open at a crash, which is split in two
+  (together the same records). A copy never overlaps local data of another archive: such ranges are skipped.
+- When the upstream itself crashed and sealed its extent shorter than what was already copied, the copy keeps its
+  records (it is never shortened).
+
+`settings.dvr.sync_mbps` caps the bandwidth of all mirrors together (Mbit/s, default: no cap; takes effect at once).
+
+**Providers.** `sync.from` names them as for `proxy` (`"input"`: the stream's `gammity` inputs, the one each pulls
+from now first). Every one that offers the raw archive is asked for its list; the one with the newest data and the
+most complete range within your retention is copied from, and on a failure the next one. Mirroring from two
+upstreams that record the same source independently does not mix them: data of another archive over the same time is
+skipped.
+
+**Status.** `GET /api/v1/streams/{id}/dvr` has `sync { mode: "mirror", provider, state, lag_s, bytes_behind, error }`;
+`state` is `starting`, `syncing` (copying missing extents, or the tail is behind), `live` (complete within the
+retention and level with the upstream's open extent), `not_shared`, `unavailable` (no upstream reachable) or
+`error` (writing the copy failed; retried). `lag_s` is how far the copy's newest data are behind the upstream's.
+Metrics: `gammity_dvr_sync_lag_seconds{stream}` and `gammity_dvr_sync_bytes_total{stream}`. A copy more than 60 s
+behind sends the event `dvr_sync_lag` (at most once a minute per stream).
 
 ## Mirror rules: whole servers without per-stream config
 

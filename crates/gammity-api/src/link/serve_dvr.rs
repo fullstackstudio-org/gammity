@@ -88,6 +88,14 @@ pub(crate) async fn serve(
     Path((id, file)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    // The raw archive (task 15L.9) lives below the same prefix; no catch-up file name of
+    // AD-19 starts with `extents`.
+    if let Some(rest) = file.strip_prefix("extents")
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        let rest = rest.to_owned();
+        return super::serve_extents::serve(&api, &sender.0, &id, &rest, request).await;
+    }
     let config = api.config().effective();
     let hops = match admit(&config, &sender.0, &id, hops_of(&request)) {
         Admission::Serve { hops } => hops,

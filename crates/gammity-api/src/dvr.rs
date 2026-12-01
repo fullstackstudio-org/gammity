@@ -156,6 +156,10 @@ pub fn add_remote(
     info.sync = Some(crate::dto::DvrSyncInfo {
         mode: sync.mode.as_str().to_owned(),
         provider: remote.provider.clone(),
+        state: None,
+        lag_s: None,
+        bytes_behind: None,
+        error: None,
     });
     if !dvr.proxies() {
         return;
@@ -185,6 +189,23 @@ pub fn add_remote(
         .iter()
         .map(|r| (r.to_ms - r.from_ms) as f64 / 1000.0)
         .sum();
+}
+
+/// Adds the status of the mirror of a stream with `dvr.sync.mode: "mirror"` (task 15L.9) to
+/// its `sync` block: state, the provider it copies from, lag and bytes behind.
+pub fn add_mirror(info: &mut StreamDvrInfo, status: Option<&gammity_dvr::sync::MirrorStatus>) {
+    let Some(sync) = info.sync.as_mut() else {
+        return;
+    };
+    let Some(s) = status else {
+        sync.state = Some("starting".to_owned());
+        return;
+    };
+    sync.state = Some(s.state.as_str().to_owned());
+    sync.provider = s.provider.clone().or(sync.provider.take());
+    sync.lag_s = s.lag_ms.map(|ms| ms as f64 / 1000.0);
+    sync.bytes_behind = Some(s.bytes_behind);
+    sync.error = s.last_error.clone();
 }
 
 /// The answer of `GET /dvr`.

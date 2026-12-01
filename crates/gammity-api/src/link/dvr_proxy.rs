@@ -222,7 +222,7 @@ impl DvrProxy {
     }
 
     /// The upstreams that may provide catch-up of `stream` and its id there, best first.
-    fn candidates(&self, config: &Config, stream: &str) -> Vec<(String, String)> {
+    pub(crate) fn candidates(&self, config: &Config, stream: &str) -> Vec<(String, String)> {
         let Some(s) = config.stream(stream) else {
             return Vec::new();
         };

@@ -37,6 +37,7 @@ export const EVENT_TEXT: Record<string, string> = {
   link_peer_refused: 'Link peer refused',
   cluster_controller_changed: 'Cluster controller changed',
   cluster_config_out_of_sync: 'Cluster config out of sync',
+  dvr_sync_lag: 'Archive mirror behind',
 };
 
 /** Events that are bad news, for the colour of the line. */

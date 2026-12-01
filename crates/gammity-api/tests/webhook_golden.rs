@@ -58,6 +58,7 @@ fn sample(kind: WebhookEvent) -> Event {
         K::RtmpPublishStart | K::RtmpPublishEnd | K::DvrDiskFull | K::DvrRecording => {}
         K::TranscoderDown | K::TranscoderUp | K::TranscoderSlow | K::GpuDegraded => {}
         K::LinkPeerRefused | K::ClusterControllerChanged | K::ClusterConfigOutOfSync => {}
+        K::DvrSyncLag => {}
     }
     e
 }
@@ -161,6 +162,7 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::LinkPeerRefused
                 | WebhookEvent::ClusterControllerChanged
                 | WebhookEvent::ClusterConfigOutOfSync
+                | WebhookEvent::DvrSyncLag
         ) {
             continue;
         }

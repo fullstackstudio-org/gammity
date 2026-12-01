@@ -80,6 +80,9 @@ pub enum StreamEventKind {
     /// This node refused the shared config of the cluster and keeps its last good config
     /// (the stream is empty; `input` names the shared revision, `reason` why).
     ClusterConfigOutOfSync,
+    /// The mirrored archive of the stream fell more than 60 s behind its upstream (`input`
+    /// names the upstream, `reason` the lag).
+    DvrSyncLag,
 }
 
 impl StreamEventKind {
@@ -111,6 +114,7 @@ impl StreamEventKind {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::DvrSyncLag => "dvr_sync_lag",
         }
     }
 

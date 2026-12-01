@@ -188,6 +188,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // A moved guide at an upstream refreshes the derived source that mirrors it.
     api.link()
         .spawn_guide_sync(epg.clone(), cancel.child_token());
+    // Streams with `dvr.sync.mode: "mirror"` copy the archive of their upstream.
+    api.link()
+        .spawn_dvr_mirrors(engine.dvr().clone(), cancel.child_token());
     crate::update_check::spawn(
         &tracker,
         api.hub().clone(),

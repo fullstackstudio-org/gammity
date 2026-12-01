@@ -266,6 +266,10 @@ pub enum WebhookEvent {
     /// keeps running its last good config. The stream is empty, `input` names the shared
     /// revision, `reason` why.
     ClusterConfigOutOfSync,
+    /// The mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind
+    /// its upstream; at most once per minute and stream. `input` names the upstream, `reason`
+    /// the lag.
+    DvrSyncLag,
 }
 
 impl WebhookEvent {
@@ -301,6 +305,7 @@ impl WebhookEvent {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::DvrSyncLag => "dvr_sync_lag",
         }
     }
 
@@ -321,7 +326,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -350,6 +355,7 @@ impl WebhookEvent {
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
         Self::ClusterConfigOutOfSync,
+        Self::DvrSyncLag,
     ];
 }
 

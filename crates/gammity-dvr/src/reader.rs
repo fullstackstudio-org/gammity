@@ -19,8 +19,9 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::extent::{MAX_SEGMENT_LEN, extent_paths};
-use crate::format::{Record, flags};
+use crate::format::{HEADER_LEN, RECORD_LEN, Record, extent_name, flags};
 use crate::index::{ArchiveShared, ExtentDiscontinuities, ExtentInfo, invalid, lock, read};
+use crate::sync::protocol::{ExtentFile, MAX_LIST, MAX_READ, RemoteExtent};
 
 /// Default chunk size of [`RangeReader`].
 pub const DEFAULT_CHUNK: usize = 256 * 1024;
@@ -93,6 +94,10 @@ impl ArchiveReader {
     #[must_use]
     pub fn name(&self) -> String {
         self.shared.name()
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<ArchiveShared> {
+        &self.shared
     }
 
     /// The extents, oldest first (the one being written last).
@@ -319,6 +324,128 @@ impl ArchiveReader {
         })
     }
 
+    /// The extents overlapping `[from_ms, to_ms)` (unbounded where `None`) as the extents
+    /// protocol lists them, oldest first, at most [`crate::sync::protocol::MAX_LIST`]: committed
+    /// lengths, and the checksum of sealed extents (read from their `.sum` sidecar). Blocking.
+    pub fn extent_list(
+        &self,
+        from_ms: Option<i64>,
+        to_ms: Option<i64>,
+    ) -> io::Result<Vec<RemoteExtent>> {
+        let (sealed, active) = {
+            let idx = read(&self.shared.index);
+            (
+                idx.sealed.clone(),
+                idx.active.as_ref().map(|a| (a.info, a.records.len())),
+            )
+        };
+        let dir = self.shared.dir();
+        let wanted = |e: &ExtentInfo| {
+            from_ms.is_none_or(|f| e.end_ms > f) && to_ms.is_none_or(|t| e.start_ms < t)
+        };
+        let mut out = Vec::new();
+        for e in sealed.iter().filter(|e| wanted(e)) {
+            let sha256 = match read_sum(&extent_paths(&dir, e.name_secs).sum) {
+                Ok(s) => s,
+                // Removed meanwhile (retention): not listed.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            out.push(remote_extent(e, true, e.records, Some(sha256)));
+        }
+        if let Some((info, records)) = active.filter(|(i, _)| wanted(i)) {
+            out.push(remote_extent(
+                &info,
+                false,
+                u32::try_from(records).unwrap_or(u32::MAX),
+                None,
+            ));
+        }
+        let skip = out.len().saturating_sub(MAX_LIST);
+        Ok(out.split_off(skip))
+    }
+
+    /// The committed length of `file` of extent `name` (see [`crate::sync::protocol`]) and
+    /// whether the extent is sealed; `None` when it does not exist.
+    #[must_use]
+    pub fn committed_len(&self, name: i64, file: ExtentFile) -> Option<(u64, bool)> {
+        let idx = read(&self.shared.index);
+        if let Some(a) = idx.active.as_ref().filter(|a| a.info.name_secs == name) {
+            let len = match file {
+                ExtentFile::Index => HEADER_LEN as u64 + a.records.len() as u64 * RECORD_LEN as u64,
+                ExtentFile::Data => a.info.data_len,
+            };
+            return Some((len, false));
+        }
+        let e = idx.sealed.iter().find(|e| e.name_secs == name)?;
+        let len = match file {
+            ExtentFile::Index => HEADER_LEN as u64 + (u64::from(e.records) + 1) * RECORD_LEN as u64,
+            ExtentFile::Data => e.data_len,
+        };
+        Some((len, true))
+    }
+
+    /// At most `max_len` (capped at [`crate::sync::protocol::MAX_READ`]) committed bytes of
+    /// `file` of extent `name` from `offset`, the committed length and whether the extent is
+    /// sealed. The bytes are empty when `offset` is at or past the committed length; `None`
+    /// when the extent does not exist (any more). Blocking.
+    pub fn read_extent(
+        &self,
+        name: i64,
+        file: ExtentFile,
+        offset: u64,
+        max_len: u64,
+    ) -> io::Result<Option<(Bytes, u64, bool)>> {
+        let Some((len, sealed)) = self.committed_len(name, file) else {
+            return Ok(None);
+        };
+        let n = len.saturating_sub(offset).min(max_len).min(MAX_READ);
+        if n == 0 {
+            return Ok(Some((Bytes::new(), len, sealed)));
+        }
+        let paths = extent_paths(&self.shared.dir(), name);
+        let path = match file {
+            ExtentFile::Index => paths.idx,
+            ExtentFile::Data => paths.ts,
+        };
+        let f = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if f.metadata()?.len() < offset + n {
+            return Err(invalid(format!(
+                "{}: shorter than its committed length",
+                path.display()
+            )));
+        }
+        let mut buf = vec![0u8; n as usize];
+        f.read_exact_at(&mut buf, offset)?;
+        Ok(Some((Bytes::from(buf), len, sealed)))
+    }
+
+    /// [`ArchiveReader::extent_list`] on the blocking pool.
+    pub async fn extent_list_async(
+        &self,
+        from_ms: Option<i64>,
+        to_ms: Option<i64>,
+    ) -> io::Result<Vec<RemoteExtent>> {
+        let r = self.clone();
+        blocking(move || r.extent_list(from_ms, to_ms)).await
+    }
+
+    /// [`ArchiveReader::read_extent`] on the blocking pool.
+    pub async fn read_extent_async(
+        &self,
+        name: i64,
+        file: ExtentFile,
+        offset: u64,
+        max_len: u64,
+    ) -> io::Result<Option<(Bytes, u64, bool)>> {
+        let r = self.clone();
+        blocking(move || r.read_extent(name, file, offset, max_len)).await
+    }
+
     /// [`ArchiveReader::ranges`] on the blocking pool.
     pub async fn ranges_async(&self) -> io::Result<Vec<TimeRange>> {
         let r = self.clone();
@@ -408,6 +535,40 @@ impl ArchiveReader {
 }
 
 const TS_PACKET: usize = 188;
+
+/// The list entry of an extent with `records` committed records.
+fn remote_extent(
+    e: &ExtentInfo,
+    sealed: bool,
+    records: u32,
+    sha256: Option<String>,
+) -> RemoteExtent {
+    let (day, name) = extent_name(e.name_secs);
+    RemoteExtent {
+        day,
+        name,
+        start_ms: e.start_ms,
+        end_ms: e.end_ms,
+        first_seq: e.first_seq,
+        last_seq: e.last_seq,
+        sealed,
+        data_len: e.data_len,
+        index_len: HEADER_LEN as u64 + (u64::from(records) + u64::from(sealed)) * RECORD_LEN as u64,
+        records,
+        sha256,
+    }
+}
+
+/// The hex digest of a `.sum` sidecar.
+pub(crate) fn read_sum(path: &std::path::Path) -> io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    let hex = text.get(..64).unwrap_or_default();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(hex.to_ascii_lowercase())
+    } else {
+        Err(invalid(format!("{}: not a checksum", path.display())))
+    }
+}
 
 fn check_bounds(meta: &SegmentMeta, file_len: u64) -> io::Result<()> {
     let end = meta.offset.checked_add(u64::from(meta.len));
