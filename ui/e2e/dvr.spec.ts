@@ -40,8 +40,8 @@ test('Overview > Advanced shows the archive and the recording settings', async (
   await openAdvanced(page);
   await expect(page.getByRole('region', { name: /DVR archive of/ })).toBeVisible();
   await expect(page.locator('[data-dvr-state="recording"]')).toBeVisible({ timeout: 30_000 });
-  // Ranges appear once some segments are written.
-  await expect(page.getByRole('heading', { name: 'Recorded ranges' })).toBeVisible({ timeout: 30_000 });
+  // The way on to the Archive tab appears once some segments are written.
+  await expect(page.getByTestId('open-archive')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('Size on disk')).toBeVisible();
   await expect(page.getByText('Dropped segments')).toBeVisible();
   // The settings form comes from the schema: retention is set.
@@ -49,8 +49,12 @@ test('Overview > Advanced shows the archive and the recording settings', async (
   const form = page.getByRole('group', { name: 'Record this stream (DVR)' });
   await expect(form).toBeVisible();
   await expect(form).toContainText(/Retention h\s*1/);
-  // Operators cannot delete recordings.
+  // Trimming is on the Archive tab, for administrators only.
   await expect(page.getByRole('button', { name: 'Delete before…' })).toHaveCount(0);
+  await page.getByTestId('open-archive').click();
+  await expect(page).toHaveURL(/#\/streams\/second\/archive$/);
+  await expect(page.getByTestId('archive-tab')).toBeVisible();
+  await expect(page.getByText('Delete recordings')).toHaveCount(0);
   // A stream without DVR has the group too, with the form to turn it on.
   await page.goto('/#/streams/demo/dvr');
   await openAdvanced(page);
@@ -60,13 +64,13 @@ test('Overview > Advanced shows the archive and the recording settings', async (
 
 test('administrators delete the archive up to a time', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/second/dvr');
-  await openAdvanced(page);
-  await expect(page.getByRole('heading', { name: 'Recorded ranges' })).toBeVisible({ timeout: 30_000 });
+  await page.goto('/#/streams/second/archive');
+  await expect(page.getByTestId('archive-timeline')).toBeVisible({ timeout: 30_000 });
+  await page.getByText('Delete recordings').click();
   const del = page.getByRole('button', { name: 'Delete before…' });
   // Nothing to delete without a time.
   await expect(del).toBeDisabled();
-  await page.getByRole('button', { name: 'Now', exact: true }).click();
+  await page.locator('details', { hasText: 'Delete recordings' }).getByRole('button', { name: 'Now', exact: true }).click();
   await expect(del).toBeEnabled();
   await del.click();
   await page.getByRole('button', { name: 'Yes' }).click();

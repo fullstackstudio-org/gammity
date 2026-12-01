@@ -35,6 +35,16 @@ All notable changes to gammity are documented in this file. The format is based 
   (status, weight and share per node, redirect counters, last decisions) and **Settings** (the `cluster` section as
   a schema-driven form). A placement form with group pickers and capacity hints sits on the stream page and in the
   transcoder settings. New WebSocket topic `cluster` (`cluster.snapshot`, `cluster.update`, latest wins).
+- Dashboard: the Archive tab of a stream. A timeline of the archive in a window of an hour, a day or a week shows
+  the recorded ranges, the holes between them, the ranges only an upstream holds, the programmes of the guide and a
+  marker for now; click a point or a programme to play from there in an embedded player (hls.js, loaded only when
+  something is played), drag to move the window and Shift+drag to mark a clip. The timeline works from the keyboard
+  (arrows, Enter, I and O, + and -). *Export a clip* shows the length, the recorded part, gaps and an estimated size
+  of the range (marked, typed or taken from a programme) and downloads it as MPEG-TS; the format select appears once
+  there is a second format. The tab also shows the state of the archive with its sync or mirror lag and, in a
+  cluster, which nodes hold it, the catch-up addresses (operators) and *Delete recordings* (administrators). The
+  recording group of the Overview keeps the state and the settings and links to the tab; the play addresses and the
+  trimming moved there.
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
   one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them

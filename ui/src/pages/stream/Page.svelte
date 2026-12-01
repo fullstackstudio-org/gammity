@@ -21,6 +21,7 @@
   import StreamSuggestions from '../../lib/components/StreamSuggestions.svelte';
   import Tabs from '../../lib/components/Tabs.svelte';
   import Analysis from './Analysis.svelte';
+  import Archive from './Archive.svelte';
   import Header from './Header.svelte';
   import Inputs from './Inputs.svelte';
   import Outputs from './Outputs.svelte';
@@ -54,7 +55,8 @@
   const settingsTab = $derived(streamTabs.find((t) => t.key === tab)?.settings === true);
 
   const tabItems = $derived(
-    streamTabs.map((t) => ({
+    // The Archive tab belongs to streams that record (or keep an archive); a direct address still opens it.
+    streamTabs.filter((t) => t.key !== 'archive' || row?.dvr || tab === 'archive').map((t) => ({
       key: t.key,
       label: t.label,
       count: t.key === 'sessions' ? (row?.sessions ?? 0) : undefined,
@@ -125,6 +127,8 @@
       <Processing {st} />
     {:else if tab === 'analysis'}
       <Analysis {st} />
+    {:else if tab === 'archive'}
+      <Archive {st} />
     {:else if tab === 'sessions'}
       <Sessions {st} />
     {/if}
