@@ -125,14 +125,15 @@ export interface AudioProfile {
   /** Output codec. Default: `aac`. */
   codec?: AudioCodec | null;
   /** Private options of the audio encoder, passed as separate arguments scoped to this
-   * output stream. The same rules as the video `encoder_options`: keys match
-   * `^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or
-   * filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`. */
+   * output stream. The same rules as the video `encoder_options`: one value per key, keys
+   * match `^[a-z0-9_-]{1,32}$` and are no program, container or file options; values use
+   * `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`. */
   encoder_options?: Record<string, string>;
-  /** Extra ffmpeg arguments for this output stream, one list item per argument: see the
-   * video `extra_args` (same rules). gammity adds the stream specifier (`-q:a` for `-q`)
-   * and places them after its own options. Not with `codec: "copy"`. A transcoder that
-   * sets them in a rendition's audio replaces the list of the transcoder's default audio. */
+  /** Extra ffmpeg arguments for this output stream, one list item per argument: the audio
+   * options of the allow-list (see the video `extra_args`). gammity adds the stream specifier
+   * (`-cutoff:a` for `-cutoff`) and places them after its own options. Not with
+   * `codec: "copy"`. A rendition's audio that sets them replaces the list of the default
+   * audio; one that changes the codec drops the inherited list. */
   extra_args?: string[];
   /** Channel layout; exclusive with `channels`. */
   layout?: ChannelLayout | null;
@@ -4357,16 +4358,18 @@ export interface VideoEncode {
   /** Display aspect ratio `N:D` of the output; exclusive with `sar`. */
   dar?: string | null;
   /** Private options of the encoder, passed as separate arguments scoped to this output
-   * stream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add
-   * inputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`. */
+   * stream, each with exactly one value. Keys match `^[a-z0-9_-]{1,32}$` and must not be
+   * options of the ffmpeg program, container options or options that read or write files;
+   * values use `A-Z a-z 0-9 _ . : + , -` and name no file or protocol. `x264-params`,
+   * `x265-params` and `svtav1-params` are checked key by key and merged with gammity's. */
   encoder_options?: Record<string, string>;
   /** Extra ffmpeg arguments for this output stream, one list item per argument (never a shell
-   * string): an option such as `-bf`, then its value `0`. gammity adds the stream specifier
-   * (`-bf:v`) and places them after its own options, so they can override encoder settings
-   * (`-x264-params`, `-tune`, `-bf`). Options that add inputs, outputs, files, filters or
-   * change the timestamps or the container are refused; at most 32 arguments of at most 256
-   * printable ASCII characters, no paths and no URLs. A wrong argument can stop the
-   * transcoder. */
+   * string): an option such as `-bf`, then its value `0`. Only the tuning options of the
+   * allow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.
+   * gammity adds the stream specifier (`-bf:v`) and places them after its own options;
+   * `-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's
+   * own. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most
+   * 32 items of at most 256 printable ASCII characters. */
   extra_args?: string[];
   /** Output frame rate. Default: the source rate. */
   fps?: Fps | null;
