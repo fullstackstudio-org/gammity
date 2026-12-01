@@ -3485,6 +3485,11 @@ export interface Settings {
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
+  /** HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all
+   * their clients as one piece: each client is woken and written to once per window (one
+   * `writev`), not once per chunk. The clients get the stream this much later. `0` hands
+   * every chunk on at once. Applies live. */
+  http_flush_ms?: number;
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
@@ -3515,6 +3520,14 @@ export interface Settings {
    * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
+  /** UDP inputs read their socket at most once per this many milliseconds while data keeps
+   * coming; what arrives in between waits in the socket buffer and is read in one go (one
+   * `recvmmsg` call on Linux), so a stream wakes up once per window instead of once per
+   * datagram. Arrival times come from the kernel, so the input analysis (PCR jitter) is
+   * not affected; the stream is delayed by up to this much. A socket that delivered more
+   * than 64 KiB in one read is read again at once. `0` reads every datagram as it arrives.
+   * Applies live. */
+  udp_read_ms?: number;
   /** Updates started from the API and the dashboard (`POST /api/v1/system/update`, the
    * "Update now" button). On by default; the host also needs the update helper that
    * `gammity service install` sets up. See `docs/operations.md` ("Updating from the

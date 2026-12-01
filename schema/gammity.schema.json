@@ -11133,6 +11133,14 @@
           "minimum": 1,
           "type": "integer"
         },
+        "http_flush_ms": {
+          "default": 20,
+          "description": "HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all\ntheir clients as one piece: each client is woken and written to once per window (one\n`writev`), not once per chunk. The clients get the stream this much later. `0` hands\nevery chunk on at once. Applies live.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
         "manual_ad_breaks": {
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
           "type": "boolean"
@@ -11195,6 +11203,14 @@
         "udp_flush_ms": {
           "default": 4,
           "description": "UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many\nmilliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the\nend of the window. `0` sends every chunk at once. Applies live.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "udp_read_ms": {
+          "default": 10,
+          "description": "UDP inputs read their socket at most once per this many milliseconds while data keeps\ncoming; what arrives in between waits in the socket buffer and is read in one go (one\n`recvmmsg` call on Linux), so a stream wakes up once per window instead of once per\ndatagram. Arrival times come from the kernel, so the input analysis (PCR jitter) is\nnot affected; the stream is delayed by up to this much. A socket that delivered more\nthan 64 KiB in one read is read again at once. `0` reads every datagram as it arrives.\nApplies live.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 0,

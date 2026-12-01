@@ -45,6 +45,8 @@ pub(crate) fn is_false(v: &bool) -> bool {
 // settings
 default_value!(flush_ms: u32 = 5);
 default_value!(udp_flush_ms: u32 = 4);
+default_value!(udp_read_ms: u32 = 10);
+default_value!(http_flush_ms: u32 = 20);
 default_value!(source_bus_chunks: u32 = 512);
 default_value!(stream_bus_chunks: u32 = 1024);
 default_value!(preview_concurrency: u32 = 2);

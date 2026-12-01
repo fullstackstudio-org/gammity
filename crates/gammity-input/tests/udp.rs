@@ -213,3 +213,58 @@ async fn periodic_rejoin_keeps_delivering() {
     let (got, _, _) = collect(&mut sub, want.len(), TIMEOUT).await;
     assert!(got == want);
 }
+
+/// The read window (`settings.udp_read_ms`) delays the reads, but every datagram keeps its
+/// kernel arrival time (on 64-bit Linux), and nothing is lost or reordered.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_window_keeps_arrival_times_and_order() {
+    gammity_core::tuning::set_udp_read_ms(60);
+    let port = free_udp_port();
+    let factory = UdpFactory::new(&udp_input(
+        serde_json::json!({ "address": "127.0.0.1", "port": port }),
+    ))
+    .unwrap();
+    let registry = registry();
+    let mut sub = subscribe(&registry, factory);
+    wait_running(&sub).await;
+
+    let data = fixture();
+    let parts: Vec<&[u8]> = data.chunks(7 * 188).take(24).collect();
+    let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut sent_at = Vec::new();
+    for part in &parts {
+        sent_at.push(std::time::Instant::now());
+        tx.send_to(part, ("127.0.0.1", port)).unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut got = Vec::new();
+    let mut arrivals = Vec::new();
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while got.len() < parts.len() * 7 * 188 {
+        let chunk = tokio::time::timeout_at(deadline, sub.rx().recv())
+            .await
+            .expect("all datagrams in time")
+            .unwrap();
+        arrivals.push(chunk.recv());
+        got.extend_from_slice(chunk.data());
+    }
+    gammity_core::tuning::set_udp_read_ms(gammity_core::tuning::DEFAULT_UDP_READ_MS);
+    assert_eq!(got, parts.concat(), "every datagram once, in order");
+    if cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+        // One chunk per datagram here (7 aligned packets each): its time is the kernel's
+        // arrival time, within a few ms of the send, although reads came in 60 ms windows.
+        assert_eq!(arrivals.len(), parts.len());
+        for (i, (sent, got)) in sent_at.iter().zip(&arrivals).enumerate() {
+            let late = got.saturating_duration_since(*sent);
+            assert!(
+                late < Duration::from_millis(8),
+                "datagram {i}: {late:?} after the send"
+            );
+            // The two clocks are read one after the other: allow for that.
+            assert!(
+                *got + Duration::from_millis(1) >= *sent,
+                "datagram {i}: before the send"
+            );
+        }
+    }
+}

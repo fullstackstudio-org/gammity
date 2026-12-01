@@ -33,6 +33,25 @@ pub struct Settings {
     #[schemars(transform = d::udp_flush_ms::schema)]
     #[schemars(range(max = 100))]
     pub udp_flush_ms: u32,
+    /// UDP inputs read their socket at most once per this many milliseconds while data keeps
+    /// coming; what arrives in between waits in the socket buffer and is read in one go (one
+    /// `recvmmsg` call on Linux), so a stream wakes up once per window instead of once per
+    /// datagram. Arrival times come from the kernel, so the input analysis (PCR jitter) is
+    /// not affected; the stream is delayed by up to this much. A socket that delivered more
+    /// than 64 KiB in one read is read again at once. `0` reads every datagram as it arrives.
+    /// Applies live.
+    #[serde(skip_serializing_if = "d::udp_read_ms::is")]
+    #[schemars(transform = d::udp_read_ms::schema)]
+    #[schemars(range(max = 100))]
+    pub udp_read_ms: u32,
+    /// HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all
+    /// their clients as one piece: each client is woken and written to once per window (one
+    /// `writev`), not once per chunk. The clients get the stream this much later. `0` hands
+    /// every chunk on at once. Applies live.
+    #[serde(skip_serializing_if = "d::http_flush_ms::is")]
+    #[schemars(transform = d::http_flush_ms::schema)]
+    #[schemars(range(max = 1000))]
+    pub http_flush_ms: u32,
     /// Capacity of a source bus, in chunks.
     #[serde(skip_serializing_if = "d::source_bus_chunks::is")]
     #[schemars(transform = d::source_bus_chunks::schema)]
@@ -291,6 +310,8 @@ impl Default for Settings {
             threads: None,
             flush_ms: d::flush_ms::get(),
             udp_flush_ms: d::udp_flush_ms::get(),
+            udp_read_ms: d::udp_read_ms::get(),
+            http_flush_ms: d::http_flush_ms::get(),
             source_bus_chunks: d::source_bus_chunks::get(),
             stream_bus_chunks: d::stream_bus_chunks::get(),
             config_writable: d::yes::get(),

@@ -89,7 +89,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'http', title: 'Playlist', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', only: ['trusted_proxies', 'cors_origins', 'metrics_public'], advanced: true },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true },
-          { path: 'settings', title: 'Network tuning', only: ['net', 'udp_flush_ms', 'flush_ms'], advanced: true },
+          { path: 'settings', title: 'Network tuning', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true },
         ],
       },
       {

@@ -900,6 +900,12 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "udp_flush_ms",
         &mut live,
     );
+    field(old.udp_read_ms != new.udp_read_ms, "udp_read_ms", &mut live);
+    field(
+        old.http_flush_ms != new.http_flush_ms,
+        "http_flush_ms",
+        &mut live,
+    );
     field(
         old.config_writable != new.config_writable,
         "config_writable",
