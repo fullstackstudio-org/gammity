@@ -1053,6 +1053,7 @@ mod tests {
             id: Some("origin".to_owned()),
             instance: None,
             protocol: 1,
+            srt: None,
             peers: (0..peers)
                 .map(|n| crate::dto::LinkPeerView {
                     id: format!("peer{n}"),
