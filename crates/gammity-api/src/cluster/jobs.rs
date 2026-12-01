@@ -116,6 +116,10 @@ pub struct Job {
     /// Jobs with the same key never share a node (the replicas of one archive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread: Option<String>,
+    /// Exclusive for more than its gated push outputs: a stream of it reads a tuner or
+    /// scrambles with Simulcrypt (the predicate of `stage::stops_when_fenced`, task 15.7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slow_stop: bool,
 }
 
 impl Job {
@@ -130,9 +134,7 @@ impl Job {
     /// stopping the stream, which takes longer than closing a gate (task 15.7).
     #[must_use]
     pub fn stops_slowly(&self) -> bool {
-        self.exclusive
-            .iter()
-            .any(|r| r == "tuner" || r == "simulcrypt" || r.ends_with(": simulcrypt"))
+        self.is_exclusive() && self.slow_stop
     }
 }
 
@@ -178,6 +180,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
             zone: p.zone.clone(),
             exclusive: exclusive_reasons(stream),
             spread: None,
+            slow_stop: super::stage::stops_when_fenced(stream),
         });
         if let Some(dvr) = &p.dvr {
             let gb = archive_gb(stream, bitrate);
@@ -199,6 +202,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
                     zone: p.zone.clone(),
                     exclusive: Vec::new(),
                     spread: Some(format!("dvr:{}", stream.id)),
+                    slow_stop: false,
                 });
             }
         }
@@ -237,6 +241,13 @@ pub fn extract(config: &Config) -> Vec<Job> {
             zone: p.zone.clone(),
             exclusive: rendition_reasons(config, &tc.id),
             spread: None,
+            slow_stop: config
+                .streams
+                .iter()
+                .filter(|s| {
+                    s.enabled && gammity_config::effective::rendition_of(config, s) == Some(&tc.id)
+                })
+                .any(super::stage::stops_when_fenced),
         });
     }
     jobs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -397,6 +408,10 @@ mod tests {
         assert_eq!(tv.adapters, ["sat1"]);
         assert_eq!(tv.priority, 7);
         assert_eq!(tv.exclusive, ["tuner", "push output mc (udp)"]);
+        // A tuner job stops slowly (task 15.7), a gated push job does not.
+        assert!(tv.stops_slowly());
+        // A tuner job stops slowly (task 15.7), a gated push job does not.
+        assert!(tv.stops_slowly());
         assert!((tv.demand.mbps_in - 10.0).abs() < 1e-9);
         let web = jobs.iter().find(|j| j.id == "ingest:web").unwrap();
         assert!(!web.is_exclusive());
@@ -415,6 +430,8 @@ mod tests {
             tc.exclusive,
             ["rendition stream web-hd: push output mc (udp)"]
         );
+        assert!(!tc.stops_slowly());
+        assert!(!tc.stops_slowly());
         // Deterministic.
         assert_eq!(extract(&c), jobs);
     }

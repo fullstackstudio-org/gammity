@@ -483,6 +483,7 @@ impl Sim {
         // its node is not fenced in, and its source lingers after that.
         let mut tuner = job("ingest:dvb0", &refs);
         tuner.exclusive = vec!["tuner".to_owned()];
+        tuner.slow_stop = true;
         jobs.push(tuner);
         jobs.push(job("ingest:web", &refs));
         jobs.push(job("ingest:news", &refs));

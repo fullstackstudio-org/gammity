@@ -412,7 +412,7 @@ impl Validator {
             if pushes && nodes.len() != 1 {
                 self.error(
                     &path,
-                    "in a cluster a multiplex with a push output (udp, srt caller) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
+                    "in a cluster a multiplex with a push output (udp, an srt caller, rtmp push, http_push, hls/dash with push) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
                 );
             } else if nodes.len() > 1 {
                 self.error(
@@ -440,6 +440,30 @@ impl Validator {
         for (i, stream) in c.streams.iter().enumerate() {
             if crate::effective::is_placed(c, stream) {
                 continue;
+            }
+            // An unplaced stream runs on every node that has it (shared config: all of them),
+            // so its push outputs would send from each, unless `cluster.nodes` names one.
+            let one_node = stream
+                .cluster
+                .as_ref()
+                .is_some_and(|sc| sc.nodes.len() == 1);
+            if c.cluster.is_some()
+                && stream.enabled
+                && !one_node
+                && let Some((k, o)) = stream
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, o)| o.enabled() && o.is_push())
+            {
+                self.warn(
+                        &format!("streams[{i}].outputs[{k}]"),
+                        format!(
+                            "the push output {:?} ({}) of a stream without placement is sent by every node that runs the stream: give the stream a placement, or limit it to one node with cluster.nodes",
+                            o.id(),
+                            o.kind()
+                        ),
+                    );
             }
             for (k, o) in stream.outputs.iter().enumerate() {
                 if o.stage_setting().is_some() {
@@ -1145,6 +1169,26 @@ mod tests {
         assert!(e.contains("exactly one"), "{e}");
         let e = check(mux(r#", "cluster": { "nodes": ["zz"] }"#)).join("\n");
         assert!(e.contains("multiplexes[0].cluster.nodes[0]"), "{e}");
+    }
+
+    #[test]
+    fn an_unplaced_stream_that_pushes_in_a_cluster_is_a_warning() {
+        let warned = |streams: &str| {
+            placed(GROUPS, streams, "[]")
+                .iter()
+                .any(|i| !i.is_error() && i.to_string().contains("sent by every node"))
+        };
+        let pushes = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 } ] } ]"#;
+        assert!(warned(pushes));
+        let one = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "cluster": { "nodes": ["a"] },
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 } ] } ]"#;
+        assert!(!warned(one));
+        let placed_stream = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "placement": { "ingest": "in", "deliver": ["edge"] },
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 } ] } ]"#;
+        assert!(!warned(placed_stream));
     }
 
     #[test]

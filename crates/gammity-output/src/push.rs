@@ -736,6 +736,9 @@ pub(crate) struct PushQueue {
     notify: Notify,
     capacity: usize,
     stats: Arc<PushStats>,
+    /// Uploads the worker dropped because the send gate was closed (task 15.7): the
+    /// [`Pusher`] queues them again once the gate is open.
+    gated: Mutex<HashSet<String>>,
 }
 
 impl PushQueue {
@@ -745,7 +748,21 @@ impl PushQueue {
             notify: Notify::new(),
             capacity: capacity.max(1),
             stats,
+            gated: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// The worker dropped the upload of `path` at the send gate.
+    fn note_gated(&self, path: &str) {
+        self.gated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_owned());
+    }
+
+    /// The uploads dropped at the send gate since the last call.
+    fn take_gated(&self) -> HashSet<String> {
+        std::mem::take(&mut *self.gated.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Queues `job` behind everything that waits. A playlist replaces an older waiting
@@ -806,8 +823,10 @@ async fn worker(
         };
         // The cluster fence of the output (task 15.7): nothing is uploaded while the gate is
         // closed, and an upload in progress is abandoned (its request dropped) when it closes.
+        // A dropped upload is queued again by the pusher once the gate is open.
         if !gate.is_open() {
             stats.drop_one();
+            queue.note_gated(&job.path);
             continue;
         }
         let size = job.len() as u64;
@@ -815,6 +834,7 @@ async fn worker(
             r = uploader.run(&job, &cancel, &stats) => r,
             () = gate.closed_for(std::time::Duration::ZERO) => {
                 stats.drop_one();
+                queue.note_gated(&job.path);
                 continue;
             }
         };
@@ -890,6 +910,8 @@ pub(crate) struct Pusher {
     /// The playlists last queued.
     playlists: HashSet<String>,
     last: Option<u64>,
+    /// The send gate of the output (task 15.7): nothing is queued while it is closed.
+    gate: SendGate,
     worker: JoinHandle<()>,
     _registration: PushRegistration,
 }
@@ -916,7 +938,7 @@ impl Pusher {
             stats,
             cancel,
             target,
-            gate,
+            gate.clone(),
         ));
         Ok(Self {
             queue,
@@ -924,13 +946,29 @@ impl Pusher {
             assets: HashSet::new(),
             playlists: HashSet::new(),
             last: None,
+            gate,
             worker,
             _registration: registration,
         })
     }
 
     /// Queues what is new in `source` (and what must go), without waiting for the network.
+    ///
+    /// While the send gate is closed nothing is queued; once it is open again, what the
+    /// worker dropped at the gate (and is still served) is queued again, so the destination
+    /// is complete after the gate's pause: segments, init segments, keys.
     pub(crate) fn sync(&mut self, source: &dyn PushSource) {
+        if !self.gate.is_open() {
+            self.last = None;
+            return;
+        }
+        let gated = self.queue.take_gated();
+        if !gated.is_empty() {
+            for path in &gated {
+                self.assets.remove(path);
+            }
+            self.last = None;
+        }
         let fp = source.push_fingerprint();
         if self.last == Some(fp) {
             return;

@@ -7161,7 +7161,7 @@
               "type": "null"
             }
           ],
-          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). A multiplex with a `udp` output (or an\n`srt` caller) needs it in a cluster, or every node would send the same multicast; its\npush outputs send only while that node is fenced in (they are gated like an exclusive\njob, task 15.7). Placement by the scheduler is a later step."
+          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). A multiplex with a push output (`udp`,\nan `srt` caller) needs it in a cluster, or every node would send the same multicast.\nIts outputs are not fenced (placement by the scheduler is a later step): move it to\nanother node only while the old node is reachable, or stop it first."
         },
         "delay_ms": {
           "default": 250,

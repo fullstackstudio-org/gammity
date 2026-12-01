@@ -527,24 +527,6 @@ impl Engine {
         let mut wanted = Vec::new();
         for m in config.multiplexes.iter().filter(|m| m.enabled) {
             let mut run = crate::mux::build_mux(m, config, &self.play, |id| self.live_eit(id));
-            // A multiplex pinned to one cluster node sends its push outputs only while that
-            // node is fenced in (task 15.7).
-            if let Some(gates) = self
-                .gates
-                .as_deref()
-                .filter(|_| gammity_config::effective::is_pinned_mux(config, m))
-            {
-                for spec in &mut run.outputs {
-                    if m.outputs
-                        .iter()
-                        .any(|o| o.id() == spec.id.as_str() && o.is_push())
-                    {
-                        spec.gate =
-                            gates.gate(&gammity_core::gate::Gates::key(&m.id, spec.id.as_str()));
-                        spec.fingerprint ^= crate::wiring::GATED_SALT;
-                    }
-                }
-            }
             let stats = self.mux_ca.entry(m.id.clone()).or_default();
             let shown = crate::mux::apply_scrambling(&mut run, m, self.simulcrypt.as_ref(), stats);
             self.cas.set_mux_scramble(&m.id, shown);

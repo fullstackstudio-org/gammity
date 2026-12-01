@@ -63,8 +63,6 @@ pub enum GateRule {
     Open,
     /// Open while this node runs this job by its table and is fenced in.
     Job(String),
-    /// Open while this node is fenced in (a multiplex pinned to this node).
-    Fenced,
 }
 
 /// The input of [`derive`].
@@ -198,24 +196,6 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
         }
     }
     out.stage.transcoders = transcoders_here.into_iter().map(str::to_owned).collect();
-    // Multiplexes are not placed: one pinned to this node (`cluster.nodes`) sends its push
-    // outputs like an exclusive job, only while the node is fenced in.
-    for m in file.multiplexes.iter().filter(|m| m.enabled) {
-        if !gammity_config::effective::is_pinned_mux(file, m)
-            || !m
-                .cluster
-                .as_ref()
-                .is_some_and(|c| c.nodes.iter().any(|n| n == own))
-        {
-            continue;
-        }
-        for output in m.outputs.iter().filter(|o| o.enabled() && o.is_push()) {
-            out.gate_rules.insert(
-                gammity_core::gate::Gates::key(&m.id, output.id()),
-                GateRule::Fenced,
-            );
-        }
-    }
     out
 }
 
