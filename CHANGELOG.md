@@ -7,6 +7,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
 ### Security
 
 - No shared secret is typed or copied by hand any more. New cluster nodes and link peers join with a one-time join
