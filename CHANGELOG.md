@@ -21,7 +21,13 @@ All notable changes to gammity are documented in this file. The format is based 
   ClearKey licence endpoint for tests (`POST {path}/clearkey`, HLS `{path}/drm/{kid}.key`; loopback only unless
   `allow` says otherwise). Validation: `drm` with `encryption` or with TS segments, unknown providers and systems
   without `pssh` data are errors; outputs of a protected stream without `drm` are warnings. See docs/drm.md.
-
+- Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
+  stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
+  ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups
+  (default inside a cluster: the nodes with the role `deliver`; a node outside the scope ignores the rule and never
+  reads its catalogues). `link.mirrors` is now part of the shared `"defaults"`, so one rule entered on the controller
+  serves every edge; `link.peers`, `link.upstreams` and `link.srt_port` stay local. See "Mirror rules in a cluster" in
+  docs/cluster.md.
 - SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
   over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
   on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the
@@ -48,6 +54,25 @@ All notable changes to gammity are documented in this file. The format is based 
   (`link.snapshot`, `link.update`, latest wins). `GET /api/v1/link` upstream streams carry a `summary` (service,
   tracks, timing hints, and whether the guide, preview, catch-up and archive copy are shared). Walk-through in
   [docs/link.md](docs/link.md#the-link-in-the-dashboard).
+
+- Cluster placement and the scheduler (task 15.6, AD-48/AD-49). `streams[].placement { ingest, deliver, dvr: { group,
+  replicas }, priority, bitrate_mbps, zone }` and `transcoders[].placement { group, priority, cpu, zone }` name the
+  groups (which must share the stage's role) where a stream's stages and a transcoder run; `cluster.scheduler.rebalance`
+  is `manual` (default) or `auto`. The controller turns them into jobs (`ingest:<stream>`, `transcode:<id>`,
+  `dvr:<stream>#<n>`) with a demand per resource and hard constraints (group, adapters, zone, replicas on different
+  nodes; ingest jobs with a tuner, a push output or Simulcrypt are exclusive) and assigns them once a second with a
+  pure, deterministic scheduler: adoption of the reported jobs at the start of a term, sticky placement, the most free
+  capacity in the scarcest resource, priority order, failover of `down` nodes, drain (make-before-break,
+  break-before-make for exclusive jobs), manual moves and guarded rebalancing; every job is assigned or pending with
+  a reason. Nodes fetch the table when its generation moves, report the jobs they run in their status, and fence
+  exclusive jobs: a node runs them only while it hears from a controller that sees it, and the controller re-places
+  them only after `lease_ms` plus an explicit margin (`fence_ms`), so a partition never gives two senders; every controller
+  change takes exclusive outputs off air for roughly 8 to 10 s. Drain is kept in `<data_dir>/cluster/drain.json`. API: `GET /cluster/jobs`,
+  `POST /cluster/nodes/{id}/drain|undrain`, `POST /cluster/rebalance?preview=1`, `POST /cluster/jobs/{id}/move`;
+  metrics `gammity_cluster_jobs` and `gammity_cluster_job_moves_total`; alert events `cluster_job_unplaced`,
+  `cluster_job_moved` and `cluster_node_down`. Until stage derivation (task 15.7) the assignments do not yet change
+  which streams a node runs. See docs/cluster.md.
+
 - Cluster on the link (task 15.4): inside a cluster every node pulls any stream from the node that runs it over the
   gammity link, with no `link` section. Every other node is an implicit link peer (every stream, every share, keys
   derived from the cluster secret, both secrets during a rotation) answered on `cluster` listeners only, and an
@@ -92,6 +117,29 @@ All notable changes to gammity are documented in this file. The format is based 
   event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
   listed in `GET /streams/{id}/ecm`.
 
+- DVR gap repair over the gammity link (task 15L.10). `streams[].dvr.sync.mode: "repair"` (no longer refused as "not
+  available yet") records the stream and fills the holes of the archive from an upstream that shares `dvr_mirror`:
+  shortly after the start and then every minute, the gaps of more than 2 s between two local extents (inside the
+  retention, above the delete floor) are compared with the upstream's extents, and the upstream's whole segments that
+  fit into a hole (at most 1 s of overlap on either side) are imported as new local extents flagged imported, under
+  sequence numbers from the top of the block the recorder skipped at its restart (one left free before the data after
+  the hole, so both joins are discontinuities). Imports reuse the mirror's verified, crash-safe placement (a crash
+  leaves nothing or the whole extent; a half-filled hole is finished at the next pass, never duplicated), never touch
+  a sealed local extent, share the bandwidth cap and the two transfers per upstream, retry a failed upstream soon and
+  back off per hole after a refusal (1 min doubling to 1 h), and respect pause, disk pressure and removal. Until a
+  hole is filled its catch-up is relayed from the upstream (the range fallback now also works in `repair` mode).
+  `GET /streams/{id}/dvr` shows `sync.state`, `holes`, `pending`, `repaired` and `segments`; metric
+  `gammity_dvr_repair_holes`. Readers ignore the gap flag of the first segment after an imported extent (the hole it
+  marked is filled), so a repaired archive is one range again. A placement whose directory sync fails after its index
+  is in place now enters the extent table (nothing can be placed beside it). The recorder now also reserves a
+  sequence number per second of a pause while the stream is off air (not only at a restart), and that pause no longer
+  stops a repair (a separate idle flag beside the operator's pause). Imports are numbered by time, so gaps left inside
+  an import stay fillable from another upstream; holes without free numbers are reported as `unfillable` and never
+  looked up; holes no upstream covers are looked up again after 5 min (doubling to 1 h). The copy floor is checked
+  again at every placement (mirror too), and the mirror no longer plans extents that start below it. Imported segments
+  must start with a TS sync byte, part files carry a hash of the upstream's records, and parts of waiting holes are
+  kept. The link's extent list is read page by page when it is truncated, and a switch between `mirror` and `repair`
+  waits for the old worker to stop.
 - DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
   crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
   thumbnails and the programme list included), also while the upstream is down; no recorder runs for such a stream.

@@ -398,6 +398,10 @@ pub fn render(api: &ApiState) -> String {
         render_cluster(&cluster.view(), &mut out);
         render_controller(&cluster.controller().view(), &mut out);
         render_shared(&cluster.shared().status(&api.config().config()), &mut out);
+        // Only the controller's table is the cluster's; the others hold a copy.
+        if cluster.controller().controller_term().is_some() {
+            render_jobs(cluster.placement(), &mut out);
+        }
     }
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
@@ -408,19 +412,31 @@ pub fn render(api: &ApiState) -> String {
         let config = api.config().effective();
         render_dvr(&manager, &config.streams, &mut out);
     }
-    render_dvr_sync(&api.link().dvr_mirrors().all(), &mut out);
+    render_dvr_sync(
+        &api.link().dvr_mirrors().all(),
+        &api.link().dvr_mirrors().repairs(),
+        &mut out,
+    );
     out
 }
 
 /// Archive mirror families (task 15L.9), one sample per mirrored stream (label `stream`).
-fn render_dvr_sync(mirrors: &[(String, gammity_dvr::sync::MirrorStatus)], out: &mut String) {
+fn render_dvr_sync(
+    mirrors: &[(String, gammity_dvr::sync::MirrorStatus)],
+    repairs: &[(String, gammity_dvr::sync::RepairStatus)],
+    out: &mut String,
+) {
     let mut lag = gauge(
         "gammity_dvr_sync_lag_seconds",
         "How far the mirrored archive is behind its upstream's newest data, in seconds.",
     );
     let mut bytes = counter(
         "gammity_dvr_sync_bytes_total",
-        "Archive bytes copied from the upstream since the mirror started.",
+        "Archive bytes copied from the upstream since the mirror or the repair started.",
+    );
+    let mut holes = gauge(
+        "gammity_dvr_repair_holes",
+        "Holes of a repaired archive after the last pass, by state: pending (an upstream covers them, not filled yet), unfillable (no free sequence numbers), open (no upstream covers them now).",
     );
     for (stream, s) in mirrors {
         let l = [("stream", stream.as_str())];
@@ -429,7 +445,19 @@ fn render_dvr_sync(mirrors: &[(String, gammity_dvr::sync::MirrorStatus)], out: &
         }
         bytes.add(&l, s.bytes_total);
     }
-    for family in [&lag, &bytes] {
+    for (stream, s) in repairs {
+        bytes.add(&[("stream", stream.as_str())], s.bytes_total);
+        holes.add(&[("stream", stream.as_str()), ("state", "open")], s.open());
+        holes.add(
+            &[("stream", stream.as_str()), ("state", "pending")],
+            s.pending,
+        );
+        holes.add(
+            &[("stream", stream.as_str()), ("state", "unfillable")],
+            s.unfillable,
+        );
+    }
+    for family in [&lag, &bytes, &holes] {
         family.render(out);
     }
 }
@@ -555,6 +583,41 @@ fn render_controller(view: &crate::dto::ControllerView, out: &mut String) {
     for family in [&controller, &term] {
         family.render(out);
     }
+}
+
+/// Placement families (task 15.6), exported by the controller only, from its assignment
+/// table. Label `state`: `assigned`, `moving` and the pending reasons (bounded).
+fn render_jobs(placement: &crate::cluster::assignments::Placement, out: &mut String) {
+    let table = placement.table();
+    let mut jobs = gauge(
+        "gammity_cluster_jobs",
+        "Jobs of the cluster's assignment table on this node, by state.",
+    );
+    let assigned = table
+        .entries
+        .values()
+        .filter(|e| e.handover_from.is_none())
+        .count();
+    let moving = table.entries.len() - assigned;
+    jobs.add(&[("state", "assigned")], assigned as u64);
+    jobs.add(&[("state", "moving")], moving as u64);
+    for code in [
+        crate::cluster::table::PendingCode::NoGroup,
+        crate::cluster::table::PendingCode::NoCandidates,
+        crate::cluster::table::PendingCode::NoCapacity,
+        crate::cluster::table::PendingCode::Stopping,
+        crate::cluster::table::PendingCode::Fencing,
+    ] {
+        let n = table.pending.values().filter(|p| p.code == code).count();
+        jobs.add(&[("state", code.as_str())], n as u64);
+    }
+    jobs.render(out);
+    let mut moves = counter(
+        "gammity_cluster_job_moves_total",
+        "Jobs this node moved between cluster nodes as controller.",
+    );
+    moves.add(&[], placement.moves_total());
+    moves.render(out);
 }
 
 /// Shared config families (task 15.3).

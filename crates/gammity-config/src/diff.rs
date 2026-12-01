@@ -525,6 +525,8 @@ fn datapath(s: &Stream) -> Stream {
         play: None,
         // The recorder is an output of its own (id `dvr`): it restarts alone.
         dvr: None,
+        // Read by the controller's scheduler only (task 15.6).
+        placement: None,
         backup: crate::model::Backup::default(),
         quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
@@ -658,6 +660,7 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
             field(o.lease_ms != n.lease_ms, "lease_ms", false);
             field(o.nodes != n.nodes, "nodes", false);
             field(o.groups != n.groups, "groups", false);
+            field(o.scheduler != n.scheduler, "scheduler", false);
             (process, live)
         }
         _ => (vec!["cluster".to_owned()], Vec::new()),

@@ -103,6 +103,117 @@ pub struct Cluster {
     /// here and on every group: nothing is shared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<ClusterSync>,
+    /// The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and
+    /// transcoders are moved between nodes.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    pub scheduler: SchedulerSettings,
+}
+
+/// The scheduler of the controller (`cluster.scheduler`, AD-49).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerSettings {
+    /// When jobs move to even out the load of a group. `manual` (default): only on
+    /// `POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and
+    /// only while a node of a group is above 85% of a resource and another member below 50%.
+    /// Exclusive jobs (tuners, push outputs, Simulcrypt) never move for balance.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    pub rebalance: RebalanceMode,
+}
+
+/// When the scheduler rebalances (`cluster.scheduler.rebalance`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RebalanceMode {
+    /// Only when asked (`POST /api/v1/cluster/rebalance`).
+    #[default]
+    Manual,
+    /// Also by itself, guarded (one job per 30 s, a node above 85% and another below 50%).
+    Auto,
+}
+
+/// Highest `placement.priority`.
+pub const MAX_PLACEMENT_PRIORITY: u32 = 1000;
+
+/// Most DVR replicas of one stream.
+pub const MAX_DVR_REPLICAS: u32 = 8;
+
+default_value!(dvr_replicas: u32 = 1);
+
+/// Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The
+/// controller's scheduler places the ingest stage on one node of the `ingest` group and each
+/// DVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on
+/// every node that has it in its config, as without a cluster.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamPlacement {
+    /// The group whose nodes may ingest the stream (inputs, descrambling, processing and push
+    /// outputs); exactly one member runs it. The group must share the role `ingest`.
+    pub ingest: String,
+    /// The groups whose nodes serve the stream to viewers (not a job: every member serves it,
+    /// pulling it on demand). Each must share the role `deliver`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliver: Vec<String>,
+    /// Recording on `replicas` nodes of a group that shares the role `dvr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<DvrPlacement>,
+    /// Higher is placed first when capacity is short (0 to 1000). Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schemars(range(max = 1000))]
+    pub priority: u32,
+    /// The bitrate the scheduler counts for the stream until its job reports a measured one,
+    /// Mbit/s. Default: 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.01, max = 10_000.0))]
+    pub bitrate_mbps: Option<f64>,
+    /// Only nodes with this `zone` may run the stream's jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+}
+
+/// The DVR stage of a placed stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvrPlacement {
+    /// The group whose nodes record the stream; it must share the role `dvr`.
+    pub group: String,
+    /// How many members record it, each on another node (1 to 8). Default: 1.
+    #[serde(
+        default = "dvr_replicas::get",
+        skip_serializing_if = "dvr_replicas::is"
+    )]
+    #[schemars(transform = dvr_replicas::schema)]
+    #[schemars(range(min = 1, max = 8))]
+    pub replicas: u32,
+}
+
+/// Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48): the whole ladder
+/// on one node of `group`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranscoderPlacement {
+    /// The group whose nodes may run the transcoder; it must share the role `transcode`.
+    pub group: String,
+    /// Higher is placed first when capacity is short (0 to 1000). Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schemars(range(max = 1000))]
+    pub priority: u32,
+    /// CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
+    /// from its resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 1024.0))]
+    pub cpu: Option<f64>,
+    /// Only nodes with this `zone` may run the transcoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde's skip_serializing_if needs"
+)]
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// What a cluster or a group shares through the controller (AD-55 as amended).
@@ -113,7 +224,7 @@ pub struct ClusterSync {
     /// `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
     /// (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
     /// whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
-    /// streams, multiplexes, transcoders, transcode_profiles, softcam and cas).
+    /// streams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub share: Vec<String>,
     /// Parts of what `share` names that stay local: a part of a shared section

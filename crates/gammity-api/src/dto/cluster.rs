@@ -78,6 +78,15 @@ pub struct NodeStatus {
     pub usage: NodeResources,
     /// The jobs the node runs, with their generation.
     pub jobs: Vec<JobReport>,
+    /// The assignment table the node's `jobs` were read from (task 15.6), from the same
+    /// snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignments: Option<AssignmentsRef>,
+    /// On the controller: the table it holds at the moment it answers, with how long ago it
+    /// last heard from each node. A node extends the fence of its exclusive jobs only once it
+    /// holds at least this table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller_table: Option<AssignmentsRef>,
     /// Revision of the node's config.
     pub config_revision: String,
     /// Generation of the stream catalogue; it changes when the catalogue does.
@@ -206,16 +215,40 @@ pub struct GpuReport {
     pub memory_bytes: u64,
 }
 
-/// A job a node runs (filled by the scheduler packages).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+/// A job a node runs: one assigned to it by the controller's table (task 15.6).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct JobReport {
     /// Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`).
     pub id: String,
     /// Generation of the assignment the node runs.
     pub generation: u64,
-    /// State of the job.
+    /// State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the
+    /// node stopped by itself: no controller that sees it for `lease_ms`).
     pub state: String,
+    /// The node runs the job only as the old side of a handover (make-before-break): it
+    /// stops once the new node is on air.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub handover: bool,
+    /// Measured bitrate of the job, Mbit/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mbps: Option<f64>,
+}
+
+/// An assignment table (task 15.6): `(term, generation)` orders tables; in
+/// `controller_table` also how long ago the controller last heard from each node (the nodes
+/// fence their exclusive jobs with it, AD-49).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AssignmentsRef {
+    /// The term of the controller that made the table.
+    pub term: u64,
+    /// The generation of the table.
+    pub generation: u64,
+    /// On the controller: per node, milliseconds since its last valid status poll (the
+    /// controller itself: 0). Absent for a node never reached in this term.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub seen_ms_ago: std::collections::BTreeMap<String, u64>,
 }
 
 /// The stream catalogue of a node (`GET /cluster/v1/catalogue`).
@@ -356,6 +389,130 @@ pub struct ControllerView {
     /// Why the node cannot take part, for `disabled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// `GET /api/v1/cluster/jobs` (task 15.6): the jobs of the placed streams and transcoders
+/// and where they run, from the assignment table this node has (the controller's own, else
+/// the last one fetched from it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterJobs {
+    /// Whether this node has a `cluster` section.
+    pub enabled: bool,
+    /// The controller this node knows of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// Whether this node is the controller (its table is the current one).
+    pub is_controller: bool,
+    /// The term of the table.
+    pub term: u64,
+    /// The generation of the table.
+    pub generation: u64,
+    /// `cluster.scheduler.rebalance`: `manual` or `auto`.
+    pub rebalance: String,
+    /// Every job, by id.
+    pub jobs: Vec<ClusterJobView>,
+    /// Every node with its share of the jobs.
+    pub nodes: Vec<ClusterJobNode>,
+}
+
+/// One job and where it runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterJobView {
+    /// `ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`.
+    pub id: String,
+    /// `ingest`, `transcode` or `dvr`.
+    pub kind: String,
+    /// The stream or transcoder.
+    pub subject: String,
+    /// The group it is placed in (absent: not in this node's config).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Placement priority (higher first).
+    pub priority: u32,
+    /// Why it is exclusive (empty: it is not).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusive: Vec<String>,
+    /// `assigned`, `moving` (a make-before-break handover runs) or `pending`.
+    pub state: String,
+    /// The node that runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The table generation in which it got that node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// While moving: the old node, which keeps it until the new one is on air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_from: Option<String>,
+    /// Since when it has that node (Unix milliseconds); only on the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// What its node reports: `running`, `starting` or `fenced`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<String>,
+    /// Why it waits, when pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<ClusterJobPending>,
+}
+
+/// Why a job waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterJobPending {
+    /// `no_group`, `no_candidates`, `no_capacity`, `stopping` (an exclusive job waits until
+    /// its old node stopped it) or `fencing` (until its silent old node must have stopped it).
+    pub code: String,
+    /// The same for people.
+    pub message: String,
+    /// For `stopping` and `fencing`: the node that may still run it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The node it is on its way to (a drain or a manual move).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Since when it waits for this reason (Unix milliseconds); only on the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+}
+
+/// One node in `GET /api/v1/cluster/jobs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterJobNode {
+    /// Node id.
+    pub id: String,
+    /// State as this node sees it.
+    pub state: NodeState,
+    /// Whether it drains.
+    pub draining: bool,
+    /// Jobs assigned to it (handovers to it included).
+    pub jobs: u32,
+    /// The share of its scarcest resource the assigned jobs take, 0 to 1 (absent: no
+    /// capacity known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utilisation: Option<f64>,
+}
+
+/// The answer of `POST /api/v1/cluster/rebalance` and `POST /api/v1/cluster/jobs/{id}/move`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterMoves {
+    /// Whether nothing was changed (`?preview=1`).
+    pub preview: bool,
+    /// The jobs that move.
+    pub moves: Vec<ClusterMove>,
+    /// The table generation after the change.
+    pub generation: u64,
+}
+
+/// One job that moves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterMove {
+    /// The job.
+    pub job: String,
+    /// The node it leaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The node it goes to.
+    pub to: String,
+    /// `placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`.
+    pub cause: String,
 }
 
 /// How many nodes are in one state.

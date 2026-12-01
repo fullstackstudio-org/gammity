@@ -174,12 +174,33 @@ impl Validator {
                     self.warn(&path, format!("upstream {id:?} is listed twice"));
                     continue;
                 }
+                if self.cluster_names.own.as_deref() == Some(id.as_str()) {
+                    self.error(
+                        &path,
+                        format!("{id:?} is this node: a node does not mirror itself"),
+                    );
+                    continue;
+                }
+                if self.cluster_names.is_node_or_group(id) {
+                    // A node or group of the cluster (task 15.5); a name that is both an
+                    // upstream and a node or group is reported at the upstream.
+                    continue;
+                }
                 match c.link.upstream(id) {
                     None => {
-                        let ids: Vec<&str> =
+                        let mut ids: Vec<&str> =
                             c.link.upstreams.iter().map(|u| u.id.as_str()).collect();
-                        let message =
-                            super::unknown_reference(id, "an upstream", "link.upstreams", &ids);
+                        ids.extend(self.cluster_names.nodes.iter().map(String::as_str));
+                        ids.extend(self.cluster_names.groups.iter().map(String::as_str));
+                        let (what, where_) = if self.cluster_names.own.is_some() {
+                            (
+                                "an upstream, a node or a group",
+                                "link.upstreams, cluster.nodes or cluster.groups",
+                            )
+                        } else {
+                            ("an upstream", "link.upstreams")
+                        };
+                        let message = super::unknown_reference(id, what, where_, &ids);
                         self.error(&path, message);
                     }
                     Some(u) if !u.enabled => self.warn(
@@ -189,6 +210,7 @@ impl Validator {
                     Some(_) => {}
                 }
             }
+            self.mirror_scope(c, &base, m);
             if let Some(include) = &m.include {
                 if include.is_empty() {
                     self.warn(
@@ -283,6 +305,53 @@ impl Validator {
                     self.hls_encryption(c, &format!("{path}.encryption"));
                 }
             }
+        }
+    }
+
+    /// `link.mirrors[].nodes` (task 15.5): only inside a cluster, naming nodes or groups of
+    /// it; a rule that no node would apply is reported.
+    fn mirror_scope(&mut self, c: &Config, base: &str, m: &crate::model::LinkMirror) {
+        let Some(cluster) = &c.cluster else {
+            if !m.nodes.is_empty() {
+                self.error(
+                    &format!("{base}.nodes"),
+                    "scopes the rule to cluster nodes, but there is no cluster section",
+                );
+            }
+            return;
+        };
+        let mut named: HashSet<&str> = HashSet::new();
+        for (k, id) in m.nodes.iter().enumerate() {
+            let path = format!("{base}.nodes[{k}]");
+            if !named.insert(id) {
+                self.warn(&path, format!("{id:?} is listed twice"));
+            } else if !self.cluster_names.is_node_or_group(id) {
+                let mut ids: Vec<&str> = self
+                    .cluster_names
+                    .nodes
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                ids.extend(self.cluster_names.groups.iter().map(String::as_str));
+                let message = super::unknown_reference(
+                    id,
+                    "a node or a group",
+                    "cluster.nodes or cluster.groups",
+                    &ids,
+                );
+                self.error(&path, message);
+            }
+        }
+        if m.nodes.is_empty()
+            && !cluster
+                .nodes
+                .iter()
+                .any(|n| n.roles.contains(&crate::model::ClusterRole::Deliver))
+        {
+            self.warn(
+                &format!("{base}.nodes"),
+                "no node has the role deliver, so no node applies this rule: name the nodes or groups that should",
+            );
         }
     }
 
@@ -1201,5 +1270,52 @@ mod tests {
         );
         let w = at(&found, "streams[0].inputs[0].stage");
         assert!(!w.is_empty() && !w[0].is_error(), "{found:?}");
+    }
+
+    #[test]
+    fn inside_a_cluster_a_mirror_rule_names_nodes_and_groups_and_scopes_itself() {
+        let ok = |rule: &str| {
+            in_cluster(
+                &format!(r#"{{ "mirrors": [{rule}] }}"#),
+                r#", "from": ["b"]"#,
+            )
+        };
+        // Nodes, groups and a scope.
+        let found = ok(r#"{ "id": "m", "from": ["b", "origins"], "nodes": ["a", "origins"] }"#);
+        assert!(
+            found
+                .iter()
+                .all(|i| !i.is_error() && !i.path.starts_with("link")),
+            "{found:?}"
+        );
+        // Unknown names say where names come from; this node is no source.
+        let found = ok(r#"{ "id": "m", "from": ["ghost", "a"], "nodes": ["ghost"] }"#);
+        let e = at(&found, "link.mirrors[0].from[0]");
+        assert!(
+            e[0].is_error() && e[0].message.contains("cluster.nodes"),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "link.mirrors[0].from[1]")[0].is_error(),
+            "{found:?}"
+        );
+        let e = at(&found, "link.mirrors[0].nodes[0]");
+        assert!(
+            e[0].is_error() && e[0].message.contains("cluster.groups"),
+            "{found:?}"
+        );
+        // Without `nodes` and without a deliver node the rule would be applied nowhere.
+        let found = ok(r#"{ "id": "m", "from": ["b"] }"#);
+        let w = at(&found, "link.mirrors[0].nodes");
+        assert!(!w.is_empty() && !w[0].is_error(), "{found:?}");
+    }
+
+    #[test]
+    fn outside_a_cluster_a_mirror_scope_is_an_error() {
+        let found = mirrors(r#"[{ "id": "m", "from": ["hq"], "nodes": ["a"] }]"#);
+        assert!(
+            at(&found, "link.mirrors[0].nodes")[0].is_error(),
+            "{found:?}"
+        );
     }
 }

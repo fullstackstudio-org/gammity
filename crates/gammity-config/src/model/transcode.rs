@@ -773,6 +773,10 @@ transcode_params! {
         /// does not set itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub profile: Option<String>,
+        /// Where the transcoder runs in a cluster (AD-48): one node of a group that shares
+        /// the role `transcode`, chosen by the controller's scheduler (task 15.6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub placement: Option<super::TranscoderPlacement>,
     }
 }
 

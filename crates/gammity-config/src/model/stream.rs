@@ -92,6 +92,11 @@ pub struct Stream {
     /// other nodes (task 15.x). Absent: the filter of the stream's `link` output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<super::StreamCluster>,
+    /// Where the stages of this stream run in a cluster (AD-48): the group that ingests it,
+    /// the groups that deliver it and its DVR replicas. The controller's scheduler assigns
+    /// each job to a node (task 15.6). Absent: the stream runs on every node that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<super::StreamPlacement>,
 }
 
 impl Stream {

@@ -426,6 +426,9 @@ export interface Cluster {
    * answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
    * secret becomes `secret`, the old one moves here. Changing it needs a restart. */
   previous_secret?: Secret | null;
+  /** The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and
+   * transcoders are moved between nodes. */
+  scheduler?: SchedulerSettings;
   /** The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
    * signed with keys derived from it; it never travels over the network. Whoever holds it
    * has full access to the cluster, so treat it like a root credential. At least 32
@@ -491,7 +494,7 @@ export interface ClusterSync {
    * `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
    * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
    * whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
-   * streams, multiplexes, transcoders, transcode_profiles, softcam and cas). */
+   * streams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors). */
   share?: string[];
 }
 
@@ -725,6 +728,14 @@ export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
 
+/** The DVR stage of a placed stream. */
+export interface DvrPlacement {
+  /** The group whose nodes record the stream; it must share the role `dvr`. */
+  group: string;
+  /** How many members record it, each on another node (1 to 8). Default: 1. */
+  replicas?: number;
+}
+
 /** `settings.dvr`: where the archives live and the limits that apply to all of them. These
  * settings are read when gammity starts; a change shows up in `restart_required` and takes
  * effect after a restart. */
@@ -769,7 +780,10 @@ export interface DvrSync {
   /** `proxy`: relay catch-up requests to the upstream; `mirror`: keep a byte-identical copy
    * of the upstream's archive and serve catch-up from it (needs `enabled: true` and the
    * upstream's `dvr_mirror` share; this server does not record the stream itself);
-   * `repair`: record locally and fill holes from the upstream (not available yet). */
+   * `repair`: record locally and fill the holes of the archive (outages of this server)
+   * from the upstream's archive, at the start and then every minute (needs
+   * `enabled: true` and the upstream's `dvr_mirror` share; until a hole is filled, catch-up
+   * of it is relayed from the upstream when it shares `dvr`). */
   mode: DvrSyncMode;
 }
 
@@ -1785,7 +1799,9 @@ export interface LinkMirror {
   /** Which components the derived streams accept from the upstream (the `filter` of their
    * `gammity` input). */
   filter?: ComponentFilter;
-  /** The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. */
+  /** The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. Inside
+   * a cluster also nodes and groups of `cluster` (a group stands for its members); a stream
+   * that several of them offer becomes one derived stream that pulls from all of them. */
   from: string[];
   /** Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
    * every stream it derives. */
@@ -1796,6 +1812,10 @@ export interface LinkMirror {
   /** Which facilities of the upstream the derived streams take over (like the `mirror` of
    * a `gammity` input). */
   mirror?: GammityMirror;
+  /** Inside a cluster: the nodes and groups that apply this rule (a node applies it when it
+   * or one of its groups is named; a node outside the scope ignores the rule). Absent: the
+   * nodes with the role `deliver`. Only meaningful with a `cluster` section. */
+  nodes?: string[];
   /** Whether the derived streams run on demand: `{ "idle_timeout_s": n }` (default, with
    * the usual idle timeout) or `false` (always running). */
   on_demand?: MirrorOnDemand;
@@ -2859,6 +2879,9 @@ export interface QualityDefaults {
 /** Rate control. */
 export type RateControl = "cbr" | "vbr" | "crf";
 
+/** When the scheduler rebalances (`cluster.scheduler.rebalance`). */
+export type RebalanceMode = "manual" | "auto";
+
 /** One output of a transcoder: a rendition of the ladder. */
 export interface Rendition {
   /** Audio of this rendition; replaces the `audio` of the transcoder. */
@@ -2954,6 +2977,15 @@ export interface Satip {
 
 /** How the RTP stream of a SAT>IP server reaches gammity. */
 export type SatipTransport = "udp" | "tcp";
+
+/** The scheduler of the controller (`cluster.scheduler`, AD-49). */
+export interface SchedulerSettings {
+  /** When jobs move to even out the load of a group. `manual` (default): only on
+   * `POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and
+   * only while a node of a group is above 85% of a resource and another member below 50%.
+   * Exclusive jobs (tuners, push outputs, Simulcrypt) never move for balance. */
+  rebalance?: RebalanceMode;
+}
 
 /** DVB Simulcrypt scrambling of everything a stream (or a multiplex service) sends: CSA with
  * control words that change every crypto period, ECMs from the ECM generator of every CA
@@ -3266,6 +3298,10 @@ export interface Stream {
   on_demand?: OnDemand | null;
   /** Outputs. */
   outputs?: Output[];
+  /** Where the stages of this stream run in a cluster (AD-48): the group that ingests it,
+   * the groups that deliver it and its DVR replicas. The controller's scheduler assigns
+   * each job to a node (task 15.6). Absent: the stream runs on every node that has it. */
+  placement?: StreamPlacement | null;
   /** Access policy for this stream; replaces `auth.play`. */
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
@@ -3360,6 +3396,28 @@ export interface StreamEpg {
   source: string;
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
+}
+
+/** Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The
+ * controller's scheduler places the ingest stage on one node of the `ingest` group and each
+ * DVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on
+ * every node that has it in its config, as without a cluster. */
+export interface StreamPlacement {
+  /** The bitrate the scheduler counts for the stream until its job reports a measured one,
+   * Mbit/s. Default: 8. */
+  bitrate_mbps?: number | null;
+  /** The groups whose nodes serve the stream to viewers (not a job: every member serves it,
+   * pulling it on demand). Each must share the role `deliver`. */
+  deliver?: string[];
+  /** Recording on `replicas` nodes of a group that shares the role `dvr`. */
+  dvr?: DvrPlacement | null;
+  /** The group whose nodes may ingest the stream (inputs, descrambling, processing and push
+   * outputs); exactly one member runs it. The group must share the role `ingest`. */
+  ingest: string;
+  /** Higher is placed first when capacity is short (0 to 1000). Default: 0. */
+  priority?: number;
+  /** Only nodes with this `zone` may run the stream's jobs. */
+  zone?: string | null;
 }
 
 /** Quality monitoring of one stream: overrides of `settings.quality`. Every field is optional. */
@@ -3634,6 +3692,9 @@ export interface Transcoder {
   /** Open GOPs (software encoders only, not in a ladder that feeds `variants`).
    * Default: closed. */
   open_gop?: boolean | null;
+  /** Where the transcoder runs in a cluster (AD-48): one node of a group that shares
+   * the role `transcode`, chosen by the controller's scheduler (task 15.6). */
+  placement?: TranscoderPlacement | null;
   /** Id of a `transcode_profiles[]` entry that supplies every field this transcoder
    * does not set itself. */
   profile?: string | null;
@@ -3643,6 +3704,20 @@ export interface Transcoder {
   source: string;
   /** Teletext and DVB subtitle tracks. Default: `copy`. */
   subtitles?: PassThrough | null;
+}
+
+/** Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48): the whole ladder
+ * on one node of `group`. */
+export interface TranscoderPlacement {
+  /** CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
+   * from its resolution. */
+  cpu?: number | null;
+  /** The group whose nodes may run the transcoder; it must share the role `transcode`. */
+  group: string;
+  /** Higher is placed first when capacity is short (0 to 1000). Default: 0. */
+  priority?: number;
+  /** Only nodes with this `zone` may run the transcoder. */
+  zone?: string | null;
 }
 
 /** `settings.transcoding`. */
@@ -3896,7 +3971,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

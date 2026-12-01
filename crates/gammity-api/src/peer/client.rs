@@ -82,6 +82,11 @@ pub struct Fetched {
     pub rtt: Duration,
     /// Our clock (Unix ms) halfway through the request.
     pub local_mid_ms: u64,
+    /// The cluster clock (`CLOCK_BOOTTIME` on Linux, see [`crate::cluster::clock`]) when the
+    /// request was sent: whatever the peer says about "now" was true at or after this.
+    pub sent_clock_ms: u64,
+    /// The cluster clock when the answer had arrived.
+    pub answered_clock_ms: u64,
 }
 
 /// What one request asks for.
@@ -168,6 +173,7 @@ struct Sent {
     nonce: String,
     started: Instant,
     sent_ms: u64,
+    sent_clock_ms: u64,
 }
 
 /// A verified streaming answer: the head was signed by the peer; the body arrives in chunks.
@@ -301,6 +307,7 @@ impl PeerClient {
         let nonce = new_nonce().ok_or_else(|| FetchError::Unreachable("no randomness".into()))?;
         let started = Instant::now();
         let sent_ms = now_ms();
+        let sent_clock_ms = crate::cluster::clock::now_ms();
         let method = if extra.body.is_some() { "POST" } else { "GET" };
         let signed = call.keys.sign_request(
             &self.own_id,
@@ -355,6 +362,7 @@ impl PeerClient {
             nonce,
             started,
             sent_ms,
+            sent_clock_ms,
         })
     }
 
@@ -393,6 +401,7 @@ impl PeerClient {
                 nonce,
                 started,
                 sent_ms,
+                sent_clock_ms,
             } = self.send(call, extra).await?;
             let status = response.status().as_u16();
             if status == 401 {
@@ -426,6 +435,8 @@ impl PeerClient {
                 content_range,
                 rtt,
                 local_mid_ms: sent_ms.saturating_add(half),
+                sent_clock_ms,
+                answered_clock_ms: crate::cluster::clock::now_ms(),
             })
         };
         tokio::time::timeout(call.timeout, work)
