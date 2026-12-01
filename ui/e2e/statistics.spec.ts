@@ -67,10 +67,10 @@ test('statistics: open the tab, filter, group and download the CSV', async ({ pa
   await login(page, 'admin');
   await page.goto('/#/sessions');
   await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible();
-  await page.getByRole('navigation', { name: 'Statistics sections' }).getByRole('link', { name: 'Statistics' }).click();
+  await page.getByRole('navigation', { name: 'Sessions sections' }).getByRole('link', { name: 'Statistics' }).click();
   await expect(page).toHaveURL(/#\/sessions\/statistics$/);
-  // The rail keeps its place: Statistics is still the lit section.
-  await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Statistics', exact: true })).toHaveAttribute('aria-current', 'page');
+  // The rail keeps its place: Sessions is still the lit section.
+  await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Sessions', exact: true })).toHaveAttribute('aria-current', 'page');
 
   // Only the sessions of the two seeded users, so other tests cannot change the numbers.
   await page.getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');
@@ -141,10 +141,10 @@ test('statistics: an observer sees the numbers but no addresses and no export', 
   await context.close();
 });
 
-test('statistics: the settings are in Settings, General', async ({ page }) => {
+test('statistics: the settings are in Settings, Storage & DVR', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/settings/general');
-  const group = page.getByRole('group', { name: 'Sessions' });
+  await page.goto('/#/settings/storage');
+  const group = page.getByRole('region', { name: 'Session records', exact: true });
   await expect(group.getByRole('spinbutton', { name: 'Retention days' })).toBeVisible();
   await expect(group.getByRole('checkbox', { name: 'Record IP' })).toBeChecked();
   await expect(group.getByRole('checkbox', { name: 'Enabled' })).toBeChecked();

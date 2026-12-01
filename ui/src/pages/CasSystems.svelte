@@ -36,14 +36,8 @@
 </script>
 
 <div class="pg" class:stale={live.stale}>
-  {#if !live.softcamsLoaded}
-    <div class="panel gone muted">Loading the CA systems.</div>
-  {:else if systems.length === 0}
-    <div class="panel gone">
-      <p>No CA systems configured.</p>
-      <p class="t-small"><a href="#/settings/cas">Add a CA system in Settings</a>, then use it in the scrambling of a stream or multiplex service.</p>
-    </div>
-  {:else}
+  {#if live.softcamsLoaded && systems.length > 0}
+    <h3>CA systems</h3>
     {#each systems as c (c.id)}
       {@const e = c.ecmg}
       <section class="panel cam" aria-label="CA system {c.id}">
@@ -191,8 +185,10 @@
 </div>
 
 <style>
-  .gone {
-    padding: 24px 16px;
+  h3 {
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
   }
   .title {
     display: inline-flex;

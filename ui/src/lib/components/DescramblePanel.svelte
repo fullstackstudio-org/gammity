@@ -85,7 +85,7 @@
     {#if d.source === 'adapter' && d.inherited_from}
       <p class="t-small">Inherited from adapter <a class="mono" href={adapterHref(d.inherited_from)}>{d.inherited_from}</a>: this input has no descrambling of its own.</p>
     {:else if d.source === 'global'}
-      <p class="t-small">Inherited from the <a href="#/settings/cas">global default descrambling</a>: this input has no descrambling of its own.</p>
+      <p class="t-small">Inherited from the <a href="#/settings/dvb">global default descrambling</a>: this input has no descrambling of its own.</p>
     {/if}
     {#if advice}<p class="advice">{advice}</p>{/if}
 

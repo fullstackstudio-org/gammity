@@ -71,10 +71,10 @@ function seedAudit() {
 test('audit log: list, filter and open the diff of a record', async ({ page }) => {
   seedAudit();
   await login(page, 'admin');
-  await page.goto('/#/settings/audit');
+  await page.goto('/#/settings/backup/audit');
   await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
-  // It is a tab of the Config section.
-  await expect(page.getByRole('navigation', { name: 'Config sections' }).getByRole('link', { name: 'Audit log' })).toHaveAttribute('aria-current', 'page');
+  // It is a tab of Backup & history.
+  await expect(page.getByRole('navigation', { name: 'Backup and history sections' }).getByRole('link', { name: 'Audit log' })).toHaveAttribute('aria-current', 'page');
 
   const rows = page.getByRole('region', { name: 'Audit records' });
   // The seeded records, newest first, and the login of this test.
@@ -123,11 +123,11 @@ test('audit log: list, filter and open the diff of a record', async ({ page }) =
 
 test('audit log: only administrators have the tab and the data', async ({ page }) => {
   await login(page, 'operator');
-  await page.goto('/#/settings/general');
-  await expect(page.getByRole('navigation', { name: 'Config sections' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Config sections' }).getByRole('link', { name: 'Audit log' })).toHaveCount(0);
+  await page.goto('/#/settings/backup');
+  await expect(page.getByRole('navigation', { name: 'Backup and history sections' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Backup and history sections' }).getByRole('link', { name: 'Audit log' })).toHaveCount(0);
   // Straight to the address: the page says so and the server refuses the data.
-  await page.goto('/#/settings/audit');
+  await page.goto('/#/settings/backup/audit');
   await expect(page.getByText('only shown to administrators')).toBeVisible();
   const status = await page.evaluate(async () => (await fetch('/api/v1/audit')).status);
   expect(status).toBe(403);

@@ -81,15 +81,14 @@
   --video-ink: #e5e7eb;
   --video-muted: #9ca3af;
 
-  /*
-    The rail stays dark until Rail.svelte moves to the light rail (package P2): its markup
-    uses white text on these. P2 flips the five values below and nothing else changes.
-  */
-  --rail: #0f2747;
-  --rail-hover: #17335c;
-  --rail-active: #1f406f;
-  --rail-ink: #dbe4f2;
-  --rail-line: #2b4a78;
+  /* The light rail: the frame grey, navy only for the active item. */
+  --rail: var(--frame-bg);
+  --rail-hover: #e8ecf2;
+  --rail-active: var(--navy-tint);
+  --rail-ink: var(--ink-2);
+  --rail-line: var(--line);
+  --rail-w: 56px;
+  --rail-w-wide: 208px;
 
   /* Aliases: names used by pages that have not moved to the new tokens. */
   --surface: var(--paper);

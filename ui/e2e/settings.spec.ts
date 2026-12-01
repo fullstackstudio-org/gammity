@@ -1,0 +1,336 @@
+// Settings: sections, the schema-driven forms, saving with the review dialog, users and the raw config.
+import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { SCHEMA, configInFile, confirmSave, login, reviewAndSave, reviewButton, settingsMenu, signedIn, streamsInFile } from './helpers';
+
+/** Replaces the `"name"` line that holds `from` by editing that line in CodeMirror (filling the whole text is fragile on a long config). */
+async function renameLine(page: import('@playwright/test').Page, from: string, to: string) {
+  await page.locator('.cm-line', { hasText: `"${from}"` }).first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.type(`"name": "${to}",`);
+}
+
+test('the JSON editor validates and saves with a diff', async ({ page }) => {
+  // Five steps in a row (validate, invalid JSON, edit, save, a user round trip): a few seconds
+  // normally, but well past the default 30 s when the machine is busy building.
+  test.setTimeout(90_000);
+  // CodeMirror only renders the lines in view: room for the whole config down to the streams.
+  await page.setViewportSize({ width: 1280, height: 14_000 });
+  await login(page, 'admin');
+  await page.goto('/#/config');
+  await expect(page).toHaveURL(/#\/settings\/backup\/json$/);
+  await expect(page.locator('.cm-content')).toBeVisible();
+  await page.getByRole('button', { name: 'Validate' }).click();
+  await expect(page.getByText('The server accepts this config.')).toBeVisible();
+
+  // Break the JSON: the page says so and offers no save.
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Meta+End');
+  await page.keyboard.type('}');
+  await expect(page.getByText(/Not valid JSON/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Revert edits' }).click();
+  await expect(page.getByText(/Not valid JSON/)).toHaveCount(0);
+
+  // Change a value: the review shows the line that changes, saving writes the file.
+  const text = await page.locator('.cm-content').innerText();
+  const current = streamsInFile().find((s) => s.id === 'demo')?.name ?? '';
+  expect(text).toContain(current);
+  await renameLine(page, current, 'Edited in the JSON editor');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('Edited in the JSON editor');
+  await confirmSave(page);
+  await expect(page.getByText(/Config saved/)).toBeVisible();
+  expect(streamsInFile().find((s) => s.id === 'demo')?.name).toBe('Edited in the JSON editor');
+
+  // Put the name back: the stream page specs that run after this one start from 'Demo channel'.
+  await expect(page.locator('.cm-content')).toContainText('Edited in the JSON editor');
+  await renameLine(page, 'Edited in the JSON editor', current);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await confirmSave(page);
+  await expect.poll(() => streamsInFile().find((s) => s.id === 'demo')?.name).toBe(current);
+});
+
+test('users: add, turn off and delete a user', async ({ page }) => {
+  await login(page, 'admin');
+  await page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Settings', exact: true }).click();
+  await settingsMenu(page).getByRole('link', { name: 'Access', exact: true }).click();
+  await expect(page).toHaveURL(/#\/settings\/access$/);
+  await expect(page.getByRole('heading', { name: 'Users', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Add user' }).first().click();
+  await page.getByLabel('User name').fill('e2e-temp');
+  await page.getByLabel('Password', { exact: true }).fill('temporary-pass-1');
+  await page.getByRole('button', { name: 'Add user' }).last().click();
+  const row = page.getByRole('row').filter({ hasText: 'e2e-temp' });
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await row.getByRole('button', { name: 'Yes' }).click();
+  await expect(page.getByText('User e2e-temp deleted.')).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: 'e2e-temp' })).toHaveCount(0);
+});
+
+// A node of the schema, with `$ref` and `anyOf: [ref, null]` resolved to the definition.
+function resolveNode(schema: any, node: any): any {
+  if (node.$ref) return schema.$defs[node.$ref.replace('#/$defs/', '')];
+  const ref = node.anyOf?.find((n: any) => n.$ref);
+  return ref ? schema.$defs[ref.$ref.replace('#/$defs/', '')] : node;
+}
+
+test('every settings key has exactly one home in the Settings menu', async () => {
+  const schema = JSON.parse(readFileSync(SCHEMA, 'utf8'));
+  const { COVERED_OBJECTS, COVERED_TOP_LEVEL, SECTIONS, keysFor, managedKeys, homesOfTopLevel } = await import('../src/lib/settings');
+  const groups = SECTIONS.flatMap((s) => (s.groups ?? []).map((g) => ({ section: s.key, g })));
+
+  // Every key of the config objects the forms cover is drawn by one group of one section.
+  for (const name of COVERED_OBJECTS) {
+    const keys = Object.keys(resolveNode(schema, schema.properties[name]).properties);
+    for (const key of keys) {
+      const homes = groups.filter(({ g }) => g.path === name && keysFor(g, keys).includes(key)).map((h) => h.section);
+      expect(homes, `${name}.${key} is drawn ${homes.length} times (${homes.join(', ')})`).toHaveLength(1);
+    }
+    // The `only` lists name every key themselves: the fallback for a new key is not hiding a gap.
+    const named = groups.filter(({ g }) => g.path === name).flatMap(({ g }) => g.only ?? keys);
+    expect([...named].sort(), `named keys of ${name}`).toEqual([...keys].sort());
+  }
+
+  // The lists and pages that are top-level keys of their own.
+  for (const key of COVERED_TOP_LEVEL) expect(homesOfTopLevel(key), `top-level key ${key}`).toHaveLength(1);
+
+  // A whole object belongs to one section (only `settings` is shared, key by key, checked above).
+  const wanted = ['http', 'rtmp', 'logging', 'auth', 'users', 'api_tokens', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'ui'];
+  for (const key of wanted) {
+    const homes = SECTIONS.filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
+    expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);
+  }
+  // Every top-level key of the schema is either one of those, a page of its own, or `settings`.
+  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'settings'];
+  for (const key of Object.keys(schema.properties)) {
+    expect(wanted.includes(key) || pagesOfTheirOwn.includes(key), `top-level key ${key} has no home`).toBe(true);
+  }
+});
+
+test('settings: a vertical list of sections, a sticky save bar, and a question before leaving unsaved edits', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings');
+  const menu = settingsMenu(page);
+  for (const name of ['General', 'Network', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'Link & cluster', 'Alerts', 'Storage & DVR', 'System', 'Backup & history']) {
+    await expect(menu.getByRole('link', { name, exact: true })).toBeVisible();
+  }
+  await expect(menu.getByRole('link', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  await menu.getByRole('link', { name: 'Network', exact: true }).click();
+  await expect(page).toHaveURL(/#\/settings\/network$/);
+  await expect(page.getByRole('heading', { name: 'Network', level: 2 })).toBeVisible();
+  // The save bar is part of the page and stays in view while the form scrolls.
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+  await page.mouse.wheel(0, 400);
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+
+  // One Advanced area per view; it holds what is not key.
+  await expect(page.getByRole('button', { name: /^Advanced/ })).toBeVisible();
+
+  // Edit, then click another section: the page asks before it drops the edit.
+  await page.goto('/#/settings/system');
+  await page.getByLabel(/^Ring size/).fill('4321');
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.dismiss();
+  });
+  await menu.getByRole('link', { name: 'Alerts', exact: true }).click();
+  await expect.poll(() => asked).toContain('Discard your unsaved changes');
+  await expect(page).toHaveURL(/#\/settings\/system$/);
+});
+
+test('settings: DVB & CAS shows the live state of softcams above their settings, and the list opens a new entry', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/dvb');
+  // Live state first: a table of the softcams, or (none yet) an empty state with the next step.
+  await expect(page.getByRole('table', { name: 'Softcams, live' }).or(page.getByText('No softcams yet.'))).toBeVisible();
+  const list = page.getByRole('region', { name: 'Softcams', exact: true });
+  await expect(list).toBeVisible();
+  await list.getByRole('button', { name: 'Add softcam' }).click();
+  await expect(page.getByRole('region', { name: /^softcam \d+$/ }).last()).toBeVisible();
+});
+
+test('save & test: shown only when the server has the test endpoint, and runs after saving', async ({ page }) => {
+  const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'r2' }) });
+  await login(page, 'admin');
+
+  // Without the endpoint (this server answers 404) the primary button is a plain Save.
+  await page.goto('/#/settings/dvb');
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save & test' })).toHaveCount(0);
+
+  // A server that has it: Save stays, Save & test is the primary button and tests the saved softcam.
+  const posted: unknown[] = [];
+  await page.route('**/api/v1/softcams/test', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 405, headers: { allow: 'POST' }, body: '' });
+    posted.push(route.request().postDataJSON());
+    return route.fulfill(envelope({ ok: true, message: '3 ECM answered', latency_ms: 42 }));
+  });
+  // The saved config holds one softcam; saving is mocked so the real config file stays as it is.
+  await page.route('**/api/v1/config', async (route) => {
+    const method = route.request().method();
+    if (method === 'PUT') return route.fulfill(envelope({ revision: 'r2' }));
+    if (method !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.config.softcam = [{ id: 'cam1', type: 'newcamd', host: 'cam.invalid', port: 15050, user: 'u', password: 'p' }];
+    return route.fulfill({ response, json });
+  });
+  await page.route('**/api/v1/config/plan', (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'not_found', message: 'no' } }) }));
+  await page.reload();
+  const card = page.getByRole('region', { name: 'softcam 1' });
+  await expect(card).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save & test' })).toBeVisible();
+  await card.getByLabel(/^Host/).fill('cam2.invalid');
+  await page.getByRole('button', { name: 'Save & test' }).click();
+  await confirmSave(page);
+  const results = page.getByRole('region', { name: 'Test results' });
+  await expect(results).toContainText('Softcam cam1: test passed');
+  await expect(results).toContainText('3 ECM answered');
+  await expect(results).toContainText('42 ms');
+  expect(posted).toHaveLength(1);
+  expect((posted[0] as { id: string }).id).toBe('cam1');
+});
+
+test('settings: change the log level and add an http listener, review the diff and save', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/system');
+  await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
+  await page.getByLabel(/^Level/).selectOption('debug');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('debug');
+  await confirmSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().logging?.level).toBe('debug');
+
+  await page.goto('/#/settings/network');
+  await page.getByRole('region', { name: 'Listeners', exact: true }).getByRole('button', { name: 'Add listener' }).click();
+  await page.getByRole('region', { name: 'listener 2' }).getByLabel(/^Bind/).fill('127.0.0.1:18099');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect
+    .poll(() => (configInFile().http.listeners as { bind: string }[]).map((l) => l.bind))
+    .toEqual(['127.0.0.1:18080', '127.0.0.1:18099']);
+});
+
+test('settings: an access backend keeps its secret when another field is edited', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  // Access backends sit in the Advanced area of the view.
+  await page.getByRole('button', { name: /^Advanced/ }).click();
+  await page.getByRole('button', { name: 'Add backend' }).click();
+  const card = page.getByRole('region', { name: 'backend 1' });
+  await card.getByLabel(/^ID/).fill('e2e-auth');
+  await card.getByLabel(/^URL/).fill('http://auth.invalid/check');
+  await card.getByRole('button', { name: 'Add entry' }).click();
+  await card.getByLabel('Headers name 1').fill('Authorization');
+  await card.locator('input[type="password"]').fill('Bearer e2e-backend-secret');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');
+
+  // The server shows the stored secret as ***, and so does the form.
+  const shown = await page.evaluate(async () => (await (await fetch('/api/v1/config')).json()).data.config.auth.backends[0].headers.Authorization);
+  expect(shown).toBe('***');
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'backend 1' }).getByText('Stored')).toBeVisible();
+
+  // Another field changes; the placeholder goes back to the server and the stored value stays.
+  await page.getByRole('region', { name: 'backend 1' }).getByLabel(/^Timeout/).fill('2500');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.backends[0].timeout_ms).toBe(2500);
+  expect(configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');
+});
+
+test('settings: two browsers, the second gets the conflict message and can re-apply', async ({ browser }) => {
+  const first = await signedIn(browser, 'admin');
+  const second = await signedIn(browser, 'admin');
+  await first.goto('/#/settings/system');
+  await second.goto('/#/settings/system');
+  await expect(first.getByLabel(/^Level/)).toBeVisible();
+  await expect(second.getByLabel(/^Level/)).toBeVisible();
+  await first.getByLabel(/^Level/).selectOption('warn');
+  await reviewAndSave(first);
+  await expect(first.getByText(/^Saved \(/).last()).toBeVisible();
+
+  await second.bringToFront();
+  await second.getByLabel(/^Ring size/).fill('777');
+  await reviewAndSave(second);
+  await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
+  await second.getByRole('button', { name: 'Reload and re-apply' }).click();
+  await expect(second.getByLabel(/^Level/)).toHaveValue('warn');
+  await expect(second.getByLabel(/^Ring size/)).toHaveValue('777');
+  await reviewAndSave(second);
+  await expect(second.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().logging.level).toBe('warn');
+  await expect.poll(() => configInFile().logging.ring_size).toBe(777);
+  await first.context().close();
+  await second.context().close();
+});
+
+test('settings: an observer sees the forms read-only', async ({ page }) => {
+  await login(page, 'observer');
+  await page.goto('/#/settings/system');
+  await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
+  await expect(page.getByLabel(/^Level/)).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  await expect(page.getByText(/can look at the configuration but not change it/)).toBeVisible();
+});
+
+test('the review dialog names the impact the server plans, and falls back to the diff without it', async ({ page }) => {
+  const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: '' }) });
+  await login(page, 'admin');
+
+  // A local change: one calm line, the button says what restarts.
+  await page.route('**/api/v1/streams/demo/plan', (route) =>
+    route.fulfill(
+      envelope({
+        base_revision: 'x',
+        severity: 'local',
+        summary: 'Only demo restarts briefly; all other channels keep running.',
+        items: [{ kind: 'stream', id: 'demo', action: 'restart', severity: 'local', description: 'Name changes', interrupts: true, affected_streams: ['demo'], fields: ['name'] }],
+      }),
+    ),
+  );
+  await page.goto('/#/streams/demo');
+  await page.getByLabel('Name', { exact: true }).fill('Impact test');
+  await reviewButton(page).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Only demo restarts briefly; all other channels keep running.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save and restart 1 channel' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Back to editing' }).click();
+  await expect(dialog).toBeHidden();
+  // Leave the page without saving: the form asks first.
+  page.once('dialog', (d) => void d.accept());
+
+  // A wide change names the channels; a restart of the process says so loudly.
+  await page.route('**/api/v1/config/plan', (route) =>
+    route.fulfill(
+      envelope({
+        base_revision: 'x',
+        severity: 'process_restart',
+        summary: 'The HTTP listeners change; gammity has to restart.',
+        items: [{ kind: 'section', id: 'http', action: 'restart', severity: 'process_restart', description: 'listeners', interrupts: true, affected_streams: ['demo', 'second'], fields: ['http.listeners'] }],
+      }),
+    ),
+  );
+  await page.goto('/#/settings/system');
+  await page.getByLabel(/^Ring size/).fill('1234');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.getByRole('alert').filter({ hasText: 'This change restarts gammity' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save and restart gammity' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Back to editing' }).click();
+
+  // An older server without the plan endpoint: just the diff.
+  await page.unroute('**/api/v1/config/plan');
+  await page.route('**/api/v1/config/plan', (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'not_found', message: 'no' } }) }));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('1234');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+});

@@ -94,7 +94,7 @@
     }
   }
 
-  // The address `#/settings/versions?rev=<revision>` opens that version (the audit log links to it).
+  // The address `#/settings/backup/versions?rev=<revision>` opens that version (the audit log links to it).
   function revisionOfAddress(): string | null {
     const query = window.location.hash.split('?')[1] ?? '';
     return new URLSearchParams(query).get('rev');

@@ -5,7 +5,7 @@ public documentation (see [research/cesbo-astra.md](research/cesbo-astra.md)); o
 between versions. Where gammity works differently, the difference is named.
 
 **Convert automatically.** `gammity import astra /etc/astra/astra.conf -o gammity.json` (or
-Config > Import in the dashboard) converts an Astra 5 JSON config or an older Lua script,
+Settings > Backup & history > Import in the dashboard) converts an Astra 5 JSON config or an older Lua script,
 validates the result and reports everything it could not map. See [import.md](import.md); the
 tables below explain the concepts behind that mapping.
 
