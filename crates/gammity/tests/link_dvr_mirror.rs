@@ -185,7 +185,7 @@ fn archive_dir(node: &LinkNode, archive: &str) -> PathBuf {
 fn the_edge_keeps_a_byte_identical_copy_and_serves_it_alone() {
     let rig = LinkRig::new("dvr-mirror");
     let (pa, pb) = (Ports::new(), Ports::new());
-    let env = [("GAMMITY_DVR_EXTENT_S", EXTENT_S)];
+    let env = [("GAMMITY_DVR_EXTENT_S", EXTENT_S), ("GAMMITY_TEST", "1")];
     let mut a = LinkNode::start_full(
         rig.root(),
         "a",

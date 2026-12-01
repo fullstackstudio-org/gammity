@@ -276,6 +276,9 @@ pub(crate) struct ArchiveShared {
     /// Discontinuity counts of sealed extents (by extent name), for the discontinuity
     /// sequence of sliding playlists. Sealed extents never change, so an entry stays valid.
     pub(crate) disc_counts: Mutex<std::collections::HashMap<i64, ExtentDiscontinuities>>,
+    /// The SHA-256 (hex) of sealed extents by name, read from their `.sum` once (the extent
+    /// list of the mirror protocol). Removed with the extent.
+    pub(crate) digests: Mutex<std::collections::HashMap<i64, String>>,
 }
 
 /// The discontinuities of a sealed extent: whether its first record carries a flag, and how
@@ -302,6 +305,7 @@ impl ArchiveShared {
             cache: Mutex::new(Lru::new(cache_extents)),
             retention: RwLock::new(retention),
             disc_counts: Mutex::default(),
+            digests: Mutex::default(),
         }
     }
 

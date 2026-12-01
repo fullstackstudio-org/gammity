@@ -27,7 +27,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{DirBuilderExt, FileExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,7 +41,7 @@ use crate::extent::{
     sync_file, write_sum,
 };
 use crate::format::{HEADER_LEN, Header, MAX_INDEX_LEN, RECORD_LEN, Record, flags};
-use crate::index::{ActiveExtent, ArchiveShared, ExtentInfo, read, scan_records, write};
+use crate::index::{ActiveExtent, ArchiveShared, ExtentInfo, lock, read, scan_records, write};
 use crate::manager::MirrorArchive;
 use crate::reader::ArchiveReader;
 use crate::recover::recover_extent;
@@ -94,6 +94,8 @@ struct Tail {
     consumed: u32,
     /// Upstream data offset of the next record.
     next_offset: u64,
+    /// The archive directory the extent was created in (a rename moves it).
+    dir: PathBuf,
     w: ExtentWriter,
 }
 
@@ -183,19 +185,6 @@ impl MirrorWriter {
         part_paths(&self.part_dir(), upstream_name, base)
     }
 
-    /// Removes the part files that belong to none of `keep`.
-    pub fn remove_stale_parts(&self, keep: &[PartPaths]) {
-        let Ok(rd) = fs::read_dir(self.part_dir()) else {
-            return;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if !keep.iter().any(|k| k.ts == p || k.idx == p) {
-                let _ = fs::remove_file(p);
-            }
-        }
-    }
-
     /// Records a write problem as the archive's last error (or clears it).
     pub fn set_error(&self, error: Option<String>) {
         self.archive.set_error(error);
@@ -230,11 +219,15 @@ impl MirrorWriter {
             return Err(io::Error::other("a tail is being written already"));
         }
         let up = Header::decode(header)?;
+        // Under the directory lock: a removal or rename waits, and a removed archive is
+        // never created again.
+        let dir_guard = read(&self.shared().dir);
+        self.writable()?;
         if first.is_seal() || first.len == 0 {
             return Err(invalid("the first record of the tail is not a segment"));
         }
         self.check_order(first, None)?;
-        let dir = self.shared().dir();
+        let dir = dir_guard.clone();
         let taken = |name: i64| {
             read(&self.shared().index)
                 .all()
@@ -259,6 +252,7 @@ impl MirrorWriter {
             (name, h)
         };
         let mut w = ExtentWriter::create(&dir, name, local_header)?;
+        drop(dir_guard);
         w.set_data_first(true);
         if !identical {
             info!(
@@ -274,6 +268,7 @@ impl MirrorWriter {
             identical,
             consumed: first_index,
             next_offset: first.offset,
+            dir,
             w,
         });
         self.tail()
@@ -303,6 +298,8 @@ impl MirrorWriter {
     /// Appends the next upstream record of the tail and its data (`parts`, exactly
     /// `rec.len` bytes): data, sync, record. Returns the local record.
     pub fn append(&mut self, rec: &Record, parts: &[Bytes]) -> io::Result<Record> {
+        self.check_renamed()?;
+        self.writable()?;
         let Some(tail) = self.tail.as_ref() else {
             return Err(io::Error::other("no tail is being written"));
         };
@@ -406,6 +403,7 @@ impl MirrorWriter {
 
     /// Syncs the tail now.
     pub fn sync_now(&mut self) -> io::Result<()> {
+        self.check_renamed()?;
         if let Some(t) = self.tail.as_mut() {
             t.w.sync()?;
         }
@@ -418,6 +416,10 @@ impl MirrorWriter {
     /// the upstream cut its extent shorter after a crash; the copy keeps what it has then).
     /// Returns the sealed extent (`None` for a tail without records, which is removed).
     pub fn seal_tail(&mut self, upstream_seal: Option<&Record>) -> io::Result<Option<ExtentInfo>> {
+        if self.check_renamed().is_err() {
+            // Sealed by recovery in its new place.
+            return Ok(None);
+        }
         let Some(t) = self.tail.take() else {
             return Ok(None);
         };
@@ -449,6 +451,54 @@ impl MirrorWriter {
     /// a crash would, for recovery (or the next writer) to seal.
     pub fn close(&mut self) -> io::Result<()> {
         self.seal_tail(None).map(|_| ())
+    }
+
+    /// The archive takes writes now ([`MirrorArchive::may_write`]); else a
+    /// [`io::ErrorKind::WouldBlock`] error ([`is_paused`]).
+    pub fn writable(&self) -> io::Result<()> {
+        if self.archive.may_write() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the archive takes no writes now (paused, disk pressure, disabled or removed)",
+            ))
+        }
+    }
+
+    /// Whether the archive may take writes again later (it is not removed and the manager
+    /// does not shut down).
+    #[must_use]
+    pub fn may_resume(&self) -> bool {
+        !self.archive.closed()
+    }
+
+    /// The archive was renamed under the tail: the tail's files moved with it, so they are
+    /// sealed where they are now (by recovery, as after a crash) and the tail restarts as a
+    /// continuation. Errs with [`io::ErrorKind::Interrupted`] when that happened.
+    fn check_renamed(&mut self) -> io::Result<()> {
+        let now = self.shared().dir();
+        if !self.tail.as_ref().is_some_and(|t| t.dir != now) {
+            return Ok(());
+        }
+        let Some(t) = self.tail.take() else {
+            return Ok(());
+        };
+        let name = t.w.name_secs();
+        drop(t);
+        let sealed = recover_extent(&now, name)?;
+        finish(self.archive.shared(), name, sealed);
+        info!(archive = %self.archive.name(), extent = name, "DVR archive renamed under the mirror's tail: sealed in its new place");
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "the archive was renamed; the tail starts again",
+        ))
+    }
+
+    /// The time below which nothing is copied (a `DELETE ?before=` on the archive).
+    #[must_use]
+    pub fn floor(&self) -> Option<i64> {
+        read_floor(&self.shared().dir())
     }
 
     // ---- placement -------------------------------------------------------------------------
@@ -522,10 +572,27 @@ impl MirrorWriter {
     ) -> io::Result<ExtentInfo> {
         let (header, first, seal) = verify_parts(parts, expected)?;
         let name = expected.name;
-        let dir = self.shared().dir();
+        // Under the directory lock: a removal or rename waits for the placement.
+        let shared = Arc::clone(self.shared());
+        let dir_guard = read(&shared.dir);
+        self.writable()?;
+        let dir = dir_guard.clone();
         let paths = extent_paths(&dir, name);
         {
             let idx = read(&self.shared().index);
+            // Data or a checksum without an index (a placement that crashed before its index
+            // was in place, which recovery has not seen yet) are no extent: removed.
+            if !paths.idx.exists() && !idx.all().any(|e| e.name_secs == name) {
+                for p in [&paths.ts, &paths.sum] {
+                    match fs::remove_file(p) {
+                        Ok(()) => {
+                            info!(file = %p.display(), "DVR mirror removed a file without an index")
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
             if idx.all().any(|e| e.name_secs == name) || paths.idx.exists() || paths.ts.exists() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -550,8 +617,15 @@ impl MirrorWriter {
         for p in [&parts.ts, &parts.idx] {
             sync_file(&File::open(p)?, true)?;
         }
-        let new_day = !paths.day_dir.exists();
-        create_private_dir(&paths.day_dir)?;
+        // Never recursively: the archive directory itself must exist (not be re-created).
+        let new_day = match std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&paths.day_dir)
+        {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e),
+        };
         if new_day {
             sync_dir(&dir)?;
         }
@@ -569,6 +643,7 @@ impl MirrorWriter {
             idx.sealed.push(info);
             idx.sealed.sort_by_key(|e| e.name_secs);
         }
+        drop(dir_guard);
         self.archive.count_written(u64::from(info.records));
         Ok(info)
     }
@@ -672,6 +747,7 @@ pub fn conflicts(e: &ExtentInfo, start: i64, end: i64, first_seq: u64, last_seq:
 
 /// Moves extent `name` from the active slot to the sealed list (or drops it).
 fn finish(shared: &ArchiveShared, name: i64, sealed: Option<ExtentInfo>) {
+    lock(&shared.digests).remove(&name);
     let mut idx = write(&shared.index);
     if idx
         .active
@@ -729,6 +805,34 @@ pub fn verify_parts(
         )));
     }
     Ok((header, first, seal))
+}
+
+/// Whether `e` says the archive takes no writes now ([`MirrorWriter::writable`]).
+#[must_use]
+pub fn is_paused(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::WouldBlock
+}
+
+/// The file of the copy floor, in the part directory.
+const FLOOR_FILE: &str = "floor";
+
+/// Raises the copy floor of the archive in `dir` to `before_ms` (Unix ms): the mirror never
+/// copies data that ends at or before it again.
+pub(crate) fn store_floor(dir: &Path, before_ms: i64) -> io::Result<()> {
+    let floor = read_floor(dir).map_or(before_ms, |f| f.max(before_ms));
+    crate::extent::write_file_atomic(
+        &dir.join(PART_DIR).join(FLOOR_FILE),
+        format!("{floor}\n").as_bytes(),
+    )
+}
+
+/// The copy floor of the archive in `dir`.
+pub(crate) fn read_floor(dir: &Path) -> Option<i64> {
+    fs::read_to_string(dir.join(PART_DIR).join(FLOOR_FILE))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn invalid(msg: impl Into<String>) -> io::Error {

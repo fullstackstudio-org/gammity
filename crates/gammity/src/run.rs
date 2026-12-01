@@ -306,6 +306,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     epg.shutdown();
     eit.shutdown();
     monitoring.shutdown();
+    // The archive mirrors seal their tails before the DVR manager stops.
+    api.link()
+        .dvr_mirrors()
+        .wait_stopped(Duration::from_secs(10))
+        .await;
     tokio::join!(engine.shutdown(), listeners.shutdown());
     // Sessions whose task has not noticed the shutdown yet are written as ended by it, then
     // the record files are flushed and closed.

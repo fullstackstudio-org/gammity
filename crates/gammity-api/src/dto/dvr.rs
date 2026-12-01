@@ -157,6 +157,10 @@ pub struct DvrSyncInfo {
     /// For `mirror`: the last problem of the copy.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
+    /// For `mirror`: sealed byte-identical copies whose checksum differs from the
+    /// upstream's (kept, never rewritten; should stay 0).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub diverged: Option<u64>,
 }
 
 /// One archive in `GET /dvr`.

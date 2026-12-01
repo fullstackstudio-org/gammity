@@ -21,7 +21,7 @@ use tracing::warn;
 use crate::extent::{MAX_SEGMENT_LEN, extent_paths};
 use crate::format::{HEADER_LEN, RECORD_LEN, Record, extent_name, flags};
 use crate::index::{ArchiveShared, ExtentDiscontinuities, ExtentInfo, invalid, lock, read};
-use crate::sync::protocol::{ExtentFile, MAX_LIST, MAX_READ, RemoteExtent};
+use crate::sync::protocol::{ExtentFile, ExtentList, MAX_LIST, MAX_READ, RemoteExtent};
 
 /// Default chunk size of [`RangeReader`].
 pub const DEFAULT_CHUNK: usize = 256 * 1024;
@@ -332,6 +332,13 @@ impl ArchiveReader {
         from_ms: Option<i64>,
         to_ms: Option<i64>,
     ) -> io::Result<Vec<RemoteExtent>> {
+        self.extent_page(from_ms, to_ms).map(|p| p.extents)
+    }
+
+    /// [`ArchiveReader::extent_list`] with the `truncated` flag: more extents than
+    /// [`MAX_LIST`] are in the window, and only the newest are listed (page backwards with
+    /// `to_ms`). The checksums come from a cache filled once per extent. Blocking.
+    pub fn extent_page(&self, from_ms: Option<i64>, to_ms: Option<i64>) -> io::Result<ExtentList> {
         let (sealed, active) = {
             let idx = read(&self.shared.index);
             (
@@ -344,8 +351,14 @@ impl ArchiveReader {
             from_ms.is_none_or(|f| e.end_ms > f) && to_ms.is_none_or(|t| e.start_ms < t)
         };
         let mut out = Vec::new();
-        for e in sealed.iter().filter(|e| wanted(e)) {
-            let sha256 = match read_sum(&extent_paths(&dir, e.name_secs).sum) {
+        let all: Vec<&ExtentInfo> = sealed.iter().filter(|e| wanted(e)).collect();
+        // The newest ones only: a longer archive is paged with `to=`.
+        let skip = all
+            .len()
+            .saturating_sub(MAX_LIST - usize::from(active.is_some()));
+        let truncated = skip > 0;
+        for e in &all[skip..] {
+            let sha256 = match self.digest(&dir, e.name_secs) {
                 Ok(s) => s,
                 // Removed meanwhile (retention): not listed.
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
@@ -361,8 +374,26 @@ impl ArchiveReader {
                 None,
             ));
         }
-        let skip = out.len().saturating_sub(MAX_LIST);
-        Ok(out.split_off(skip))
+        Ok(ExtentList {
+            extents: out,
+            truncated,
+        })
+    }
+
+    /// The checksum of sealed extent `name`, from the cache or its `.sum`.
+    fn digest(&self, dir: &std::path::Path, name: i64) -> io::Result<String> {
+        if let Some(d) = lock(&self.shared.digests).get(&name) {
+            return Ok(d.clone());
+        }
+        let d = read_sum(&extent_paths(dir, name).sum)?;
+        let still = read(&self.shared.index)
+            .sealed
+            .iter()
+            .any(|e| e.name_secs == name);
+        if still {
+            lock(&self.shared.digests).insert(name, d.clone());
+        }
+        Ok(d)
     }
 
     /// The committed length of `file` of extent `name` (see [`crate::sync::protocol`]) and
@@ -432,6 +463,16 @@ impl ArchiveReader {
     ) -> io::Result<Vec<RemoteExtent>> {
         let r = self.clone();
         blocking(move || r.extent_list(from_ms, to_ms)).await
+    }
+
+    /// [`ArchiveReader::extent_page`] on the blocking pool.
+    pub async fn extent_page_async(
+        &self,
+        from_ms: Option<i64>,
+        to_ms: Option<i64>,
+    ) -> io::Result<ExtentList> {
+        let r = self.clone();
+        blocking(move || r.extent_page(from_ms, to_ms)).await
     }
 
     /// [`ArchiveReader::read_extent`] on the blocking pool.

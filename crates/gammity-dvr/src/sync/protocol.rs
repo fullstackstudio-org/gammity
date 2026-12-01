@@ -109,6 +109,10 @@ impl RemoteExtent {
 pub struct ExtentList {
     /// The extents, oldest first.
     pub extents: Vec<RemoteExtent>,
+    /// More than [`MAX_LIST`] extents are in the window: only the newest are listed; ask
+    /// again with `to` set to the start of the first one for older ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// Why an [`ExtentSource`] could not answer.
@@ -246,8 +250,10 @@ mod tests {
         assert_eq!(e.name_secs(), Some(1_796_046_307));
         let list = ExtentList {
             extents: vec![e.clone()],
+            truncated: false,
         };
         let text = serde_json::to_string(&list).expect("json");
+        assert!(!text.contains("truncated"));
         let back: ExtentList = serde_json::from_str(&text).expect("parse");
         assert_eq!(back, list);
         let open = RemoteExtent {

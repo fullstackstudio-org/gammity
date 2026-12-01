@@ -29,12 +29,15 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::mirror::{Expected, MirrorWriter, PartPaths, TailPosition, checksum, part_paths};
+use super::mirror::{
+    Expected, MirrorWriter, PartPaths, TailPosition, checksum, is_paused, part_paths,
+};
 use super::protocol::{ExtentFile, ExtentSource, RemoteExtent, SourceError};
 use super::throttle::Throttle;
 use super::{Job, MirrorState, MirrorStatus, TailStart, keep_from, plan, tail_start};
 use crate::Clock;
 use crate::format::{HEADER_LEN, MAX_INDEX_LEN, RECORD_LEN, Record};
+use crate::index::ExtentInfo;
 use crate::index::read;
 use crate::reader::ArchiveReader;
 
@@ -68,6 +71,14 @@ pub struct MirrorOptions {
     pub not_shared_retry: Duration,
     /// Longest an extent list may take (default 30 s).
     pub list_timeout: Duration,
+    /// First pause before an extent whose download was refused (or vanished) is tried
+    /// again; it doubles up to [`MirrorOptions::max_backoff`] (default 1 min).
+    pub refused_backoff: Duration,
+    /// Longest such pause (default 1 h).
+    pub max_backoff: Duration,
+    /// Pause after a busy answer (`429`/`503`) before the same request is repeated
+    /// (default 1 s); after 10 in a row the session ends.
+    pub busy_retry: Duration,
 }
 
 impl Default for MirrorOptions {
@@ -79,6 +90,9 @@ impl Default for MirrorOptions {
             retry: Duration::from_secs(5),
             not_shared_retry: Duration::from_secs(30),
             list_timeout: Duration::from_secs(30),
+            refused_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(3600),
+            busy_retry: Duration::from_secs(1),
         }
     }
 }
@@ -136,9 +150,12 @@ pub struct MirrorWorker {
     /// The upstream extent the tail copies ([`NO_TAIL`]: none); the backfill leaves it and
     /// everything newer alone.
     tail_from: AtomicI64,
-    /// The directory of the partial downloads.
-    part_dir: PathBuf,
     live: Live,
+    /// Upstream extents whose download was refused: when they may be tried again, and the
+    /// pause after the next refusal.
+    backoff: Mutex<HashMap<i64, (Instant, Duration)>>,
+    /// The provider copied from last (kept while it stays usable).
+    last_provider: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for MirrorWorker {
@@ -198,7 +215,6 @@ impl MirrorWorker {
         opts: MirrorOptions,
     ) -> Self {
         let reader = writer.reader();
-        let part_dir = writer.part_dir();
         Self {
             writer: Arc::new(Mutex::new(writer)),
             reader,
@@ -208,8 +224,9 @@ impl MirrorWorker {
             clock,
             opts,
             tail_from: AtomicI64::new(NO_TAIL),
-            part_dir,
             live: Live::default(),
+            backoff: Mutex::new(HashMap::new()),
+            last_provider: Mutex::new(None),
         }
     }
 
@@ -255,13 +272,20 @@ impl MirrorWorker {
     pub async fn run(self, cancel: CancellationToken) {
         let mut failed: HashMap<String, Instant> = HashMap::new();
         while !cancel.is_cancelled() {
-            if self
-                .writer
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .closed()
-            {
+            let (writable, resumable) = {
+                let w = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+                (w.writable().is_ok(), w.may_resume())
+            };
+            if !resumable {
                 break;
+            }
+            if !writable {
+                self.pause_copy().await;
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(self.opts.retry) => {}
+                }
+                continue;
             }
             let pause = match self.round(&cancel, &mut failed).await {
                 None => break,
@@ -303,6 +327,33 @@ impl MirrorWorker {
         if lists.is_empty() {
             return Some(self.idle_without_provider(not_shared, last));
         }
+        // Only providers of the same archive (or one that continues it with higher
+        // sequences): a copy cannot go back in sequence.
+        let newest = self.reader.extents().last().copied();
+        let (usable, refused): (Vec<_>, Vec<_>) = lists
+            .into_iter()
+            .partition(|(_, l)| compatible(newest.as_ref(), l));
+        let mut lists = usable;
+        if lists.is_empty() {
+            let names: Vec<String> = refused.iter().map(|(s, _)| s.id().to_owned()).collect();
+            let text = format!(
+                "the archive of upstream(s) {} does not continue this copy (lower sequence \
+                 numbers: another recording of the stream); not copied",
+                names.join(", ")
+            );
+            warn!(archive = %self.reader.name(), "DVR mirror: {text}");
+            self.set_status(|s| {
+                s.provider = None;
+                s.state = MirrorState::ProviderIncompatible;
+                s.last_error = Some(text);
+            });
+            return Some(self.opts.not_shared_retry);
+        }
+        let sticky = self
+            .last_provider
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let retention = *read(self.reader_shared_retention());
         let now = self.clock.now_ms();
         let recent = |id: &str| {
@@ -310,23 +361,34 @@ impl MirrorWorker {
                 .get(id)
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
         };
-        // Recently failed ones last; then the newest data; then the longest coverage.
+        // Recently failed ones last; then the one copied from so far (when it holds the newest
+        // local data); then the newest data; then the longest coverage.
         lists.sort_by_key(|(s, l)| {
+            let same_lineage = sticky.as_deref() == Some(s.id())
+                && newest.is_none_or(|n| {
+                    l.iter()
+                        .any(|e| e.first_seq <= n.last_seq && n.last_seq <= e.last_seq)
+                });
             let keep = keep_from(l, &retention, now).unwrap_or(i64::MIN);
             let covered: i64 = l
                 .iter()
                 .filter(|e| e.end_ms > keep)
                 .map(|e| e.end_ms - e.start_ms.max(keep))
                 .sum();
-            let newest = l.iter().map(|e| e.end_ms).max().unwrap_or(i64::MIN);
+            let latest = l.iter().map(|e| e.end_ms).max().unwrap_or(i64::MIN);
             (
                 recent(s.id()),
-                std::cmp::Reverse(newest / 10_000),
+                !same_lineage,
+                std::cmp::Reverse(latest / 10_000),
                 std::cmp::Reverse(covered),
             )
         });
         let (source, list) = lists.swap_remove(0);
         let id = source.id().to_owned();
+        *self
+            .last_provider
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
         self.set_status(|s| {
             if s.provider.as_deref() != Some(id.as_str()) {
                 info!(archive = %self.reader.name(), upstream = %id, "DVR mirror copies from this upstream");
@@ -339,18 +401,42 @@ impl MirrorWorker {
             () = cancel.cancelled() => return None,
             r = self.session(&source, list) => r,
         };
-        self.tail_from.store(NO_TAIL, Ordering::Relaxed);
+        // A tail left open stays the tail's: the backfill must not copy that extent beside it.
+        let open = self
+            .writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tail()
+            .map_or(NO_TAIL, |t| t.upstream_name);
+        self.tail_from.store(open, Ordering::Relaxed);
         self.live.tail_caught_up.store(false, Ordering::Relaxed);
         let e = match result {
             Ok(()) => return None,
             Err(e) => e,
         };
-        failed.insert(id.clone(), Instant::now());
+        if let Fail::Io(io) = &e
+            && is_paused(io)
+        {
+            self.pause_copy().await;
+            return Some(self.opts.retry);
+        }
+        if matches!(e, Fail::Io(_)) {
+            // A write problem: whatever the tail holds is sealed; the next session starts a
+            // new one. (After a source error the tail stays open and is resumed.)
+            if let Err(err) = on_writer(&self.writer, MirrorWriter::close).await {
+                warn!(archive = %self.reader.name(), error = %err, "sealing the mirrored extent failed");
+            }
+        }
+        let renamed = matches!(&e, Fail::Io(io) if io.kind() == io::ErrorKind::Interrupted);
+        if !renamed {
+            failed.insert(id.clone(), Instant::now());
+        }
         let text = format!("upstream \"{id}\": {e}");
         warn!(archive = %self.reader.name(), "DVR mirror: {text}");
         let state = match &e {
             Fail::Source(SourceError::NotShared) => MirrorState::NotShared,
             Fail::Source(_) => MirrorState::Unavailable,
+            Fail::Io(_) if renamed => MirrorState::Syncing,
             Fail::Io(_) => MirrorState::Error,
         };
         if matches!(e, Fail::Io(_))
@@ -363,6 +449,34 @@ impl MirrorWorker {
             s.last_error = Some(text);
         });
         Some(self.opts.retry)
+    }
+
+    /// The archive takes no writes now: seal the tail, say so.
+    async fn pause_copy(&self) {
+        if let Err(e) = on_writer(&self.writer, MirrorWriter::close).await {
+            warn!(archive = %self.reader.name(), error = %e, "sealing the mirrored extent failed");
+        }
+        self.tail_from.store(NO_TAIL, Ordering::Relaxed);
+        self.set_status(|s| {
+            s.state = MirrorState::Paused;
+            s.last_error = Some(
+                "the archive takes no writes now (paused, disk pressure or disabled)".to_owned(),
+            );
+        });
+    }
+
+    /// Ends the session when the archive takes no writes now (paused, disk pressure).
+    fn check_writable(&self) -> Result<(), Fail> {
+        self.writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .writable()
+            .map_err(Fail::Io)
+    }
+
+    /// The directory of the partial downloads (follows a rename of the archive).
+    fn part_dir(&self) -> PathBuf {
+        self.reader.shared().dir().join(super::mirror::PART_DIR)
     }
 
     fn reader_shared_retention(&self) -> &std::sync::RwLock<crate::RetentionConfig> {
@@ -414,12 +528,31 @@ impl MirrorWorker {
         mut list: Vec<RemoteExtent>,
     ) -> Result<(), Fail> {
         let mut listed_at = Instant::now();
-        let mut cur: Option<TailPosition> = None;
         let mut carry: Vec<u8> = Vec::new();
+        // A tail left open by a session that failed (the upstream was busy, restarted, a read
+        // timed out): resumed when this provider still has that extent and more of it (or
+        // its seal), else sealed here.
+        let mut cur: Option<TailPosition> = on_writer(&self.writer, |w| Ok(w.tail())).await?;
+        if let Some(t) = cur {
+            let resumable = list.iter().any(|e| {
+                e.name_secs() == Some(t.upstream_name)
+                    && (!e.sealed || e.index_len > t.next_index_offset)
+            });
+            if resumable {
+                self.tail_from.store(t.upstream_name, Ordering::Relaxed);
+            } else {
+                self.seal_tail(None).await?;
+                cur = None;
+            }
+        }
+        // The extent list of the tail only needs the newest extents.
+        let tail_list = |from: Option<i64>| async move { s.list(from, None).await };
+        let mut tail_start_ms: Option<i64> = None;
         // While waiting for the first record to copy: the upstream extent and the index
         // length seen.
         let mut pending: Option<(i64, u64)> = None;
         loop {
+            self.check_writable()?;
             let Some(pos) = cur else {
                 let open = list
                     .iter()
@@ -429,26 +562,28 @@ impl MirrorWorker {
                 let Some((name, open)) = open else {
                     // Nothing open upstream (it does not record now): the backfill has it all.
                     self.tail_from.store(NO_TAIL, Ordering::Relaxed);
+                    tail_start_ms = None;
                     self.live.tail_behind.store(0, Ordering::Relaxed);
                     self.live.tail_caught_up.store(true, Ordering::Relaxed);
                     self.refresh_status();
                     tokio::time::sleep(Duration::from_secs(2)).await;
-                    list = s.list(None, None).await?;
+                    list = tail_list(tail_start_ms).await?;
                     listed_at = Instant::now();
                     pending = None;
                     continue;
                 };
                 self.tail_from.store(name, Ordering::Relaxed);
+                tail_start_ms = Some(open.start_ms);
                 self.note_upstream_end(open.end_ms);
                 if let Some((p, seen)) = pending
                     && p == name
                 {
                     // Wait for the index to grow before looking again.
-                    let grown = s.wait_index(name, seen).await;
+                    let grown = self.wait_index(s, name, seen).await;
                     match grown {
                         Ok(b) if b.is_empty() => {
                             if listed_at.elapsed() >= self.opts.relist {
-                                list = s.list(None, None).await?;
+                                list = tail_list(tail_start_ms).await?;
                                 listed_at = Instant::now();
                             }
                             self.live.tail_caught_up.store(true, Ordering::Relaxed);
@@ -457,7 +592,7 @@ impl MirrorWorker {
                         }
                         Ok(_) => {}
                         Err(SourceError::NotFound) => {
-                            list = s.list(None, None).await?;
+                            list = tail_list(tail_start_ms).await?;
                             listed_at = Instant::now();
                             pending = None;
                             continue;
@@ -473,7 +608,7 @@ impl MirrorWorker {
                     }
                     Started::Waiting(seen) => pending = Some((name, seen)),
                     Started::Gone => {
-                        list = s.list(None, None).await?;
+                        list = tail_list(tail_start_ms).await?;
                         listed_at = Instant::now();
                         pending = None;
                     }
@@ -481,14 +616,15 @@ impl MirrorWorker {
                 continue;
             };
             let offset = pos.next_index_offset + carry.len() as u64;
-            let bytes = match s.wait_index(pos.upstream_name, offset).await {
+            self.check_writable()?;
+            let bytes = match self.wait_index(s, pos.upstream_name, offset).await {
                 Ok(b) => b,
                 Err(SourceError::NotFound) => {
                     // Deleted upstream (retention), or removed by its recovery: keep what we
                     // have.
                     self.seal_tail(None).await?;
                     cur = None;
-                    list = s.list(None, None).await?;
+                    list = tail_list(tail_start_ms).await?;
                     listed_at = Instant::now();
                     continue;
                 }
@@ -500,7 +636,7 @@ impl MirrorWorker {
                 self.live.tail_behind.store(0, Ordering::Relaxed);
                 self.refresh_status();
                 if listed_at.elapsed() >= self.opts.relist {
-                    list = s.list(None, None).await?;
+                    list = tail_list(tail_start_ms).await?;
                     listed_at = Instant::now();
                     if let Some(e) = list.iter().map(|e| e.end_ms).max() {
                         self.note_upstream_end(e);
@@ -528,11 +664,16 @@ impl MirrorWorker {
             carry.drain(..whole);
             for rec in records {
                 if rec.is_seal() {
-                    self.seal_tail(Some(rec)).await?;
+                    let identical = cur.is_some_and(|c| c.identical);
+                    let sealed = self.seal_tail(Some(rec)).await?;
                     cur = None;
                     carry.clear();
-                    list = s.list(None, None).await?;
+                    list = tail_list(tail_start_ms).await?;
                     listed_at = Instant::now();
+                    if identical && let Some(info) = sealed {
+                        self.check_copy(pos.upstream_name, info.name_secs, &list)
+                            .await;
+                    }
                     break;
                 }
                 self.note_upstream_end(rec.end_unix_ms());
@@ -638,12 +779,53 @@ impl MirrorWorker {
         Ok(pos)
     }
 
-    async fn seal_tail(&self, upstream_seal: Option<Record>) -> Result<(), Fail> {
-        on_writer(&self.writer, move |w| {
-            w.seal_tail(upstream_seal.as_ref()).map(|_| ())
+    async fn seal_tail(&self, upstream_seal: Option<Record>) -> Result<Option<ExtentInfo>, Fail> {
+        Ok(on_writer(&self.writer, move |w| w.seal_tail(upstream_seal.as_ref())).await?)
+    }
+
+    /// After a byte-identical copy of upstream extent `upstream` was sealed as `local`: its
+    /// checksum must be the upstream's. A difference is counted (`diverged`) and logged; the
+    /// copy is kept (it is never rewritten).
+    async fn check_copy(&self, upstream: i64, local: i64, list: &[RemoteExtent]) {
+        let Some(want) = list
+            .iter()
+            .find(|e| e.name_secs() == Some(upstream))
+            .and_then(|e| e.sha256.clone())
+        else {
+            return;
+        };
+        let reader = self.reader.clone();
+        let got = blocking(move || {
+            let dir = reader.shared().dir();
+            crate::reader::read_sum(&crate::extent::extent_paths(&dir, local).sum)
         })
-        .await?;
-        Ok(())
+        .await;
+        if let Ok(got) = got
+            && !got.eq_ignore_ascii_case(&want)
+        {
+            warn!(archive = %self.reader.name(), extent = local, "the sealed copy differs from the upstream's extent (checksum)");
+            self.set_status(|s| s.diverged += 1);
+        }
+    }
+
+    /// The long poll of the tail, repeated after a busy answer. Long polls carry index bytes
+    /// only: they take no transfer slot and do not pay the bandwidth cap.
+    async fn wait_index(
+        &self,
+        s: &Arc<dyn ExtentSource>,
+        name: i64,
+        offset: u64,
+    ) -> Result<Bytes, SourceError> {
+        let mut busy = 0;
+        loop {
+            match s.wait_index(name, offset).await {
+                Err(SourceError::Busy) if busy < 10 => {
+                    busy += 1;
+                    tokio::time::sleep(self.opts.busy_retry).await;
+                }
+                r => return r,
+            }
+        }
     }
 
     /// A data read that waits for a transfer slot and pays the bandwidth cap.
@@ -655,9 +837,19 @@ impl MirrorWorker {
         offset: u64,
         len: u64,
     ) -> Result<Bytes, SourceError> {
-        let b = {
-            let _slot = self.throttle.transfer(s.id()).await;
-            s.read(name, file, offset, len).await?
+        let mut busy = 0;
+        let b = loop {
+            let r = {
+                let _slot = self.throttle.transfer(s.id()).await;
+                s.read(name, file, offset, len).await
+            };
+            match r {
+                Err(SourceError::Busy) if busy < 10 => {
+                    busy += 1;
+                    tokio::time::sleep(self.opts.busy_retry).await;
+                }
+                r => break r?,
+            }
         };
         // Paid afterwards, for what came: an open-ended read asks for more than it gets.
         self.throttle.consume(b.len() as u64).await;
@@ -702,21 +894,40 @@ impl MirrorWorker {
     ) -> Result<(), Fail> {
         let mut first = true;
         loop {
+            self.check_writable()?;
             if !first {
                 list = s.list(None, None).await?;
             }
             first = false;
             let retention = *read(self.reader_shared_retention());
-            let keep = keep_from(&list, &retention, self.clock.now_ms());
+            let floor = self
+                .writer
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .floor();
+            let keep = match (keep_from(&list, &retention, self.clock.now_ms()), floor) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
             let tail = match self.tail_from.load(Ordering::Relaxed) {
                 NO_TAIL => None,
                 t => Some(t),
             };
-            let jobs = plan(&self.reader.extents(), &list, keep, tail);
-            let behind: u64 = jobs.iter().map(Job::bytes).sum();
+            let all_jobs = plan(&self.reader.extents(), &list, keep, tail);
+            let behind: u64 = all_jobs.iter().map(Job::bytes).sum();
+            self.remove_stale_parts(&all_jobs).await;
+            let jobs: Vec<Job> = {
+                let mut b = self.backoff.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                let planned: Vec<i64> = all_jobs.iter().map(job_name).collect();
+                b.retain(|n, _| planned.contains(n));
+                all_jobs
+                    .into_iter()
+                    .filter(|j| b.get(&job_name(j)).is_none_or(|(until, _)| *until <= now))
+                    .collect()
+            };
             self.live.backfill_behind.store(behind, Ordering::Relaxed);
             self.refresh_status();
-            self.remove_stale_parts(&jobs).await;
             if jobs.is_empty() {
                 tokio::time::sleep(self.opts.backfill_every).await;
                 continue;
@@ -734,8 +945,10 @@ impl MirrorWorker {
                         self.refresh_status();
                     }
                     Err(Fail::Source(SourceError::NotFound)) => {
-                        // Deleted upstream meanwhile (its retention): plan again.
+                        // Deleted upstream meanwhile (its retention): plan again; should the
+                        // list still name it, not before a pause.
                         self.drop_parts(&job).await;
+                        self.back_off(&job, "it vanished upstream during its download");
                         break;
                     }
                     Err(Fail::Io(e))
@@ -744,8 +957,9 @@ impl MirrorWorker {
                             io::ErrorKind::InvalidData | io::ErrorKind::AlreadyExists
                         ) =>
                     {
-                        warn!(archive = %self.reader.name(), extent = %name, error = %e, "DVR mirror: a download was refused and is repeated");
+                        warn!(archive = %self.reader.name(), extent = %name, error = %e, "DVR mirror: a download was refused");
                         self.drop_parts(&job).await;
+                        self.back_off(&job, &e.to_string());
                         break;
                     }
                     Err(e) => return Err(e),
@@ -754,10 +968,31 @@ impl MirrorWorker {
         }
     }
 
+    /// Pauses the downloads of `job`'s extent after a refusal: 1 min (by default), doubling
+    /// with every further refusal up to 1 h. The reason shows as the last error.
+    fn back_off(&self, job: &Job, why: &str) {
+        let name = job_name(job);
+        let pause = {
+            let mut b = self.backoff.lock().unwrap_or_else(PoisonError::into_inner);
+            let next = b.get(&name).map_or(self.opts.refused_backoff, |(_, d)| {
+                (*d * 2).min(self.opts.max_backoff)
+            });
+            let pause = b.get(&name).map_or(self.opts.refused_backoff, |(_, d)| *d);
+            b.insert(name, (Instant::now() + pause, next));
+            pause
+        };
+        let text = format!(
+            "extent {} was not copied ({why}); tried again in {} s",
+            job.remote().name,
+            pause.as_secs()
+        );
+        self.set_status(|s| s.last_error = Some(text));
+    }
+
     /// Removes the part files of upstream extents no job needs any more.
     async fn remove_stale_parts(&self, jobs: &[Job]) {
         let wanted: Vec<String> = jobs.iter().map(|j| format!("{}-", job_name(j))).collect();
-        let dir = self.part_dir.clone();
+        let dir = self.part_dir();
         let _ = blocking(move || {
             remove_parts(&dir, |n| !wanted.iter().any(|p| n.starts_with(p.as_str())));
             Ok(())
@@ -768,7 +1003,7 @@ impl MirrorWorker {
     /// Removes the part files of `job`.
     async fn drop_parts(&self, job: &Job) {
         let prefix = format!("{}-", job_name(job));
-        let dir = self.part_dir.clone();
+        let dir = self.part_dir();
         let _ = blocking(move || {
             remove_parts(&dir, |n| n.starts_with(&prefix));
             Ok(())
@@ -779,7 +1014,7 @@ impl MirrorWorker {
     async fn run_job(&self, s: &Arc<dyn ExtentSource>, job: &Job) -> Result<(), Fail> {
         match job {
             Job::Whole { remote, name } => {
-                let parts = part_paths(&self.part_dir, *name, 0);
+                let parts = part_paths(&self.part_dir(), *name, 0);
                 self.download(s, *name, ExtentFile::Index, &parts.idx, 0, remote.index_len)
                     .await?;
                 self.download(s, *name, ExtentFile::Data, &parts.ts, 0, remote.data_len)
@@ -836,7 +1071,7 @@ impl MirrorWorker {
                         have == Some((base, u32::try_from(k).unwrap_or(u32::MAX)))
                     }
                 });
-                let parts = part_paths(&self.part_dir, *name, base);
+                let parts = part_paths(&self.part_dir(), *name, base);
                 let idx_part = parts.idx.clone();
                 let recs = records.clone();
                 blocking(move || MirrorWriter::write_suffix_index(&idx_part, &header, &recs))
@@ -921,7 +1156,13 @@ impl MirrorWorker {
             let len = bytes.len() as u64;
             let f2 = Arc::clone(&f);
             let at = have;
-            blocking(move || f2.write_all_at(&bytes, at)).await?;
+            // Synced chunk by chunk: a resumed download (a suffix has no checksum to catch a
+            // hole) only continues after bytes that are on disk.
+            blocking(move || {
+                f2.write_all_at(&bytes, at)?;
+                f2.sync_data()
+            })
+            .await?;
             have += len;
         }
         Ok(())
@@ -943,7 +1184,9 @@ fn remove_parts(dir: &Path, remove: impl Fn(&str) -> bool) {
         return;
     };
     for e in rd.flatten() {
-        if remove(&e.file_name().to_string_lossy()) {
+        let n = e.file_name().to_string_lossy().into_owned();
+        // Only part files: the directory also holds the copy floor.
+        if n.ends_with(".part") && remove(&n) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -968,4 +1211,25 @@ fn open_part(path: &Path, want: u64) -> io::Result<File> {
         f.set_len(0)?;
     }
     Ok(f)
+}
+
+/// Whether the archive of a provider (`list`) can continue a copy whose newest extent is
+/// `newest`: nothing copied yet, the provider holds the newest local sequence (the same
+/// archive), or all its data after the copy's end have higher sequences (it continues it).
+/// A provider with lower sequence numbers for newer data is another recording: never mixed
+/// in.
+fn compatible(newest: Option<&ExtentInfo>, list: &[RemoteExtent]) -> bool {
+    let Some(n) = newest else { return true };
+    if list.is_empty() {
+        return true;
+    }
+    if list
+        .iter()
+        .any(|e| e.first_seq <= n.last_seq && n.last_seq <= e.last_seq)
+    {
+        return true;
+    }
+    list.iter()
+        .filter(|e| e.end_ms > n.end_ms)
+        .all(|e| e.first_seq > n.last_seq)
 }

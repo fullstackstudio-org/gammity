@@ -217,6 +217,8 @@ struct Inner {
     dvr_proxy: Arc<dvr_proxy::DvrProxy>,
     /// The archive copies of streams with `dvr.sync.mode: "mirror"` (task 15L.9).
     dvr_mirrors: dvr_mirror::DvrMirrors,
+    /// The per-peer limits of the raw archive routes.
+    extent_slots: serve_extents::ExtentSlots,
     /// The play routes, whose archive code answers the peers' catch-up requests.
     play: OnceLock<crate::PlayState>,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
@@ -354,6 +356,7 @@ impl LinkPublisher {
                     Arc::clone(&dvr_proxy),
                 ),
                 dvr_proxy,
+                extent_slots: serve_extents::ExtentSlots::default(),
                 play: OnceLock::new(),
                 state: state.clone(),
                 deriver: derive::Deriver::new(store.clone(), state),
@@ -395,6 +398,11 @@ impl LinkPublisher {
     #[must_use]
     pub fn dvr_proxy(&self) -> Arc<dvr_proxy::DvrProxy> {
         Arc::clone(&self.inner.dvr_proxy)
+    }
+
+    /// The per-peer limits of the raw archive routes.
+    pub(crate) fn extent_slots(&self) -> &serve_extents::ExtentSlots {
+        &self.inner.extent_slots
     }
 
     /// The archive copies of the streams whose `dvr.sync.mode` is `mirror`.

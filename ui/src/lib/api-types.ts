@@ -1337,6 +1337,9 @@ export interface DvrStatus {
 export interface DvrSyncInfo {
   /** For `mirror`: bytes still to copy. */
   bytes_behind?: number | null;
+  /** For `mirror`: sealed byte-identical copies whose checksum differs from the
+   * upstream's (kept, never rewritten; should stay 0). */
+  diverged?: number | null;
   /** For `mirror`: the last problem of the copy. */
   error?: string | null;
   /** For `mirror`: how far the copy is behind the upstream's newest data, in seconds. */

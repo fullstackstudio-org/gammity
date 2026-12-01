@@ -76,8 +76,12 @@ pub fn manager_config(config: &Config, config_path: &Path) -> DvrConfig {
 }
 
 /// Test knob: `GAMMITY_DVR_EXTENT_S` shortens the extents (10 minutes by default) so the
-/// multi-process tests see extents roll and seal within seconds. Not for production.
+/// multi-process tests see extents roll and seal within seconds. Only read together with
+/// `GAMMITY_TEST=1`, so a stray variable cannot change a production archive.
 fn extent_seconds_override() -> Option<i64> {
+    if std::env::var("GAMMITY_TEST").ok().as_deref() != Some("1") {
+        return None;
+    }
     let v: i64 = std::env::var("GAMMITY_DVR_EXTENT_S").ok()?.parse().ok()?;
     (1..=600).contains(&v).then(|| {
         tracing::warn!(

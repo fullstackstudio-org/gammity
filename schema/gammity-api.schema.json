@@ -4260,6 +4260,15 @@
             "null"
           ]
         },
+        "diverged": {
+          "description": "For `mirror`: sealed byte-identical copies whose checksum differs from the\nupstream's (kept, never rewritten; should stay 0).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "error": {
           "description": "For `mirror`: the last problem of the copy.",
           "type": [

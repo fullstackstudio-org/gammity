@@ -45,6 +45,12 @@ pub enum MirrorState {
     Unavailable,
     /// Writing the copy failed (the disk); retried.
     Error,
+    /// The archive takes no writes now (paused by the operator, disk pressure, disabled):
+    /// nothing is copied until it does again.
+    Paused,
+    /// Every upstream that offers the archive holds another recording of the stream (lower
+    /// sequence numbers than the copy): nothing is copied from it.
+    ProviderIncompatible,
 }
 
 impl MirrorState {
@@ -58,6 +64,8 @@ impl MirrorState {
             Self::NotShared => "not_shared",
             Self::Unavailable => "unavailable",
             Self::Error => "error",
+            Self::Paused => "paused",
+            Self::ProviderIncompatible => "provider_incompatible",
         }
     }
 }
@@ -83,6 +91,9 @@ pub struct MirrorStatus {
     pub bytes_total: u64,
     /// The last problem, for people.
     pub last_error: Option<String>,
+    /// Byte-identical copies whose checksum turned out to differ from the upstream's after
+    /// they were sealed (kept, never rewritten; should stay 0).
+    pub diverged: u64,
 }
 
 /// One download the plan asks for.

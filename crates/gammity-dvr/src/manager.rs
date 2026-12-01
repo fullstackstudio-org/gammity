@@ -525,6 +525,13 @@ impl DvrManager {
     /// (extents, bytes). Blocking.
     pub fn delete_before(&self, name: &str, before_ms: i64) -> Result<(usize, u64), DvrError> {
         let a = self.get(name)?;
+        // A mirrored archive must not copy the deleted range back in: the mirror keeps the
+        // time as a floor it never copies below.
+        let dir = read(&a.shared.dir);
+        if dir.join(crate::sync::mirror::PART_DIR).is_dir() {
+            crate::sync::mirror::store_floor(&dir, before_ms)?;
+        }
+        drop(dir);
         Ok(crate::retention::delete_before(&a.shared, before_ms))
     }
 
@@ -584,6 +591,7 @@ impl DvrManager {
         }
         *write(&a.shared.index) = ArchiveIndex::default();
         lock(&a.shared.cache).clear();
+        lock(&a.shared.digests).clear();
         info!(archive = name, "DVR archive removed");
         Ok(())
     }
@@ -838,6 +846,18 @@ impl MirrorArchive {
     #[must_use]
     pub fn closed(&self) -> bool {
         self.inner.closing.load(Ordering::Acquire) || lock(&self.archive.status).removed
+    }
+
+    /// Whether the mirror may write now: what stops a recorder stops it too (removed,
+    /// shutting down, disabled, paused by the operator, disk pressure, also with
+    /// `on_full: pause`).
+    #[must_use]
+    pub fn may_write(&self) -> bool {
+        if self.inner.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        let st = lock(&self.archive.status);
+        !st.removed && st.enabled && !st.user_paused && !st.pressure
     }
 
     /// Counts `n` segments written.

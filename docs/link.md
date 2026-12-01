@@ -708,7 +708,11 @@ only, nothing else can name a file): only committed bytes (of the extent being w
 record and the data that record names), at most 8 MiB per request, `206` with `Content-Range` (the total is `*` while
 the extent grows), `416` past the end; `?wait=1` on an index read waits up to 2 s for bytes beyond the range start.
 Reads never go through the recorder, so a mirror cannot slow a recording; every answer is signed like a stream. A
-stream that only relays catch-up has no raw archive (`no_dvr`).
+stream that only relays catch-up has no raw archive (`no_dvr`). A peer gets at most 4 lists or reads and 4 index
+long polls at a time; one more is answered `429 busy` with `Retry-After: 1` (the mirror waits a second and asks
+again, without ending its session). The checksums of the list come from a cache filled once per sealed extent. A
+list names at most 4096 extents, the newest; `"truncated": true` says older ones exist (ask again with `to` set to
+the start of the first one).
 
 **How it is copied.** One worker per mirrored stream, with at most two transfers against one upstream at a time:
 
@@ -730,17 +734,41 @@ stream that only relays catch-up has no raw archive (`no_dvr`).
   records (it is never shortened).
 
 `settings.dvr.sync_mbps` caps the bandwidth of all mirrors together (Mbit/s, default: no cap; takes effect at once).
+The cap and the two transfer slots per upstream count data reads (whole extents and the tail's segments); the
+tail's index long polls carry a few bytes and are not counted.
+
+**When things go wrong.**
+
+- A session that ends while the tail is open (the upstream was busy, restarted, a read timed out, the share was
+  withdrawn for a while) leaves the tail as it is: the next session resumes it in the same local extent when the
+  upstream still has that extent, else seals it first. Only a write problem here seals it at once.
+- A download that is refused (its checksum, its index or its place) or that vanished upstream is not repeated at
+  once: that extent waits 1 minute, doubling with every further refusal up to 1 hour (the reason shows in
+  `sync.error`). Data or a checksum file without an index under the extent's name (a placement that crashed before
+  its index was in place) is removed before the next placement; any other file under the name is left alone.
+- An archive that takes no writes (paused, disk pressure, also with `on_full: "pause"`, disabled) stops the mirror
+  like a recorder: the tail is sealed, the state is `paused`, and the copy goes on when it takes writes again. A
+  removed archive is never created again by the mirror, and a renamed one is followed (the extent of the tail is
+  sealed in its new place and the tail continues in a new extent).
+- `DELETE /api/v1/streams/{id}/dvr?before=` on a mirror stores the time as a floor (`<archive>/.mirror/floor`): the
+  mirror never copies anything that ends before it again, also after a restart.
+- After an identical tail extent is sealed, its checksum is compared with the upstream's; a difference is logged and
+  counted in `sync.diverged` (the copy is kept; it should never happen).
 
 **Providers.** `sync.from` names them as for `proxy` (`"input"`: the stream's `gammity` inputs, the one each pulls
-from now first). Every one that offers the raw archive is asked for its list; the one with the newest data and the
-most complete range within your retention is copied from, and on a failure the next one. Mirroring from two
-upstreams that record the same source independently does not mix them: data of another archive over the same time is
-skipped.
+from now first). Every one that offers the raw archive is asked for its list; the one copied from so far stays
+first while it holds the copy's newest sequence, then the one with the newest data and the most complete range
+within your retention, and on a failure the next one. Only an upstream with the same archive (a chain of mirrors of
+one recording: the same names and sequences), or one whose newer data all have higher sequences, can continue a copy.
+An upstream that records the same source independently starts its sequences elsewhere: when it is the only one left,
+nothing is copied from it and the state is `provider_incompatible` (with its name in `sync.error`) until a usable
+upstream is back; data of another archive over the same time are never mixed in.
 
 **Status.** `GET /api/v1/streams/{id}/dvr` has `sync { mode: "mirror", provider, state, lag_s, bytes_behind, error }`;
 `state` is `starting`, `syncing` (copying missing extents, or the tail is behind), `live` (complete within the
-retention and level with the upstream's open extent), `not_shared`, `unavailable` (no upstream reachable) or
-`error` (writing the copy failed; retried). `lag_s` is how far the copy's newest data are behind the upstream's.
+retention and level with the upstream's open extent), `not_shared`, `unavailable` (no upstream reachable),
+`provider_incompatible`, `paused` or `error` (writing the copy failed; retried). `diverged` counts sealed copies
+whose checksum differs from the upstream's. `lag_s` is how far the copy's newest data are behind the upstream's.
 Metrics: `gammity_dvr_sync_lag_seconds{stream}` and `gammity_dvr_sync_bytes_total{stream}`. A copy more than 60 s
 behind sends the event `dvr_sync_lag` (at most once a minute per stream).
 

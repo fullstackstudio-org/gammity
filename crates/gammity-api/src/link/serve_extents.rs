@@ -32,6 +32,11 @@ use gammity_dvr::sync::protocol::{
 };
 
 use super::{grants, not_found};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 use crate::ApiState;
 use crate::peer::refuse;
 
@@ -170,7 +175,50 @@ pub(crate) async fn serve(
         Err(r) => return r,
     };
     drop(request);
+    // A peer gets a few reads and long polls at a time; more wait for a slot on its side.
+    let is_wait = q.wait && rest.ends_with(".idx");
+    let Some(_slot) = api.link().extent_slots().take(peer, is_wait) else {
+        let mut r = refuse(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "too many archive reads at once, try again shortly",
+        );
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        return r;
+    };
     answer(api, id, rest, q, range).await
+}
+
+/// Archive reads one peer may run at the same time (lists and ranged reads).
+pub const READS_PER_PEER: usize = 4;
+/// Index long polls one peer may hold at the same time.
+pub const WAITS_PER_PEER: usize = 4;
+
+/// The read and the long-poll slots of one peer.
+type PeerSlots = (Arc<Semaphore>, Arc<Semaphore>);
+
+/// The per-peer limits of the extent routes.
+#[derive(Debug, Default)]
+pub(crate) struct ExtentSlots {
+    peers: Mutex<HashMap<String, PeerSlots>>,
+}
+
+impl ExtentSlots {
+    /// A read (or, with `wait`, a long-poll) slot of `peer`; `None` while all are taken.
+    pub(crate) fn take(&self, peer: &str, wait: bool) -> Option<OwnedSemaphorePermit> {
+        let (reads, waits) = {
+            let mut map = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+            let (r, w) = map.entry(peer.to_owned()).or_insert_with(|| {
+                (
+                    Arc::new(Semaphore::new(READS_PER_PEER)),
+                    Arc::new(Semaphore::new(WAITS_PER_PEER)),
+                )
+            });
+            (Arc::clone(r), Arc::clone(w))
+        };
+        if wait { waits } else { reads }.try_acquire_owned().ok()
+    }
 }
 
 async fn answer(
@@ -191,8 +239,8 @@ async fn answer(
         };
         let from = q.from_s.map(|s| s.saturating_mul(1000));
         let to = q.to_s.map(|s| s.saturating_mul(1000));
-        return match reader.extent_list_async(from, to).await {
-            Ok(extents) => json_answer(&ExtentList { extents }),
+        return match reader.extent_page_async(from, to).await {
+            Ok(page) => json_answer(&page),
             Err(e) => {
                 tracing::warn!(stream = id, error = %e, "listing the archive for a mirror failed");
                 unavailable()
@@ -305,6 +353,23 @@ mod tests {
         assert_eq!(status(admit(&c, "mirror", "hidden")), 404);
         assert_eq!(status(admit(&c, "mirror", "nope")), 404);
         assert_eq!(status(admit(&c, "stranger", "rec")), 404);
+    }
+
+    #[test]
+    fn a_peer_gets_a_few_reads_and_long_polls_at_a_time() {
+        let slots = ExtentSlots::default();
+        let reads: Vec<_> = (0..READS_PER_PEER)
+            .map(|_| slots.take("edge", false).unwrap())
+            .collect();
+        assert!(slots.take("edge", false).is_none());
+        let waits: Vec<_> = (0..WAITS_PER_PEER)
+            .map(|_| slots.take("edge", true).unwrap())
+            .collect();
+        assert!(slots.take("edge", true).is_none());
+        assert!(slots.take("other", false).is_some(), "per peer");
+        drop(reads);
+        assert!(slots.take("edge", false).is_some());
+        drop(waits);
     }
 
     #[test]

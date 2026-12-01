@@ -160,6 +160,7 @@ pub fn add_remote(
         lag_s: None,
         bytes_behind: None,
         error: None,
+        diverged: None,
     });
     if !dvr.proxies() {
         return;
@@ -206,6 +207,7 @@ pub fn add_mirror(info: &mut StreamDvrInfo, status: Option<&gammity_dvr::sync::M
     sync.lag_s = s.lag_ms.map(|ms| ms as f64 / 1000.0);
     sync.bytes_behind = Some(s.bytes_behind);
     sync.error = s.last_error.clone();
+    sync.diverged = Some(s.diverged);
 }
 
 /// The answer of `GET /dvr`.

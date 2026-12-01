@@ -44,16 +44,21 @@ struct Upstream {
 
 impl Upstream {
     fn new(tmp: &TempDir, seg_len: usize) -> Arc<Self> {
-        let dir = tmp.path().join("up");
+        Self::new_at(tmp, seg_len, "up", T0)
+    }
+
+    /// An upstream archive in `tmp/<dir>` whose wall clock starts at `wall0`.
+    fn new_at(tmp: &TempDir, seg_len: usize, dir: &str, wall0: i64) -> Arc<Self> {
+        let dir = tmp.path().join(dir);
         let shared = load_shared(&dir, "up");
         let w =
-            ArchiveWriter::open(Arc::clone(&shared), WriterConfig::default(), T0).expect("open");
+            ArchiveWriter::open(Arc::clone(&shared), WriterConfig::default(), wall0).expect("open");
         Arc::new(Self {
             dir,
             shared: Mutex::new(shared),
             writer: Mutex::new(Some(w)),
             n: AtomicU64::new(0),
-            wall: Mutex::new(T0),
+            wall: Mutex::new(wall0),
             seg_len,
         })
     }
@@ -120,6 +125,7 @@ impl Upstream {
 }
 
 type Hook = Box<dyn FnMut(i64, ExtentFile) -> Option<SourceError> + Send>;
+type ListHook = Box<dyn FnMut(&mut Vec<RemoteExtent>) + Send>;
 
 /// An [`ExtentSource`] over an [`Upstream`], with knobs.
 struct FakeSource {
@@ -128,7 +134,13 @@ struct FakeSource {
     delay: Duration,
     not_shared: AtomicBool,
     hook: Mutex<Option<Hook>>,
+    list_hook: Mutex<Option<ListHook>>,
     reads: AtomicU64,
+    /// The next this many long polls fail (with `wait_error`).
+    wait_fail: AtomicU64,
+    wait_error: Mutex<SourceError>,
+    /// Every request fails (the upstream is gone).
+    down: AtomicBool,
 }
 
 impl std::fmt::Debug for FakeSource {
@@ -149,11 +161,18 @@ impl FakeSource {
             delay,
             not_shared: AtomicBool::new(false),
             hook: Mutex::new(None),
+            list_hook: Mutex::new(None),
             reads: AtomicU64::new(0),
+            wait_fail: AtomicU64::new(0),
+            wait_error: Mutex::new(SourceError::Unavailable("timed out".into())),
+            down: AtomicBool::new(false),
         })
     }
 
     fn check(&self) -> Result<(), SourceError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(SourceError::Unavailable("connection refused".into()));
+        }
         if self.not_shared.load(Ordering::SeqCst) {
             Err(SourceError::NotShared)
         } else {
@@ -180,11 +199,16 @@ impl ExtentSource for FakeSource {
     ) -> Result<Vec<RemoteExtent>, SourceError> {
         self.check()?;
         tokio::time::sleep(self.delay).await;
-        self.up
+        let mut l = self
+            .up
             .reader()
             .extent_list_async(from_ms, to_ms)
             .await
-            .map_err(unavailable)
+            .map_err(unavailable)?;
+        if let Some(h) = self.list_hook.lock().expect("lock").as_mut() {
+            h(&mut l);
+        }
+        Ok(l)
     }
 
     async fn read(
@@ -216,6 +240,13 @@ impl ExtentSource for FakeSource {
 
     async fn wait_index(&self, name: i64, offset: u64) -> Result<Bytes, SourceError> {
         self.check()?;
+        if self
+            .wait_fail
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(self.wait_error.lock().expect("lock").clone());
+        }
         let reader = self.up.reader();
         if wait_for_index(&reader, name, offset, FAKE_WAIT)
             .await
@@ -259,6 +290,8 @@ fn opts() -> MirrorOptions {
         retry: Duration::from_millis(100),
         not_shared_retry: Duration::from_millis(200),
         list_timeout: Duration::from_secs(5),
+        busy_retry: Duration::from_millis(50),
+        ..MirrorOptions::default()
     }
 }
 
@@ -988,11 +1021,358 @@ async fn a_corrupt_download_is_refused_and_fetched_again() {
         vec![0x47u8; ext.data_len as usize],
     )
     .expect("part");
-    let run = start(&m, vec![src], Arc::new(Throttle::default()), opts()).await;
+    let run = start(
+        &m,
+        vec![src],
+        Arc::new(Throttle::default()),
+        MirrorOptions {
+            refused_backoff: Duration::from_millis(200),
+            ..opts()
+        },
+    )
+    .await;
     wait_for("the extent", Duration::from_secs(20), || {
         run.reader.extents().len() == 1
     })
     .await;
     assert_same_files(&up.dir, &tmp.path().join("local").join("m"), name);
+    run.stop().await;
+}
+
+// ---- review follow-ups: resumption, back-off, limits of the archive ---------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_fails_mid_tail_resumes_the_same_extent() {
+    let tmp = TempDir::new("mirror-resume");
+    let up = Upstream::new(&tmp, 2000);
+    up.write(3);
+    let src = FakeSource::new(&up, "a");
+    let m = manager(&tmp.path().join("local"));
+    let run = start(
+        &m,
+        vec![Arc::clone(&src)],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    wait_for("three records", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 3
+    })
+    .await;
+    // A long poll times out, then a data read fails: two sessions end while the tail is open.
+    src.wait_fail.store(1, Ordering::SeqCst);
+    up.write(1);
+    let mut failed = false;
+    *src.hook.lock().expect("lock") = Some(Box::new(move |_, file| {
+        if file == ExtentFile::Data && !failed {
+            failed = true;
+            return Some(SourceError::Unavailable("connection reset".into()));
+        }
+        None
+    }));
+    up.write(2);
+    let upr = up.reader();
+    wait_for("the copy converges", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 6 && run.status().state == MirrorState::Live
+    })
+    .await;
+    // Busy answers are waited out without ending the session.
+    *src.wait_error.lock().expect("lock") = SourceError::Busy;
+    src.wait_fail.store(3, Ordering::SeqCst);
+    up.write(2);
+    wait_for("past the busy upstream", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 8
+    })
+    .await;
+    // Resumed, never split: when the upstream seals, the extent is byte for byte its own.
+    up.roll();
+    up.write(1);
+    wait_for("the next extent", Duration::from_secs(20), || {
+        newest_end(&run.reader) == newest_end(&upr)
+    })
+    .await;
+    let first = upr.extents()[0].name_secs;
+    assert_same_files(&up.dir, &tmp.path().join("local").join("m"), first);
+    assert_eq!(run.reader.extents().len(), 2);
+    assert_eq!(segments_of(&run.reader), segments_of(&upr));
+    run.stop().await;
+}
+
+/// The data reads of upstream extent `name` (a hook that counts them).
+fn count_reads(src: &FakeSource, name: i64) -> Arc<AtomicU64> {
+    let n = Arc::new(AtomicU64::new(0));
+    let n2 = Arc::clone(&n);
+    *src.hook.lock().expect("lock") = Some(Box::new(move |x, file| {
+        if x == name && file == ExtentFile::Data {
+            n2.fetch_add(1, Ordering::SeqCst);
+        }
+        None
+    }));
+    n
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_placement_that_keeps_being_refused_backs_off() {
+    let tmp = TempDir::new("mirror-backoff");
+    let up = Upstream::new(&tmp, 1500);
+    up.write(2);
+    up.roll();
+    up.write(2);
+    up.roll();
+    let names: Vec<i64> = up.reader().extents().iter().map(|e| e.name_secs).collect();
+    // Extent 0: an index of a newer format sits under its name (recovery leaves it alone): the
+    // placement is refused every time. Extent 1: the upstream's checksum never matches.
+    let local = tmp.path().join("local").join("m");
+    let p = extent_paths(&local, names[0]);
+    fs::create_dir_all(&p.day_dir).expect("dir");
+    let mut foreign = crate::format::Header::new(1, T0);
+    foreign.version = 99;
+    fs::write(&p.idx, foreign.encode()).expect("foreign index");
+    let src = FakeSource::new(&up, "a");
+    let bad_sum = names[1];
+    *src.list_hook.lock().expect("lock") = Some(Box::new(move |l| {
+        for e in l.iter_mut() {
+            if e.name_secs() == Some(bad_sum) {
+                e.sha256 = Some("00".repeat(32));
+            }
+        }
+    }));
+    let reads0 = count_reads(&src, names[0]);
+    let m = manager(&tmp.path().join("local"));
+    let run = start(
+        &m,
+        vec![Arc::clone(&src)],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    wait_for("both refused once", Duration::from_secs(20), || {
+        run.status()
+            .last_error
+            .is_some_and(|e| e.contains("tried again in"))
+    })
+    .await;
+    // Several plan rounds (every 200 ms) later, nothing was downloaded again.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(reads0.load(Ordering::SeqCst), 1, "no repeated download");
+    assert!(run.reader.extents().is_empty());
+    let s = run.status();
+    assert!(
+        s.bytes_behind > 0 && s.state == MirrorState::Syncing,
+        "{s:?}"
+    );
+    // The foreign file is untouched; no part files pile up.
+    assert_eq!(fs::read(&p.idx).expect("idx"), foreign.encode());
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn data_without_an_index_is_removed_before_a_placement() {
+    let tmp = TempDir::new("mirror-orphan");
+    let up = Upstream::new(&tmp, 1500);
+    up.write(2);
+    up.roll();
+    let name = up.reader().extents()[0].name_secs;
+    let m = manager(&tmp.path().join("local"));
+    let archive = m
+        .open_mirror("m", RetentionConfig::default())
+        .expect("mirror");
+    let mut w = MirrorWriter::new(archive).expect("writer");
+    // Leftovers of a crashed placement that recovery has not seen yet.
+    let p = extent_paths(&tmp.path().join("local").join("m"), name);
+    fs::create_dir_all(&p.day_dir).expect("dir");
+    fs::write(&p.ts, b"junk").expect("ts");
+    fs::write(&p.sum, b"junk").expect("sum");
+    let parts = w.part_paths(name, 0);
+    let upp = extent_paths(&up.dir, name);
+    fs::copy(&upp.ts, &parts.ts).expect("ts part");
+    fs::copy(&upp.idx, &parts.idx).expect("idx part");
+    let r = up.reader().extent_list(None, None).expect("list")[0].clone();
+    let expected = Expected {
+        name,
+        data_len: r.data_len,
+        records: r.records,
+        sha256: r.sha256,
+    };
+    w.place(&parts, &expected, None).expect("placed");
+    drop(w);
+    assert_same_files(&up.dir, &tmp.path().join("local").join("m"), name);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_range_deleted_on_the_mirror_is_not_copied_back() {
+    let tmp = TempDir::new("mirror-floor");
+    let up = Upstream::new(&tmp, 1500);
+    for _ in 0..3 {
+        up.write(2);
+        up.roll();
+    }
+    up.write(1);
+    let m = manager(&tmp.path().join("local"));
+    let run = start(
+        &m,
+        vec![FakeSource::new(&up, "a")],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    let upr = up.reader();
+    wait_for("the copy", Duration::from_secs(20), || {
+        run.reader.extents().len() == 4 && run.status().state == MirrorState::Live
+    })
+    .await;
+    let before = upr.extents()[1].end_ms;
+    let (n, _) = m.delete_before("m", before).expect("delete");
+    assert_eq!(n, 2);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(run.reader.extents().len(), 2, "not copied back");
+    assert_eq!(run.status().state, MirrorState::Live);
+    run.stop().await;
+    // The floor survives a restart of the mirror.
+    let run = start(
+        &m,
+        vec![FakeSource::new(&up, "a")],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(run.reader.extents().len(), 2);
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_archive_copies_nothing_until_it_is_resumed() {
+    let tmp = TempDir::new("mirror-pause");
+    let up = Upstream::new(&tmp, 1500);
+    up.write(2);
+    let m = manager(&tmp.path().join("local"));
+    let run = start(
+        &m,
+        vec![FakeSource::new(&up, "a")],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    wait_for("two records", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 2
+    })
+    .await;
+    m.set_paused("m", true).expect("pause");
+    wait_for("paused", Duration::from_secs(10), || {
+        run.status().state == MirrorState::Paused
+    })
+    .await;
+    up.write(3);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        segments_of(&run.reader).len(),
+        2,
+        "nothing copied while paused"
+    );
+    assert!(
+        run.reader.extents().iter().all(|e| e.sealed()),
+        "the tail was sealed"
+    );
+    m.set_paused("m", false).expect("resume");
+    let upr = up.reader();
+    wait_for("the copy resumes", Duration::from_secs(20), || {
+        segments_of(&run.reader) == segments_of(&upr) && run.status().state == MirrorState::Live
+    })
+    .await;
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_under_the_tail_continues_in_the_new_place() {
+    let tmp = TempDir::new("mirror-rename");
+    let up = Upstream::new(&tmp, 1500);
+    up.write(2);
+    let m = manager(&tmp.path().join("local"));
+    let run = start(
+        &m,
+        vec![FakeSource::new(&up, "a")],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    wait_for("two records", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 2
+    })
+    .await;
+    m.rename_archive("m", "m2").expect("rename");
+    up.write(3);
+    let upr = up.reader();
+    wait_for("the copy goes on", Duration::from_secs(20), || {
+        segments_of(&run.reader) == segments_of(&upr)
+    })
+    .await;
+    assert!(
+        !tmp.path().join("local").join("m").exists(),
+        "the old place stays gone"
+    );
+    assert!(
+        tmp.path()
+            .join("local")
+            .join("m2")
+            .join(mirror::PART_DIR)
+            .is_dir()
+    );
+    run.stop().await;
+    let report = recover_archive(&tmp.path().join("local").join("m2")).expect("recover");
+    let records: u32 = report.extents.iter().map(|e| e.records).sum();
+    assert_eq!(records, 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_of_another_recording_is_refused_not_looped() {
+    let tmp = TempDir::new("mirror-lineage");
+    let a = Upstream::new_at(&tmp, 1500, "a", T0);
+    a.write(10);
+    // Another recording of the stream: later in time, but its sequences start again low.
+    let b = Upstream::new_at(&tmp, 1500, "b", T0 + 3_600_000);
+    b.write(3);
+    let sa = FakeSource::new(&a, "a");
+    let sb = FakeSource::new(&b, "b");
+    // b is unreachable at first, so the copy is a's.
+    sb.down.store(true, Ordering::SeqCst);
+    let m = manager(&tmp.path().join("local"));
+    let run = start(
+        &m,
+        vec![Arc::clone(&sa), Arc::clone(&sb)],
+        Arc::new(Throttle::default()),
+        opts(),
+    )
+    .await;
+    wait_for("the copy of a", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 10 && run.status().provider.as_deref() == Some("a")
+    })
+    .await;
+    sb.down.store(false, Ordering::SeqCst);
+    sa.down.store(true, Ordering::SeqCst);
+    wait_for("provider_incompatible", Duration::from_secs(20), || {
+        run.status().state == MirrorState::ProviderIncompatible
+    })
+    .await;
+    let reads = sb.reads.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        sb.reads.load(Ordering::SeqCst),
+        reads,
+        "nothing read from it"
+    );
+    assert_eq!(segments_of(&run.reader).len(), 10);
+    assert!(
+        run.status()
+            .last_error
+            .is_some_and(|e| e.contains("\"b\"") || e.contains("b"))
+    );
+    // Back: copied from again.
+    sa.down.store(false, Ordering::SeqCst);
+    a.write(1);
+    wait_for("a again", Duration::from_secs(20), || {
+        segments_of(&run.reader).len() == 11
+    })
+    .await;
     run.stop().await;
 }

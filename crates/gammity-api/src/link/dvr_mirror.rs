@@ -311,10 +311,27 @@ impl DvrMirrors {
                 this.reconcile(&config, &dvr, &cancel);
                 this.lag_events(&runtime);
             }
-            for (_, r) in this.running().drain() {
+            // Kept in the table so [`DvrMirrors::wait_stopped`] can wait for them.
+            for r in this.running().values() {
                 r.cancel.cancel();
             }
         });
+    }
+
+    /// Waits (at most `timeout`) until every mirror stopped and sealed its tail, after the
+    /// cancel token of [`DvrMirrors::spawn`] fired: call it before the DVR manager shuts down.
+    pub async fn wait_stopped(&self, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let busy = self
+                .running()
+                .values()
+                .any(|r| !r.done.load(std::sync::atomic::Ordering::Acquire));
+            if !busy || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Starts the mirrors `config` asks for and stops the others.

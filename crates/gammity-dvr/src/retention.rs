@@ -238,6 +238,7 @@ pub(crate) fn delete_extent(a: &ArchiveShared, name_secs: i64) -> io::Result<u64
         (info, idx.last().map(|e| e.name_secs))
     };
     lock(&a.cache).remove(name_secs);
+    lock(&a.digests).remove(&name_secs);
     let paths = extent_paths(&dir, name_secs);
     let mut first_err = None;
     for p in [&paths.ts, &paths.idx, &paths.sum] {

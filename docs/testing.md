@@ -497,14 +497,16 @@ one pass (80 %); `file_loop_is_signalled_on_the_pcr_and_continuous` and
 ### DVR mirror over the link (`crates/gammity/tests/link_dvr_mirror.rs`, `crates/gammity-dvr/src/sync/`)
 
 The harness test starts an origin that records and an edge that mirrors its archive (`mirror.dvr: "mirror"`). The
-environment variable `GAMMITY_DVR_EXTENT_S` (1 to 600, a test knob, logged as a warning) makes extents roll after that
-many seconds instead of 600, so the test sees a dozen extents seal in under a minute instead of hours. It checks that
+environment variable `GAMMITY_DVR_EXTENT_S` (1 to 600, a test knob, logged as a warning, and only read together with
+`GAMMITY_TEST=1`) makes extents roll after that many seconds instead of 600, so the test sees a dozen extents seal in under a minute instead of hours. It checks that
 the sealed extents are byte-identical on both sides, that the copy stays less than 5 s behind, that a killed and
 restarted edge converges (only the extent open at the kill differs: its prefix and a continuation), and that the edge
 still serves the range when the origin is gone. It is in the slow set. The writer's crash tests (every cut point of
 the last two tail appends, a crash at every step of a placement) and the fake-upstream scenarios (rolling extents, an
 upstream restart with and without lost records, retention deleting an extent during its download, a slow upstream,
-the bandwidth cap, a refused share, provider failover) run in the quick tier as unit tests of `gammity-dvr`.
+the bandwidth cap, a refused share, provider failover, a session that fails mid-tail and resumes, busy answers,
+placements that keep being refused, a deleted range, a paused and a renamed archive, an incompatible provider) run
+in the quick tier as unit tests of `gammity-dvr`.
 
 ### T2-MI (`crates/gammity-input/tests/t2mi.rs`, `crates/gammity-dvb/tests/t2mi.rs`)
 
