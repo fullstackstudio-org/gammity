@@ -79,7 +79,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
 - [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation and names, the overview, the streams list, the new stream wizard, the stream page, DVB, settings.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
-- [docs/capture.md](docs/capture.md): webcams, HDMI capture sticks and sound cards (V4L2 and ALSA) as inputs: configuration, the device picker, hot-plug, status, permissions.
+- [docs/capture.md](docs/capture.md): webcams, HDMI capture sticks and sound cards (V4L2 and ALSA) as inputs: configuration, the device picker, hot-plug, status, permissions (`scripts/capture-loopback-e2e.sh` is an opt-in loopback test). `scripts/capture-loopback-e2e.sh` is an opt-in loopback test (`v4l2loopback`, `snd-aloop`).
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.

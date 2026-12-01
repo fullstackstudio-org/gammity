@@ -559,7 +559,7 @@ message is replaced by the next one), `config.changed`, `config.invalid`, `error
 ## Capture devices
 
 A `capture` input (webcam, capture card, sound card; see [capture.md](capture.md)) adds a `capture` block to its row in
-`GET /streams/{id}` (and `GET /streams/{id}/status`) and in the `stream.detail` message of the WebSocket:
+`GET /streams/{id}/status` and in the `stream.detail` message of the WebSocket:
 `state` (`idle`, `starting`, `running`, `waiting_for_device`, `backoff`, `failed`, `unavailable`, `queued`, `disabled`),
 `reason`, `retry_at_ms`, `video_device`, `resolved_device`, `device_name`, `audio_device`, the negotiated `video`
 (`format`, `width`, `height`, `fps`) and `audio` (`sample_rate`, `channels`), `dropped_frames`, `duplicated_frames`,

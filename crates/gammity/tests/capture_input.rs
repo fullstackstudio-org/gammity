@@ -51,7 +51,7 @@ fn config(device: &str) -> String {
 }
 
 async fn capture_of(s: &Server, stream: &str) -> Value {
-    let r = s.get(&format!("/api/v1/streams/{stream}")).await;
+    let r = s.get(&format!("/api/v1/streams/{stream}/status")).await;
     r.json()["data"]["inputs"][0]["capture"].clone()
 }
 
@@ -78,7 +78,7 @@ async fn a_missing_device_waits_and_is_managed_through_the_config_api() {
         "{capture}"
     );
     assert!(capture["retry_at_ms"].is_u64(), "{capture}");
-    let detail = s.get("/api/v1/streams/cam").await.json();
+    let detail = s.get("/api/v1/streams/cam/status").await.json();
     assert_eq!(detail["data"]["inputs"][0]["kind"], "capture");
     assert_eq!(detail["data"]["inputs"][0]["running"], true);
     assert_eq!(detail["data"]["inputs"][0]["signal"], false);
@@ -96,7 +96,7 @@ async fn a_missing_device_waits_and_is_managed_through_the_config_api() {
     assert_eq!(worker["data"]["state"], "waiting_for_device", "{worker}");
     // Other kinds of input have no capture block.
     assert!(
-        s.get("/api/v1/streams/tv").await.json()["data"]["inputs"][0]
+        s.get("/api/v1/streams/tv/status").await.json()["data"]["inputs"][0]
             .get("capture")
             .is_none()
     );

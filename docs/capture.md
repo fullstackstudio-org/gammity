@@ -121,7 +121,7 @@ never opens it.
 
 ## Status
 
-The state and figures of an input are in `GET /api/v1/streams/{id}` and in the `stream.detail` message of the
+The state and figures of an input are in `GET /api/v1/streams/{id}/status` and in the `stream.detail` message of the
 WebSocket (`inputs[].capture`), and in the dashboard on the input's row and in its settings:
 
 | Field | Meaning |
@@ -148,7 +148,7 @@ Both devices run on their own clocks. ffmpeg stamps the video and the audio from
 ## Permissions
 
 The gammity user needs the `video` group (V4L2) and the `audio` group (ALSA). The packaged service unit has
-`SupplementaryGroups=video audio`, and `gammity service install` writes it. On some distributions the groups differ:
+`SupplementaryGroups=video audio render`, and `gammity service install` writes it. On some distributions the groups differ:
 check with `ls -l /dev/video* /dev/snd/*`.
 
 The unit also has `ProtectClock=yes` and `ProtectKernelLogs=yes`, which turn on a **device allow list** (only a few
@@ -158,6 +158,7 @@ devices stay visible, also to the ffmpeg workers). The unit therefore allows the
 DeviceAllow=char-DVB rw
 DeviceAllow=char-video4linux rw
 DeviceAllow=char-alsa rw
+DeviceAllow=char-drm rw          # and char-nvidia-* for hardware encode
 ```
 
 The names are those of `/proc/devices` (`DVB`, `video4linux`, `alsa`). A missing line shows as `Permission denied` in the
@@ -187,3 +188,8 @@ the groups (`--group-add video --group-add audio`).
 
   then a stream with `"video_device": "/dev/video42"` and `"audio_device": "hw:Loopback,1,0"`. `rmmod v4l2loopback`
   while it runs (after stopping the feeder) shows `waiting_for_device`; loading it again resumes the input.
+
+`scripts/capture-loopback-e2e.sh` runs this whole cycle (modules, feeders, a stream with a capture input, ffprobe of the HTTP-TS and
+HLS output, the status block, unplug and replug) and is opt-in: it needs root or sudo, ffmpeg and a built binary.
+
+`scripts/capture-loopback-e2e.sh` runs this whole cycle (modules, feeders, a stream with a capture input, ffprobe of the HTTP-TS output, the status, unplug and replug). It is opt-in: it needs root or sudo, ffmpeg and a built binary, and it has not been run yet (the test host had no `v4l2loopback` module).
