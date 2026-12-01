@@ -105,6 +105,26 @@ pub fn fence_ms(lease_ms: u64) -> u64 {
     lease_ms + FENCE_ESTIMATE_ERROR_MS + FENCE_STOP_LATENCY_MS + lease_ms / 10
 }
 
+/// The extra time a node may take to release an exclusive job that is exclusive for more
+/// than its gated push outputs (a tuner, Simulcrypt; task 15.7): such a job is stopped by
+/// stopping its stream, not by a gate. The budget: the node's stage loop sees the end of the
+/// fence within 250 ms, the run loop applies the change (up to 2 s behind a config change),
+/// the stream task stops within its stop timeout (1 s, then it is aborted), and its source
+/// lingers in the source registry for up to 5 s more (the node keeps reporting the job
+/// meanwhile); plus a margin.
+pub const SLOW_STOP_MS: u64 = 10_000;
+
+/// The fence of `job`: [`Settings::fence_ms`], plus [`SLOW_STOP_MS`] for a job that stops
+/// slowly ([`Job::stops_slowly`]).
+#[must_use]
+pub fn fence_of(settings: &Settings, job: &Job) -> u64 {
+    if job.stops_slowly() {
+        settings.fence_ms + SLOW_STOP_MS
+    } else {
+        settings.fence_ms
+    }
+}
+
 /// A manual move of one job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveRequest {
@@ -240,6 +260,9 @@ pub fn adopt(nodes: &[NodeFacts], jobs: &[Job], term: u64, now_ms: u64) -> Table
     let mut fenced: BTreeMap<String, (u64, String)> = BTreeMap::new();
     for node in &ordered {
         for (job, r) in node.jobs.iter().filter(|(_, r)| !r.handover) {
+            if r.unheld_failure() {
+                continue;
+            }
             if !r.active() && exclusive.contains(job.as_str()) {
                 if fenced.get(job).is_none_or(|(g, _)| r.generation > *g) {
                     fenced.insert(job.clone(), (r.generation, node.id.clone()));
@@ -481,12 +504,25 @@ impl<'a> Round<'a> {
             return Keep::Place(Some(prev.node.clone()), MoveCause::Invalid);
         };
         if !Self::meets(job, node) {
-            if job.is_exclusive() && self.may_run(node) {
+            if job.is_exclusive() && self.may_run(node, job) {
                 self.leaving.insert(job.id.clone(), node.id.clone());
             }
             return Keep::Place(Some(node.id.clone()), MoveCause::Invalid);
         }
-        let fence = self.input.settings.fence_ms;
+        // The node cannot run it (task 15.7: an adapter without its device): elsewhere, and
+        // not back there in this round.
+        if node
+            .jobs
+            .get(&job.id)
+            .is_some_and(|r| r.state == JobState::Failed)
+        {
+            if job.is_exclusive() && self.may_run(node, job) {
+                self.leaving.insert(job.id.clone(), node.id.clone());
+            }
+            self.avoid.insert(job.id.clone(), node.id.clone());
+            return Keep::Place(Some(node.id.clone()), MoveCause::Invalid);
+        }
+        let fence = fence_of(self.input.settings, job);
         if job.is_exclusive()
             && let Some(old) = prev.handover_from.as_ref()
         {
@@ -547,8 +583,8 @@ impl<'a> Round<'a> {
 
     /// Whether `node` may still run a job it had: it answers, or stopped answering less than
     /// `fence_ms` ago.
-    fn may_run(&self, node: &NodeFacts) -> bool {
-        node.health.alive() || self.age(node) < self.input.settings.fence_ms
+    fn may_run(&self, node: &NodeFacts, job: &Job) -> bool {
+        node.health.alive() || self.age(node) < fence_of(self.input.settings, job)
     }
 
     /// Whether the handover of `entry` from `old` is over: the new node reports the job on
@@ -607,6 +643,12 @@ impl<'a> Round<'a> {
                 .is_some_and(|k| self.spread.contains(&(k.clone(), id.clone())))
             {
                 reasons.insert(format!("{id}: has another replica"));
+            } else if node
+                .jobs
+                .get(&job.id)
+                .is_some_and(|r| r.state == JobState::Failed)
+            {
+                reasons.insert(format!("{id}: cannot run it"));
             } else {
                 eligible.push(node);
             }
@@ -666,7 +708,7 @@ impl<'a> Round<'a> {
         {
             return Some((PendingCode::Stopping, Some(node.clone()), self.next_gen));
         }
-        let fence = self.input.settings.fence_ms;
+        let fence = fence_of(self.input.settings, job);
         let now = self.input.now_ms;
         if let Some(node) = self.missing.get(&job.id) {
             return Some((PendingCode::Fencing, Some(node.clone()), 0));

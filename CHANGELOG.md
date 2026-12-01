@@ -9,6 +9,38 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
+  config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
+  push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from
+  the node that ingests it (one `gammity` input from the ingest group, so a move switches provider without a
+  restart); DVR replicas pull and record; a transcoder with `placement` runs with its rendition streams on its node.
+  One node holding every role runs one local stream without a hop. The new `outputs[].stage` (`ingest` or
+  `deliver`; default `ingest` for push outputs and previews) moves an output to the other stage. Placed streams and
+  transcoders never run by default (also not before the first table): only what the table gives a node runs there.
+  Exclusive jobs are safe on the wire: every push output of a placed stream sends through a gate that follows the
+  node's fence and table at every flush and closes by itself when the fence ends (no timer or packet needed); a
+  tuner or Simulcrypt job stops while its node is not fenced in. Nodes now report the jobs their data plane
+  actually runs (a stopping job until it stopped), `fenced` only once nothing exclusive leaves the node, and
+  `failed` (with a reason) for a job whose adapter has no device, which the scheduler then places elsewhere. A
+  stream that waits to come back after a controller change keeps running with its gates closed, so viewers do not
+  notice the change. `GET /api/v1/cluster/streams/{id}` shows the node per stage, state and bitrate per hop; the
+  catalogue says the stage a node runs a stream as (`ingest`, `transcode`, `dvr`, `deliver`). See "Stage
+  derivation" in [docs/cluster.md](docs/cluster.md#stage-derivation).
+  - HLS and DASH outputs with `push` are push outputs (ingest stage, gated: no upload while the gate is closed, an
+    upload in progress is abandoned when it closes); an RTMP output is a push output only in `push` mode.
+  - The gate is checked where bytes leave: every UDP batch and pacer datagram, every modulator write, every frame of
+    an HTTP push body, every chunk and socket write of SRT and RTMP. SRT callers, RTMP push and HTTP push connect only
+    while the gate is open and end their session after 250 ms closed, so a waiting node never holds a second session.
+  - Tuner and Simulcrypt jobs are released by stopping the stream: the node's stage loop looks at the fence every
+    250 ms on the cluster clock, the stream stops (within 1 s) and its tuner read lingers up to 5 s in the source
+    registry (the DVB adapter itself stays tuned as configured); the node reports the job meanwhile and the
+    controller waits `fence_ms` + 10 s before it gives such a job of a silent node to another node.
+  - DVR replicas (two or more) repair their archives from each other (`sync: { from: [<dvr group>], mode:
+    "repair" }`, unless the stream sets `dvr.sync`).
+  - In a cluster a multiplex with a `udp` or `srt` caller output must name exactly one node in the new
+    `multiplexes[].cluster.nodes`; it runs there only and its push outputs are gated on that node's fence.
+  - The output list shows `gate_open` for gated outputs (dashboard: "Cluster: held, sends nothing").
+
 - `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
   the qdiscs over rtnetlink) without root and reports, per check, a severity, what it found, the recommended value, why
   it matters and the command that fixes it: `rmem_max`/`wmem_max`/`netdev_max_backlog`, packets dropped in the input

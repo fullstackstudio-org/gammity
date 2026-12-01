@@ -34,6 +34,10 @@ struct Running {
 
 impl Running {
     async fn start(output: serde_json::Value) -> Self {
+        Self::start_gated(output, gammity_core::gate::SendGate::open()).await
+    }
+
+    async fn start_gated(output: serde_json::Value, gate: gammity_core::gate::SendGate) -> Self {
         let play = PlayRegistry::default();
         let factory = HttpPushFactory::new("s1", &cfg(output), &play).unwrap();
         let stats = factory.stats();
@@ -47,6 +51,7 @@ impl Running {
             status: status_tx,
             cancel: cancel.clone(),
             stats: Arc::new(OutputStats::default()),
+            gate,
         };
         let task: JoinHandle<_> = tokio::spawn(factory.create().unwrap().run(ctx));
         Self {
@@ -203,5 +208,62 @@ async fn an_unreachable_server_shows_as_failed_without_the_credentials() {
         assert!(!reason.contains(secret), "{reason}");
     }
     assert!(out.stats.snapshot().failed >= 1);
+    out.stop().await;
+}
+
+static GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+fn gate_now() -> u64 {
+    GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Task 15.7: with its gate closed the output does not connect at all; it connects and sends
+/// once the gate opens; when the deadline passes nothing more leaves and the upload ends.
+#[tokio::test]
+async fn a_closed_gate_neither_connects_nor_sends() {
+    let origin = FakeOrigin::start().await;
+    let gates = gammity_core::gate::Gates::new(gate_now);
+    let cell = gates.cell("s1/push");
+    let out = Running::start_gated(
+        serde_json::json!({ "url": format!("{}/in", origin.url()) }),
+        gates.gate("s1/push"),
+    )
+    .await;
+    out.send(&ts(20)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(origin.seen().is_empty(), "no connection while closed");
+    assert_eq!(*out.status.borrow(), OutputStatus::Idle);
+    cell.set_until(gate_now() + 60_000);
+    let data = ts(20);
+    assert!(
+        wait_until(Duration::from_secs(5), || *out.status.borrow()
+            == OutputStatus::Running)
+        .await
+    );
+    out.send(&data).await;
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            origin
+                .seen()
+                .first()
+                .is_some_and(|s| s.body.len() >= data.len())
+        })
+        .await
+    );
+    GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    // Within the stop budget the upload is ended and the output waits for the gate again.
+    assert!(
+        wait_until(Duration::from_secs(2), || *out.status.borrow()
+            == OutputStatus::Idle)
+        .await,
+        "{:?}",
+        *out.status.borrow()
+    );
+    let before: usize = origin.seen().iter().map(|s| s.body.len()).sum();
+    out.send(&ts(20)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let after: usize = origin.seen().iter().map(|s| s.body.len()).sum();
+    assert_eq!(before, after, "nothing leaves after the deadline");
+    assert_eq!(origin.seen().len(), 1, "no new connection");
     out.stop().await;
 }

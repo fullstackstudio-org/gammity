@@ -57,6 +57,9 @@ pub enum JobState {
     /// An exclusive job the node stopped by itself: it has not heard from a controller that
     /// sees it for `lease_ms` (AD-49).
     Fenced,
+    /// The node cannot run it (an adapter it needs has no device, task 15.7): the scheduler
+    /// places it elsewhere.
+    Failed,
 }
 
 impl JobState {
@@ -67,6 +70,7 @@ impl JobState {
             Self::Running => "running",
             Self::Starting => "starting",
             Self::Fenced => "fenced",
+            Self::Failed => "failed",
         }
     }
 
@@ -76,6 +80,7 @@ impl JobState {
         match s {
             "running" => Self::Running,
             "fenced" => Self::Fenced,
+            "failed" => Self::Failed,
             _ => Self::Starting,
         }
     }
@@ -95,10 +100,17 @@ pub struct Reported {
 }
 
 impl Reported {
-    /// Whether the node may be producing the job's output.
+    /// Whether the node may be producing the job's output. A `failed` report of a job the
+    /// node does not hold (generation 0, task 15.7) only says it cannot run it there.
     #[must_use]
     pub fn active(&self) -> bool {
-        self.state != JobState::Fenced
+        self.state != JobState::Fenced && !self.unheld_failure()
+    }
+
+    /// A `failed` report of a job the node does not hold: it cannot run it.
+    #[must_use]
+    pub fn unheld_failure(&self) -> bool {
+        self.state == JobState::Failed && self.generation == 0
     }
 }
 
@@ -323,7 +335,12 @@ mod tests {
 
     #[test]
     fn job_states_round_trip() {
-        for s in [JobState::Running, JobState::Starting, JobState::Fenced] {
+        for s in [
+            JobState::Running,
+            JobState::Starting,
+            JobState::Fenced,
+            JobState::Failed,
+        ] {
             assert_eq!(JobState::parse(s.as_str()), s);
         }
         assert_eq!(JobState::parse("whatever"), JobState::Starting);

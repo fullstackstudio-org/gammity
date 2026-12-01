@@ -507,6 +507,9 @@ impl StatsHub {
                     encryption: None,
                     push: None,
                     low_latency: None,
+                    gate_open: running
+                        .filter(|o| o.gate.is_gated())
+                        .map(|o| o.gate.is_open()),
                 }
             })
             .collect();

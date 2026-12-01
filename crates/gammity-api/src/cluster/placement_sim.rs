@@ -13,9 +13,17 @@
 //!   version and how long ago the controller heard from the node; the node fetches the table
 //!   as a separate request (which may fail) and extends its fence ([`fence_until`]) only once
 //!   it holds the advertised table;
-//! - a node reports from a snapshot of its table and of what it still runs, taken once a
-//!   second (so reports are up to a second stale); an exclusive output stops up to 400 ms
-//!   after it lost its fence or its assignment (within the stop latency of the budget).
+//! - **the real reporting path** (task 15.7, the default): every node holds a real
+//!   [`Placement`] whose table and fence follow the node's, derives its streams the way stage
+//!   derivation does (a job runs while its table gives it the job; a stream the table took
+//!   away keeps running until its stop, which takes up to 3 s), tells the placement what its
+//!   data plane runs ([`Placement::set_running`]) and reports with the real
+//!   [`Placement::report`], once a second (so reports are up to a second stale). An
+//!   exclusive job is produced only while its stream runs **and** the real gate of its push
+//!   output is open (the gate reads the node's own clock). Nothing else stops an output.
+//! - the abstract model of task 15.6 (`real: false`): a node reports from a snapshot of its
+//!   table and of what it still sends; an exclusive output stops up to 400 ms after it lost
+//!   its fence or its assignment.
 //!
 //! Asserted at every step of every schedule: no exclusive job is produced by two nodes at
 //! the same time. And, after the network heals, every job runs again (so the safety is not
@@ -32,11 +40,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gammity_config::model::RebalanceMode;
 
-use super::assignments::fence_until;
+use std::cell::Cell;
+
+use super::assignments::{Placement, RunningJob, fence_until};
 use super::capacity::{Health, JobState, NodeFacts, Reported};
 use super::jobs::Job;
 use super::scheduler::tests::job;
 use super::scheduler::{Input, MoveRequest, Requests, Settings, schedule};
+use super::stage::GateRule;
 use super::table::Table;
 
 const LEASE_MS: u64 = 3000;
@@ -46,6 +57,26 @@ const STEP_MS: u64 = 50;
 const MAX_LATENCY_MS: u64 = 300;
 /// Longest time an exclusive output takes to stop.
 const MAX_STOP_MS: u64 = 400;
+/// Longest time a stream takes to stop on the real path (its gate closes at once).
+const MAX_STREAM_STOP_MS: u64 = 3000;
+/// How long a stopped stream's source lingers ([`gammity_core::registry::LINGER`]).
+#[allow(clippy::cast_possible_truncation)]
+const LINGER_MS: u64 = gammity_core::registry::LINGER.as_millis() as u64;
+
+thread_local! {
+    /// The local clock of the node whose gates are asked (the real path).
+    static SIM_NOW: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The gate clock of the simulation: the local time of the node being asked.
+fn sim_now() -> u64 {
+    SIM_NOW.with(Cell::get)
+}
+
+/// The gate key of the push output of `job`.
+fn out_key(job: &str) -> String {
+    gammity_core::gate::Gates::key(job, "out")
+}
 
 struct Rng(u64);
 
@@ -100,6 +131,19 @@ struct Node {
     phase: u64,
     /// Every table fetch fails until then (a node whose fetches keep failing for a while).
     fetch_broken_until: u64,
+    /// The real path: the node's real placement (created at its first step).
+    placement: Option<Placement>,
+    /// The table version and fence last given to `placement`.
+    synced: Option<((u64, u64), u64)>,
+    /// The real path: the streams the data plane runs, with when a stopping one is gone.
+    data: BTreeMap<String, Option<u64>>,
+    /// The running set last given to `placement`.
+    data_synced: Vec<String>,
+    /// The real path: tuner jobs whose stream stopped but whose source still lingers in the
+    /// source registry, until then (real time): they still use the tuner.
+    lingering: BTreeMap<String, u64>,
+    /// The real path with every gate open (a check that the simulation sees the gate).
+    ungated: bool,
 }
 
 impl Node {
@@ -143,6 +187,163 @@ impl Node {
 
     fn produces(&self, job: &str) -> bool {
         !self.crashed && self.on.contains_key(job)
+    }
+
+    /// The real path: hands the table, the fence and the running set to the real placement
+    /// (creating it with the gate rules of stage derivation on first use).
+    fn sync_real(&mut self, id: &str, jobs: &[Job], real: u64) -> &Placement {
+        let local = self.local(real);
+        SIM_NOW.with(|c| c.set(local));
+        let placement = self.placement.get_or_insert_with(|| {
+            let p = Placement::with_clock(sim_now);
+            let rules = jobs
+                .iter()
+                .filter(|j| j.is_exclusive() && !j.stops_slowly())
+                .map(|j| {
+                    let rule = if self.ungated {
+                        GateRule::Open
+                    } else {
+                        GateRule::Job(j.id.clone())
+                    };
+                    (out_key(&j.id), rule)
+                })
+                .collect();
+            for j in jobs
+                .iter()
+                .filter(|j| j.is_exclusive() && !j.stops_slowly())
+            {
+                // The wiring takes the cell when it builds the output.
+                let _ = p.gates().cell(&out_key(&j.id));
+            }
+            p.set_gate_rules(id, rules);
+            p
+        });
+        let key = (self.table.version(), self.fence_until);
+        if self.synced != Some(key) {
+            placement.set_for_test(self.table.clone(), Some(self.fence_until));
+            self.synced = Some(key);
+        }
+        let keys: Vec<String> = self.data.keys().cloned().collect();
+        if keys != self.data_synced {
+            placement.set_running(
+                keys.iter()
+                    .map(|k| {
+                        (
+                            k.clone(),
+                            RunningJob {
+                                gated_only: !jobs.iter().any(|j| j.id == *k && j.stops_slowly()),
+                                streams: vec![k.clone()],
+                                ..RunningJob::default()
+                            },
+                        )
+                    })
+                    .collect(),
+                BTreeMap::new(),
+                local,
+            );
+            self.data_synced = keys;
+        }
+        placement
+    }
+
+    /// The real path: what stage derivation runs (a job runs while the table gives it to
+    /// this node; push outputs are gated, so the fence does not stop the stream), with a
+    /// stream the table took away stopping after `stop`.
+    fn advance_real(&mut self, id: &str, jobs: &[Job], real: u64, stop: u64) {
+        let fenced_in = self.fenced_in(real);
+        self.lingering.retain(|_, until| real < *until);
+        for j in jobs {
+            if self.crashed {
+                self.data.clear();
+                self.lingering.clear();
+                break;
+            }
+            // A tuner job is derived only while the node is fenced in; a gated job runs
+            // whatever the fence (its gates close instead).
+            let derived = self.table.runs(id, &j.id) && (!j.stops_slowly() || fenced_in);
+            if derived {
+                self.data.insert(j.id.clone(), None);
+                self.lingering.remove(&j.id);
+            } else if let Some(state) = self.data.get_mut(&j.id) {
+                match state {
+                    None => *state = Some(real + stop),
+                    Some(at) if real >= *at => {
+                        self.data.remove(&j.id);
+                        if j.stops_slowly() {
+                            self.lingering.insert(j.id.clone(), real + LINGER_MS);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if !self.crashed {
+            self.sync_real(id, jobs, real);
+        }
+    }
+
+    /// The real path: whether the push output of `job` sends now: its stream runs and its
+    /// real gate is open on this node's clock.
+    fn produces_real(&self, job: &str, real: u64) -> bool {
+        if self.crashed {
+            return false;
+        }
+        // A tuner job has no gate: it uses the tuner while its stream runs or its source
+        // lingers.
+        if !self.has_gate(job) {
+            return self.data.contains_key(job)
+                || self.lingering.get(job).is_some_and(|u| real < *u);
+        }
+        if !self.data.contains_key(job) {
+            return false;
+        }
+        SIM_NOW.with(|c| c.set(self.local(real)));
+        self.placement
+            .as_ref()
+            .is_some_and(|p| p.gates().cell(&out_key(job)).is_open())
+    }
+
+    /// Whether the push output of `job` has a gate (every exclusive job but the tuner ones).
+    fn has_gate(&self, job: &str) -> bool {
+        self.placement
+            .as_ref()
+            .is_some_and(|p| p.gates().snapshot().iter().any(|(k, _)| *k == out_key(job)))
+    }
+
+    /// The real path: the snapshot from the real report.
+    fn refresh_real(&mut self, id: &str, jobs: &[Job], real: u64) {
+        let local = self.local(real);
+        let data: BTreeSet<String> = self.data.keys().cloned().collect();
+        let report = self
+            .sync_real(id, jobs, real)
+            .report_with(id, local, |stream| {
+                data.contains(&format!("ingest:{stream}")).then_some(0)
+            });
+        let jobs = report
+            .jobs
+            .into_iter()
+            .map(|r| {
+                let state = match r.state.as_str() {
+                    "running" => JobState::Running,
+                    "fenced" => JobState::Fenced,
+                    _ => JobState::Starting,
+                };
+                (
+                    r.id,
+                    Reported {
+                        generation: r.generation,
+                        state,
+                        handover: r.handover,
+                        mbps: None,
+                    },
+                )
+            })
+            .collect();
+        self.snapshot = Snapshot {
+            jobs,
+            table: self.table.version(),
+            draining: self.draining,
+        };
     }
 
     /// Takes the snapshot it reports: the jobs of its table and those it still sends.
@@ -260,6 +461,10 @@ struct Sim {
     overlaps: usize,
     /// Longest time an exclusive output takes to stop.
     max_stop_ms: u64,
+    /// Nodes run the real reporting path and gates (task 15.7); `false`: the abstract model.
+    real: bool,
+    /// The real path with every gate open.
+    ungated: bool,
 }
 
 impl Sim {
@@ -270,12 +475,17 @@ impl Sim {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         let mut jobs = Vec::new();
         for i in 0..4 {
-            let mut j = job(&format!("tv{i}"), &refs);
+            let mut j = job(&format!("ingest:tv{i}"), &refs);
             j.exclusive = vec!["push".to_owned()];
             jobs.push(j);
         }
-        jobs.push(job("web", &refs));
-        jobs.push(job("news", &refs));
+        // A tuner job: exclusive for more than a push output, so it stops its stream when
+        // its node is not fenced in, and its source lingers after that.
+        let mut tuner = job("ingest:dvb0", &refs);
+        tuner.exclusive = vec!["tuner".to_owned()];
+        jobs.push(tuner);
+        jobs.push(job("ingest:web", &refs));
+        jobs.push(job("ingest:news", &refs));
         let nodes = (0..n)
             .map(|_| Node {
                 rate: 0.99 + rng.below(2001) as f64 / 100_000.0,
@@ -299,7 +509,9 @@ impl Sim {
             from_running: true,
             strict: true,
             overlaps: 0,
-            max_stop_ms: MAX_STOP_MS,
+            max_stop_ms: MAX_STREAM_STOP_MS,
+            real: true,
+            ungated: false,
         }
     }
 
@@ -689,7 +901,13 @@ impl Sim {
     fn check(&mut self, real: u64) {
         for job in self.jobs.iter().filter(|j| j.is_exclusive()) {
             let producers: Vec<usize> = (0..self.nodes.len())
-                .filter(|&i| self.nodes[i].produces(&job.id))
+                .filter(|&i| {
+                    if self.real {
+                        self.nodes[i].produces_real(&job.id, real)
+                    } else {
+                        self.nodes[i].produces(&job.id)
+                    }
+                })
                 .collect();
             if !self.strict {
                 if producers.len() > 1 {
@@ -711,11 +929,6 @@ impl Sim {
         }
     }
 
-    /// Runs one schedule; returns how many jobs moved between nodes.
-    fn run(seed: u64) -> usize {
-        Self::run_with(Self::new(seed)).0
-    }
-
     /// Runs one schedule; returns the moves and the overlaps counted (when not strict).
     fn run_with(mut sim: Self) -> (usize, usize) {
         let seed = sim.seed;
@@ -735,6 +948,7 @@ impl Sim {
             adopted: false,
         });
         let jobs = sim.jobs.clone();
+        let ungated = sim.ungated;
         let mut real = 0;
         while real < end {
             sim.chaos(real, calm_after);
@@ -766,10 +980,19 @@ impl Sim {
             for i in 0..sim.nodes.len() {
                 let stop = sim.rng.below(sim.max_stop_ms / STEP_MS + 1) * STEP_MS;
                 let id = format!("n{i}");
-                sim.nodes[i].advance(&id, &jobs, real, stop);
+                sim.nodes[i].ungated = ungated;
+                if sim.real {
+                    sim.nodes[i].advance_real(&id, &jobs, real, stop);
+                } else {
+                    sim.nodes[i].advance(&id, &jobs, real, stop);
+                }
                 if (real + 1000 - sim.nodes[i].phase + 250).is_multiple_of(1000) {
-                    let from_running = sim.from_running;
-                    sim.nodes[i].refresh(&id, real, from_running);
+                    if sim.real {
+                        sim.nodes[i].refresh_real(&id, &jobs, real);
+                    } else {
+                        let from_running = sim.from_running;
+                        sim.nodes[i].refresh(&id, real, from_running);
+                    }
                 }
             }
             sim.check(real);
@@ -782,7 +1005,16 @@ impl Sim {
         // job on at least one.
         for j in &sim.jobs {
             let producers = (0..sim.nodes.len())
-                .filter(|&i| sim.nodes[i].produces(&j.id))
+                .filter(|&i| {
+                    if sim.real {
+                        // A non-exclusive job has no gate: it runs where its stream runs.
+                        !sim.nodes[i].crashed
+                            && sim.nodes[i].data.contains_key(&j.id)
+                            && (!j.is_exclusive() || sim.nodes[i].produces_real(&j.id, end))
+                    } else {
+                        sim.nodes[i].produces(&j.id)
+                    }
+                })
                 .count();
             let ok = if j.is_exclusive() {
                 producers == 1
@@ -805,6 +1037,10 @@ impl Sim {
 }
 
 fn schedules(default: u64) {
+    schedules_with(default, |_| {});
+}
+
+fn schedules_with(default: u64, setup: impl Fn(&mut Sim)) {
     let schedules: u64 = std::env::var("GAMMITY_PLACEMENT_SIM_SCHEDULES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -814,7 +1050,9 @@ fn schedules(default: u64) {
     for seed in 1..=schedules {
         let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         seeds.insert(seed);
-        moves += Sim::run(seed);
+        let mut sim = Sim::new(seed);
+        setup(&mut sim);
+        moves += Sim::run_with(sim).0;
     }
     // The schedules exercised failover, drains and moves, not only a quiet cluster.
     assert!(
@@ -834,18 +1072,29 @@ fn exclusive_jobs_never_run_twice_in_3000_schedules() {
     schedules(3000);
 }
 
-/// The gap task 15.7 must close, kept visible: a node that reports from its table only (not
-/// from what it still sends) drops a job from its report the moment it applies a table
-/// without it, while its output may take longer to go quiet than the controller takes to
-/// start it elsewhere. Nothing in this task can see that; with outputs that take up to 3 s
-/// to stop, the schedules find overlaps. Reporting the running jobs (`from_running`, the
-/// requirement on task 15.7) closes it for moves between nodes that answer; after the end of
-/// a fence the output must still stop within `FENCE_STOP_LATENCY_MS`.
+/// The abstract model of task 15.6 (reports from the table plus what still sends, outputs
+/// that stop within 400 ms): still safe.
 #[test]
-fn table_only_reports_leave_a_gap_until_stage_derivation() {
+fn the_abstract_running_set_model_is_safe_too() {
+    schedules_with(300, |sim| {
+        sim.real = false;
+        sim.max_stop_ms = MAX_STOP_MS;
+    });
+}
+
+/// Why task 15.7 reports the running set and gates outputs, kept visible: in the abstract
+/// model, a node that reports from its table only (not from what it still sends) drops a job
+/// from its report the moment it applies a table without it, while its output may take
+/// longer to go quiet than the controller takes to start it elsewhere; with outputs that
+/// take up to 3 s to stop, the schedules find overlaps. The real path (the default above)
+/// has streams that take as long to stop and finds none: the gate closes when the table is
+/// applied, and the report says `fenced` only once every gate of the job is closed.
+#[test]
+fn table_only_reports_leave_a_gap_without_gates() {
     let mut overlaps = 0;
     for seed in 1..=300_u64 {
         let mut sim = Sim::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        sim.real = false;
         sim.from_running = false;
         sim.strict = false;
         sim.max_stop_ms = 3000;
@@ -855,4 +1104,18 @@ fn table_only_reports_leave_a_gap_until_stage_derivation() {
         overlaps > 0,
         "the table-only model no longer overlaps: check whether reporting changed"
     );
+}
+
+/// The real path sees the gate: with every gate open (only the stream's own stop, up to 3 s,
+/// ends an output) the same schedules find overlaps.
+#[test]
+fn without_gates_the_real_path_overlaps() {
+    let mut overlaps = 0;
+    for seed in 1..=300_u64 {
+        let mut sim = Sim::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        sim.ungated = true;
+        sim.strict = false;
+        overlaps += Sim::run_with(sim).1;
+    }
+    assert!(overlaps > 0, "the simulation does not see the gates");
 }

@@ -23,19 +23,22 @@ fn state_name(state: StreamState) -> &'static str {
 }
 
 /// The catalogue entries of `rows`; `link_generation` and `codecs` tell the descriptor
-/// generation and the codecs of a stream, `records` whether this node records it.
+/// generation and the codecs of a stream, `records` whether this node records it, `stage`
+/// the stage it runs as here (task 15.7: `ingest`, `transcode`, `dvr` or `deliver` for a
+/// placed stream, else `None`: `local`).
 #[must_use]
 pub fn entries(
     rows: &[StreamRow],
     link_generation: impl Fn(&str) -> u64,
     codecs: impl Fn(&str) -> Vec<String>,
     records: impl Fn(&str) -> bool,
+    stage: impl Fn(&str) -> Option<String>,
 ) -> Vec<CatalogueEntry> {
     rows.iter()
         .filter(|r| r.enabled)
         .map(|r| CatalogueEntry {
             id: r.id.clone(),
-            stage: LOCAL_STAGE.to_owned(),
+            stage: stage(&r.id).unwrap_or_else(|| LOCAL_STAGE.to_owned()),
             name: r.name.clone(),
             category: r.category.clone(),
             state: state_name(r.status).to_owned(),

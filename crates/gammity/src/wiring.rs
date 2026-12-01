@@ -76,6 +76,9 @@ pub struct WiringCtx<'a> {
     /// `link.upstreams` of the config being applied (they are part of the identity of a
     /// `gammity` input).
     pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
+    /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
+    /// through. `None` for every other stream: its outputs are never gated.
+    pub gates: Option<&'a gammity_core::gate::Gates>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -204,6 +207,9 @@ pub fn with_scramble(
             .map(|f| Arc::new(f) as Arc<dyn OutputFactory>),
     }
 }
+
+/// Mixed into the fingerprint of a gated output.
+pub(crate) const GATED_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Fingerprint of an output: a hash of its canonical JSON. A change restarts the output.
 #[must_use]
@@ -638,11 +644,28 @@ pub fn build_stream(
             .and_then(|f| with_scramble(output, f))
             .map(|f| gammity_output::filter::with_filter(output, f))
         {
-            Ok(factory) => outputs.push(OutputSpec {
-                id: OutputId::new(output.id()),
-                fingerprint: stream_output_fingerprint(output, ctx.play),
-                factory,
-            }),
+            Ok(factory) => {
+                // Push outputs of a placed stream send through the cluster's gate (task
+                // 15.7); whether an output is gated is part of its fingerprint, so an output
+                // that becomes gated restarts once with its gate.
+                let gate = match ctx.gates.filter(|_| output.is_push()) {
+                    Some(gates) => {
+                        gates.gate(&gammity_core::gate::Gates::key(&stream.id, output.id()))
+                    }
+                    None => gammity_core::gate::SendGate::open(),
+                };
+                let fingerprint = if gate.is_gated() {
+                    stream_output_fingerprint(output, ctx.play) ^ GATED_SALT
+                } else {
+                    stream_output_fingerprint(output, ctx.play)
+                };
+                outputs.push(OutputSpec {
+                    id: OutputId::new(output.id()),
+                    fingerprint,
+                    factory,
+                    gate,
+                });
+            }
             Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),
                 reason,
@@ -663,6 +686,7 @@ pub fn build_stream(
                     crate::dvr::recorder_config(stream, dvr),
                     analyzers.backup.events().clone(),
                 )),
+                gate: gammity_core::gate::SendGate::open(),
             }),
             None => output_problems.push(OutputProblem {
                 id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),
@@ -1052,6 +1076,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -1089,6 +1114,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1162,6 +1188,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1213,6 +1240,7 @@ mod tests {
                 transcode: None,
                 link: None,
                 link_upstreams: &[],
+                gates: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1373,6 +1401,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

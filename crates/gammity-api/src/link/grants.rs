@@ -325,6 +325,7 @@ mod tests {
                     id: "l".into(),
                     enabled: output_enabled,
                     filter: Default::default(),
+                    stage: None,
                     share: output_share.clone(),
                     peers: Vec::new(),
                     transports: Vec::new(),

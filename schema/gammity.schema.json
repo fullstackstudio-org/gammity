@@ -6951,6 +6951,17 @@
           "default": "utf8",
           "description": "Text encoding of the names in SDT and NIT."
         },
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamCluster"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). A multiplex with a `udp` output (or an\n`srt` caller) needs it in a cluster, or every node would send the same multicast; its\npush outputs send only while that node is fenced in (they are gated like an exclusive\njob, task 15.7). Placement by the scheduler is a later step."
+        },
         "delay_ms": {
           "default": 250,
           "description": "How long packets wait in the multiplexer to smooth input jitter, in milliseconds.",
@@ -7655,6 +7666,17 @@
                 "null"
               ]
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
               "description": "Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track)."
@@ -7740,6 +7762,17 @@
                 }
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -7856,6 +7889,17 @@
               "description": "Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within\na quarter second), so ad boundaries fall on segment boundaries. Never cuts without a\nkeyframe; segments stay at least one second long.",
               "type": "boolean"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
               "description": "Subtitle renditions (WebVTT). Default: `\"auto\"`."
@@ -7958,6 +8002,17 @@
               "description": "Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the\nHLS output).",
               "type": "boolean"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
               "description": "Subtitle adaptation sets (WebVTT in fMP4). Default: `\"auto\"`."
@@ -8051,6 +8106,17 @@
                 }
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "type": {
               "const": "icecast",
@@ -8206,6 +8272,17 @@
               ],
               "description": "Scramble the output with BISS. Not supported yet by the runtime: validation rejects it."
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "statsout_s": {
               "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
               "format": "uint32",
@@ -8294,6 +8371,17 @@
               "$ref": "#/$defs/PreviewSource",
               "default": "decode",
               "description": "Where the picture comes from: decoded here (`decode`) or relayed from the gammity\nupstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a\nviewer asks for it)."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "type": {
               "const": "preview",
@@ -8388,6 +8476,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "type": {
               "const": "rtmp",
               "type": "string"
@@ -8480,6 +8579,17 @@
               "default": "qam256",
               "description": "Constellation."
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "standard": {
               "$ref": "#/$defs/ModulatorStandard",
               "default": "dvb_c",
@@ -8548,6 +8658,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "timeout_s": {
               "default": 10,
               "description": "Seconds to wait for the connection and for each write. Default: 10.",
@@ -8612,6 +8733,17 @@
               "maximum": 10000,
               "minimum": 20,
               "type": "integer"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "transports": {
               "default": [
@@ -8700,6 +8832,21 @@
             "key"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "OutputStage": {
+      "description": "`outputs[].stage`: which stage of a placed stream an output runs with (AD-48).",
+      "oneOf": [
+        {
+          "const": "ingest",
+          "description": "On the one node that ingests the stream.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "On every node of the stream's deliver groups.",
+          "type": "string"
         }
       ]
     },

@@ -109,6 +109,7 @@ async fn setup(cfg: RtmpOutput, gate: Option<Arc<dyn AccessDecider>>) -> Env {
         status: status_tx,
         cancel: cancel.clone(),
         stats: Arc::new(OutputStats::default()),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let task = tokio::spawn(factory.create().unwrap().run(ctx));
     assert!(wait_until(WAIT, || !registry.snapshot().plays.is_empty()).await);

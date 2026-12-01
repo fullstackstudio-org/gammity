@@ -99,6 +99,7 @@ fn ctx(bus: &BusTx, id: &str) -> OutputCtx {
         status: watch::channel(OutputStatus::Idle).0,
         cancel: CancellationToken::new(),
         stats: Arc::new(OutputStats::default()),
+        gate: gammity_core::gate::SendGate::open(),
     }
 }
 

@@ -48,6 +48,7 @@ pub mod shared_config;
 #[cfg(test)]
 mod shared_sim;
 pub mod shared_store;
+pub mod stage;
 pub mod status;
 pub mod table;
 pub mod term;
@@ -105,6 +106,8 @@ pub const PREFIX: &str = "/cluster/v1";
 #[derive(Debug, Default)]
 struct Local {
     status: Arc<NodeStatus>,
+    /// The stream rows the status was built from (the job report reads them fresh).
+    rows: Vec<crate::dto::StreamRow>,
     catalogue: CatalogueState,
     dvr: Arc<DvrRanges>,
 }
@@ -474,12 +477,30 @@ impl ClusterService {
         let placement_api = api.clone();
         let token = cancel.clone();
         tokio::spawn(async move { this.placement_loop(&placement_api, token).await });
+        // Stage derivation (task 15.7): the link's deriver applies this node's stage.
+        let deriver = api.link().deriver().clone();
+        deriver.set_stage(Arc::new(ClusterStage {
+            placement: self.inner.placement.clone(),
+            own: self.inner.own_id.clone(),
+        }));
+        let placement = self.inner.placement.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move { stage_loop(placement, deriver, token).await });
         let this = self.clone();
         let api = api.clone();
         tokio::spawn(async move {
             let controller = this.inner.controller.clone();
             controller.run(this, api, cancel).await;
         });
+    }
+
+    /// The runtime applied `effective` (task 15.7): the jobs its data plane runs from now on,
+    /// and the gates of the outputs it may have created.
+    pub fn set_applied(&self, effective: &gammity_config::Effective) {
+        let (running, stages) = running_jobs(&effective.config, &effective.markers);
+        self.inner
+            .placement
+            .set_running(running, stages, clock::now_ms());
     }
 
     async fn placement_loop(&self, api: &ApiState, cancel: CancellationToken) {
@@ -535,16 +556,25 @@ impl ClusterService {
         let rows = api.hub().rows();
         let sessions = api.hub().sessions_snapshot().sessions;
         let system = api.hub().system_stats();
+        if let Some(hub) = api.adapters() {
+            self.inner
+                .placement
+                .set_failed(failed_jobs(&config, &hub.manager().statuses()));
+        }
+        let stages = self.inner.placement.stages();
+        let effective = api.config().effective();
         let entries = catalogue::entries(
             &rows,
             |id| api.link().generation_of(id),
             |id| api.link().codecs_of(id),
+            // What runs here: a placed stream records only on its DVR nodes (task 15.7).
             |id| {
-                config
+                effective
                     .stream(id)
                     .and_then(|s| s.dvr.as_ref())
                     .is_some_and(|d| d.records())
             },
+            |id| stages.get(id).cloned(),
         );
         let archives = local_archives(api, &config);
         let revision = api.config().revision();
@@ -572,32 +602,47 @@ impl ClusterService {
             revision: revision.short(),
         });
         built.dvr_lag_ms = dvr_ranges::worst_lag_ms(&archives);
-        // jobs[] and the table version from one snapshot of the table.
-        let report = self
-            .inner
-            .placement
-            .report(&self.inner.own_id, &rows, clock::now_ms());
-        built.jobs = report.jobs;
-        built.assignments = report
+        local.status = Arc::new(built);
+        local.rows = rows;
+    }
+
+    /// This node's own catalogue (what it offers its peers).
+    #[must_use]
+    pub fn own_catalogue(&self) -> Arc<crate::dto::Catalogue> {
+        self.inner
+            .local
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .catalogue
+            .current()
+    }
+
+    /// The status document to send now.
+    #[must_use]
+    pub fn local_status(&self) -> NodeStatus {
+        let (base, report) = {
+            let local = self
+                .inner
+                .local
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            // jobs[] and the table version from one snapshot of the table, made now: a job
+            // is never reported from a state older than this answer (task 15.7).
+            let report =
+                self.inner
+                    .placement
+                    .report(&self.inner.own_id, &local.rows, clock::now_ms());
+            ((*local.status).clone(), report)
+        };
+        let mut base = base;
+        base.jobs = report.jobs;
+        base.assignments = report
             .table
             .map(|(term, generation)| crate::dto::AssignmentsRef {
                 term,
                 generation,
                 seen_ms_ago: std::collections::BTreeMap::new(),
             });
-        local.status = Arc::new(built);
-    }
-
-    /// The status document to send now.
-    #[must_use]
-    pub fn local_status(&self) -> NodeStatus {
-        let base = (*self
-            .inner
-            .local
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .status)
-            .clone();
         let mut status = status::stamp(base, now_ms(), self.inner.started.elapsed().as_secs());
         status.controller = self.inner.controller.info();
         status.shared = self.inner.shared.status(&self.inner.store.config());
@@ -1340,6 +1385,140 @@ pub async fn fetch_overview(
         .map_err(|e| format!("unexpected answer from {url}: {e}"))
 }
 
+/// The stage derivation of this node for the link's deriver (task 15.7).
+#[derive(Debug)]
+struct ClusterStage {
+    placement: assignments::Placement,
+    own: String,
+}
+
+impl crate::link::derive::StageSource for ClusterStage {
+    fn stage(&self, file: &gammity_config::Config) -> gammity_config::Stage {
+        let (table, fenced_in) = self.placement.stage_input(clock::now_ms());
+        let out = stage::derive(stage::StageInput {
+            file,
+            own: &self.own,
+            table: &table,
+            fenced_in,
+        });
+        self.placement.set_gate_rules(&self.own, out.gate_rules);
+        out.stage
+    }
+}
+
+/// Derives again whenever the table changes or this node becomes fenced in, and when its
+/// fence lapses (the timer on the fence: an exclusive job that is exclusive for more than
+/// its gated push outputs stops then; seen within [`STAGE_STEP`] on the cluster clock).
+async fn stage_loop(
+    placement: assignments::Placement,
+    deriver: crate::link::derive::Deriver,
+    cancel: CancellationToken,
+) {
+    let mut changes = placement.changes();
+    // Whether the fence held at the last look: a lapse is a change from true to false.
+    let mut was_fenced = placement.fenced_in(clock::now_ms());
+    loop {
+        // The fence is on the cluster clock (CLOCK_BOOTTIME on Linux), which keeps running in
+        // a suspend while tokio's monotonic clock does not: never sleep towards the fence's
+        // end on the tokio clock, look at the cluster clock at least every STAGE_STEP.
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                changes.borrow_and_update();
+            }
+            () = tokio::time::sleep(STAGE_STEP) => {
+                let fenced = placement.fenced_in(clock::now_ms());
+                let lapsed = was_fenced && !fenced;
+                was_fenced = fenced;
+                if !lapsed {
+                    continue;
+                }
+            }
+        }
+        was_fenced = placement.fenced_in(clock::now_ms());
+        deriver.refresh_now();
+    }
+}
+
+/// How often the stage loop looks at the fence on the cluster clock.
+const STAGE_STEP: Duration = Duration::from_millis(250);
+
+/// The ingest jobs of `config` this node cannot run (task 15.7): one of their `dvb` inputs
+/// reads an adapter whose device is missing or unusable here (after a hardware change), with
+/// why. Reported `failed`, so the scheduler places them elsewhere.
+#[must_use]
+pub fn failed_jobs(
+    config: &gammity_config::Config,
+    adapters: &[gammity_dvb::AdapterStatus],
+) -> std::collections::BTreeMap<String, String> {
+    use gammity_dvb::AdapterState;
+    let mut out = std::collections::BTreeMap::new();
+    for stream in config
+        .streams
+        .iter()
+        .filter(|s| s.enabled && s.placement.is_some())
+    {
+        let broken = stream.inputs.iter().find_map(|i| match i {
+            gammity_config::model::Input::Dvb(d) if d.enabled => adapters
+                .iter()
+                .find(|a| a.id == d.adapter)
+                .filter(|a| matches!(a.state, AdapterState::NoDevice | AdapterState::Error))
+                .map(|a| {
+                    format!(
+                        "adapter {} is {}{}",
+                        a.id,
+                        a.state.as_str(),
+                        a.error
+                            .as_ref()
+                            .map(|e| format!(": {e}"))
+                            .unwrap_or_default()
+                    )
+                }),
+            _ => None,
+        });
+        if let Some(reason) = broken {
+            out.insert(format!("ingest:{}", stream.id), reason);
+        }
+    }
+    out
+}
+
+/// The jobs the data plane runs in `config` and the stage of every staged stream, from the
+/// markers of its stage derivation.
+#[must_use]
+pub fn running_jobs(
+    config: &gammity_config::Config,
+    markers: &gammity_config::Markers,
+) -> (
+    std::collections::BTreeMap<String, assignments::RunningJob>,
+    std::collections::BTreeMap<String, String>,
+) {
+    let mut running: std::collections::BTreeMap<String, assignments::RunningJob> =
+        std::collections::BTreeMap::new();
+    let mut stages = std::collections::BTreeMap::new();
+    for (id, m) in &markers.staged {
+        let Some(stream) = config.stream(id).filter(|s| s.enabled) else {
+            continue;
+        };
+        stages.insert(id.clone(), m.stage.clone());
+        let gated_only = !stage::stops_when_fenced(stream);
+        for job in &m.jobs {
+            let r = running
+                .entry(job.clone())
+                .or_insert_with(|| assignments::RunningJob {
+                    gated_only: true,
+                    ..assignments::RunningJob::default()
+                });
+            r.gated_only &= gated_only;
+            r.streams.push(id.clone());
+        }
+    }
+    (running, stages)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1359,6 +1538,7 @@ mod tests {
                 state: "starting".to_owned(),
                 handover: true,
                 mbps: Some(12_345.678),
+                reason: None,
             })
             .collect();
         let status = NodeStatus {

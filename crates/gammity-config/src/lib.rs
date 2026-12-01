@@ -31,7 +31,7 @@ pub use diff::{
 };
 pub use effective::{
     DerivedEpgSource, DerivedPart, DerivedStream, Effective, Markers, MetaFill, Origin, Overlay,
-    Part, PartMarker,
+    Part, PartMarker, Stage, StageMarker, StagedStream,
 };
 pub use history::{ConfigHistory, NewVersion, Version, VersionSource, VersionSummary, data_dir};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};
