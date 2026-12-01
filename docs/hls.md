@@ -15,6 +15,7 @@ An `hls` output cuts the stream into segments in memory and serves a live playli
 | `sub0.m3u8`, `sub0/{sequence}.vtt`, `sub0.srt` | subtitles, see [subtitles.md](subtitles.md) |
 | `key/{period}.key` | the AES-128 key of a period, with `encryption` (below) |
 | `drm/{key id}.key`, `clearkey` | the ClearKey test endpoint of an output with `drm`, see [drm.md](drm.md) |
+| `{track}/init-{p}.mp4` | the init segment of key period `p` of an output with `drm` and rotating keys, see [drm.md](drm.md) |
 | `{sequence}.{part}.ts` | a part of a TS segment, with `low_latency` (below) |
 | `{track}/{sequence}.{part}.m4s` | a part (one CMAF chunk) of an fMP4 media segment, with `low_latency` (below) |
 

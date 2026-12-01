@@ -434,6 +434,41 @@ impl CmafStore {
             .and_then(|p| p.track(key).map(|(_, t)| t.init.clone()))
     }
 
+    /// The init segment of track `key` for common encryption key period `drm_period` (AD-67,
+    /// rotating keys): the period's init segment with the key of that key period in its
+    /// `tenc` and `pssh`, so a player that takes the key id from the init segment (HLS
+    /// `identity`) follows a key change. `None` unless a kept segment (or the open one) of the
+    /// track uses that key period.
+    pub fn init_for_key(&self, key: &str, drm_period: u64) -> Option<Bytes> {
+        let used = {
+            let inner = self.read();
+            inner
+                .segments
+                .iter()
+                .any(|s| s.drm_period == Some(drm_period) && s.period.track(key).is_some())
+                || inner.open.as_ref().is_some_and(|o| {
+                    o.drm_period == Some(drm_period) && o.period.track(key).is_some()
+                })
+        };
+        if !used {
+            return None;
+        }
+        let period = self.period_of(key)?;
+        let enc = period.drm.as_ref()?;
+        let (_, t) = period.track(key)?;
+        let codec = match &t.entry {
+            super::boxes::SampleEntry::Avc(_) => super::encrypt::SampleCodec::Avc,
+            super::boxes::SampleEntry::Hevc(_) => super::encrypt::SampleCodec::Hevc,
+            super::boxes::SampleEntry::Audio { .. } => super::encrypt::SampleCodec::Audio,
+        };
+        Some(Bytes::from(super::boxes::init_segment_protected(
+            &t.entry,
+            t.timescale,
+            t.language.as_deref(),
+            Some(&enc.init_protection(codec, drm_period)),
+        )))
+    }
+
     /// The period that has a track with this key (also the period of the open segment).
     pub fn period_of(&self, key: &str) -> Option<Arc<Period>> {
         let inner = self.read();

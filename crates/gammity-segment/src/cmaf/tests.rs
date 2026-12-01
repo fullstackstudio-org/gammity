@@ -1177,7 +1177,7 @@ fn assert_decrypts_to(enc: &[CmafSegment], clear: &[CmafSegment], scheme: encryp
                 encrypt::Scheme::Cbcs => {
                     assert_eq!(p.iv_size, 0);
                     assert_eq!(p.constant_iv, Some([0x77; 16]));
-                    assert_eq!(p.pattern, if video { (1, 9) } else { (0, 0) });
+                    assert_eq!(p.pattern, if video { (1, 9) } else { (1, 0) });
                 }
             }
             // Same timing, same sizes.

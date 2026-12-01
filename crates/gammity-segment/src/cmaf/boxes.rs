@@ -720,9 +720,10 @@ fn sample_encryption(
         w.end();
     }
     let sizes: Vec<usize> = p.aux.iter().map(|a| a.size(p.subsamples)).collect();
-    if sizes.iter().all(|s| *s == 0) {
+    if p.seig.is_none() && sizes.iter().all(|s| *s == 0) {
         // Full-sample encryption with a constant IV (`cbcs` audio): there is no auxiliary
-        // information, so no `saiz`, `saio` or `senc` (the `tenc`/`seig` defaults apply).
+        // information, so no `saiz`, `saio` or `senc` (the `tenc` defaults apply). With a
+        // `seig` group they stay: Chromium then takes samples without `senc` for clear ones.
         return None;
     }
     let uniform = sizes

@@ -1,0 +1,15 @@
+{
+  "name": "gammity-drm-player-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0 OR MIT",
+  "description": "Opt-in end-to-end test: Shaka Player in headless Chromium plays gammity's encrypted DASH and HLS-fMP4 with ClearKey (docs/drm.md).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "shaka-player": "5.3.5"
+  }
+}

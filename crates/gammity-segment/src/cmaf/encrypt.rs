@@ -546,6 +546,7 @@ impl Encryptor {
     fn pattern(&self, codec: SampleCodec) -> (u8, u8) {
         match (self.scheme, codec.is_video()) {
             (Scheme::Cbcs, true) => VIDEO_PATTERN,
+            (Scheme::Cbcs, false) => (1, 0),
             _ => (0, 0),
         }
     }

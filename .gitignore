@@ -10,3 +10,7 @@
 /ui/e2e/.run/
 /ui/test-results/
 /ui/playwright-report/
+
+# DRM player end-to-end test
+/tests/drm-player/node_modules/
+/tests/drm-player/.run/

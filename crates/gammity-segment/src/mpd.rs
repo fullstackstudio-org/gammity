@@ -295,12 +295,18 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
         return;
     };
     let key_period = enc.key_period(period.start_90k);
+    // With rotating keys the manifest names no key: the key of each fragment is in its `seig`
+    // group and `pssh` (players that read key ids from the manifest would not follow).
+    let default_kid = if enc.rotates() {
+        String::new()
+    } else {
+        format!(" cenc:default_KID=\"{}\"", uuid(&enc.kid(key_period)))
+    };
     let _ = writeln!(
         out,
         "      <ContentProtection schemeIdUri=\"urn:mpeg:dash:mp4protection:2011\" \
-         value=\"{}\" cenc:default_KID=\"{}\"/>",
+         value=\"{}\"{default_kid}/>",
         enc.scheme().as_str(),
-        uuid(&enc.kid(key_period))
     );
     for &system in enc.systems() {
         let Some(pssh) = enc.pssh(system, key_period) else {
@@ -312,7 +318,12 @@ fn content_protection(out: &mut String, period: &Period, licence: Option<&str>, 
             system.dash_scheme(),
             system.dash_value()
         );
-        let _ = writeln!(out, "        <cenc:pssh>{}</cenc:pssh>", base64(&pssh));
+        // With rotating keys the `pssh` of each key comes in the fragments: a `pssh` in the
+        // manifest would name only the first key, and players (Shaka) then ignore the ones in
+        // the segments.
+        if !enc.rotates() {
+            let _ = writeln!(out, "        <cenc:pssh>{}</cenc:pssh>", base64(&pssh));
+        }
         match system {
             DrmSystem::ClearKey => {
                 if let Some(url) = licence {
@@ -738,6 +749,20 @@ mod tests {
         well_formed(&xml);
         assert!(xml.contains("value=\"cbcs\" cenc:default_KID="), "{xml}");
         assert!(!xml.contains("laurl"), "{xml}");
+        // Rotating keys: the manifest names no key (no default_KID, no pssh), so players take
+        // the key of each fragment from its pssh; the licence URL stays.
+        let p = audio_period(Some(test_encryptor(Scheme::Cenc, 2, 4)));
+        let xml = render(&[segment(&p)], &opts(Some("clearkey")));
+        well_formed(&xml);
+        assert!(
+            xml.contains("mp4protection:2011\" value=\"cenc\"/>"),
+            "{xml}"
+        );
+        assert!(
+            !xml.contains("default_KID") && !xml.contains("cenc:pssh"),
+            "{xml}"
+        );
+        assert!(xml.contains("<dashif:laurl>"), "{xml}");
         // A clear manifest is unchanged: no namespaces, no protection.
         let xml = render(&[segment(&audio_period(None))], &opts(Some("clearkey")));
         assert!(!xml.contains("cenc") && !xml.contains("ContentProtection"));

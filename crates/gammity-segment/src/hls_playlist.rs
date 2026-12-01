@@ -583,6 +583,8 @@ pub fn render_cmaf_media_with(
     // media only (init segments are never encrypted with SAMPLE-AES), so they carry on over
     // an `EXT-X-MAP`.
     let mut drm_key: Option<u64> = None;
+    // The key period of the init segment in effect (rotating keys).
+    let mut map_key: Option<u64> = None;
     for (implied, (s, t, f)) in (first.sequence..).zip(listed.iter()) {
         if current != Some(s.period.id) {
             if current.is_some() {
@@ -592,8 +594,13 @@ pub fn render_cmaf_media_with(
                 // The init segment is clear: no key may apply to the `EXT-X-MAP`.
                 out.push_str("#EXT-X-KEY:METHOD=NONE\n");
             }
-            let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
+            map_line(&mut out, t, &s.period, s.drm_period, uri_suffix);
+            map_key = s.drm_period;
             current = Some(s.period.id);
+        } else if rotating(&s.period) && s.drm_period != map_key {
+            // A new key: the init segment that names it (players read the key id there).
+            map_line(&mut out, t, &s.period, s.drm_period, uri_suffix);
+            map_key = s.drm_period;
         }
         if let Some(period) = s.key_period {
             let wanted = (period, (s.sequence != implied).then_some(s.sequence));
@@ -658,6 +665,36 @@ pub fn drm_key_tags(
         );
     }
     out
+}
+
+/// Whether `period` encrypts with rotating keys.
+fn rotating(period: &crate::cmaf::Period) -> bool {
+    period.drm.as_ref().is_some_and(|e| e.rotates())
+}
+
+/// The URI of the init segment of track `key` for a segment in key period `drm_period`,
+/// relative to the playlist: `{key}/init-{p}.mp4` with rotating keys (its `tenc` names the
+/// key of that period, AD-67), else `{key}/init.mp4`.
+#[must_use]
+pub fn init_uri(key: &str, period: &crate::cmaf::Period, drm_period: Option<u64>) -> String {
+    match drm_period.filter(|_| rotating(period)) {
+        Some(p) => format!("{key}/init-{p}.mp4"),
+        None => format!("{key}/init.mp4"),
+    }
+}
+
+fn map_line(
+    out: &mut String,
+    t: &crate::cmaf::TrackInfo,
+    period: &crate::cmaf::Period,
+    drm_period: Option<u64>,
+    uri_suffix: &str,
+) {
+    let _ = writeln!(
+        out,
+        "#EXT-X-MAP:URI=\"{}{uri_suffix}\"",
+        init_uri(&t.key, period, drm_period)
+    );
 }
 
 /// The `EXT-X-SESSION-KEY` tags of a multivariant playlist whose newest segment is `latest`
@@ -823,6 +860,7 @@ pub fn render_cmaf_low_latency(
     let mut current: Option<u64> = None;
     let mut last_key = None;
     let mut drm_key: Option<u64> = None;
+    let mut map_key: Option<u64> = None;
     // The end of the previous listed segment on the wall clock.
     let mut end: Option<SystemTime> = None;
     for (n, t, f) in &listed {
@@ -833,8 +871,12 @@ pub fn render_cmaf_low_latency(
             if current.is_some() {
                 out.push_str("#EXT-X-DISCONTINUITY\n");
             }
-            let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
+            map_line(&mut out, t, &s.period, s.drm_period, uri_suffix);
+            map_key = s.drm_period;
             current = Some(s.period.id);
+        } else if rotating(&s.period) && s.drm_period != map_key {
+            map_line(&mut out, t, &s.period, s.drm_period, uri_suffix);
+            map_key = s.drm_period;
         }
         if let Some(time) = time
             && (new_period || !end.is_some_and(|e| same_time(e, time)))
@@ -867,7 +909,9 @@ pub fn render_cmaf_low_latency(
         let new_period = current != Some(open.period.id);
         if new_period {
             out.push_str("#EXT-X-DISCONTINUITY\n");
-            let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
+            map_line(&mut out, t, &open.period, open.drm_period, uri_suffix);
+        } else if rotating(&open.period) && open.drm_period != map_key {
+            map_line(&mut out, t, &open.period, open.drm_period, uri_suffix);
         }
         if new_period || !end.is_some_and(|e| same_time(e, open.program_time)) {
             program_date_time(
@@ -1674,9 +1718,9 @@ mod tests {
             text,
             format!(
                 "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n\
-                 #EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MAP:URI=\"audio0_100/init.mp4?t=1\"\n\
+                 #EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MAP:URI=\"audio0_100/init-0.mp4?t=1\"\n\
                  {k1}#EXTINF:4.000,\naudio0_100/100.m4s?t=1\n#EXTINF:4.000,\naudio0_100/101.m4s?t=1\n\
-                 {k2}#EXTINF:4.000,\naudio0_100/102.m4s?t=1\n#EXTINF:4.000,\naudio0_100/103.m4s?t=1\n"
+                 #EXT-X-MAP:URI=\"audio0_100/init-1.mp4?t=1\"\n{k2}#EXTINF:4.000,\naudio0_100/102.m4s?t=1\n#EXTINF:4.000,\naudio0_100/103.m4s?t=1\n"
             )
         );
         // The multivariant playlist names the newest key period as session keys.

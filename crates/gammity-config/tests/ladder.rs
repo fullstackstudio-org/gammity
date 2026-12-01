@@ -128,7 +128,7 @@ fn ladder_members_must_use_the_same_drm() {
     c["streams"][3]["outputs"][1]["drm"] = json!({ "provider": "p", "rotate_s": 60 });
     assert_error(&c, "streams[1].outputs[1].variants[1]", "rotate_s 60");
     // All the same: no ladder error.
-    c["streams"][3]["outputs"][1]["drm"] = drm.clone();
+    c["streams"][3]["outputs"][1]["drm"] = drm;
     let issues: Vec<_> = gammity_config::validate::validate(
         &serde_json::from_value::<gammity_config::model::Config>(c).unwrap(),
     )

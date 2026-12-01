@@ -305,6 +305,9 @@ pub enum HlsResource {
     Srt(String),
     /// `{track}/init.mp4` (fMP4).
     Init(String),
+    /// `{track}/init-{p}.mp4`: the init segment of a track for common encryption key period
+    /// `p` (rotating keys, AD-67).
+    InitKey(String, u64),
     /// `{track}/{sequence}.m4s` (fMP4).
     Fragment(String, u64),
     /// `{track}/{sequence}.{part}.m4s`: a part (one CMAF chunk) of a media segment (fMP4,
@@ -403,6 +406,12 @@ impl HlsResource {
         }
         if name == "init.mp4" {
             return Some(Self::Init(track.to_owned()));
+        }
+        if let Some(p) = name
+            .strip_prefix("init-")
+            .and_then(|n| parse_sequence(n, ".mp4"))
+        {
+            return Some(Self::InitKey(track.to_owned(), p));
         }
         if let Some(n) = parse_sequence(name, ".vtt") {
             return Some(Self::WebVtt(track.to_owned(), n));
@@ -1379,6 +1388,10 @@ impl HlsEndpoint {
             HlsResource::Init(track) => fmp4
                 .store
                 .init(&track)
+                .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            HlsResource::InitKey(track, p) => fmp4
+                .store
+                .init_for_key(&track, p)
                 .map_or(HlsReply::NotFound, HlsReply::Mp4),
             HlsResource::Fragment(track, sequence) => fmp4
                 .store

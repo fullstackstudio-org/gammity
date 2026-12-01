@@ -416,6 +416,15 @@ On the VM, with an output `{ "type": "hls", "id": "x", "segment_s": 2, "encrypti
 `ffmpeg -i "http://127.0.0.1:<port>/hls/<stream>/index.m3u8?token=..." -t 20 -c copy out.ts` must record 20 seconds
 across at least one key rotation, and the same command without the token must fail on the key request.
 
+### DRM: common encryption in a browser (`tests/drm-player`, opt-in)
+
+Shaka Player in Playwright's Chromium plays encrypted DASH (`cenc`) and HLS-fMP4 (`cbcs`) from a real
+`gammity run`, with one key and with rotating keys, and must fail with a wrong key. It is an npm project of its own
+(`cd tests/drm-player && npm ci && npx playwright test`), not part of `cargo nextest`; it needs ffmpeg with libx264
+and the Playwright Chromium. Details in [drm.md](drm.md#playing-it-in-a-browser-opt-in-test). The Rust side of DRM
+(known-answer vectors, slice header fixtures, round-trip decryption, ffmpeg `-decryption_key`, the HTTP routes)
+runs in the quick tier.
+
 ### Low-latency HLS (`tests/ll_hls.rs`)
 
 The unit tests of the blocking requests (`crates/gammity-output/src/hls_tests.rs`) run on tokio's paused clock
