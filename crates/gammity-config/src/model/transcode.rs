@@ -773,9 +773,9 @@ pub struct Rendition {
     pub audio: Option<AudioProfile>,
 }
 
-/// Defines a struct with the tunables shared by `transcoders[]` and `transcode_profiles[]`
-/// after the fields of `$extra`. Both carry the same fields so a transcoder can override any
-/// of them; the macro keeps the two lists identical.
+/// Defines a struct with the tunables shared by `transcoders[]`, `transcode_profiles[]` and
+/// `streams[].transcode` after the fields of `$extra`. All carry the same fields so a
+/// transcoder (or a stream) can override any of them; the macro keeps the lists identical.
 macro_rules! transcode_params {
     ($(#[$meta:meta])* pub struct $name:ident { $($extra:tt)* }) => {
         $(#[$meta])*
@@ -878,6 +878,70 @@ transcode_params! {
     }
 }
 
+/// What the archive of a stream with `transcode` records (`streams[].transcode.record`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscodeRecord {
+    /// The primary (first) rendition: what viewers get.
+    #[default]
+    Output,
+    /// The stream before transcoding (after descrambling and component selection).
+    Source,
+}
+
+impl TranscodeRecord {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Output => "output",
+            Self::Source => "source",
+        }
+    }
+}
+
+transcode_params! {
+    /// Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is
+    /// converted. The operator keeps one stream (one id, the same play URLs); the first
+    /// rendition is what the stream carries, and with two or more renditions its HLS and
+    /// DASH outputs become ABR ladders. See "Two ways to transcode" in docs/transcoding.md.
+    pub struct StreamTranscode {
+        /// `false` keeps the section but runs the stream untranscoded. Default: true.
+        #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+        #[schemars(transform = d::yes::schema)]
+        pub enabled: bool,
+        /// Id of a `transcode_profiles[]` entry that supplies every field this section does
+        /// not set itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub profile: Option<String>,
+        /// What the stream's archive (`dvr`) records: `output` (the primary rendition) or
+        /// `source` (the stream before transcoding). The archive keeps the stream's name
+        /// either way. Default: `output`.
+        #[serde(default, skip_serializing_if = "d::is_default")]
+        #[schemars(extend("default" = "output"))]
+        pub record: TranscodeRecord,
+        /// Where the transcoding runs in a cluster: one node of a group with the role
+        /// `transcode`. Default for a stream with `placement`: the group of
+        /// `placement.ingest`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub placement: Option<super::TranscoderPlacement>,
+    }
+}
+
+impl StreamTranscode {
+    /// The renditions in force: its own, else those of the profile it names in `config`.
+    #[must_use]
+    pub fn effective_renditions<'a>(&'a self, config: &'a super::Config) -> &'a [Rendition] {
+        if !self.renditions.is_empty() {
+            return &self.renditions;
+        }
+        self.profile
+            .as_deref()
+            .and_then(|p| config.transcode_profile(p))
+            .map_or(&[], |p| &p.renditions)
+    }
+}
+
 transcode_params! {
     /// A reusable set of transcoder settings that `transcoders[].profile` points at.
     pub struct TranscodeProfile {
@@ -940,6 +1004,23 @@ pub struct TranscodingSettings {
     /// Limits and switches per GPU. A GPU without an entry gets the limits the probe finds.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<GpuLimit>,
+    /// Offer the separate-streams model of transcoding (`transcoders[]`, where the source
+    /// and every rendition are streams of their own) next to transcoding a stream itself
+    /// (`streams[].transcode`). Off: the dashboard offers only `streams[].transcode`. A
+    /// config that already has `transcoders[]` keeps them working and shown, as if this
+    /// were on. Default: false.
+    #[serde(skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
+    pub separate_streams: bool,
+}
+
+impl TranscodingSettings {
+    /// Whether the separate-streams model is in use in `config`: the setting, or any
+    /// `transcoders[]` entry (existing setups keep working, as if the setting were on).
+    #[must_use]
+    pub fn separate_streams_in_use(&self, config: &super::Config) -> bool {
+        self.separate_streams || !config.transcoders.is_empty()
+    }
 }
 
 impl Default for TranscodingSettings {
@@ -950,6 +1031,7 @@ impl Default for TranscodingSettings {
             start_grace_s: d::transcode_start_grace_s::get(),
             max_concurrent_starts: d::transcode_max_concurrent_starts::get(),
             gpus: Vec::new(),
+            separate_streams: false,
         }
     }
 }

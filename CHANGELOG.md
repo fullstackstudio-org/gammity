@@ -7,6 +7,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Transcode a stream itself: a `transcode` section on a stream (`streams[].transcode`, the fields of a transcoder
+  plus `enabled`, `profile`, `record` and `placement`) converts the stream while it keeps its id and play URLs. The
+  first rendition is what the stream carries; with two or more renditions its HLS and DASH outputs become ABR
+  ladders by themselves. `outputs[].rendition` binds an output to one rendition or to the untranscoded `source`.
+  `transcoders[]` with separate rendition streams stays as the alternative; `settings.transcoding.separate_streams`
+  (default off) offers it for new setups, and configs that already have `transcoders[]` keep working. Example:
+  `examples/transcode-inline.json`. A config that uses these fields does not load on an older release.
+
 ## [0.6.0] - 2026-12-01
 
 ### Security

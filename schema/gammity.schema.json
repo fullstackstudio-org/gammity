@@ -8381,6 +8381,13 @@
                 "null"
               ]
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "rtp": {
               "description": "Wrap the packets in RTP.",
               "type": "boolean"
@@ -8525,6 +8532,13 @@
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stage": {
               "anyOf": [
                 {
@@ -8652,6 +8666,13 @@
               ],
               "description": "Also upload the output to a server (origin, CDN ingest, S3-compatible store): see\n`docs/push.md`. Default: off."
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "segment_s": {
               "default": 4,
               "description": "Target segment duration in seconds.",
@@ -8777,6 +8798,13 @@
                 }
               ],
               "description": "Also upload the output to a server (origin, CDN ingest, S3-compatible store): see\n`docs/push.md`. Default: off."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "segment_s": {
               "default": 4,
@@ -8905,6 +8933,13 @@
                 }
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "stage": {
               "anyOf": [
@@ -9071,6 +9106,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "scramble": {
               "anyOf": [
                 {
@@ -9187,6 +9229,13 @@
               "maximum": 31,
               "minimum": 1,
               "type": "integer"
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "source": {
               "$ref": "#/$defs/PreviewSource",
@@ -9308,6 +9357,13 @@
               "minimum": 1,
               "type": "integer"
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stage": {
               "anyOf": [
                 {
@@ -9423,6 +9479,13 @@
               "default": "qam256",
               "description": "Constellation."
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stage": {
               "anyOf": [
                 {
@@ -9514,6 +9577,13 @@
               "minimum": 1,
               "type": "integer"
             },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stage": {
               "anyOf": [
                 {
@@ -9582,6 +9652,13 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the whole ABR\nladder for `hls` and `dash`, the primary (first) rendition for the other types.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "share": {
               "description": "Narrows what peers may read of this stream (intersected with each peer's `share`).\nDefault: no narrowing.",
@@ -11887,6 +11964,17 @@
           },
           "type": "array"
         },
+        "transcode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamTranscode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries\nthe first rendition; with two or more renditions its HLS and DASH outputs become ABR\nladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded\n`source`. See \"Two ways to transcode\" in docs/transcoding.md."
+        },
         "tvg_id": {
           "description": "Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else\nthe stream id.",
           "type": [
@@ -12281,6 +12369,226 @@
       "required": [
         "country"
       ],
+      "type": "object"
+    },
+    "StreamTranscode": {
+      "additionalProperties": false,
+      "description": "Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is\nconverted. The operator keeps one stream (one id, the same play URLs); the first\nrendition is what the stream carries, and with two or more renditions its HLS and\nDASH outputs become ABR ladders. See \"Two ways to transcode\" in docs/transcoding.md.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz."
+        },
+        "audio_tracks": {
+          "description": "Explicit mapping of audio tracks. Default: every source track with `audio`.",
+          "items": {
+            "$ref": "#/$defs/AudioTrack"
+          },
+          "type": "array"
+        },
+        "burn": {
+          "description": "Burn-ins for every rendition that does not set its own.",
+          "items": {
+            "$ref": "#/$defs/Burn"
+          },
+          "type": "array"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Crop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Crop after decoding."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "copy",
+          "description": "Data tracks such as SCTE-35. Default: `copy`."
+        },
+        "decode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecodeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "auto",
+          "description": "Where the source is decoded. Default: `auto`."
+        },
+        "deinterlace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deinterlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "auto",
+          "description": "Deinterlacing. Default: `auto`."
+        },
+        "deinterlace_rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeinterlaceRate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "frame",
+          "description": "Output rate of the deinterlacer. Default: `frame`."
+        },
+        "device": {
+          "default": "auto",
+          "description": "GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "`false` keeps the section but runs the stream untranscoded. Default: true.",
+          "type": "boolean"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frame rate for every rendition that does not set its own."
+        },
+        "gop_frames": {
+          "description": "Keyframe interval in frames; exclusive with `gop_s`.",
+          "format": "uint32",
+          "maximum": 1200,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gop_s": {
+          "default": 2,
+          "description": "Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.\nDefault: 2.",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HwKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "auto",
+          "description": "Hardware pipeline. Default: `auto`."
+        },
+        "logo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Logo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Logo for every rendition that does not set its own."
+        },
+        "on_full": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnFull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cpu",
+          "description": "What to do with renditions that do not fit on the GPUs. Default: `cpu`."
+        },
+        "open_gop": {
+          "description": "Open GOPs (software encoders only, not in a ladder that feeds `variants`).\nDefault: closed.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscoderPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the transcoding runs in a cluster: one node of a group with the role\n`transcode`. Default for a stream with `placement`: the group of\n`placement.ingest`."
+        },
+        "profile": {
+          "description": "Id of a `transcode_profiles[]` entry that supplies every field this section does\nnot set itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record": {
+          "$ref": "#/$defs/TranscodeRecord",
+          "default": "output",
+          "description": "What the stream's archive (`dvr`) records: `output` (the primary rendition) or\n`source` (the stream before transcoding). The archive keeps the stream's name\neither way. Default: `output`."
+        },
+        "renditions": {
+          "description": "The ladder. When set it replaces the renditions of the profile.",
+          "items": {
+            "$ref": "#/$defs/Rendition"
+          },
+          "type": "array"
+        },
+        "subtitles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "copy",
+          "description": "Teletext and DVB subtitle tracks. Default: `copy`."
+        }
+      },
       "type": "object"
     },
     "SubtitleConfig": {
@@ -13051,6 +13359,21 @@
       ],
       "type": "object"
     },
+    "TranscodeRecord": {
+      "description": "What the archive of a stream with `transcode` records (`streams[].transcode.record`).",
+      "oneOf": [
+        {
+          "const": "output",
+          "description": "The primary (first) rendition: what viewers get.",
+          "type": "string"
+        },
+        {
+          "const": "source",
+          "description": "The stream before transcoding (after descrambling and component selection).",
+          "type": "string"
+        }
+      ]
+    },
     "Transcoder": {
       "additionalProperties": false,
       "description": "A transcoder: one ffmpeg process that decodes a stream once and encodes all its\nrenditions (AD-34). Each rendition becomes a normal stream through a `transcode`\ninput.",
@@ -13351,6 +13674,11 @@
           "maximum": 19,
           "minimum": 0,
           "type": "integer"
+        },
+        "separate_streams": {
+          "default": false,
+          "description": "Offer the separate-streams model of transcoding (`transcoders[]`, where the source\nand every rendition are streams of their own) next to transcoding a stream itself\n(`streams[].transcode`). Off: the dashboard offers only `streams[].transcode`. A\nconfig that already has `transcoders[]` keeps them working and shown, as if this\nwere on. Default: false.",
+          "type": "boolean"
         },
         "start_grace_s": {
           "default": 30,

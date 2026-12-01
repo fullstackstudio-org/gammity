@@ -159,6 +159,11 @@ pub struct HttpPushOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
