@@ -151,7 +151,7 @@ jobs:
           name="gammity-${version}-${{ matrix.arch }}-linux-musl"
           mkdir -p "dist/$name"
           cp target/${{ matrix.target }}/release/gammity "dist/$name/gammity"
-          cp packaging/gammity.service packaging/gammity-update.service packaging/gammity-update.path LICENSE-APACHE LICENSE-MIT README.md "dist/$name/"
+          cp packaging/gammity.service packaging/gammity-update.service packaging/gammity-update.path packaging/tune.sh LICENSE-APACHE LICENSE-MIT README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           cp target/${{ matrix.target }}/release/gammity "dist/gammity-${{ matrix.arch }}-linux-musl"
           (cd dist && sha256sum "$name.tar.gz" "gammity-${{ matrix.arch }}-linux-musl" > "$name.sha256")
@@ -192,6 +192,9 @@ jobs:
         run: |
           cat ./*.sha256 > SHA256SUMS
           rm ./*.sha256
+          # The host tuning script is published next to the binaries and covered by the signature.
+          cp ../packaging/tune.sh tune.sh
+          sha256sum tune.sh >> SHA256SUMS
           sha256sum -c SHA256SUMS
           ls -l
       - name: Install minisign

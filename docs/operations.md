@@ -72,6 +72,9 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 
 ## Installing as a service
 
+(A shorter walk-through is in the [quick start](quick-start/install.md); the host tuning script is in
+[System tune](quick-start/tune.md).)
+
 Releases are built by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed: one static (musl) binary
 for `x86_64` and one for `aarch64`, with the dashboard embedded. Each release has
 `gammity-<version>-<arch>-linux-musl.tar.gz` (binary, `gammity.service`, the update helper units
@@ -1020,4 +1023,5 @@ NIC queues, RPS and interrupt spread, the qdisc of every interface (is there an 
 route, `rp_filter`, the IGMP version, CPU governor, clock source and the open-files limit. Each finding has a severity,
 the recommended value, the reason and the command that fixes it. It never changes anything and works without root.
 Exit code 2 when a critical item fails (`--strict`: 1 for warnings). The guide to the checks and to when `fq`,
-busy polling and larger rings help is in [perf.md](perf.md#tuning-guide-gammity-doctor-net-task-173).
+busy polling and larger rings help is in [perf.md](perf.md#tuning-guide-gammity-doctor-net-task-173). The script
+`packaging/tune.sh` applies the recommended values and can undo them again: [System tune](quick-start/tune.md).

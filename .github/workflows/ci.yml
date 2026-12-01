@@ -34,8 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: shellcheck (installer)
-        run: shellcheck packaging/install.sh
+      - name: shellcheck (installer, tune script and its test)
+        run: shellcheck packaging/install.sh packaging/tune.sh scripts/tune-sandbox-test.sh
+      - name: tune.sh against a fake /proc and /sys
+        run: scripts/tune-sandbox-test.sh
 
   ui:
     name: UI build
