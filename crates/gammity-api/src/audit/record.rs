@@ -24,6 +24,9 @@ pub enum AuditActor {
     File,
     /// gammity itself.
     System,
+    /// The shared config of the cluster, applied on this node (AD-55); `actor_name` is
+    /// `cluster:<controller id>`, the original actor is in `detail`.
+    Cluster,
 }
 
 impl AuditActor {
@@ -36,6 +39,7 @@ impl AuditActor {
             Self::Loopback => "loopback",
             Self::File => "file",
             Self::System => "system",
+            Self::Cluster => "cluster",
         }
     }
 }

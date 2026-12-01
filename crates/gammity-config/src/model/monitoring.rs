@@ -262,6 +262,10 @@ pub enum WebhookEvent {
     /// been no controller for a lease. The stream is empty, `input` names the new controller
     /// (absent when there is none), `from` the previous one.
     ClusterControllerChanged,
+    /// This node refused the shared config of the cluster (it does not validate here) and
+    /// keeps running its last good config. The stream is empty, `input` names the shared
+    /// revision, `reason` why.
+    ClusterConfigOutOfSync,
 }
 
 impl WebhookEvent {
@@ -296,6 +300,7 @@ impl WebhookEvent {
             Self::GpuDegraded => "gpu_degraded",
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
+            Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
         }
     }
 
@@ -316,7 +321,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -344,6 +349,7 @@ impl WebhookEvent {
         Self::GpuDegraded,
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
+        Self::ClusterConfigOutOfSync,
     ];
 }
 

@@ -175,6 +175,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
 | `GET /cluster` | the cluster as this node sees it (see [docs/cluster.md](cluster.md)): `enabled` (false without a `cluster` section), `node`, `protocol`, `states` (nodes per state), `groups`, `nodes`; aggregated on the server, no browser-to-peer calls |
 | `GET /cluster/controller` | the controller election as this node sees it (see [docs/cluster.md](cluster.md#controller-election)): `id` (the controller, absent when there is none), `self`, `term` (the highest controller term seen), `role` (`controller`, `candidate`, `follower`, `observer`, `disabled`), `lease_remaining_ms`, `lease_expires_ms` (this node's clock), `since_ms`, `candidates`, `majority`, `lease_ms`, `voted_term` and `voted_for` (the term file), `error`; 404 `not_found` without a `cluster` section. `GET /cluster` has the same object as `controller` |
+| `GET /cluster/shared` | admins: the shared config as this node has it (see [docs/cluster.md](cluster.md#shared-configuration)): `status` (`enabled`, `committed` on the controller, `applied`, `out_of_sync`, `problems`, `refused`), `controller`, `is_controller`, `state` (the applied revision `rev`, `controller`, `actor`, `manifest`, `docs` per scope and part, secrets as `***`), `nodes` (per node the shared `parts` with `scope`: `*` for the whole cluster, else the group), `storage_error`; 404 `not_found` without a `cluster` section |
 | `GET /cluster/nodes`, `GET /cluster/nodes/{id}` | every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`, `clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per resource); 404 `not_found` for an unknown id |
 | `GET /link` | the gammity link of this server (every dashboard role; see [link.md](link.md)): `publishing` (false without `link.peers`), `id` (the link id peers sign to), `instance`, `protocol`, `peers` (`id`, `enabled`, `usable`, `streams` as `linked`/`all`/`selector`, `share`, `allow`, `max_streams`, `sessions`, `bytes_out`; never a key), `sessions` (the running pulls: `id`, `peer`, `stream`, `transport`, `address`, `bytes`, `since_ms`; not viewer sessions) and `refusals` (`reason`, `count`); for the subscriber side `upstreams` (`id`, `url`, `peer`, `publisher`, `state` as `connecting`/`up`/`unauthorized`/`incompatible`/`down`, `error`, `since_ms`, `clock_skew_ms`, `hint`, `version`, `instance`, `share`, `descriptor_fetches`, `streams` with `state`, `generation`, `on_air`, `name`, `via`) and `inputs` (the `gammity` inputs: `stream`, `input`, `upstream_stream`, `state`, `reason`, `provider`, `transport`, `generation`, `via`, `reconnects`, `bytes`, `providers` with `id`, `state`, `error`), `mirrors` (the mirror rules: `id`, `enabled`, `from`, `streams` it derives now) and `derived_warnings` (a configured stream that wins over a derived one, an upstream id that cannot be used) |
 | `DELETE /link/sessions/{id}` | operator: ends a pull of a link peer (the peer may pull again; writes nothing); 404 `session_not_found` |
@@ -258,6 +259,16 @@ Every change from the API is written back to the config file (AD-11); the file s
   config and the old file stay. Writing back an unchanged, already canonical config does not touch the file (same
   revision). The file watcher ignores the store's own writes.
 - **Passwords** are hashed with argon2id on the server; plain passwords are never stored or logged.
+- **Shared cluster config** (see [cluster.md](cluster.md#shared-configuration)). On a cluster node that shares config,
+  a change that touches shared parts is accepted only by the controller. Any other node answers
+  `409 not_controller` with `controller: { "id", "api_url", "url" }` at the top level (`api_url` from
+  `cluster.nodes[].api_url`, absent when not configured; `id` absent when there is no controller); changes of local
+  parts work on every node. On the controller such a change is stored on a majority of the controller candidates
+  before it is written and answered: `503 shared_write_failed` (nothing changed anywhere), `503 shared_write_unknown`
+  (a minority committed it; the next controller decides) or, right after a controller change, `503 shared_not_ready`
+  (try again). The `plan` of every write and dry run then has `cluster: { "shared", "scope": "cluster" | "local",
+  "not_controller", "controller" }`; a restore on a node that is not the controller keeps the shared parts and
+  restores the local ones only.
 
 ### Change plans
 
@@ -398,7 +409,7 @@ newest one is meant.
 
 | Route | Meaning |
 |---|---|
-| `GET /config/history` | `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`, `source` (`start`, `api`, `file`, `restore`, `unknown`), `actor`, `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the running config) |
+| `GET /config/history` | `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`, `source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `unknown`), `actor` (`cluster:<controller>` for `cluster`), `shared` (the shared revision `<term>.<seq>` it carries, when it has one), `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the running config) |
 | `GET /config/history/{rev}` | `{ "version", "config", "redacted", "restorable", "problems" }`. `config` is the config in the form of `GET /config` with secrets as `***`; `?secrets=1` shows them (`redacted: false`). A version that no longer loads is shown as it is in the file, with `restorable: false` and the validation `problems` |
 | `GET /config/history/{rev}/diff?against=current\|{rev}` | `{ "from", "against", "changes", "truncated" }`: the changes from the version of the path to `against` (default `current`, the running config), as `{ path, before, after, changed }` like the [audit log](#audit-log); secrets are never in it |
 | `POST /config/history/{rev}/plan` | the change plan of restoring the version (see [Change plans](#change-plans)); nothing is written. An invalid version gets a plan with `validation.valid: false` |

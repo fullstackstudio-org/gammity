@@ -52,6 +52,7 @@ fn view(v: &Version, current: bool) -> ConfigVersion {
             adapters: s.adapters,
             sections: s.sections,
         }),
+        shared: v.shared.clone(),
         current,
     }
 }
@@ -275,13 +276,21 @@ pub(crate) async fn diff(
 }
 
 /// The mutation that replaces the config with a version. A version that does not validate
-/// fails with its problems, as any invalid change does.
+/// fails with its problems, as any invalid change does. On a cluster node that is not the
+/// controller only the local keys are restored: the shared parts stay as the controller
+/// distributed them (task 15.3); on the controller the shared parts are restored for the
+/// whole cluster (the plan's `cluster` part says which).
 fn restoring(
+    api: &ApiState,
     loaded: Result<Config, Vec<ConfigProblem>>,
 ) -> impl FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static {
+    let cluster = api.cluster().cloned();
     move |config| match loaded {
         Ok(restored) => {
             *config = restored;
+            if let Some(c) = &cluster {
+                c.shared().keep_shared(c, config)?;
+            }
             Ok(())
         }
         Err(problems) => Err(MutationError::Invalid(problems)),
@@ -302,7 +311,7 @@ pub(crate) async fn plan(
     };
     let revision = mutate::revision_of(&headers, None).ok();
     let loaded = analyse(&stored.bytes).config;
-    mutate::plan(&api, revision, restoring(loaded)).await
+    mutate::plan(&api, revision, restoring(&api, loaded)).await
 }
 
 /// `POST /config/history/{rev}/restore`: makes the version the running config.
@@ -335,7 +344,7 @@ pub(crate) async fn restore(
         &api,
         VersionSource::Restore,
         revision,
-        restoring(loaded),
+        restoring(&api, loaded),
         |revision| WriteResult {
             revision: revision.short().to_owned(),
         },

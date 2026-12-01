@@ -51,6 +51,12 @@
         <Overview />
       {:else if router.path === '/mosaic'}
         <Mosaic />
+      {:else if router.path === '/cluster'}
+        {#await import('./pages/Cluster.svelte')}
+          <div class="loading" aria-busy="true">Loading the cluster.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/servers'}
         {#await import('./pages/Servers.svelte')}
           <div class="loading" aria-busy="true">Loading the servers.</div>

@@ -96,9 +96,51 @@ pub struct Cluster {
     /// member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ClusterGroup>,
+    /// What every node shares through the controller (AD-55, task 15.3): sections and
+    /// selectors such as `"softcam"`, `"epg.sources"`, `"settings.cas"`,
+    /// `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
+    /// local to the node. A group's `sync` wins for its members, section by section. Absent
+    /// here and on every group: nothing is shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<ClusterSync>,
+}
+
+/// What a cluster or a group shares through the controller (AD-55 as amended).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterSync {
+    /// The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
+    /// `"settings.cas"`, `"link.mirrors"`), entries of a list by tag or id pattern
+    /// (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
+    /// whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
+    /// streams, multiplexes, transcoders, transcode_profiles, softcam and cas).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub share: Vec<String>,
+    /// Parts of what `share` names that stay local: a part of a shared section
+    /// (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+impl ClusterSync {
+    /// Whether it names nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.share.is_empty() && self.exclude.is_empty()
+    }
 }
 
 impl Cluster {
+    /// Whether anything is shared through the controller: `sync` here or on a group.
+    #[must_use]
+    pub fn shares_config(&self) -> bool {
+        self.sync.as_ref().is_some_and(|s| !s.share.is_empty())
+            || self
+                .groups
+                .iter()
+                .any(|g| g.sync.as_ref().is_some_and(|s| !s.share.is_empty()))
+    }
+
     /// The entry of this node in `nodes`.
     #[must_use]
     pub fn own(&self) -> Option<&ClusterNode> {
@@ -205,6 +247,11 @@ pub struct ClusterNode {
     /// Declared limits per resource; what is not declared is probed or unlimited.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub capacity: NodeCapacity,
+    /// Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A
+    /// node that refuses a change of shared config (`409 not_controller`) names the
+    /// controller's `api_url`, so the dashboard can send the operator there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
 }
 
 impl ClusterNode {
@@ -252,4 +299,9 @@ pub struct ClusterGroup {
     /// The roles the group shares; every member must hold each of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<ClusterRole>,
+    /// What the members share through the controller (see `cluster.sync`). For a section
+    /// it names, this wins over `cluster.sync` for the members. A node in several groups
+    /// gets the parts of all of them; two of its groups sharing the same part is an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<ClusterSync>,
 }

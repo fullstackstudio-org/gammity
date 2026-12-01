@@ -27,6 +27,10 @@ pub mod controller;
 pub mod election;
 #[cfg(test)]
 mod election_sim;
+pub mod shared_config;
+#[cfg(test)]
+mod shared_sim;
+pub mod shared_store;
 pub mod status;
 pub mod term;
 pub mod view;
@@ -99,6 +103,7 @@ struct Inner {
     started: Instant,
     started_ms: u64,
     controller: controller::Controller,
+    shared: shared_config::SharedConfig,
 }
 
 /// The cluster membership of this node. Cheap to clone; clones share state.
@@ -159,8 +164,15 @@ fn resolve_optional(
     secret.map(|s| resolve_secret(path, s)).transpose()
 }
 
-/// The policy of the cluster routes: all are reads without a body, answered buffered.
-fn route_policy(method: &Method, _path: &str) -> RoutePolicy {
+/// The policy of the cluster routes: reads without a body and small control requests, all
+/// answered buffered; a put of the shared config carries the whole sealed state.
+fn route_policy(method: &Method, path: &str) -> RoutePolicy {
+    if *method == Method::POST && path.ends_with("/shared/put") {
+        return RoutePolicy {
+            body_limit: shared_config::PUT_BODY_LIMIT,
+            ..RoutePolicy::CONTROL
+        };
+    }
     RoutePolicy::by_method(method)
 }
 
@@ -200,6 +212,7 @@ impl ClusterService {
         );
         let data_dir = gammity_config::history::data_dir(&store.config(), store.path());
         let controller = controller::Controller::new(cluster, &data_dir);
+        let shared = shared_config::SharedConfig::new(&cluster.id, &data_dir);
         let mut view = ClusterView::new();
         let now = Instant::now();
         view.set_peers(
@@ -224,6 +237,7 @@ impl ClusterService {
                 started: now,
                 started_ms: now_ms(),
                 controller,
+                shared,
             }),
         })
     }
@@ -251,6 +265,37 @@ impl ClusterService {
     #[must_use]
     pub fn controller(&self) -> &controller::Controller {
         &self.inner.controller
+    }
+
+    /// The shared config of this node (task 15.3).
+    #[must_use]
+    pub fn shared(&self) -> &shared_config::SharedConfig {
+        &self.inner.shared
+    }
+
+    /// The controller this node knows and its URLs: the id, and for the dashboard the
+    /// `api_url` of its node entry (else its cluster `url`).
+    #[must_use]
+    pub fn controller_urls(&self) -> (Option<String>, Option<(Option<String>, String)>) {
+        let Some(id) = self.inner.controller.info().id else {
+            return (None, None);
+        };
+        let cluster = self.current();
+        let urls = cluster
+            .node(&id)
+            .map(|n| (n.api_url.clone(), n.url.clone()));
+        (Some(id), urls)
+    }
+
+    /// Checks a change of this node's config against the shared config (see
+    /// [`shared_config::SharedConfig::gate`]). Blocking.
+    pub fn shared_gate(
+        &self,
+        before: &gammity_config::Config,
+        after: &gammity_config::Config,
+        actor: Option<String>,
+    ) -> Result<Option<shared_store::SharedRev>, gammity_config::MutationError> {
+        self.inner.shared.gate(self, before, after, actor)
     }
 
     /// The cluster HTTP client.
@@ -322,11 +367,30 @@ impl ClusterService {
         let token = cancel.clone();
         tokio::spawn(async move { this.fetch_loop(token).await });
         let this = self.clone();
+        let shared_api = api.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move { this.shared_loop(&shared_api, token).await });
+        let this = self.clone();
         let api = api.clone();
         tokio::spawn(async move {
             let controller = this.inner.controller.clone();
             controller.run(this, api, cancel).await;
         });
+    }
+
+    async fn shared_loop(&self, api: &ApiState, cancel: CancellationToken) {
+        let mut tick = tokio::time::interval(shared_config::TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                _ = tick.tick() => {}
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = self.inner.shared.step(self, api) => {}
+            }
+        }
     }
 
     async fn heartbeat_loop(&self, api: &ApiState, cancel: CancellationToken) {
@@ -388,6 +452,7 @@ impl ClusterService {
             .clone();
         let mut status = status::stamp(base, now_ms(), self.inner.started.elapsed().as_secs());
         status.controller = self.inner.controller.info();
+        status.shared = self.inner.shared.status(&self.inner.store.config());
         if status.node.is_empty() {
             // Polled before the first tick: identity at least.
             status.node.clone_from(&self.inner.own_id);
@@ -685,6 +750,11 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/election/request", post(election_request))
         .route("/election/renew", post(election_renew))
         .route("/election/release", post(election_release))
+        .route("/shared", get(shared_get))
+        .route("/shared/put", post(shared_put))
+        .route("/shared/commit", post(shared_commit))
+        .route("/shared/adopt", post(shared_adopt))
+        .route("/shared/fetch", post(shared_fetch))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -789,6 +859,69 @@ async fn election_release(
     };
     c.inner.controller.on_release(&sender, &body).await;
     json_answer(&serde_json::json!({ "ok": true }))
+}
+
+/// The body of a shared config route as `T`; `Err` is the ready refusal.
+#[allow(
+    clippy::result_large_err,
+    reason = "the refusal is a ready response handed straight back to axum"
+)]
+fn shared_body<T: serde::de::DeserializeOwned>(
+    api: &ApiState,
+    body: &[u8],
+) -> Result<(ClusterService, T), Response> {
+    let Some(c) = api.cluster() else {
+        return Err(refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"));
+    };
+    let body = serde_json::from_slice::<T>(body).map_err(|_| {
+        refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "invalid shared config request",
+        )
+    })?;
+    Ok((c.clone(), body))
+}
+
+/// `GET /cluster/v1/shared`: the controller's acknowledged shared config, sealed.
+async fn shared_get(State(api): State<ApiState>) -> Response {
+    match api.cluster() {
+        Some(c) => json_answer(&c.inner.shared.serve(c)),
+        None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
+    }
+}
+
+/// `POST /cluster/v1/shared/put`: the controller stores a revision on this candidate.
+async fn shared_put(State(api): State<ApiState>, body: Bytes) -> Response {
+    match shared_body::<shared_config::PutBody>(&api, &body) {
+        Ok((c, body)) => json_answer(&c.inner.shared.on_put(&c, body).await),
+        Err(r) => r,
+    }
+}
+
+/// `POST /cluster/v1/shared/commit`: the controller commits a revision on this candidate.
+async fn shared_commit(State(api): State<ApiState>, body: Bytes) -> Response {
+    match shared_body::<shared_config::RevBody>(&api, &body) {
+        Ok((c, body)) => json_answer(&c.inner.shared.on_commit(&body).await),
+        Err(r) => r,
+    }
+}
+
+/// `POST /cluster/v1/shared/adopt`: a new controller asks for this candidate's committed
+/// revision (and its promise to refuse older terms).
+async fn shared_adopt(State(api): State<ApiState>, body: Bytes) -> Response {
+    match shared_body::<shared_config::AdoptBody>(&api, &body) {
+        Ok((c, body)) => json_answer(&c.inner.shared.on_adopt(&body).await),
+        Err(r) => r,
+    }
+}
+
+/// `POST /cluster/v1/shared/fetch`: a revision this candidate holds, sealed.
+async fn shared_fetch(State(api): State<ApiState>, body: Bytes) -> Response {
+    match shared_body::<shared_config::RevBody>(&api, &body) {
+        Ok((c, body)) => json_answer(&c.inner.shared.on_fetch(&c, &body).await),
+        Err(r) => r,
+    }
 }
 
 /// Verifies the cluster signature of every request under [`PREFIX`] (before its body is

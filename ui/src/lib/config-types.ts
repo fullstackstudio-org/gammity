@@ -415,6 +415,12 @@ export interface Cluster {
    * has full access to the cluster, so treat it like a root credential. At least 32
    * characters. Changing it needs a restart. */
   secret: Secret;
+  /** What every node shares through the controller (AD-55, task 15.3): sections and
+   * selectors such as `"softcam"`, `"epg.sources"`, `"settings.cas"`,
+   * `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
+   * local to the node. A group's `sync` wins for its members, section by section. Absent
+   * here and on every group: nothing is shared. */
+  sync?: ClusterSync | null;
   /** Mutual TLS for the cluster listeners and the cluster client: listeners with the
    * `cluster` role present `cert` and require a client certificate that chains to `ca`;
    * the client presents the same certificate and verifies peers against `ca`. */
@@ -429,10 +435,18 @@ export interface ClusterGroup {
   nodes: string[];
   /** The roles the group shares; every member must hold each of them. */
   roles?: ClusterRole[];
+  /** What the members share through the controller (see `cluster.sync`). For a section
+   * it names, this wins over `cluster.sync` for the members. A node in several groups
+   * gets the parts of all of them; two of its groups sharing the same part is an error. */
+  sync?: ClusterSync | null;
 }
 
 /** One node of the cluster. */
 export interface ClusterNode {
+  /** Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A
+   * node that refuses a change of shared config (`409 not_controller`) names the
+   * controller's `api_url`, so the dashboard can send the operator there. */
+  api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
   /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
@@ -451,6 +465,19 @@ export interface ClusterNode {
 /** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
  * them. */
 export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
+
+/** What a cluster or a group shares through the controller (AD-55 as amended). */
+export interface ClusterSync {
+  /** Parts of what `share` names that stay local: a part of a shared section
+   * (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`). */
+  exclude?: string[];
+  /** The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
+   * `"settings.cas"`, `"link.mirrors"`), entries of a list by tag or id pattern
+   * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
+   * whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
+   * streams, multiplexes, transcoders, transcode_profiles, softcam and cas). */
+  share?: string[];
+}
 
 /** Mutual TLS material for the cluster (PEM files). */
 export interface ClusterTls {
@@ -3060,6 +3087,10 @@ export interface StreamCluster {
   /** The components replication copies to other nodes. Absent or empty: the filter of the
    * stream's `link` output. A replica cannot serve what the filter removes. */
   filter?: ComponentFilter;
+  /** The cluster nodes that run the stream (AD-55): on any other node it is kept in the
+   * config but not started. Empty: every node that has it. A stream that a node holds
+   * through the shared config can so be limited to the nodes meant to run it. */
+  nodes?: string[];
 }
 
 /** `streams[].dvr`: record the outgoing TS of the stream into an archive.
@@ -3636,7 +3667,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

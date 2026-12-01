@@ -283,6 +283,53 @@ impl AuditLog {
         }));
     }
 
+    /// Records the shared config of the cluster applied on this node (AD-55, task 15.3): actor
+    /// `cluster`, name `cluster:<controller>`, and in `detail` the original actor on the
+    /// controller and the shared revision. The controller's own record of the change (with
+    /// the real actor) is the authoritative one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cluster_change(
+        &self,
+        controller: &str,
+        original_actor: Option<&str>,
+        shared_revision: &str,
+        before: Arc<Config>,
+        after: Arc<Config>,
+        revision_before: &str,
+        revision_after: &str,
+    ) {
+        if !self.inner.config.config().settings.audit.enabled {
+            return;
+        }
+        let who = Who {
+            actor: AuditActor::Cluster,
+            name: Some(format!("cluster:{controller}")),
+            role: None,
+            ip: None,
+        };
+        let detail = serde_json::json!({
+            "controller": controller,
+            "original_actor": original_actor,
+            "shared_revision": shared_revision,
+        });
+        let log = self.clone();
+        let revisions = (revision_before.to_owned(), revision_after.to_owned());
+        let time = unix_ms(SystemTime::now());
+        self.inner.pending_diffs.fetch_add(1, Ordering::AcqRel);
+        drop(tokio::task::spawn_blocking(move || {
+            let diff = diff::diff(&to_json(&before), &to_json(&after));
+            let mut record = AuditRecord::new(&who, "config.cluster", time);
+            record.target = target_of(&diff.changes);
+            record.detail = Some(detail);
+            record.revision_before = Some(revisions.0);
+            record.revision_after = Some(revisions.1);
+            record.changes = diff.changes;
+            record.changes_truncated = diff.truncated;
+            log.record(&record);
+            log.inner.pending_diffs.fetch_sub(1, Ordering::AcqRel);
+        }));
+    }
+
     /// Records a request that changed no config (a restart, a closed session), as far as the
     /// request is known. What the request did not record itself, the guard records with this.
     pub fn action(&self, request: &RequestAudit, default_target: Option<String>) {

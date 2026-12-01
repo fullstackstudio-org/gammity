@@ -48,8 +48,8 @@ pub use cas::{
     effective_descramble, hex_bytes,
 };
 pub use cluster::{
-    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, MAX_LEASE_MS,
-    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity,
+    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, MAX_CLUSTER_NODES,
+    MAX_LEASE_MS, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity,
 };
 pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
 pub use epg::{

@@ -412,7 +412,7 @@ export interface ApiUpdateInfo {
 }
 
 /** Who or what caused an audited event. */
-export type AuditActor = "user" | "token" | "loopback" | "file" | "system";
+export type AuditActor = "user" | "token" | "loopback" | "file" | "system" | "cluster";
 
 /** One change of the configuration: a path and the values before and after. Secrets are
  * shown as `***`; a secret that changed has `changed: true` because both sides look equal. */
@@ -654,6 +654,9 @@ export interface ChangePasswordRequest {
 export interface ChangePlan {
   /** The short revision the plan was computed against (for a write: the revision before it). */
   base_revision: string;
+  /** What the change means for the shared config of the cluster (task 15.3); absent on a
+   * node that shares no config. */
+  cluster?: PlanCluster | null;
   /** What happens, most severe first. */
   items: PlanItem[];
   /** The largest severity of the items (`none` without items). */
@@ -829,7 +832,9 @@ export interface ConfigVersion {
   current: boolean;
   /** The short revision of the version (the id in the paths of the version routes). */
   revision: string;
-  /** What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file
+  /** The revision of the shared cluster config (`<term>.<seq>`) the version carries. */
+  shared?: string | null;
+  /** What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file
    * without index line). */
   source: string;
   /** What changed compared with the version before it. */
@@ -2876,6 +2881,8 @@ export interface NodeStatus {
   protocol?: string;
   /** Roles of the node (from its config). */
   roles?: ClusterRole[];
+  /** The shared config of the cluster on this node (task 15.3). */
+  shared?: SharedSync;
   /** Seconds since the node started. */
   uptime_s?: number;
   /** Usage per resource. */
@@ -3072,6 +3079,19 @@ export interface PidsResponse {
 
 /** Pilot symbols. */
 export type Pilot = "auto" | "on" | "off";
+
+/** What a change means for the shared config of the cluster. */
+export interface PlanCluster {
+  /** The controller this node knows, when there is one. */
+  controller?: string | null;
+  /** Refused on this node: shared config is changed on the controller. */
+  not_controller: boolean;
+  /** Where it takes effect: `cluster` (the controller distributes it to every node that
+   * shares the parts) or `local` (this node only). */
+  scope: string;
+  /** The change touches shared config. */
+  shared: boolean;
+}
 
 /** One thing a config change does at runtime. */
 export interface PlanItem {
@@ -4020,6 +4040,33 @@ export interface SessionsUpdate {
 export interface SetPasswordRequest {
   /** New plain password. */
   password: string;
+}
+
+/** A revision of the shared config of the cluster: the term of the controller that wrote it
+ * and a counter within that term. Revisions are ordered by term, then counter. */
+export interface SharedRev {
+  /** The counter within the term (from 1). */
+  seq: number;
+  /** The term of the controller that wrote it. */
+  term: number;
+}
+
+/** The shared config of the cluster as one node has it (AD-55, task 15.3). */
+export interface SharedSync {
+  /** The revision this node applied last. */
+  applied?: SharedRev | null;
+  /** On the controller: the newest revision a majority of the candidates committed; the
+   * other nodes fetch it when it differs from theirs. */
+  committed?: SharedRev | null;
+  /** Whether this node's cluster section shares any config (`cluster.sync` or a group's). */
+  enabled?: boolean;
+  /** This node refused the newest revision (it does not validate here) and runs its last
+   * good config (`config_out_of_sync`). */
+  out_of_sync?: boolean;
+  /** Why, while `out_of_sync`. */
+  problems?: string[];
+  /** The revision that was refused, while `out_of_sync`. */
+  refused?: SharedRev | null;
 }
 
 /** ECM numbers of a softcam (all its connections). */

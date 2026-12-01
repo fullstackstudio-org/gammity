@@ -1456,6 +1456,17 @@
           "$ref": "#/$defs/Secret",
           "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. Changing it needs a restart."
         },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What every node shares through the controller (AD-55, task 15.3): sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.cas\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
+        },
         "tls": {
           "anyOf": [
             {
@@ -1496,6 +1507,17 @@
             "$ref": "#/$defs/ClusterRole"
           },
           "type": "array"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the members share through the controller (see `cluster.sync`). For a section\nit names, this wins over `cluster.sync` for the members. A node in several groups\ngets the parts of all of them; two of its groups sharing the same part is an error."
         }
       },
       "required": [
@@ -1508,6 +1530,13 @@
       "additionalProperties": false,
       "description": "One node of the cluster.",
       "properties": {
+        "api_url": {
+          "description": "Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A\nnode that refuses a change of shared config (`409 not_controller`) names the\ncontroller's `api_url`, so the dashboard can send the operator there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "capacity": {
           "$ref": "#/$defs/NodeCapacity",
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
@@ -1587,6 +1616,27 @@
           "type": "string"
         }
       ]
+    },
+    "ClusterSync": {
+      "additionalProperties": false,
+      "description": "What a cluster or a group shares through the controller (AD-55 as amended).",
+      "properties": {
+        "exclude": {
+          "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "share": {
+          "description": "The shared parts: a section (`\"auth\"`), a part of a section (`\"epg.sources\"`,\n`\"settings.cas\"`, `\"link.mirrors\"`), entries of a list by tag or id pattern\n(`\"streams:tag=news\"`, `\"streams:id=npo-*\"`), `\"<section>:none\"` (local, also when the\nwhole cluster shares it), or `\"defaults\"` (auth, users, api_tokens, epg, monitoring,\nstreams, multiplexes, transcoders, transcode_profiles, softcam and cas).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "ClusterTls": {
       "additionalProperties": false,
@@ -10152,6 +10202,13 @@
         "filter": {
           "$ref": "#/$defs/ComponentFilter",
           "description": "The components replication copies to other nodes. Absent or empty: the filter of the\nstream's `link` output. A replica cannot serve what the filter removes."
+        },
+        "nodes": {
+          "description": "The cluster nodes that run the stream (AD-55): on any other node it is kept in the\nconfig but not started. Empty: every node that has it. A stream that a node holds\nthrough the shared config can so be limited to the nodes meant to run it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -12354,6 +12411,11 @@
         {
           "const": "cluster_controller_changed",
           "description": "The controller of the cluster changed: another node won the election, or there has\nbeen no controller for a lease. The stream is empty, `input` names the new controller\n(absent when there is none), `from` the previous one.",
+          "type": "string"
+        },
+        {
+          "const": "cluster_config_out_of_sync",
+          "description": "This node refused the shared config of the cluster (it does not validate here) and\nkeeps running its last good config. The stream is empty, `input` names the shared\nrevision, `reason` why.",
           "type": "string"
         }
       ]

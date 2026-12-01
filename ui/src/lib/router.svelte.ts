@@ -31,6 +31,8 @@ export const routes: Route[] = [
   // The live state of softcams and CA systems; its settings sit in Config > Integrations.
   { path: '/cas', label: 'Conditional access', icon: 'key', hidden: true },
   { path: '/servers', label: 'All servers', icon: 'system', servers: true },
+  // The shared configuration of a cluster (task 15.3); reached by its address for now.
+  { path: '/cluster', label: 'Cluster', icon: 'system', hidden: true },
 ];
 
 /** Pages that moved into Settings; their old addresses still work. */
