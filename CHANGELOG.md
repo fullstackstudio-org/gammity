@@ -16,6 +16,13 @@ All notable changes to gammity are documented in this file. The format is based 
   `transcoders[]` with separate rendition streams stays as the alternative; `settings.transcoding.separate_streams`
   (default off) offers it for new setups, and configs that already have `transcoders[]` keep working. Example:
   `examples/transcode-inline.json`. A config that uses these fields does not load on an older release.
+- Convert between the two ways of transcoding without breaking a viewer. `POST /api/v1/transcoders/{id}/convert/inline`
+  proposes transcoding of the transcoder's source stream itself (the rendition streams and the transcoder go away),
+  `POST /api/v1/streams/{id}/transcode/convert/standalone` the reverse, with readable ids. Every URL, RTMP play name
+  and push destination keeps working: outputs that move get an explicit `path` (or `name`) equal to their old
+  address. The answer is the proposed config for the review dialog plus `changes`, `blockers` (what cannot be
+  converted without losing something, for example a ladder that is not every rendition, or a DVR archive on a
+  rendition stream; some can be confirmed) and `notes`. Nothing is written until you save the reviewed change.
 
 ## [0.6.0] - 2026-12-01
 

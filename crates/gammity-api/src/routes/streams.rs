@@ -664,3 +664,15 @@ pub(crate) async fn disable(
 ) -> Response {
     set_enabled(&api, id, &headers, &body, false).await
 }
+
+/// `POST /streams/{id}/transcode/convert/standalone` (admin): transcoding of the stream as a
+/// transcoder with rendition streams instead. Writes nothing; see
+/// [`super::transcoders::run_conversion`].
+pub(crate) async fn convert_standalone(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    super::transcoders::run_conversion(&api, &body, super::transcoders::ConvertFrom::Stream(id))
+        .await
+}
