@@ -80,6 +80,8 @@ pub struct GammityStats {
     /// TS alignment counters.
     pub align: AlignStats,
     info: Mutex<GammityInfo>,
+    /// Bytes of the current measuring window, when it started, and the last bitrate.
+    rate: Mutex<(Instant, u64, u64)>,
 }
 
 impl Default for GammityStats {
@@ -88,6 +90,7 @@ impl Default for GammityStats {
             bytes: Counter::default(),
             reconnects: Counter::default(),
             align: AlignStats::default(),
+            rate: Mutex::new((Instant::now(), 0, 0)),
             info: Mutex::new(GammityInfo {
                 state: "idle",
                 reason: None,
@@ -109,6 +112,30 @@ impl GammityStats {
     #[must_use]
     pub fn info(&self) -> GammityInfo {
         self.guard().clone()
+    }
+
+    /// Counts `n` bytes received for the bitrate.
+    fn count(&self, n: usize) {
+        self.bytes.add(n as u64);
+        let mut r = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        r.1 += n as u64;
+        let elapsed = r.0.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            let bits = u128::from(r.1) * 8 * 1000;
+            r.2 = u64::try_from(bits / elapsed.as_millis().max(1)).unwrap_or(u64::MAX);
+            *r = (Instant::now(), 0, r.2);
+        }
+    }
+
+    /// The bitrate over the last measuring window, bit/s; 0 when nothing arrived for 3 s.
+    #[must_use]
+    pub fn bitrate_bps(&self) -> u64 {
+        let r = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        if r.0.elapsed() > Duration::from_secs(3) {
+            0
+        } else {
+            r.2
+        }
     }
 
     fn set_state(&self, state: &'static str, reason: Option<String>) {
@@ -199,6 +226,7 @@ impl GammityFactory {
         }
         input.timeout_s.hash(&mut hasher);
         input.transport.as_str().hash(&mut hasher);
+        input.stage.hash(&mut hasher);
         // Two inputs with different filters are different sources.
         let filter = gammity_output::filter::component_filter(&input.filter);
         filter.as_ref().map(|f| f.fingerprint()).hash(&mut hasher);
@@ -211,14 +239,29 @@ impl GammityFactory {
             shown.join(","),
             hasher.finish()
         ));
-        let stats = state.input_stats(own_stream, &input.id, &stream, &providers);
+        let config = state.config();
+        // The input shows its providers with the cluster groups replaced by their nodes.
+        let shown_providers = input.providers_in(own_stream, &config);
+        let stats = state.input_stats(own_stream, &input.id, &stream, &shown_providers);
+        // A `from` that names cluster nodes or groups is ranked from the cluster view (task
+        // 15.4); everything else by the standalone resolver.
+        let resolver: Arc<dyn ProviderResolver> = match state.cluster() {
+            Some(cluster) if input.names_cluster(&config) => {
+                Arc::new(crate::cluster::resolver::ClusterResolver::new(
+                    cluster.clone(),
+                    state.clone(),
+                    input.stage.clone(),
+                ))
+            }
+            _ => Arc::new(StandaloneResolver::new(state.clone())),
+        };
         Self {
             stream,
             providers,
             timeout_s: input.timeout_s,
             key,
             state: state.clone(),
-            resolver: Arc::new(StandaloneResolver::new(state.clone())),
+            resolver,
             stats,
             filter,
         }
@@ -433,7 +476,7 @@ impl GammitySource {
                     Ok(Some(bytes)) => {
                         got_data = true;
                         deadline = Instant::now() + idle;
-                        self.stats.bytes.add(bytes.len() as u64);
+                        self.stats.count(bytes.len());
                         self.reader.feed(&bytes, ctx, &self.stats.align);
                     }
                     Ok(None) => {

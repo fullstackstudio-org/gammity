@@ -16,10 +16,16 @@
 //!
 //! Nothing here changes the config: facilities that the stream takes over come with later
 //! packages. A `gammity` input works alone as a plain TS source on top of this.
+//!
+//! **Inside a cluster** (task 15.4) every other node is an implicit upstream (its id, its
+//! `cluster.nodes[].url`, the cluster's TLS and the link keys of the cluster secret). Such an
+//! upstream runs no watch loop: the cluster's heartbeat already carries the generation of
+//! every node's catalogue, and the catalogue carries the descriptor generation of every
+//! stream, so a descriptor is fetched again when its generation in the catalogue moved.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -173,6 +179,8 @@ struct CarriedCatalogue {
 pub struct Upstream {
     id: String,
     spec: LinkUpstream,
+    /// The implicit upstream of another cluster node (task 15.4).
+    node: bool,
     shared: Mutex<Shared>,
     /// The streams the `gammity` inputs pull from it.
     wanted: watch::Sender<BTreeSet<String>>,
@@ -195,6 +203,7 @@ impl Upstream {
     fn new(
         id: String,
         spec: LinkUpstream,
+        node: bool,
         wanted: BTreeSet<String>,
         mirrored: bool,
         parent: &CancellationToken,
@@ -203,6 +212,7 @@ impl Upstream {
         Arc::new(Self {
             id,
             spec,
+            node,
             shared: Mutex::new(Shared {
                 state: UpstreamState::Connecting,
                 error: None,
@@ -234,6 +244,12 @@ impl Upstream {
     #[must_use]
     pub fn spec(&self) -> &LinkUpstream {
         &self.spec
+    }
+
+    /// Whether this is the implicit upstream of another cluster node.
+    #[must_use]
+    pub fn is_node(&self) -> bool {
+        self.node
     }
 
     fn bump(&self) {
@@ -502,6 +518,7 @@ impl Upstream {
             share: hello.map(|h| h.hello.share.clone()).unwrap_or_default(),
             descriptor_fetches: self.fetches.load(Ordering::Relaxed),
             streams,
+            cluster_node: self.node,
         }
     }
 }
@@ -557,7 +574,7 @@ fn wanted_streams(config: &Config) -> HashMap<String, BTreeSet<String>> {
             if let Input::Gammity(g) = input
                 && g.enabled
             {
-                for provider in g.providers(&stream.id) {
+                for provider in g.providers_in(&stream.id, config) {
                     wanted
                         .entry(provider)
                         .or_default()
@@ -575,6 +592,39 @@ fn mirrored_upstreams(config: &Config) -> HashSet<String> {
         .link
         .enabled_mirrors()
         .flat_map(|m| m.from.iter().cloned())
+        .collect()
+}
+
+/// The implicit upstream of every other node of the cluster of `config` (task 15.4): the
+/// node's id and URL, this node's id as the peer id, signed to the node's id. Its key is
+/// never used (the link keys of the cluster secret are), and a node id that is also a
+/// `link.upstreams` id (refused by validation) stays the configured upstream.
+#[must_use]
+pub fn node_upstreams(config: &Config) -> BTreeMap<String, LinkUpstream> {
+    let Some(cluster) = &config.cluster else {
+        return BTreeMap::new();
+    };
+    cluster
+        .nodes
+        .iter()
+        .filter(|n| n.id != cluster.id && config.link.upstream(&n.id).is_none())
+        .map(|n| {
+            (
+                n.id.clone(),
+                LinkUpstream {
+                    id: n.id.clone(),
+                    url: n.url.clone(),
+                    peer: cluster.id.clone(),
+                    key: gammity_config::Secret::new(""),
+                    previous_key: None,
+                    publisher: Some(n.id.clone()),
+                    transport: gammity_config::model::LinkPull::Auto,
+                    allow_plaintext: cluster.allow_plaintext,
+                    ca: None,
+                    enabled: true,
+                },
+            )
+        })
         .collect()
 }
 
@@ -620,6 +670,8 @@ struct StateInner {
     parent: Mutex<CancellationToken>,
     applied: Mutex<Option<Arc<Config>>>,
     last_refresh: Mutex<Option<Instant>>,
+    /// The cluster this node is a member of (task 15.4).
+    cluster: OnceLock<crate::cluster::ClusterService>,
 }
 
 impl std::fmt::Debug for StateInner {
@@ -658,8 +710,63 @@ impl LinkState {
                 parent: Mutex::new(CancellationToken::new()),
                 applied: Mutex::new(None),
                 last_refresh: Mutex::new(None),
+                cluster: OnceLock::new(),
             }),
         }
+    }
+
+    /// Makes the other nodes of `service`'s cluster upstreams (task 15.4): their tasks
+    /// (re)start with the cluster's link keys, and every change of a node's state or
+    /// catalogue wakes the resolvers. Only the first call has an effect; must run inside the
+    /// tokio runtime.
+    pub(crate) fn set_cluster(&self, service: &crate::cluster::ClusterService) {
+        if self.inner.cluster.set(service.clone()).is_err() {
+            return;
+        }
+        // Node upstreams that started before the cluster was known start again.
+        {
+            let mut running = lock(&self.inner.upstreams);
+            running.retain(|_, up| {
+                if up.node {
+                    up.cancel.cancel();
+                }
+                !up.node
+            });
+        }
+        *lock(&self.inner.applied) = None;
+        self.apply(&self.inner.store.effective());
+        let hub = Arc::clone(&self.inner.changed);
+        let mut changes = service.changes();
+        let parent = lock(&self.inner.parent).clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = parent.cancelled() => return,
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        hub.send_modify(|n| *n += 1);
+                    }
+                }
+            }
+        });
+    }
+
+    /// The cluster, once this node joined it.
+    #[must_use]
+    pub fn cluster(&self) -> Option<&crate::cluster::ClusterService> {
+        self.inner.cluster.get()
+    }
+
+    /// Wakes every resolver and source (a ranking may have changed).
+    pub(crate) fn bump(&self) {
+        self.inner.changed.send_modify(|n| *n += 1);
+    }
+
+    /// The running config.
+    pub(crate) fn config(&self) -> Arc<Config> {
+        self.inner.store.config()
     }
 
     /// A counter that moves whenever an upstream's state or a cached descriptor changed.
@@ -743,7 +850,15 @@ impl LinkState {
             }
             *applied = Some(Arc::clone(config));
         }
-        let specs = upstreams_of(config);
+        let mut specs = upstreams_of(config);
+        let nodes = if self.inner.cluster.get().is_some() {
+            node_upstreams(config)
+        } else {
+            BTreeMap::new()
+        };
+        for (id, spec) in &nodes {
+            specs.entry(id.clone()).or_insert_with(|| spec.clone());
+        }
         let mut wanted = wanted_streams(config);
         let mirrored = mirrored_upstreams(config);
         let parent = lock(&self.inner.parent).clone();
@@ -780,9 +895,11 @@ impl LinkState {
                 }
                 continue;
             }
+            let node = nodes.contains_key(&id);
             let up = Upstream::new(
                 id.clone(),
                 spec,
+                node,
                 want,
                 mirror,
                 &parent,
@@ -791,7 +908,11 @@ impl LinkState {
             if mirror && let Some(c) = carried.remove(&id) {
                 up.adopt_catalogue(c);
             }
-            tokio::spawn(drive(Arc::clone(&up), Arc::clone(&self.inner.connector)));
+            tokio::spawn(drive(
+                Arc::clone(&up),
+                Arc::clone(&self.inner.connector),
+                self.inner.cluster.get().cloned(),
+            ));
             running.insert(id, up);
         }
         drop(running);
@@ -856,26 +977,31 @@ impl LinkState {
         let config = self.inner.store.config();
         let own = self.inner.instance.get(&config);
         let upstreams = lock(&self.inner.upstreams);
-        let mut ranked: Vec<ProviderChoice> = from
-            .iter()
-            .map(|id| {
-                let state = match upstreams.get(id) {
-                    None if config.link.upstream(id).is_some_and(|u| !u.enabled) => {
-                        ProviderState::Down("the upstream is disabled".to_owned())
+        let mut ranked: Vec<ProviderChoice> =
+            from.iter()
+                .map(|id| {
+                    let state = match upstreams.get(id) {
+                        None if config.link.upstream(id).is_some_and(|u| !u.enabled) => {
+                            ProviderState::Down("the upstream is disabled".to_owned())
+                        }
+                        // Not started yet (the config just changed) or not configured.
+                        None if config.link.upstream(id).is_some()
+                            || id.starts_with('@')
+                            || config.cluster.as_ref().is_some_and(|c| {
+                                crate::cluster::link_keys::is_other_node(c, id)
+                            }) =>
+                        {
+                            ProviderState::Pending
+                        }
+                        None => ProviderState::Down("there is no such upstream".to_owned()),
+                        Some(up) => provider_state(up, stream, &own),
+                    };
+                    ProviderChoice {
+                        provider: id.clone(),
+                        state,
                     }
-                    // Not started yet (the config just changed) or not configured.
-                    None if config.link.upstream(id).is_some() || id.starts_with('@') => {
-                        ProviderState::Pending
-                    }
-                    None => ProviderState::Down("there is no such upstream".to_owned()),
-                    Some(up) => provider_state(up, stream, &own),
-                };
-                ProviderChoice {
-                    provider: id.clone(),
-                    state,
-                }
-            })
-            .collect();
+                })
+                .collect();
         // Stable: the configured order inside each group.
         ranked.sort_by_key(|c| c.state != ProviderState::Ready);
         ranked
@@ -906,6 +1032,11 @@ impl LinkState {
             .into_iter()
             .map(|(stream, input, upstream_stream, providers, stats)| {
                 let info = stats.info();
+                let cluster_hop = info
+                    .provider
+                    .as_deref()
+                    .and_then(|p| self.upstream(p))
+                    .is_some_and(|u| u.is_node());
                 let ranked = self.rank(&upstream_stream, &providers);
                 LinkInputView {
                     stream,
@@ -919,6 +1050,8 @@ impl LinkState {
                     via: info.via,
                     reconnects: stats.reconnects.get(),
                     bytes: stats.bytes.get(),
+                    bitrate_bps: stats.bitrate_bps(),
+                    cluster_hop,
                     providers: ranked
                         .iter()
                         .map(|c| LinkProviderView {
@@ -942,6 +1075,18 @@ impl LinkState {
     pub fn snapshot(&self) -> super::derive::LinkSnapshot {
         let upstreams: Vec<Arc<Upstream>> = lock(&self.inner.upstreams).values().cloned().collect();
         let mut snap = super::derive::LinkSnapshot::default();
+        if let Some(cluster) = &self.inner.store.config().cluster {
+            for g in &cluster.groups {
+                snap.groups.insert(
+                    g.id.clone(),
+                    g.nodes
+                        .iter()
+                        .filter(|n| **n != cluster.id)
+                        .cloned()
+                        .collect(),
+                );
+            }
+        }
         for up in upstreams {
             let (catalogue, next) = up.catalogue_view();
             if let Some(n) = next {
@@ -1123,14 +1268,23 @@ async fn pause(up: &Upstream, d: Duration) -> bool {
 
 /// Keeps one upstream reachable until it is cancelled: connect, `hello`, watch, and after any
 /// failure start again behind a growing pause.
-async fn drive(up: Arc<Upstream>, connector: Arc<dyn Connector>) {
+async fn drive(
+    up: Arc<Upstream>,
+    connector: Arc<dyn Connector>,
+    cluster: Option<crate::cluster::ClusterService>,
+) {
     let mut backoff = Backoff::new();
     loop {
         if up.cancel.is_cancelled() {
             return;
         }
         up.set_state(UpstreamState::Connecting, None);
-        let api = match connector.connect(&up.spec) {
+        let connected = match (&cluster, up.node) {
+            (Some(c), true) => connector.connect_node(&up.spec, c),
+            (None, true) => Err("this node has not joined its cluster yet".to_owned()),
+            (_, false) => connector.connect(&up.spec),
+        };
+        let api = match connected {
             Ok(api) => api,
             Err(e) => {
                 tracing::warn!(upstream = %up.id, "link upstream cannot be used: {e}");
@@ -1142,7 +1296,11 @@ async fn drive(up: Arc<Upstream>, connector: Arc<dyn Connector>) {
             }
         };
         let mut up_since = None;
-        match session(&up, &api, &mut up_since).await {
+        let ended = match (&cluster, up.node) {
+            (Some(c), true) => node_session(&up, &api, c, &mut up_since).await,
+            _ => session(&up, &api, &mut up_since).await,
+        };
+        match ended {
             Ended::Cancelled => return,
             Ended::Failed(state, reason) => {
                 tracing::warn!(
@@ -1162,31 +1320,155 @@ async fn drive(up: Arc<Upstream>, connector: Arc<dyn Connector>) {
     }
 }
 
-/// One connection: `hello`, then the watch, until a request fails.
-async fn session(
+/// `hello`: the protocol check and the clock; the upstream is up after it.
+async fn greet(
     up: &Arc<Upstream>,
     api: &Arc<dyn UpstreamApi>,
     up_since: &mut Option<Instant>,
-) -> Ended {
+) -> Result<(), Ended> {
     let hello = match up.guarded(api.hello()).await {
-        None => return Ended::Cancelled,
+        None => return Err(Ended::Cancelled),
         Some(Ok(h)) => h,
-        Some(Err(e)) => return Ended::from_error(&e),
+        Some(Err(e)) => return Err(Ended::from_error(&e)),
     };
     if hello.hello.protocol != PROTOCOL {
-        return Ended::Failed(
+        return Err(Ended::Failed(
             UpstreamState::Incompatible,
             format!(
                 "the upstream speaks link protocol {}, this server speaks {PROTOCOL}",
                 hello.hello.protocol
             ),
-        );
+        ));
     }
     if let Some(hint) = skew_hint(hello.skew_ms) {
         tracing::warn!(upstream = %up.id, "{hint}");
     }
     up.set_up(hello, Arc::clone(api));
     *up_since = Some(Instant::now());
+    Ok(())
+}
+
+/// How often the session of a node upstream looks again without a notification.
+const NODE_RECHECK: Duration = Duration::from_secs(5);
+
+/// The generation recorded for a stream whose node catalogue was not read yet.
+const UNKNOWN_GENERATION: u64 = u64::MAX;
+/// The generation recorded for a stream the node's catalogue does not list.
+const ABSENT_GENERATION: u64 = u64::MAX - 1;
+
+/// One connection to another cluster node (task 15.4): `hello`, then the descriptors of the
+/// wanted streams are fetched whenever their generation in the node's catalogue (which the
+/// cluster heartbeat follows) moved. No watch loop. Ends when a request fails, or when the
+/// view says the node is gone and a `hello` confirms it.
+async fn node_session(
+    up: &Arc<Upstream>,
+    api: &Arc<dyn UpstreamApi>,
+    cluster: &crate::cluster::ClusterService,
+    up_since: &mut Option<Instant>,
+) -> Ended {
+    if let Err(e) = greet(up, api, up_since).await {
+        return e;
+    }
+    let mut wanted_rx = up.wanted.subscribe();
+    let mut mirrored_rx = up.mirrored.subscribe();
+    let mut refresh_rx = up.refresh.subscribe();
+    let mut changes = cluster.changes();
+    // Per stream: the catalogue generation its descriptor was fetched at.
+    let mut fetched_at: HashMap<String, u64> = HashMap::new();
+    let mut catalogue_read: Option<u64> = None;
+    loop {
+        changes.borrow_and_update();
+        let wanted = wanted_rx.borrow_and_update().clone();
+        up.forget_unwanted(&wanted);
+        fetched_at.retain(|id, _| wanted.contains(id));
+        let (state, seen, catalogue) = {
+            let view = cluster.view();
+            let peer = view.peer(&up.id);
+            (
+                peer.map(|p| p.state),
+                peer.is_some_and(|p| p.last_ok.is_some()),
+                peer.and_then(|p| p.catalogue.clone()),
+            )
+        };
+        if seen && state != Some(crate::dto::NodeState::Up) {
+            // The heartbeat lost the node: make sure, and end the session when it is gone.
+            match up.guarded(api.hello()).await {
+                None => return Ended::Cancelled,
+                Some(Err(e)) => return Ended::from_error(&e),
+                Some(Ok(_)) => {}
+            }
+        }
+        let mut refetch = Vec::new();
+        for id in &wanted {
+            let now = match &catalogue {
+                None => UNKNOWN_GENERATION,
+                Some(c) => c
+                    .streams
+                    .iter()
+                    .find(|e| e.id == *id)
+                    .map_or(ABSENT_GENERATION, |e| e.link_generation),
+            };
+            let stale = up.slot(id).is_none()
+                || (now != UNKNOWN_GENERATION && fetched_at.get(id) != Some(&now));
+            if stale {
+                refetch.push(id.clone());
+                fetched_at.insert(id.clone(), now);
+            }
+        }
+        match up.guarded(fetch_descriptors(up, api, refetch)).await {
+            None => return Ended::Cancelled,
+            Some(Err(e)) => return Ended::from_error(&e),
+            Some(Ok(())) => {}
+        }
+        mirrored_rx.borrow_and_update();
+        let generation = catalogue.as_ref().map(|c| c.generation);
+        if *up.mirrored.borrow() && (catalogue_read.is_none() || catalogue_read != generation) {
+            match up.guarded(sync_catalogue(up, api, &mut refresh_rx)).await {
+                None => return Ended::Cancelled,
+                Some(Err(e)) => return Ended::from_error(&e),
+                Some(Ok(())) => catalogue_read = generation.or(Some(0)),
+            }
+        }
+        tokio::select! {
+            () = up.cancel.cancelled() => return Ended::Cancelled,
+            changed = wanted_rx.changed() => {
+                if changed.is_err() {
+                    return Ended::Cancelled;
+                }
+            }
+            changed = mirrored_rx.changed() => {
+                if changed.is_err() {
+                    return Ended::Cancelled;
+                }
+                catalogue_read = None;
+            }
+            changed = refresh_rx.changed() => {
+                if changed.is_err() {
+                    return Ended::Cancelled;
+                }
+                if let Some(Err(e)) = up.guarded(sync_catalogue(up, api, &mut refresh_rx)).await {
+                    return Ended::from_error(&e);
+                }
+            }
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return Ended::Cancelled;
+                }
+            }
+            () = tokio::time::sleep(NODE_RECHECK) => {}
+        }
+    }
+}
+
+/// One connection: `hello`, then the watch, until a request fails.
+async fn session(
+    up: &Arc<Upstream>,
+    api: &Arc<dyn UpstreamApi>,
+    up_since: &mut Option<Instant>,
+) -> Ended {
+    if let Err(e) = greet(up, api, up_since).await {
+        return e;
+    }
     let mut wanted_rx = up.wanted.subscribe();
     let mut mirrored_rx = up.mirrored.subscribe();
     let mut refresh_rx = up.refresh.subscribe();

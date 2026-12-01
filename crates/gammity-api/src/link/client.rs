@@ -242,6 +242,20 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
 pub trait Connector: Send + Sync + fmt::Debug {
     /// The api for `upstream`; the error is a message for people (never a key).
     fn connect(&self, upstream: &LinkUpstream) -> Result<Arc<dyn UpstreamApi>, String>;
+
+    /// The api for the implicit upstream of another cluster node (task 15.4), signed with
+    /// the cluster's link keys.
+    fn connect_node(
+        &self,
+        upstream: &LinkUpstream,
+        cluster: &crate::cluster::ClusterService,
+    ) -> Result<Arc<dyn UpstreamApi>, String> {
+        Ok(Arc::new(HttpUpstreamApi::for_node(
+            upstream,
+            cluster.link_keys(),
+            cluster.client().tls().cloned(),
+        )?))
+    }
 }
 
 /// Percent-encodes a stream id for a path segment (ids are plain in practice).
@@ -262,9 +276,9 @@ pub struct HttpUpstreamApi {
     client: PeerClient,
     base_url: String,
     audience: String,
-    keys: SigningKeys,
+    keys: Arc<SigningKeys>,
     /// The key before a rotation, tried once when the current one is refused.
-    previous: Option<SigningKeys>,
+    previous: Option<Arc<SigningKeys>>,
     /// The previous key is the one that works.
     use_previous: AtomicBool,
 }
@@ -319,8 +333,28 @@ impl HttpUpstreamApi {
             client,
             base_url: upstream.url.trim_end_matches('/').to_owned(),
             audience: upstream.audience().to_owned(),
-            keys: SigningKeys::single(LINK, key.as_bytes()),
-            previous: previous.map(|p| SigningKeys::single(LINK, p.as_bytes())),
+            keys: Arc::new(SigningKeys::single(LINK, key.as_bytes())),
+            previous: previous.map(|p| Arc::new(SigningKeys::single(LINK, p.as_bytes()))),
+            use_previous: AtomicBool::new(false),
+        })
+    }
+
+    /// The api of another node of this server's cluster (task 15.4): the request is signed
+    /// with the link keys of the cluster secret (`keys`, both secrets during a rotation are
+    /// accepted by the other side) to the node's id, over the cluster's mutual TLS when it
+    /// has one.
+    pub fn for_node(
+        upstream: &LinkUpstream,
+        keys: Arc<SigningKeys>,
+        tls: Option<crate::tls::TlsClientCert>,
+    ) -> Result<Self, String> {
+        let client = PeerClient::new(LINK, &upstream.peer, tls)?;
+        Ok(Self {
+            client,
+            base_url: upstream.url.trim_end_matches('/').to_owned(),
+            audience: upstream.audience().to_owned(),
+            keys,
+            previous: None,
             use_previous: AtomicBool::new(false),
         })
     }

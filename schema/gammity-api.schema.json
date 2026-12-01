@@ -6736,6 +6736,13 @@
             "null"
           ]
         },
+        "codecs": {
+          "description": "Codecs of the video and audio tracks (with the `ts` share; for stream pickers).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "dvr": {
           "default": false,
           "description": "The peer may read the archive.",
@@ -7175,11 +7182,23 @@
     "LinkInputView": {
       "description": "One `gammity` input of a stream.",
       "properties": {
+        "bitrate_bps": {
+          "default": 0,
+          "description": "The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "bytes": {
           "description": "Bytes received.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "cluster_hop": {
+          "default": false,
+          "description": "The provider is another node of this server's cluster (a stage hop; task 15.4).",
+          "type": "boolean"
         },
         "generation": {
           "description": "The generation of the descriptor of the stream at the provider when the pull started.",
@@ -7894,6 +7913,11 @@
             "integer",
             "null"
           ]
+        },
+        "cluster_node": {
+          "default": false,
+          "description": "The upstream is another node of this server's cluster (implicit, keys from the\ncluster secret; task 15.4).",
+          "type": "boolean"
         },
         "descriptor_fetches": {
           "description": "Descriptor requests since the start.",
@@ -14258,6 +14282,154 @@
       ],
       "type": "object"
     },
+    "SourceCatalogue": {
+      "description": "`GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity\nservers, the other nodes of its cluster and its link upstreams together (task 15.4), for\nthe new-stream wizard. Names streams and providers only: no URL, address or key.",
+      "properties": {
+        "kind": {
+          "description": "The kind of source (`gammity`).",
+          "type": "string"
+        },
+        "providers": {
+          "description": "Every provider with its health, whatever the search.",
+          "items": {
+            "$ref": "#/$defs/SourceProvider"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "The streams that match the search, by name.",
+          "items": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More streams matched than are listed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "sources",
+        "providers",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "SourceEntry": {
+      "description": "One stream of another gammity server.",
+      "properties": {
+        "category": {
+          "description": "Category, when the provider shares it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codecs": {
+          "description": "Codecs of the video and audio tracks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Display name, when the provider shares it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_air": {
+          "description": "On air at a provider that is up.",
+          "type": "boolean"
+        },
+        "provider": {
+          "description": "The cluster node or link upstream that offers it (what `from` names).",
+          "type": "string"
+        },
+        "provider_kind": {
+          "description": "`node` (another node of this cluster) or `upstream` (a link upstream).",
+          "type": "string"
+        },
+        "provider_state": {
+          "description": "The health of the provider (`up`, `down`, `suspect`, `connecting`, ...).",
+          "type": "string"
+        },
+        "stage": {
+          "description": "The stage a cluster node runs it as (`local`, `ingest`, `transcode`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "The stream's state at a cluster node (`onair`, `idle`, `error`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "The id of the stream at the provider (what a `gammity` input names as `stream`).",
+          "type": "string"
+        },
+        "transports": {
+          "description": "How it can be pulled: `cluster` (chosen automatically inside the cluster) or `http`\n(HTTP-TS over the link).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream",
+        "provider",
+        "provider_kind",
+        "provider_state",
+        "on_air",
+        "codecs",
+        "transports"
+      ],
+      "type": "object"
+    },
+    "SourceProvider": {
+      "description": "One provider of [`SourceCatalogue`].",
+      "properties": {
+        "error": {
+          "description": "Why its streams are not listed (without addresses).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Node or upstream id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`node` or `upstream`.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Its health.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams it offers this server.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state",
+        "streams"
+      ],
+      "type": "object"
+    },
     "StableInfo": {
       "description": "The stable mode of an input: its delay buffer and, with redundant sources, the merge.",
       "properties": {
@@ -17314,6 +17486,9 @@
     "softcam": {
       "$ref": "#/$defs/SoftcamInfo"
     },
+    "source_catalogue": {
+      "$ref": "#/$defs/SourceCatalogue"
+    },
     "stream_dvr": {
       "$ref": "#/$defs/StreamDvrInfo"
     },
@@ -17475,7 +17650,8 @@
     "link_descriptor",
     "link_catalogue",
     "link_watch",
-    "link_upstream_catalogue"
+    "link_upstream_catalogue",
+    "source_catalogue"
   ],
   "title": "gammity API",
   "type": "object"

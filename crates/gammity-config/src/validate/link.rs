@@ -12,6 +12,8 @@ use crate::model::{
 use crate::secret::Secret;
 
 /// The warning for a component filter next to a shared archive.
+/// The stages a `gammity` input can ask for inside a cluster.
+const GAMMITY_STAGES: [&str; 4] = ["any", "ingest", "transcode", "local"];
 const ARCHIVE_UNFILTERED: &str = "applies to the live transport stream only: the archive (share dvr, dvr_mirror) is served unfiltered; remove dvr and dvr_mirror from the share if the filtered components must not reach the peer";
 
 impl Validator {
@@ -62,6 +64,18 @@ impl Validator {
                 self.error(
                     &format!("{base}.id"),
                     format!("peer id {:?} also appears in link.peers[{first}]", peer.id),
+                );
+            }
+            if c.cluster
+                .as_ref()
+                .is_some_and(|cl| cl.node(&peer.id).is_some())
+            {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "{:?} is the id of a cluster node: cluster nodes are link peers implicitly (with keys from the cluster secret), remove this entry",
+                        peer.id
+                    ),
                 );
             }
             self.link_key(&format!("{base}.key"), &peer.key);
@@ -331,6 +345,15 @@ impl Validator {
             .iter()
             .map(|u| (u.id.clone(), u.enabled))
             .collect();
+        self.cluster_names = c
+            .cluster
+            .as_ref()
+            .map(|cl| super::ClusterNames {
+                own: Some(cl.id.clone()),
+                nodes: cl.nodes.iter().map(|n| n.id.clone()).collect(),
+                groups: cl.groups.iter().map(|g| g.id.clone()).collect(),
+            })
+            .unwrap_or_default();
     }
 
     /// `link.upstreams`: unique ids, a URL without user info, path or query that is `https`
@@ -355,6 +378,15 @@ impl Validator {
                     &format!("{base}.id"),
                     format!(
                         "upstream id {:?} also appears in link.upstreams[{first}]",
+                        u.id
+                    ),
+                );
+            }
+            if self.cluster_names.is_node_or_group(&u.id) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "{:?} is also a node or group of the cluster: a gammity input could not tell which one it names (cluster nodes are upstreams implicitly)",
                         u.id
                     ),
                 );
@@ -490,11 +522,33 @@ impl Validator {
                 self.warn(&path, format!("upstream {id:?} is listed twice"));
                 continue;
             }
+            if self.cluster_names.own.as_deref() == Some(id.as_str()) {
+                self.error(
+                    &path,
+                    format!("{id:?} is this node: a node does not pull from itself"),
+                );
+                continue;
+            }
+            if self.cluster_names.is_node_or_group(id) {
+                // A node or group of the cluster (task 15.4); a name that is both an upstream
+                // and a node is reported at the upstream.
+                continue;
+            }
             match self.link_upstreams.iter().find(|(u, _)| u == id) {
                 None => {
-                    let ids: Vec<&str> = self.link_upstreams.iter().map(|u| u.0.as_str()).collect();
-                    let message =
-                        super::unknown_reference(id, "an upstream", "link.upstreams", &ids);
+                    let mut ids: Vec<&str> =
+                        self.link_upstreams.iter().map(|u| u.0.as_str()).collect();
+                    ids.extend(self.cluster_names.nodes.iter().map(String::as_str));
+                    ids.extend(self.cluster_names.groups.iter().map(String::as_str));
+                    let (what, where_) = if self.cluster_names.own.is_some() {
+                        (
+                            "an upstream, a node or a group",
+                            "link.upstreams, cluster.nodes or cluster.groups",
+                        )
+                    } else {
+                        ("an upstream", "link.upstreams")
+                    };
+                    let message = super::unknown_reference(id, what, where_, &ids);
                     self.error(&path, message);
                 }
                 Some((_, false)) => self.warn(
@@ -508,6 +562,24 @@ impl Validator {
             && !valid_id(stream)
         {
             self.error(&format!("{base}.stream"), ID_RULE);
+        }
+        if let Some(stage) = &i.stage {
+            let path = format!("{base}.stage");
+            if !GAMMITY_STAGES.contains(&stage.as_str()) {
+                self.error(
+                    &path,
+                    format!("must be one of {}", GAMMITY_STAGES.join(", ")),
+                );
+            } else if !i
+                .from
+                .iter()
+                .any(|p| self.cluster_names.is_node_or_group(p))
+            {
+                self.warn(
+                    &path,
+                    "only applies when from names nodes or groups of the cluster: ignored",
+                );
+            }
         }
         if i.latency_ms.is_some() {
             self.warn(
@@ -944,5 +1016,78 @@ mod tests {
                 .any(|i| i.is_error() && i.path.ends_with(".type")),
             "{found:?}"
         );
+    }
+
+    /// A config of node `a` of a cluster `a`, `b`, `c` with the group `origins` (b, c),
+    /// optional link upstreams and peers, and one stream pulling with `input`.
+    fn in_cluster(link: &str, input: &str) -> Vec<Issue> {
+        let json = format!(
+            r#"{{ "version": 1,
+                "http": {{ "listeners": [{{ "bind": "127.0.0.1:8000" }}, {{ "bind": "0.0.0.0:9000", "roles": ["cluster"] }}] }},
+                "cluster": {{ "id": "a", "secret": "cluster-secret-0123456789abcdef-0123", "allow_plaintext": true,
+                    "nodes": [{{ "id": "a", "url": "http://127.0.0.1:9000" }}, {{ "id": "b", "url": "http://127.0.0.1:9001" }},
+                              {{ "id": "c", "url": "http://127.0.0.1:9002" }}],
+                    "groups": [{{ "id": "origins", "nodes": ["b", "c"] }}] }},
+                "link": {link},
+                "streams": [{{ "id": "ch1", "inputs": [{{ "type": "gammity", "id": "g" {input} }}] }}] }}"#
+        );
+        issues(&json)
+    }
+
+    #[test]
+    fn inside_a_cluster_from_names_nodes_and_groups() {
+        let found = in_cluster("{}", r#", "from": ["b", "origins"], "stage": "local""#);
+        assert!(found.iter().all(|i| !i.is_error()), "{found:?}");
+        // Unknown names say where names come from.
+        let found = in_cluster("{}", r#", "from": ["ghost"]"#);
+        let e = at(&found, "streams[0].inputs[0].from[0]");
+        assert!(e[0].is_error(), "{found:?}");
+        assert!(e[0].message.contains("cluster.nodes"), "{e:?}");
+        // This node itself.
+        let found = in_cluster("{}", r#", "from": ["a"]"#);
+        assert!(at(&found, "streams[0].inputs[0].from[0]")[0].is_error());
+        // A stage that does not exist; one that applies to nothing.
+        let found = in_cluster("{}", r#", "from": ["b"], "stage": "decode""#);
+        assert!(
+            at(&found, "streams[0].inputs[0].stage")[0].is_error(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_both_an_upstream_and_a_node_is_an_error() {
+        let link = format!(
+            r#"{{ "upstreams": [{{ "id": "b", "url": "https://b.example.net", "peer": "a", "key": "{KEY}" }},
+                {{ "id": "origins", "url": "https://o.example.net", "peer": "a", "key": "{KEY}" }}] }}"#
+        );
+        let found = in_cluster(&link, r#", "from": ["b"]"#);
+        assert!(
+            at(&found, "link.upstreams[0].id")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "link.upstreams[1].id")[0].is_error(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_cluster_node_is_never_a_configured_link_peer() {
+        let link = format!(
+            r#"{{ "peers": [{{ "id": "b", "key": "{KEY}" }}, {{ "id": "edge", "key": "{KEY}" }}] }}"#
+        );
+        let found = in_cluster(&link, r#", "from": ["b"]"#);
+        assert!(at(&found, "link.peers[0].id")[0].is_error(), "{found:?}");
+        assert!(at(&found, "link.peers[1].id").is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn outside_a_cluster_a_stage_is_ignored_with_a_warning() {
+        let found = pulling(
+            &format!("[{}]", upstream("")),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "stage": "ingest" }"#,
+        );
+        let w = at(&found, "streams[0].inputs[0].stage");
+        assert!(!w.is_empty() && !w[0].is_error(), "{found:?}");
     }
 }

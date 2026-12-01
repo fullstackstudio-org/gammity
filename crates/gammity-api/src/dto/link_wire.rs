@@ -317,6 +317,9 @@ pub struct LinkCatalogueEntry {
     pub preview: bool,
     /// The peer may read the archive.
     pub dvr: bool,
+    /// Codecs of the video and audio tracks (with the `ts` share; for stream pickers).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub codecs: Vec<String>,
 }
 
 /// Answer of `GET /link/v1/watch`.

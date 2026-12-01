@@ -23,6 +23,7 @@ pub(crate) mod preview;
 pub(crate) mod probe;
 pub(crate) mod rtmp;
 pub(crate) mod servers;
+pub(crate) mod sources;
 pub(crate) mod stats;
 pub(crate) mod streams;
 pub(crate) mod testing;

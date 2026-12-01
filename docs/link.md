@@ -390,6 +390,7 @@ changed entry restarts the task of that upstream and the streams that pull from 
 | `from` | | The upstream ids that provide the stream, best first. Exactly one of `from` and the inline `url`. |
 | `url`, `peer`, `key`, `previous_key`, `publisher`, `allow_plaintext`, `ca` | | The **inline form**: the one upstream written in the input (an anonymous upstream `@<stream>/<input>`), for a link that only one stream uses. Same meaning as in the table above; `publisher` defaults to `inline`. |
 | `stream` | the stream's own id | The id of the stream at the upstream. |
+| `stage` | `any` | Inside a cluster, when `from` names nodes or groups: pull only from a node that runs this stage of the stream (`ingest`, `transcode`, `local`). Ignored (with a warning) otherwise. |
 | `timeout_s` | what the upstream suggests, else 10 | Seconds without data before the provider counts as failed. A hint from an upstream (`hints.timeout_s`) is never applied below `hints.start_s` + 5, which gives an on-demand stream time to start. |
 | `transport` | `auto` | As for upstreams. |
 | `mirror` | all on, `dvr: "proxy"` | Which facilities of the stream to take over (meta, guide, preview, catch-up). `dvr: "proxy"` relays catch-up (see [Catch-up](#catch-up-the-archive-of-a-linked-stream)), `"off"` takes none; `"mirror"` is accepted and acts with a later version. Changing it never restarts the stream. |
@@ -448,6 +449,21 @@ cached for 5 s: the data behind a stream picker.
 
 Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew_seconds{upstream}` and
 `gammity_link_upstream_descriptor_fetches_total{upstream}`.
+
+### Inside a cluster
+
+In a cluster every other node is an implicit peer and upstream, with keys from the cluster secret, answered on the
+`cluster` listeners only; `from` may name nodes and groups, and the cluster view ranks them. No `link` section is
+needed. See [Streams between nodes](cluster.md#streams-between-nodes-the-cluster-on-the-link).
+
+### Picking a stream
+
+`GET /api/v1/sources?kind=gammity&q=` (every dashboard role) is one searchable list of the streams of the other
+cluster nodes and of every enabled link upstream: per stream `stream`, `name`, `category`, `provider` (what `from`
+names), `provider_kind` (`node` or `upstream`), `provider_state`, `on_air`, `state` and `stage` (nodes), `codecs`
+and `transports` (`cluster` inside the cluster, `http` from an upstream), plus every provider with its health and,
+when its streams are missing, why. The catalogue entries of the link carry `codecs` (with the `ts` share) for it.
+No URL, address or key is part of the answer.
 
 ### Limits of this version
 

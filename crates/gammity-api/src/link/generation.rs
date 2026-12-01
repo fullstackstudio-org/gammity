@@ -214,7 +214,8 @@ impl Generations {
         }
         let mut fresh: HashMap<String, HashMap<String, ShareSet>> = HashMap::new();
         let mut fresh_filters: HashMap<String, HashMap<String, u64>> = HashMap::new();
-        for peer in config.link.peers.iter().filter(|p| p.enabled) {
+        for peer in grants::peers(config) {
+            let peer = &*peer;
             let mut streams = HashMap::new();
             let mut filters = HashMap::new();
             for stream in &config.streams {

@@ -6,7 +6,47 @@
 //! - [`share`]: what the peer may read of a visible stream: the peer's `share` ∩ the `share`
 //!   of the stream's `link` output (when it sets one) ∩ the facilities the stream has.
 
-use gammity_config::model::{LinkOutput, LinkPeer, LinkShare, LinkStreams, Output, Stream};
+use std::borrow::Cow;
+
+use gammity_config::model::{Config, LinkOutput, LinkPeer, LinkShare, LinkStreams, Output, Stream};
+
+/// The peer entry of sender `id`: its `link.peers` entry, else, inside a cluster, the
+/// implicit entry of another node (task 15.4). Which listener may accept which kind is the
+/// guard's business; validation keeps the two id sets apart.
+#[must_use]
+pub fn peer<'a>(config: &'a Config, id: &str) -> Option<Cow<'a, LinkPeer>> {
+    if let Some(p) = config.link.peer(id) {
+        return Some(Cow::Borrowed(p));
+    }
+    config
+        .cluster
+        .as_ref()
+        .filter(|c| crate::cluster::link_keys::is_other_node(c, id))
+        .map(|_| Cow::Owned(LinkPeer::cluster_node(id)))
+}
+
+/// The enabled peers of `config`: the `link.peers` entries and, inside a cluster, the
+/// implicit entries of the other nodes.
+#[must_use]
+pub fn peers(config: &Config) -> Vec<Cow<'_, LinkPeer>> {
+    let mut out: Vec<Cow<'_, LinkPeer>> = config
+        .link
+        .peers
+        .iter()
+        .filter(|p| p.enabled)
+        .map(Cow::Borrowed)
+        .collect();
+    if let Some(cluster) = &config.cluster {
+        out.extend(
+            cluster
+                .nodes
+                .iter()
+                .filter(|n| n.id != cluster.id && config.link.peer(&n.id).is_none())
+                .map(|n| Cow::Owned(LinkPeer::cluster_node(&n.id))),
+        );
+    }
+    out
+}
 
 /// A set of [`LinkShare`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -95,6 +135,10 @@ pub fn visible(peer: &LinkPeer, stream: &Stream) -> bool {
     if !peer.enabled || !stream.enabled {
         return false;
     }
+    if peer.cluster_node {
+        // Another node of the cluster sees everything (task 15.4).
+        return true;
+    }
     let output = link_output(stream);
     if let Some(o) = output
         && (!o.enabled || (!o.peers.is_empty() && !o.peers.contains(&peer.id)))
@@ -159,6 +203,9 @@ pub fn facilities(stream: &Stream) -> ShareSet {
 pub fn share(peer: &LinkPeer, stream: &Stream, facilities: ShareSet) -> ShareSet {
     if !visible(peer, stream) {
         return ShareSet::EMPTY;
+    }
+    if peer.cluster_node {
+        return facilities;
     }
     let output = link_output(stream)
         .and_then(|o| o.share.as_deref())

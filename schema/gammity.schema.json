@@ -5646,6 +5646,13 @@
                 "null"
               ]
             },
+            "stage": {
+              "description": "Inside a cluster, when `from` names nodes or groups: pull only from a node that runs\nthis stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own\nconfig), or from any node that has it (`any`, the default).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stream": {
               "description": "The id of the stream at the upstream. Default: the id of this stream.",
               "type": [

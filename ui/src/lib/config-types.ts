@@ -1648,6 +1648,10 @@ export type Input = {
   priority?: number | null;
   /** Inline form: the link id of the other server. Default: `inline`. */
   publisher?: string | null;
+  /** Inside a cluster, when `from` names nodes or groups: pull only from a node that runs
+   * this stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own
+   * config), or from any node that has it (`any`, the default). */
+  stage?: string | null;
   /** The id of the stream at the upstream. Default: the id of this stream. */
   stream?: string | null;
   /** Seconds without data before the provider counts as failed and the next one is used.

@@ -156,10 +156,19 @@ impl Listeners {
                         // Node-to-node routes: only cluster signatures, never sessions or tokens.
                         router = router.merge(gammity_api::cluster::peer_router(api.clone()));
                     }
-                    if link_role && let Some(api) = &self.api {
-                        // The gammity link: only signatures of `link.peers`, nothing else; it
-                        // answers 404 while no peer is configured.
-                        router = router.merge(gammity_api::link::peer_router(api.clone()));
+                    if (link_role || cluster_role)
+                        && let Some(api) = &self.api
+                    {
+                        // The gammity link: on a `link` listener only signatures of
+                        // `link.peers` (404 while no peer is configured), on a `cluster`
+                        // listener only those of the other cluster nodes (task 15.4).
+                        router = router.merge(gammity_api::link::peer_router_for(
+                            api.clone(),
+                            gammity_api::link::LinkListener {
+                                link: link_role,
+                                cluster: cluster_role,
+                            },
+                        ));
                     }
                     let cancel = CancellationToken::new();
                     let token = cancel.clone();

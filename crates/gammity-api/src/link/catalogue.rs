@@ -72,9 +72,10 @@ pub(crate) async fn describe(
     link.ensure_current(&config);
     // The grant is read from the config of this very moment, not from the last tick: a
     // stream that left the peer's grant is gone at once.
-    let (Some(peer), Some(stream)) = (config.link.peer(&sender.0), config.stream(&id)) else {
+    let (Some(peer), Some(stream)) = (grants::peer(&config, &sender.0), config.stream(&id)) else {
         return not_found();
     };
+    let peer = &*peer;
     if !grants::visible(peer, stream) {
         return not_found();
     }
@@ -152,6 +153,11 @@ pub fn entry(id: &str, snapshot: &Snapshot, share: ShareSet) -> LinkCatalogueEnt
         preview: f.preview.is_some() && share.contains(LinkShare::Preview),
         dvr: f.dvr.is_some()
             && (share.contains(LinkShare::Dvr) || share.contains(LinkShare::DvrMirror)),
+        codecs: if share.contains(LinkShare::Ts) {
+            descriptor::codecs(facts)
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -192,7 +198,7 @@ pub(crate) async fn catalogue(
     let link = api.link();
     let config = api.config().config();
     link.ensure_current(&config);
-    if config.link.peer(&sender.0).is_none() {
+    if grants::peer(&config, &sender.0).is_none() {
         return not_found();
     }
     if query.cursor.as_ref().is_some_and(|c| c.len() > 128) {

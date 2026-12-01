@@ -330,9 +330,10 @@ pub(crate) async fn serve(
 ) -> Response {
     let link = api.link();
     let config = api.config().config();
-    let Some(peer) = config.link.peer(&sender.0) else {
+    let Some(peer) = grants::peer(&config, &sender.0) else {
         return not_found();
     };
+    let peer = &*peer;
     let Some(epg) = api.epg() else {
         return not_found();
     };

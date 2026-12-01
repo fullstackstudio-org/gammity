@@ -108,8 +108,10 @@ export function describeItem(item: Obj): string {
       return str('path') ?? 'path not set';
     case 'dvb':
       return `adapter ${str('adapter') ?? '?'}${typeof item.pnr === 'number' ? `, program ${item.pnr}` : ''}`;
-    case 'gammity':
-      return `${str('from') ?? '?'} / ${str('stream') ?? '?'}`;
+    case 'gammity': {
+      const from = Array.isArray(item.from) ? (item.from as unknown[]).map(String).join(', ') : str('from');
+      return `${from || str('url') || '?'} / ${str('stream') ?? '?'}`;
+    }
     case 'transcode':
       return `${str('transcoder') ?? '?'} / ${str('rendition') ?? '?'}`;
     case 'http_ts':
