@@ -23,7 +23,18 @@ const OLD_SECRET: &str = "old-cluster-secret-0123456789abcdef-01";
 const OUTSIDER: &str = "other-cluster-secret-0123456789abcdef";
 const EDGE_KEY: &str = "edge-link-key-0123456789abcdef-0123456789";
 
-fn config() -> String {
+/// The config with `extra` more on-demand streams (`od000`, ...), all offered to `edge`.
+fn config_with(extra: usize) -> String {
+    let more: String = (0..extra)
+        .map(|i| {
+            format!(
+                r#", {{ "id": "od{i:03}", "on_demand": {{ "idle_timeout_s": 5 }},
+                     "inputs": [{{ "type": "file", "id": "f", "path": "{}" }}],
+                     "outputs": [ {{ "type": "link", "id": "link" }} ] }}"#,
+                fixture("h264_aac_spts.ts")
+            )
+        })
+        .collect();
     format!(
         r#"{{ "version": 1,
           "http": {{ "listeners": [ {{ "bind": "127.0.0.1:0" }},
@@ -37,6 +48,7 @@ fn config() -> String {
             {{ "id": "ch1", "inputs": [{{ "type": "file", "id": "f", "path": "{}" }}],
                "outputs": [ {{ "type": "link", "id": "link", "peers": ["edge"] }} ] }},
             {{ "id": "inner", "inputs": [{{ "type": "file", "id": "f", "path": "{}" }}] }}
+            {more}
           ] }}"#,
         fixture("h264_aac_spts.ts"),
         fixture("h264_aac_spts.ts"),
@@ -85,7 +97,11 @@ struct Rig {
 
 impl Rig {
     async fn start(tag: &str) -> Self {
-        let server = Server::start(tag, &config()).await;
+        Self::start_with(tag, 0).await
+    }
+
+    async fn start_with(tag: &str, extra: usize) -> Self {
+        let server = Server::start(tag, &config_with(extra)).await;
         let cluster = server.store.config().cluster.clone().unwrap();
         let service = gammity_api::cluster::ClusterService::new(&server.store, &cluster).unwrap();
         server.api.set_cluster(service);
@@ -267,4 +283,46 @@ async fn both_secrets_work_during_a_rotation() {
             "signed with one of the two secrets"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_is_not_rate_limited_when_it_reads_many_descriptors() {
+    // 120 streams a node relays at once: every descriptor in one burst, no 429 (a peer of
+    // the link gets one after its burst of 40).
+    let rig = Rig::start_with("cluster-link-burst", 120).await;
+    let node = node_keys(SECRET);
+    let edge = SigningKeys::single(LINK, EDGE_KEY.as_bytes());
+    // The tick knows the streams first.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rig
+        .status(&rig.cluster_only, &node, "b", "a", "/link/v1/streams/od119")
+        .await
+        != StatusCode::OK
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "od119 never described"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for round in 0..2 {
+        for i in 0..120 {
+            let path = format!("/link/v1/streams/od{i:03}");
+            let s = rig.status(&rig.cluster_only, &node, "b", "a", &path).await;
+            assert_eq!(s, StatusCode::OK, "round {round}, stream {i}");
+        }
+    }
+    let mut limited = false;
+    for i in 0..120 {
+        let path = format!("/link/v1/streams/od{i:03}");
+        if rig
+            .status(&rig.link_only, &edge, "edge", "origin", &path)
+            .await
+            == StatusCode::TOO_MANY_REQUESTS
+        {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "a link peer still has its rate limit");
 }

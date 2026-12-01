@@ -11,9 +11,9 @@ use crate::model::{
 };
 use crate::secret::Secret;
 
-/// The warning for a component filter next to a shared archive.
 /// The stages a `gammity` input can ask for inside a cluster.
 const GAMMITY_STAGES: [&str; 4] = ["any", "ingest", "transcode", "local"];
+/// The warning for a component filter next to a shared archive.
 const ARCHIVE_UNFILTERED: &str = "applies to the live transport stream only: the archive (share dvr, dvr_mirror) is served unfiltered; remove dvr and dvr_mirror from the share if the filtered components must not reach the peer";
 
 impl Validator {

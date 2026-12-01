@@ -14,16 +14,17 @@
 //! leaves a provider that works for a better ranked one; stickiness makes the choice after a
 //! short failure or a rebuild of the source land on the same node.
 //!
-//! **Assignments** (task 15.7): [`ClusterResolver::assignment_moved`] forgets the sticky
-//! choices and wakes every source at once, so a stage that moved to another node is followed
-//! immediately (the old node no longer runs the stage: it is `missing` for the input, which
-//! leaves it).
+//! **Assignments** (tasks 15.6/15.7): when the assignment generation of the
+//! [`ClusterService`] moves, every source is woken, the sticky choices made before stop
+//! counting, and a source whose working provider is no longer the best choice leaves it once
+//! ([`ProviderResolver::should_move`]); a node that no longer runs the stage is `missing` for
+//! the input, which leaves it anyway. Stickiness is recorded when data arrives, not when a
+//! ranking is asked for.
 //!
 //! Providers of `from` that are not cluster nodes (link upstreams) follow, ranked by the
 //! standalone resolver. Without a controller nothing changes: `from` is static.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use gammity_core::{ProviderChoice, ProviderResolver, ProviderState};
@@ -129,10 +130,9 @@ pub struct ClusterResolver {
     cluster: ClusterService,
     state: LinkState,
     stage: Option<String>,
-    /// The node each stream was pulled from last.
-    sticky: Mutex<HashMap<String, String>>,
-    /// The assignment generation seen last.
-    assignment: AtomicU64,
+    /// Per stream: the node the input received data from last, and the assignment
+    /// generation of that moment.
+    sticky: Mutex<HashMap<String, (String, u64)>>,
 }
 
 impl ClusterResolver {
@@ -145,84 +145,81 @@ impl ClusterResolver {
             state,
             stage,
             sticky: Mutex::new(HashMap::new()),
-            assignment: AtomicU64::new(0),
         }
     }
 
-    /// The hook of the scheduler (task 15.7): when the assignment generation moved, the
-    /// sticky choices are forgotten and every source ranks again at once.
-    pub fn assignment_moved(&self, generation: u64) {
-        if self.assignment.swap(generation, Ordering::Relaxed) != generation {
-            self.sticky
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            self.state.bump();
-        }
+    fn sticky(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, u64)>> {
+        self.sticky.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The facts of the nodes in `ids` for `stream`.
-    fn facts(&self, stream: &str, ids: &[String]) -> Vec<NodeFacts> {
-        let view = self.cluster.view();
-        ids.iter()
-            .map(|id| {
-                let peer = view.peer(id);
-                let entry = peer
-                    .and_then(|p| p.catalogue.as_ref())
-                    .and_then(|c| c.streams.iter().find(|e| e.id == stream));
-                NodeFacts {
-                    id: id.clone(),
-                    state: peer.map_or(NodeState::Down, |p| p.state),
-                    load: peer
-                        .and_then(|p| p.status.as_deref())
-                        .map_or(0.0, node_load),
-                    catalogue_known: peer.is_some_and(|p| p.catalogue.is_some()),
-                    stage: entry.map(|e| e.stage.clone()),
+    /// The nodes of `from` (groups replaced by their members, without this node) and the
+    /// other providers, from the running config.
+    fn split(&self, from: &[String]) -> (Vec<String>, Vec<String>) {
+        let config = self.state.config();
+        let Some(cluster) = config.cluster.as_ref() else {
+            return (Vec::new(), from.to_vec());
+        };
+        let mut nodes: Vec<String> = Vec::new();
+        let mut others: Vec<String> = Vec::new();
+        let push = |list: &mut Vec<String>, id: &String| {
+            if *id != cluster.id && !list.contains(id) {
+                list.push(id.clone());
+            }
+        };
+        for p in from {
+            if let Some(group) = cluster.groups.iter().find(|g| g.id == *p) {
+                for n in &group.nodes {
+                    push(&mut nodes, n);
                 }
-            })
-            .collect()
+            } else if cluster.node(p).is_some() {
+                push(&mut nodes, p);
+            } else {
+                push(&mut others, p);
+            }
+        }
+        (nodes, others)
+    }
+
+    /// The facts of the nodes in `ids` for `stream`, read under the view's lock.
+    fn facts(&self, stream: &str, ids: &[String]) -> Vec<NodeFacts> {
+        self.cluster.with_view(|view| {
+            ids.iter()
+                .map(|id| {
+                    let peer = view.peer(id);
+                    NodeFacts {
+                        id: id.clone(),
+                        state: peer.map_or(NodeState::Down, |p| p.state),
+                        load: peer
+                            .and_then(|p| p.status.as_deref())
+                            .map_or(0.0, node_load),
+                        catalogue_known: peer.is_some_and(|p| p.catalogue.is_some()),
+                        stage: peer
+                            .and_then(|p| p.catalogue_entry(stream))
+                            .map(|e| e.stage.clone()),
+                    }
+                })
+                .collect()
+        })
     }
 }
 
 impl ProviderResolver for ClusterResolver {
     fn rank(&self, stream: &str, from: &[String]) -> Vec<ProviderChoice> {
-        let cluster = self.cluster.current();
-        let mut nodes: Vec<String> = Vec::new();
-        let mut others: Vec<String> = Vec::new();
-        for p in from {
-            if let Some(group) = cluster.groups.iter().find(|g| g.id == *p) {
-                for n in &group.nodes {
-                    if *n != cluster.id && !nodes.contains(n) {
-                        nodes.push(n.clone());
-                    }
-                }
-            } else if cluster.node(p).is_some() {
-                if *p != cluster.id && !nodes.contains(p) {
-                    nodes.push(p.clone());
-                }
-            } else if !others.contains(p) {
-                others.push(p.clone());
-            }
-        }
+        let (nodes, others) = self.split(from);
         let facts = self.facts(stream, &nodes);
+        let generation = self.cluster.assignment_generation();
+        // A choice made before the assignments moved no longer counts.
         let sticky = self
-            .sticky
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .sticky()
             .get(stream)
-            .cloned();
+            .filter(|(_, g)| *g >= generation)
+            .map(|(n, _)| n.clone());
         let ranked = rank_nodes(&facts, self.stage.as_deref(), sticky.as_deref(), |node| {
             self.state
                 .rank(stream, &[node.to_owned()])
                 .pop()
                 .map_or(ProviderState::Pending, |c| c.state)
         });
-        if let Some(first) = ranked.first().filter(|c| c.state == ProviderState::Ready) {
-            self.sticky
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(stream.to_owned(), first.provider.clone());
-        }
         if others.is_empty() {
             return ranked;
         }
@@ -242,6 +239,31 @@ impl ProviderResolver for ClusterResolver {
 
     fn changes(&self) -> watch::Receiver<u64> {
         self.state.changes()
+    }
+
+    fn should_move(&self, stream: &str, from: &[String], current: &str) -> bool {
+        let generation = self.cluster.assignment_generation();
+        let moved = self
+            .sticky()
+            .get(stream)
+            .is_some_and(|(_, g)| *g < generation);
+        if !moved {
+            return false;
+        }
+        let ranked = self.rank(stream, from);
+        // Asked once per move of the assignments: the answer stands until the next one.
+        if let Some(entry) = self.sticky().get_mut(stream) {
+            entry.1 = generation;
+        }
+        ranked
+            .first()
+            .is_some_and(|c| c.state == ProviderState::Ready && c.provider != current)
+    }
+
+    fn pulled(&self, stream: &str, provider: &str) {
+        let generation = self.cluster.assignment_generation();
+        self.sticky()
+            .insert(stream.to_owned(), (provider.to_owned(), generation));
     }
 }
 

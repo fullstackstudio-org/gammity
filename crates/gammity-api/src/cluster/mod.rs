@@ -115,6 +115,8 @@ struct Inner {
     link_ring: Arc<link_keys::NodeRing>,
     /// Moves when a node changed state or its catalogue changed (not on load changes).
     changes: tokio::sync::watch::Sender<u64>,
+    /// The assignment generation of the scheduler.
+    assignments: tokio::sync::watch::Sender<u64>,
 }
 
 /// The cluster membership of this node. Cheap to clone; clones share state.
@@ -258,6 +260,7 @@ impl ClusterService {
                 link_keys,
                 link_ring,
                 changes: tokio::sync::watch::channel(0).0,
+                assignments: tokio::sync::watch::channel(0).0,
             }),
         })
     }
@@ -385,6 +388,37 @@ impl ClusterService {
             Some(c) => !c.identity_eq(&self.inner.boot),
             None => true,
         }
+    }
+
+    /// Runs `f` on the view without copying it.
+    pub fn with_view<T>(&self, f: impl FnOnce(&ClusterView) -> T) -> T {
+        f(&self
+            .inner
+            .view
+            .read()
+            .unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The assignment generation of the scheduler (task 15.6/15.7): moves when the stages
+    /// of streams move between nodes, and every `gammity` input that pulls from nodes ranks
+    /// its providers again at once.
+    #[must_use]
+    pub fn assignment_generation(&self) -> u64 {
+        *self.inner.assignments.borrow()
+    }
+
+    /// Notified with the assignment generation whenever it moves.
+    #[must_use]
+    pub fn assignment_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.assignments.subscribe()
+    }
+
+    /// Sets the assignment generation (the scheduler's hook); a new value wakes the
+    /// resolvers.
+    pub fn set_assignment_generation(&self, generation: u64) {
+        self.inner
+            .assignments
+            .send_if_modified(|g| std::mem::replace(g, generation) != generation);
     }
 
     /// A copy of the view (for the API; the copy is cheap: documents are shared).

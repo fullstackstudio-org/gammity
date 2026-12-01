@@ -58,6 +58,8 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const STABLE: Duration = Duration::from_secs(30);
 /// How long the stream picker's catalogue of an upstream is reused.
 const PICKER_TTL: Duration = Duration::from_secs(5);
+/// How long a failed catalogue read is answered from memory.
+const PICKER_FAIL_TTL: Duration = Duration::from_secs(3);
 /// Most streams the picker lists (and pages read for it).
 const PICKER_MAX_STREAMS: usize = 5000;
 /// How long a stream that left the catalogue of a mirrored upstream is still derived.
@@ -193,6 +195,9 @@ pub struct Upstream {
     cancel: CancellationToken,
     fetches: AtomicU64,
     hub: Arc<watch::Sender<u64>>,
+    /// Node upstreams: per stream, the catalogue generation its descriptor was fetched at
+    /// (kept across reconnects, so a new connection refetches only what moved).
+    fetched_at: Mutex<HashMap<String, u64>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -231,6 +236,7 @@ impl Upstream {
             cancel: parent.child_token(),
             fetches: AtomicU64::new(0),
             hub,
+            fetched_at: Mutex::new(HashMap::new()),
         })
     }
 
@@ -656,7 +662,12 @@ pub fn upstreams_of(config: &Config) -> BTreeMap<String, LinkUpstream> {
 struct InputEntry {
     stats: Weak<GammityStats>,
     upstream_stream: String,
+    /// `from` as configured (groups included), for the resolver.
+    from: Vec<String>,
+    /// `from` with the groups replaced by their nodes, for the fallback ranking.
     providers: Vec<String>,
+    /// The resolver of the input's source (the factory holds it; weak, so no cycle).
+    resolver: Option<Weak<dyn gammity_core::ProviderResolver>>,
 }
 
 struct StateInner {
@@ -667,6 +678,10 @@ struct StateInner {
     upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
     inputs: Mutex<BTreeMap<(String, String), InputEntry>>,
     picker: Mutex<HashMap<String, (Instant, Arc<LinkUpstreamCatalogue>)>>,
+    /// Catalogue reads that failed lately (kept for [`PICKER_FAIL_TTL`]).
+    picker_failed: Mutex<HashMap<String, (Instant, String)>>,
+    /// One catalogue read per upstream at a time; the others wait for its answer.
+    picker_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     parent: Mutex<CancellationToken>,
     applied: Mutex<Option<Arc<Config>>>,
     last_refresh: Mutex<Option<Instant>>,
@@ -707,6 +722,8 @@ impl LinkState {
                 upstreams: Mutex::new(HashMap::new()),
                 inputs: Mutex::new(BTreeMap::new()),
                 picker: Mutex::new(HashMap::new()),
+                picker_failed: Mutex::new(HashMap::new()),
+                picker_flight: Mutex::new(HashMap::new()),
                 parent: Mutex::new(CancellationToken::new()),
                 applied: Mutex::new(None),
                 last_refresh: Mutex::new(None),
@@ -737,6 +754,7 @@ impl LinkState {
         self.apply(&self.inner.store.effective());
         let hub = Arc::clone(&self.inner.changed);
         let mut changes = service.changes();
+        let mut assignments = service.assignment_changes();
         let parent = lock(&self.inner.parent).clone();
         tokio::spawn(async move {
             loop {
@@ -746,9 +764,14 @@ impl LinkState {
                         if changed.is_err() {
                             return;
                         }
-                        hub.send_modify(|n| *n += 1);
+                    }
+                    changed = assignments.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
                     }
                 }
+                hub.send_modify(|n| *n += 1);
             }
         });
     }
@@ -757,11 +780,6 @@ impl LinkState {
     #[must_use]
     pub fn cluster(&self) -> Option<&crate::cluster::ClusterService> {
         self.inner.cluster.get()
-    }
-
-    /// Wakes every resolver and source (a ranking may have changed).
-    pub(crate) fn bump(&self) {
-        self.inner.changed.send_modify(|n| *n += 1);
     }
 
     /// The running config.
@@ -917,6 +935,8 @@ impl LinkState {
         }
         drop(running);
         lock(&self.inner.picker).clear();
+        lock(&self.inner.picker_failed).clear();
+        lock(&self.inner.picker_flight).clear();
         self.inner.changed.send_modify(|n| *n += 1);
     }
 
@@ -929,6 +949,8 @@ impl LinkState {
         input: &str,
         upstream_stream: &str,
         providers: &[String],
+        from: &[String],
+        resolver: Option<Weak<dyn gammity_core::ProviderResolver>>,
     ) -> Arc<GammityStats> {
         let mut inputs = lock(&self.inner.inputs);
         inputs.retain(|_, e| e.stats.strong_count() > 0);
@@ -942,7 +964,9 @@ impl LinkState {
             InputEntry {
                 stats: Arc::downgrade(&stats),
                 upstream_stream: upstream_stream.to_owned(),
+                from: from.to_vec(),
                 providers: providers.to_vec(),
+                resolver,
             },
         );
         stats
@@ -1015,7 +1039,16 @@ impl LinkState {
             .map(|u| u.view())
             .collect();
         upstreams.sort_by(|a, b| a.id.cmp(&b.id));
-        type Entry = (String, String, String, Vec<String>, Arc<GammityStats>);
+        type Ranker = Option<Arc<dyn gammity_core::ProviderResolver>>;
+        type Entry = (
+            String,
+            String,
+            String,
+            Vec<String>,
+            Vec<String>,
+            Ranker,
+            Arc<GammityStats>,
+        );
         let entries: Vec<Entry> = lock(&self.inner.inputs)
             .iter()
             .filter_map(|((stream, input), e)| {
@@ -1023,48 +1056,56 @@ impl LinkState {
                     stream.clone(),
                     input.clone(),
                     e.upstream_stream.clone(),
+                    e.from.clone(),
                     e.providers.clone(),
+                    e.resolver.as_ref().and_then(Weak::upgrade),
                     e.stats.upgrade()?,
                 ))
             })
             .collect();
         let inputs = entries
             .into_iter()
-            .map(|(stream, input, upstream_stream, providers, stats)| {
-                let info = stats.info();
-                let cluster_hop = info
-                    .provider
-                    .as_deref()
-                    .and_then(|p| self.upstream(p))
-                    .is_some_and(|u| u.is_node());
-                let ranked = self.rank(&upstream_stream, &providers);
-                LinkInputView {
-                    stream,
-                    input,
-                    upstream_stream,
-                    state: info.state.to_owned(),
-                    reason: info.reason,
-                    provider: info.provider,
-                    transport: info.transport.to_owned(),
-                    generation: info.generation,
-                    via: info.via,
-                    reconnects: stats.reconnects.get(),
-                    bytes: stats.bytes.get(),
-                    bitrate_bps: stats.bitrate_bps(),
-                    cluster_hop,
-                    providers: ranked
-                        .iter()
-                        .map(|c| LinkProviderView {
-                            id: c.provider.clone(),
-                            state: provider_name(&c.state).to_owned(),
-                            error: match &c.state {
-                                ProviderState::Down(e) => Some(e.clone()),
-                                _ => None,
-                            },
-                        })
-                        .collect(),
-                }
-            })
+            .map(
+                |(stream, input, upstream_stream, from, providers, resolver, stats)| {
+                    let info = stats.info();
+                    let cluster_hop = info
+                        .provider
+                        .as_deref()
+                        .and_then(|p| self.upstream(p))
+                        .is_some_and(|u| u.is_node());
+                    // The ranking the source itself sees (the cluster's for nodes).
+                    let ranked = match &resolver {
+                        Some(r) => r.rank(&upstream_stream, &from),
+                        None => self.rank(&upstream_stream, &providers),
+                    };
+                    LinkInputView {
+                        stream,
+                        input,
+                        upstream_stream,
+                        state: info.state.to_owned(),
+                        reason: info.reason,
+                        provider: info.provider,
+                        transport: info.transport.to_owned(),
+                        generation: info.generation,
+                        via: info.via,
+                        reconnects: stats.reconnects.get(),
+                        bytes: stats.bytes.get(),
+                        bitrate_bps: stats.bitrate_bps(),
+                        cluster_hop,
+                        providers: ranked
+                            .iter()
+                            .map(|c| LinkProviderView {
+                                id: c.provider.clone(),
+                                state: provider_name(&c.state).to_owned(),
+                                error: match &c.state {
+                                    ProviderState::Down(e) => Some(e.clone()),
+                                    _ => None,
+                                },
+                            })
+                            .collect(),
+                    }
+                },
+            )
             .collect();
         (upstreams, inputs)
     }
@@ -1190,14 +1231,48 @@ impl LinkState {
         &self,
         id: &str,
     ) -> Result<Option<Arc<LinkUpstreamCatalogue>>, String> {
-        if let Some((at, cached)) = lock(&self.inner.picker).get(id)
-            && at.elapsed() < PICKER_TTL
-        {
-            return Ok(Some(Arc::clone(cached)));
+        let cached = || -> Option<Result<Option<Arc<LinkUpstreamCatalogue>>, String>> {
+            if let Some((at, c)) = lock(&self.inner.picker).get(id)
+                && at.elapsed() < PICKER_TTL
+            {
+                return Some(Ok(Some(Arc::clone(c))));
+            }
+            if let Some((at, e)) = lock(&self.inner.picker_failed).get(id)
+                && at.elapsed() < PICKER_FAIL_TTL
+            {
+                return Some(Err(e.clone()));
+            }
+            None
+        };
+        if let Some(answer) = cached() {
+            return answer;
         }
         let Some(up) = self.upstream(id) else {
             return Ok(None);
         };
+        // Single flight: whoever comes second waits for the first read and takes its answer.
+        let flight = Arc::clone(
+            lock(&self.inner.picker_flight)
+                .entry(id.to_owned())
+                .or_default(),
+        );
+        let _turn = flight.lock().await;
+        if let Some(answer) = cached() {
+            return answer;
+        }
+        let answer = self.read_picker(id, &up).await;
+        if let Err(e) = &answer {
+            lock(&self.inner.picker_failed).insert(id.to_owned(), (Instant::now(), e.clone()));
+        }
+        answer.map(Some)
+    }
+
+    /// Reads the catalogue of `up` for the picker and caches it.
+    async fn read_picker(
+        &self,
+        id: &str,
+        up: &Upstream,
+    ) -> Result<Arc<LinkUpstreamCatalogue>, String> {
         let Some(api) = up.api() else {
             let (state, error) = up.state();
             return Err(error.unwrap_or_else(|| format!("the upstream is {}", state.as_str())));
@@ -1210,7 +1285,8 @@ impl LinkState {
             truncated,
         });
         lock(&self.inner.picker).insert(id.to_owned(), (Instant::now(), Arc::clone(&answer)));
-        Ok(Some(answer))
+        lock(&self.inner.picker_failed).remove(id);
+        Ok(answer)
     }
 }
 
@@ -1373,14 +1449,12 @@ async fn node_session(
     let mut mirrored_rx = up.mirrored.subscribe();
     let mut refresh_rx = up.refresh.subscribe();
     let mut changes = cluster.changes();
-    // Per stream: the catalogue generation its descriptor was fetched at.
-    let mut fetched_at: HashMap<String, u64> = HashMap::new();
     let mut catalogue_read: Option<u64> = None;
     loop {
         changes.borrow_and_update();
         let wanted = wanted_rx.borrow_and_update().clone();
         up.forget_unwanted(&wanted);
-        fetched_at.retain(|id, _| wanted.contains(id));
+        lock(&up.fetched_at).retain(|id, _| wanted.contains(id));
         let (state, seen, catalogue) = {
             let view = cluster.view();
             let peer = view.peer(&up.id);
@@ -1399,20 +1473,23 @@ async fn node_session(
             }
         }
         let mut refetch = Vec::new();
-        for id in &wanted {
-            let now = match &catalogue {
-                None => UNKNOWN_GENERATION,
-                Some(c) => c
-                    .streams
-                    .iter()
-                    .find(|e| e.id == *id)
-                    .map_or(ABSENT_GENERATION, |e| e.link_generation),
-            };
-            let stale = up.slot(id).is_none()
-                || (now != UNKNOWN_GENERATION && fetched_at.get(id) != Some(&now));
-            if stale {
-                refetch.push(id.clone());
-                fetched_at.insert(id.clone(), now);
+        {
+            let mut fetched_at = lock(&up.fetched_at);
+            for id in &wanted {
+                let now = match &catalogue {
+                    None => UNKNOWN_GENERATION,
+                    Some(c) => c
+                        .streams
+                        .iter()
+                        .find(|e| e.id == *id)
+                        .map_or(ABSENT_GENERATION, |e| e.link_generation),
+                };
+                let stale = up.slot(id).is_none()
+                    || (now != UNKNOWN_GENERATION && fetched_at.get(id) != Some(&now));
+                if stale {
+                    refetch.push(id.clone());
+                    fetched_at.insert(id.clone(), now);
+                }
             }
         }
         match up.guarded(fetch_descriptors(up, api, refetch)).await {
@@ -1474,7 +1551,7 @@ async fn session(
     let mut refresh_rx = up.refresh.subscribe();
     loop {
         // The cursor to follow from: one entry of the catalogue is all that is needed.
-        let mut cursor = match up.guarded(api.catalogue(None, 1)).await {
+        let mut cursor = match up.guarded(patient(|| api.catalogue(None, 1))).await {
             None => return Ended::Cancelled,
             Some(Ok(page)) => {
                 up.set_epg_revision(&page.epg_revision);
@@ -1504,7 +1581,10 @@ async fn session(
         loop {
             let watching = {
                 let api = Arc::clone(api);
-                tokio::spawn(async move { api.watch(cursor, WATCH_WAIT).await })
+                tokio::spawn(async move {
+                    let api = &api;
+                    patient(|| api.watch(cursor, WATCH_WAIT)).await
+                })
             };
             let mut watching = watching;
             // A watch is never cancelled to react to a new wanted stream (the publisher
@@ -1627,6 +1707,37 @@ async fn sync_catalogue(
     Ok(())
 }
 
+/// How often a request the peer refused as too many (a signed `429`, or a signed `503
+/// busy`) is asked again before the failure counts.
+const PATIENT_TRIES: u32 = 6;
+/// The pause before the first repeat (it grows with each repeat).
+const PATIENT_PAUSE: Duration = Duration::from_secs(1);
+
+/// Whether `e` says "too many requests, slow down" (the peer verified us: nothing is wrong
+/// with the connection).
+fn slow_down(e: &FetchError) -> bool {
+    matches!(e, FetchError::Busy) || e.signed_status() == Some(429)
+}
+
+/// Runs `call` and repeats it behind a growing pause while the peer says to slow down, so a
+/// rate limit pauses the session instead of ending it (and refetching everything).
+pub(crate) async fn patient<T, F, Fut>(mut call: F) -> Result<T, FetchError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, FetchError>>,
+{
+    let mut tries = 0;
+    loop {
+        match call().await {
+            Err(e) if slow_down(&e) && tries < PATIENT_TRIES => {
+                tries += 1;
+                tokio::time::sleep(PATIENT_PAUSE.saturating_mul(tries)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Entries asked for per catalogue page.
 const CATALOGUE_PAGE: usize = 500;
 /// Most pages of one catalogue read: enough for [`PICKER_MAX_STREAMS`] plus a few short pages.
@@ -1655,7 +1766,7 @@ pub(crate) async fn read_catalogue(
         let mut seen: HashSet<String> = HashSet::new();
         let mut next: Option<String> = None;
         for page_no in 0..CATALOGUE_MAX_PAGES {
-            let page = api.catalogue(next.as_deref(), CATALOGUE_PAGE).await?;
+            let page = patient(|| api.catalogue(next.as_deref(), CATALOGUE_PAGE)).await?;
             if page_no == 0 {
                 out.generation = page.catalogue_generation;
             }
@@ -1704,7 +1815,7 @@ async fn fetch_descriptors(
         let api = Arc::clone(api);
         let etag = up.etag_of(&id);
         async move {
-            let r = api.descriptor(&id, etag.as_deref()).await;
+            let r = patient(|| api.descriptor(&id, etag.as_deref())).await;
             (id, r)
         }
     }))
@@ -2475,6 +2586,39 @@ mod tests {
             on_air: true,
             ..LinkCatalogueEntry::default()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limit_pauses_a_request_instead_of_failing_it() {
+        use std::sync::atomic::AtomicU32;
+        let calls = AtomicU32::new(0);
+        let r: Result<u32, FetchError> = super::patient(|| async {
+            match calls.fetch_add(1, Ordering::Relaxed) {
+                0 => Err(FetchError::Unreachable("HTTP 429".to_owned())),
+                1 => Err(FetchError::Busy),
+                n => Ok(n),
+            }
+        })
+        .await;
+        assert_eq!(r.unwrap(), 2);
+        // Another failure is not repeated.
+        let calls = AtomicU32::new(0);
+        let r: Result<u32, FetchError> = super::patient(|| async {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(FetchError::Unreachable("HTTP 404".to_owned()))
+        })
+        .await;
+        assert!(r.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        // A peer that keeps saying slow down fails in the end.
+        let calls = AtomicU32::new(0);
+        let r: Result<u32, FetchError> = super::patient(|| async {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(FetchError::Busy)
+        })
+        .await;
+        assert!(r.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), super::PATIENT_TRIES + 1);
     }
 
     #[tokio::test(start_paused = true)]

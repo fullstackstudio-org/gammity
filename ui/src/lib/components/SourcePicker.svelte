@@ -174,12 +174,12 @@
   // ---- other gammity servers ----------------------------------------------------------------
   // One searchable catalogue of the other nodes of the cluster and the link upstreams
   // (`GET /sources`), with the health of each provider. Inside the cluster the transport is
-  // chosen automatically; from a link upstream the stream comes over HTTP-TS.
+  // chosen automatically; from a link upstream the stream comes over HTTP-TS (the only
+  // transport of the link so far; SRT follows, and with it a choice here).
 
   let gQuery = $state('');
   let sources = $state<SourceCatalogue | null>(null);
   let sourcesError = $state<string | null>(null);
-  let transport = $state<'auto' | 'http'>('auto');
   $effect(() => {
     const q = gQuery.trim();
     if (tab !== 'gammity') return;
@@ -206,20 +206,8 @@
   let chosenEntry = $state<SourceEntry | null>(null);
   const choose = (e: SourceEntry) => {
     chosenEntry = e;
-    const input: Obj = { type: 'gammity', id: freeId('gammity'), from: [e.provider], stream: e.stream };
-    if (e.provider_kind === 'upstream' && transport === 'http') input.transport = 'http';
-    value = input as InputConfig;
+    value = { type: 'gammity', id: freeId('gammity'), from: [e.provider], stream: e.stream } as InputConfig;
   };
-  // A change of the transport applies to the chosen stream at once.
-  $effect(() => {
-    const t = transport;
-    const e = chosenEntry;
-    if (tab !== 'gammity' || !e || !isEntry(e) || e.provider_kind !== 'upstream') return;
-    const v = { ...(value as Obj) };
-    if (t === 'http') v.transport = 'http';
-    else delete v.transport;
-    if ((value as Obj).transport !== v.transport) value = v as InputConfig;
-  });
   const failing = $derived((sources?.providers ?? []).filter((p) => p.error || p.state !== 'up'));
 
   // ---- probe (when the server has the endpoint) ----------------------------------------------
@@ -342,12 +330,7 @@
       <div class="tools">
         <input class="field compact grow" type="search" placeholder="Search name, id, server or codec" aria-label="Search streams" bind:value={gQuery} />
         {#if chosenEntry?.provider_kind === 'upstream'}
-          <label class="sel"><span class="t-label">Transport</span>
-            <select class="field compact" bind:value={transport} aria-label="Transport">
-              <option value="auto">Automatic (HTTP-TS)</option>
-              <option value="http">HTTP-TS</option>
-            </select>
-          </label>
+          <span class="t-meta">Transport: HTTP-TS over the link.</span>
         {:else if chosenEntry?.provider_kind === 'node'}
           <span class="t-meta">Inside the cluster the transport is chosen automatically.</span>
         {/if}

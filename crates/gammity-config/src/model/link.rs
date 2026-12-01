@@ -165,8 +165,8 @@ pub struct LinkPeer {
 
 impl LinkPeer {
     /// The implicit peer entry of the cluster node `id` (task 15.4): every stream, every
-    /// share including `dvr_mirror`, no address list, no filter. Its key is never used: the
-    /// keys of cluster nodes come from the cluster secret.
+    /// share including `dvr_mirror`, no address list, no filter and no limit on concurrent
+    /// pulls. Its key is never used: the keys of cluster nodes come from the cluster secret.
     #[must_use]
     pub fn cluster_node(id: &str) -> Self {
         Self {
@@ -176,7 +176,7 @@ impl LinkPeer {
             streams: LinkStreams::Keyword(LinkStreamsKeyword::All),
             share: LinkShare::ALL.to_vec(),
             allow: Vec::new(),
-            max_streams: max_streams::get(),
+            max_streams: u32::MAX,
             enabled: true,
             filter: super::ComponentFilter::default(),
             cluster_node: true,

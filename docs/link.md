@@ -456,6 +456,10 @@ In a cluster every other node is an implicit peer and upstream, with keys from t
 `cluster` listeners only; `from` may name nodes and groups, and the cluster view ranks them. No `link` section is
 needed. See [Streams between nodes](cluster.md#streams-between-nodes-the-cluster-on-the-link).
 
+A request the publisher answers with a signed `429` (rate limited) or a signed `503 busy` is asked again behind a
+growing pause (1 s, 2 s, ... six times) instead of ending the connection, so a busy publisher slows the subscriber
+down without making it read everything again.
+
 ### Picking a stream
 
 `GET /api/v1/sources?kind=gammity&q=` (every dashboard role) is one searchable list of the streams of the other

@@ -11,6 +11,8 @@
 //!
 //! [`limit`] runs behind it, for verified requests: a token bucket per peer on every route
 //! except the TS (whose concurrency `max_streams` bounds), answered with a signed `429`.
+//! Other cluster nodes are not limited (they hold the cluster secret, and a node pulls the
+//! descriptors of every stream it relays at once).
 //!
 //! Nothing else is accepted here: no session cookie, no API token, no play token, no cluster
 //! signature; and a link signature means nothing on any other route.
@@ -260,7 +262,12 @@ pub(crate) async fn limit(State(api): State<ApiState>, request: Request, next: N
     let is_ts = path.ends_with("/ts") || (path.contains("/streams/") && path.contains("/dvr/"));
     if !is_ts && let Some(PeerSender(peer)) = request.extensions().get::<PeerSender>().cloned() {
         let link = api.link();
-        if !link.inner.limiter.take(&peer, Instant::now()) {
+        let node = request
+            .extensions()
+            .get::<LinkListener>()
+            .is_some_and(|l| l.cluster)
+            && link.cluster_link().is_some_and(|c| c.ring.is_node(&peer));
+        if !node && !link.inner.limiter.take(&peer, Instant::now()) {
             link.refused(&peer, "rate_limited", None);
             let mut r = refuse(
                 StatusCode::TOO_MANY_REQUESTS,

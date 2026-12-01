@@ -103,9 +103,9 @@ test('a stream of another gammity server is picked from the merged catalogue', a
   await step(page).getByLabel('Search streams').fill('hevc');
   await expect(list.getByRole('button')).toHaveCount(1);
   expect(asked).toContain('hevc');
-  // A link upstream: the transport can be chosen (HTTP-TS).
+  // A link upstream: the stream comes over HTTP-TS.
   await list.getByRole('button', { name: /World News/ }).click();
-  await step(page).getByLabel('Transport').selectOption('http');
+  await expect(step(page).getByText('Transport: HTTP-TS over the link.')).toBeVisible();
   await expect(wizard(page).getByRole('button', { name: 'Next' })).toBeEnabled();
   // A cluster node: the transport is automatic.
   await step(page).getByLabel('Search streams').fill('');

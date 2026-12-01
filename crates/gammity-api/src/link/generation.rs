@@ -30,6 +30,11 @@ use tokio::sync::watch;
 use super::descriptor::{StreamFacts, limit_ranges, quantize_peak};
 use super::grants::{self, ShareSet};
 
+/// The grant class every other node of the cluster shares (task 15.4): one map and one set of
+/// changes for all of them, whatever the number of nodes. No configured peer id can look like
+/// this (ids start with a letter or digit).
+pub const CLUSTER_CLASS: &str = "\u{0}cluster";
+
 /// Changes remembered; an older cursor answers `reset`.
 pub const RING: usize = 4096;
 
@@ -204,6 +209,16 @@ impl Generations {
         }
     }
 
+    /// The key `peer` is kept under: the shared class for another node of the cluster.
+    fn class<'a>(s: &State, peer: &'a str) -> &'a str {
+        let node = s
+            .config
+            .as_ref()
+            .and_then(|c| c.cluster.as_ref())
+            .is_some_and(|c| crate::cluster::link_keys::is_other_node(c, peer));
+        if node { CLUSTER_CLASS } else { peer }
+    }
+
     fn bump_catalogue(s: &mut State, peer: &str) {
         *s.catalogue.entry(peer.to_owned()).or_insert(0) += 1;
     }
@@ -214,8 +229,18 @@ impl Generations {
         }
         let mut fresh: HashMap<String, HashMap<String, ShareSet>> = HashMap::new();
         let mut fresh_filters: HashMap<String, HashMap<String, u64>> = HashMap::new();
-        for peer in grants::peers(config) {
-            let peer = &*peer;
+        let cluster_peer = config
+            .cluster
+            .as_ref()
+            .filter(|c| c.nodes.iter().any(|n| n.id != c.id))
+            .map(|_| gammity_config::model::LinkPeer::cluster_node(CLUSTER_CLASS));
+        for peer in config
+            .link
+            .peers
+            .iter()
+            .filter(|p| p.enabled)
+            .chain(cluster_peer.as_ref())
+        {
             let mut streams = HashMap::new();
             let mut filters = HashMap::new();
             for stream in &config.streams {
@@ -420,13 +445,15 @@ impl Generations {
     /// What `peer` may read of stream `id`, or `None` when the stream does not exist for it.
     #[must_use]
     pub fn grant(&self, peer: &str, id: &str) -> Option<ShareSet> {
-        self.lock().grants.get(peer)?.get(id).copied()
+        let s = self.lock();
+        s.grants.get(Self::class(&s, peer))?.get(id).copied()
     }
 
     /// The catalogue generation of `peer`.
     #[must_use]
     pub fn catalogue_generation(&self, peer: &str) -> u64 {
-        self.lock().catalogue.get(peer).copied().unwrap_or(0)
+        let s = self.lock();
+        s.catalogue.get(Self::class(&s, peer)).copied().unwrap_or(0)
     }
 
     /// One page of the catalogue of `peer`: the streams after `after` (exclusive, ordered by
@@ -439,7 +466,7 @@ impl Generations {
         limit: usize,
     ) -> (Vec<(String, Snapshot, ShareSet)>, Option<String>) {
         let s = self.lock();
-        let Some(grants) = s.grants.get(peer) else {
+        let Some(grants) = s.grants.get(Self::class(&s, peer)) else {
             return (Vec::new(), None);
         };
         let lower = after.map_or(std::ops::Bound::Unbounded, |a| {
@@ -483,6 +510,7 @@ impl Generations {
                 ..Delta::default()
             };
         }
+        let peer = Self::class(&s, peer);
         let grants = s.grants.get(peer);
         let first = s.ring.partition_point(|c| c.cursor <= cursor);
         let mut order: Vec<String> = Vec::new();
@@ -621,6 +649,51 @@ mod tests {
             g.snapshot("s0000").unwrap().facts.dynamic.max_bitrate_kbps,
             None
         );
+    }
+
+    /// [`config`] with a cluster of `nodes` nodes (`n0` is this one).
+    fn in_cluster(streams: usize, nodes: usize) -> Arc<Config> {
+        let mut v = serde_json::to_value(&*config(streams, PEER_A)).unwrap();
+        let list: Vec<serde_json::Value> = (0..nodes)
+            .map(|i| serde_json::json!({ "id": format!("n{i}"), "url": format!("http://127.0.0.1:{}", 9000 + i) }))
+            .collect();
+        v["cluster"] = serde_json::json!({
+            "id": "n0", "secret": "cluster-secret-0123456789abcdef-0123",
+            "allow_plaintext": true, "nodes": list,
+        });
+        // The peer key was redacted on the way out; put a valid one back.
+        v["link"]["peers"][0]["key"] = "0123456789abcdef0123456789abcdef".into();
+        Arc::new(serde_json::from_value(v).unwrap())
+    }
+
+    #[test]
+    fn every_node_of_the_cluster_shares_one_grant() {
+        let g = Generations::new(0);
+        let c = in_cluster(50, 64);
+        let t = Instant::now();
+        g.apply(&c, observe(&c, up(1000)), t);
+        // One map for the link peer, one for all 63 other nodes.
+        assert_eq!(g.lock().grants.len(), 2);
+        for node in ["n1", "n63"] {
+            assert!(
+                g.grant(node, "s0000")
+                    .is_some_and(|s| s.contains(gammity_config::model::LinkShare::Ts))
+            );
+            assert_eq!(g.page(node, None, 500).0.len(), 50);
+        }
+        assert!(g.grant("n0", "s0000").is_none(), "not this node");
+        assert!(g.grant("n64", "s0000").is_none(), "not a node");
+        // A change is told to every node with one ring entry.
+        let cursor = g.cursor();
+        let down = |_: &str| DynamicFacts::default();
+        g.apply(&c, observe(&c, down), t);
+        assert_eq!(
+            g.cursor(),
+            cursor + 50,
+            "one entry per stream, not per node"
+        );
+        let delta = g.changes("n7", cursor, 500);
+        assert_eq!(delta.streams.len(), 50);
     }
 
     #[test]

@@ -18,7 +18,9 @@ All notable changes to gammity are documented in this file. The format is based 
   sticky, least loaded first). Guide, preview and catch-up of the node follow through the existing derivation. The
   descriptor fills `state.stage`; `GET /api/v1/link` shows node upstreams (`cluster_node`) and per input
   `bitrate_bps` and `cluster_hop`. Validation refuses a name that is both an upstream and a node or group, this node
-  in `from`, and a `link.peers` entry with a node id.
+  in `from`, a `link.peers` entry with a node id and a cluster group with the id of a node. Nodes are not rate
+  limited, share one grant, and follow a moved assignment generation of the cluster. A subscriber pauses and repeats
+  a request the publisher refused as rate limited (signed `429` or `503 busy`) instead of reconnecting.
 - `GET /api/v1/sources?kind=gammity&q=`: one searchable catalogue of the streams of the other cluster nodes and the
   link upstreams, with provider health, codecs and stage, without URLs or keys. The "Other gammity servers" tab of
   the new-stream wizard uses it (search, node or upstream, status, codecs; the transport of an upstream can be set to

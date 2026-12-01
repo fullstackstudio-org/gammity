@@ -496,12 +496,14 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   keys of `previous_secret` and `next_secret` are accepted too, exactly like the cluster's own keys.
 - **Which listener.** Nodes are answered on `/link/v1/` of listeners with the `cluster` role only, signed to the
   node's id. A `link.peers` id is refused there, and a node id is refused on a listener with only the `link` role (a
-  node gets nothing extra on a public link listener). A listener with both roles answers both, each on its own
+  node gets nothing extra on a public link listener). Nodes have no request rate limit and no limit on concurrent
+  pulls; all nodes share one grant (one entry per stream, whatever the number of nodes). A listener with both roles answers both, each on its own
   terms. Validation refuses a `link.peers` entry with the id of a node.
 - **Implicit upstreams.** Every other node is an upstream of this node: its id, the `url` of its `cluster.nodes`
   entry and the cluster's TLS (mutual TLS under `cluster.tls`, plain HTTP with `allow_plaintext`). No watch loop runs
   between nodes: the heartbeat follows each node's catalogue, the catalogue carries the descriptor generation of every
-  stream (`link_generation`), and a descriptor is fetched again when that moved. `GET /api/v1/link` lists these
+  stream (`link_generation`), and a descriptor is fetched again when that moved (also after a reconnect: only what
+  moved is fetched again). `GET /api/v1/link` lists these
   upstreams with `cluster_node: true`; the pulls show as peer sessions labelled with the node id on the node that
   serves them.
 - **`from` names nodes and groups.** A `gammity` input may name nodes and groups (a group stands for its members,
@@ -513,8 +515,9 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   0.85 of their scarcest resource (CPU, outgoing bandwidth, sessions, as far as the node reports a capacity) come
   before overloaded ones; then the node pulled from last (stickiness); then the least loaded; then the order of
   `from`. The input keeps a provider that works and moves on after `timeout_s` without data, on disconnect, or when
-  the node no longer has the stream (an on-demand stream starts with the first pull). A moved assignment of the
-  scheduler wakes every input at once (the hook for the scheduler). Without a controller nothing changes: `from` is
+  the node no longer has the stream (an on-demand stream starts with the first pull). When the scheduler moves its
+  assignments (the assignment generation of the cluster), every input ranks again at once, the sticky choices made
+  before stop counting, and an input whose working node is no longer the best choice moves once. Without a controller nothing changes: `from` is
   static.
 - **Facilities.** The guide, the preview picture and catch-up of the stream arrive through the same derivation as for
   any link upstream (the EPG source `_link_<node>`, a preview output with `source: "link"`, `dvr.sync` in `proxy`

@@ -25,29 +25,6 @@ pub fn peer<'a>(config: &'a Config, id: &str) -> Option<Cow<'a, LinkPeer>> {
         .map(|_| Cow::Owned(LinkPeer::cluster_node(id)))
 }
 
-/// The enabled peers of `config`: the `link.peers` entries and, inside a cluster, the
-/// implicit entries of the other nodes.
-#[must_use]
-pub fn peers(config: &Config) -> Vec<Cow<'_, LinkPeer>> {
-    let mut out: Vec<Cow<'_, LinkPeer>> = config
-        .link
-        .peers
-        .iter()
-        .filter(|p| p.enabled)
-        .map(Cow::Borrowed)
-        .collect();
-    if let Some(cluster) = &config.cluster {
-        out.extend(
-            cluster
-                .nodes
-                .iter()
-                .filter(|n| n.id != cluster.id && config.link.peer(&n.id).is_none())
-                .map(|n| Cow::Owned(LinkPeer::cluster_node(&n.id))),
-        );
-    }
-    out
-}
-
 /// A set of [`LinkShare`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct ShareSet(u8);
