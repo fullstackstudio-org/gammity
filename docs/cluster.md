@@ -318,6 +318,146 @@ length.
 The election routes accept nothing but cluster signatures, like every route under `/cluster/v1/`; the candidate of
 an ask or a release is the signing node, never a field of the body.
 
+## Shared configuration
+
+Every node keeps its own config file. What the operator chooses to share is kept by the controller and written into
+the file of every node it applies to; everything else stays local to the node. Without `sync` nothing is shared
+and the cluster behaves as before.
+
+```json
+"cluster": {
+  "id": "n1",
+  "sync": { "share": ["auth", "users", "streams:tag=news", "epg.sources"] },
+  "groups": [
+    { "id": "ams", "nodes": ["n2", "n3"], "sync": { "share": ["softcam", "streams:tag=ams", "adapters:none"] } },
+    { "id": "edge", "nodes": ["n4", "n5"], "sync": { "share": ["streams"], "exclude": ["streams:tag=local"] } }
+  ],
+  "nodes": [ ... ]
+}
+```
+
+What can be shared (`share`, and `exclude` for parts of what is shared):
+
+| Selector | Shares |
+|---|---|
+| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble` | the whole section |
+| `users`, `api_tokens`, `streams`, `multiplexes`, `adapters`, `softcam`, `cas`, `transcoders`, `transcode_profiles` | every entry of the list |
+| `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way) |
+| `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
+| `<section>:none` | nothing: the section stays local, also when `cluster.sync` shares it |
+| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` |
+
+Never shared: `version`, `http`, `cluster` (except its `sync` and `groups`, see below), `settings.data_dir`,
+`link.peers`, `link.upstreams` and `link.srt_port` (a node's trust relations with servers outside the cluster are its
+own), and `settings.config_writable`. A list entry that a node holds locally and that a shared selector chooses (a
+local stream tagged `news` above) is replaced by the shared one with the same id in its place, or removed when the
+document has none; shared entries the node does not have yet are appended. A local entry that no selector chooses
+stays.
+
+**Deviation from AD-55: `cluster.nodes` stays local.** AD-55 lists the `nodes` part of `cluster` as shared. Each node
+keeps its own `cluster.nodes` (URLs, roles and capacity of every node), because the node list decides who the
+candidates are and how a node reaches the others; distributing it through the very store that depends on it would
+let one bad edit cut the cluster off. Keep `cluster.nodes` the same on every node (it is validated against the shared
+`cluster.groups`: a group naming an unknown node makes that node refuse the document).
+
+**Who shares what.** `cluster.sync` applies to every node. A group's `sync` wins for its members, section by
+section: in the example, n2 and n3 take `auth`, `users` and `epg.sources` from the cluster, but `streams` only with
+the tag `ams` (the cluster's `streams:tag=news` does not apply to them, since their group names `streams`), and their
+adapters stay local. A node in several groups gets the parts of all of them; two of its groups that share the same
+part (both `epg`, or both `streams:tag=x`) are a validation error, and so is a stream that two pieces of one node
+choose at once (tags `ams` and `news` on one stream for a node whose two groups share each). `cluster.sync` and
+`cluster.groups` themselves are written into every node's file by the controller, so every node agrees on who
+shares what.
+
+**Changing shared config.** Only the controller accepts a change of shared parts. Any other node answers
+`409 not_controller` with the controller's `id`, `api_url` (the new optional `cluster.nodes[].api_url`, the base URL
+of its dashboard) and `url`; the dashboard shows the operator where to go. Changes of local parts work on every
+node. On the controller a change (any config route: `PUT /config`, stream routes, restores, ...) is validated for
+the controller itself, stored on a majority of the controller candidates and only then written to the controller's
+file and acknowledged:
+
+1. the new revision `(term, seq)` is sent to every candidate, which stores it (`<data_dir>/cluster/shared-<term>-<seq>.json`,
+   `0600`, synced) without making it current (*put*);
+2. once a majority stored it, it is committed on those candidates (`<data_dir>/cluster/shared.json`, synced);
+3. once a majority committed it, the controller writes its own file and answers.
+
+When the first step fails the answer is `503 shared_write_failed` and nothing changes anywhere. When the second step
+does not reach a majority the answer is `503 shared_write_unknown`: some candidates committed the change and the
+next controller decides whether it stays (reload and check). A controller that just took over answers
+`503 shared_not_ready` for a moment. Every check of the controller's own write (validation, secret placeholders, the
+canonical form loading back) runs before the first step, so a change refused for one of them is never stored. When
+the revision is committed but the controller's own file then cannot be written (a full disk, a read-only directory),
+the answer is `503 shared_committed_local_failed` with the `shared_revision`: the change takes effect on every node,
+the controller writes it to its own file as soon as it can, and its audit log records it with the real actor
+(`detail.local_write_failed`).
+
+**A controller that is behind or refuses the state.** A change on the controller is made on top of the newest
+acknowledged state, also when the controller has not applied it yet or refuses it (it does not validate with the
+controller's local config, for example a shared stream names an EPG source this node lacks). Shared parts the change
+leaves as they were in the controller's file take the state (so a `PUT /config` from a view without the newest shared
+state never reverts it). A change that does not fix the problem is answered `422 shared_base_refused`, naming the
+problems; a change that fixes it (adds the EPG source) goes through and brings the controller in step.
+
+**Who may write.** A candidate stores, commits and adopts only for a sender that is a controller candidate of its own
+config, with the same list of candidates (a fingerprint of the sorted list travels with every put and adopt;
+`candidates_differ` otherwise), in a term the candidate knows from the election (`unknown_term` for a higher one).
+The first node that adopts or writes in a term owns it: puts, commits and adopts of that term from another node are
+refused (`other_owner`). Changing the set of candidates is not safe while changes of shared config are made: change
+the candidates (see [Changing the candidates](#controller-election)) while nobody edits shared config, and check
+that every node is in sync (`shared.applied` equals the controller's `shared.committed`) before and after.
+
+**Taking over.** A new controller first asks every candidate for its committed revision; each answer is also a
+promise to refuse puts and commits of older terms. From a majority of answers it takes the newest committed
+revision (any two majorities share a candidate and commits only move forward, so this is never older than the last
+acknowledged change), fetches it from a candidate that holds it and writes it again in its own term. Only then does it
+accept changes. An acknowledged change is therefore never lost by a controller change, and a change answered with
+`shared_write_failed` never takes effect later. The very first controller of a cluster finds nothing and seeds the
+first revision from its own config (only when its config shares something).
+
+**Applying.** The controller names its committed revision in its status document (`shared.committed`). Every node
+fetches the state when that differs from what it applied (`GET /cluster/v1/shared`, sealed with the cluster secret,
+so secrets never travel readable and are never logged), writes the shared parts over its own config and validates
+the result. A valid result is written to the node's config file through the normal change path: hot applied, a
+config version with `source: cluster`, the actor `cluster:<controller>` and the shared revision, and an audit record
+(actor `cluster`, name `cluster:<controller>`, the original actor on the controller in `detail`). The controller's
+own version and audit record carry the real actor and are the authoritative record of who changed what. A node
+joining with different shared parts gets them replaced; its previous file stays in the config history. A change of
+the local file (editor, `SIGHUP`) that touches shared parts is replaced the same way.
+
+**Refused documents.** A result that does not validate on a node (a shared stream names an EPG source or adapter
+the node does not have) is refused as a whole: the node keeps running its last good config, reports
+`config_out_of_sync` (status `shared.out_of_sync` with the problems, the alert event `cluster_config_out_of_sync`,
+the metric `gammity_cluster_config_out_of_sync`) and tries again with the next revision or the next local change.
+Fix the node's local config, or the shared config on the controller.
+
+**Moving a part from shared to local** (removing it from `sync`) leaves every node with the value it received last;
+from then on each node changes it on its own. A part that becomes shared keeps each node's value until the controller
+distributes one.
+
+**History and restore.** `POST /config/history/{rev}/restore` on the controller restores shared parts for the whole
+cluster (a new shared revision); on any other node it restores only the local parts and keeps the shared parts as
+the controller distributed them. The plan of a change (`POST .../plan` and the answer of every write) says which in
+`plan.cluster`: `shared` (it touches shared config), `scope` (`cluster` or `local`), `not_controller`.
+
+**Where a stream runs.** `streams[].cluster.nodes` limits a stream to the named nodes: on any other node it stays in
+the config (references to it stay valid) but does not run. Use it for shared streams that only some nodes should run.
+Such a stream is still validated on every node that holds it: the EPG source, adapter or softcam it names must exist
+there too (define them on every node, or share them).
+
+**Limits.** The controller reads the documents out of its own config, for the parts it applies itself. The parts of
+a group the controller is not a member of get no document from it (the members keep their own values, and after a
+controller change they keep the document the previous controller wrote). The parts of a group without any controller
+candidate among its members are frozen until a candidate joins the group (validation warns about it). Make the
+controller candidates members of every group whose shared parts you change (a candidate in a group runs that group's
+shared streams unless `streams[].cluster.nodes` says otherwise). A shared state larger than
+about 8 MiB of JSON does not fit the peer transport (16 MiB, hex-encoded sealed payload). The subscriber store and the per-node connection limits are not replicated. The hot-standby pair
+mode (`cluster.standby.config_leader`, a majority of one) is not part of this release; a single candidate already
+works as a majority of one.
+
+`GET /api/v1/cluster/shared` (admins) shows the sync state of this node, the revision it applied with the manifest
+and the documents (secrets redacted), and per node the shared parts and the scope they come from (`*` for the whole
+cluster, else the group).
+
 ## Component filters
 
 Intra-cluster replication (the cluster data plane of task 15.x, which runs over the link transport) will copy a
@@ -355,6 +495,11 @@ now; it takes effect when replication is built:
   knows, 0 for the others) and `gammity_cluster_term` (the highest controller term seen).
 - The alert event `cluster_controller_changed` (`input`: the new controller, absent when there is none; `from`: the
   previous one) when another node becomes controller, or when there has been no controller for a whole lease.
+- Shared config: `GET /api/v1/cluster/shared` (see [Shared configuration](#shared-configuration)); every status
+  document carries `shared` (`enabled`, `committed` on the controller, `applied`, `out_of_sync`, `problems`,
+  `refused`); metrics `gammity_cluster_config_out_of_sync`, `gammity_cluster_shared_term` and
+  `gammity_cluster_shared_seq` (the revision applied last); the alert event `cluster_config_out_of_sync` (`input`:
+  the refused revision, `from`: the controller, `reason`: the problems).
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,

@@ -3,6 +3,9 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../test_auth/mod.rs"]
+pub mod test_auth;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,6 +49,9 @@ pub struct Server {
     pub sources: gammity_core::SourceRegistry,
     /// Per-stream runtime records (analyzers) of the engine.
     pub runtime: gammity_core::RuntimeRegistry,
+    /// The config came without users and tokens: the harness adds the test token to it and
+    /// sends it with every request (there is no anonymous access).
+    pub auto_auth: bool,
     _watcher: gammity_config::ConfigWatcher,
 }
 
@@ -79,7 +85,13 @@ impl Server {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("gammity.json");
-        std::fs::write(&path, text).expect("write config");
+        let auto_auth = test_auth::needs_token(text);
+        let text = if auto_auth {
+            test_auth::with_token(text)
+        } else {
+            text.to_owned()
+        };
+        std::fs::write(&path, &text).expect("write config");
         let store = ConfigStore::open(&path).expect("open config");
         let tracker = TaskTracker::new();
         let mut engine = Engine::new(store.boot_settings(), tracker.clone());
@@ -95,6 +107,7 @@ impl Server {
         let mut api = api
             .with_cas(engine.cas().clone())
             .with_rtmp(engine.rtmp().clone())
+            .with_sources(engine.sources().clone())
             .with_dvr(engine.dvr().clone())
             .with_transcoders(engine.transcoders().clone());
         let epg = guide
@@ -132,6 +145,7 @@ impl Server {
             app.clone(),
         ));
         let loop_store = store.clone();
+        let loop_api = api.clone();
         let loop_cancel = cancel.clone();
         let mut wakes = engine.take_wake_receiver().expect("wake receiver");
         tokio::spawn(async move {
@@ -143,6 +157,8 @@ impl Server {
                     _ = idle_tick.tick() => engine.on_demand_tick().await,
                     event = events.recv() => {
                         if matches!(event, Ok(ConfigEvent::Changed { .. }) | Err(_)) {
+                            // Like `gammity run`: sessions of changed users end first.
+                            loop_api.auth().prune();
                             if let Some(epg) = &epg {
                                 gammity::epg::apply(epg, &loop_store.config());
                             }
@@ -171,6 +187,7 @@ impl Server {
             view,
             sources,
             runtime,
+            auto_auth,
             _watcher: watcher,
         }
     }
@@ -199,6 +216,9 @@ impl Server {
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
+        if self.auto_auth && test_auth::wants_token(uri, headers) {
+            builder = builder.header("authorization", test_auth::BEARER);
+        }
         let mut request = builder.body(Body::empty()).unwrap();
         let peer: SocketAddr = format!("{peer}:50000").parse().unwrap();
         request.extensions_mut().insert(ConnectInfo(peer));
@@ -225,6 +245,9 @@ impl Server {
             .method(method)
             .uri(uri)
             .header("content-type", "application/json");
+        if self.auto_auth {
+            builder = builder.header("authorization", test_auth::BEARER);
+        }
         if let Some(rev) = if_match {
             builder = builder.header("if-match", rev);
         }
@@ -244,12 +267,14 @@ impl Server {
 
     /// One request with a raw body as the loopback client.
     pub async fn call_bytes(&self, method: Method, uri: &str, body: Vec<u8>) -> Reply {
-        let mut request = Request::builder()
+        let mut builder = Request::builder()
             .method(method)
             .uri(uri)
-            .header("content-type", "application/octet-stream")
-            .body(Body::from(body))
-            .unwrap();
+            .header("content-type", "application/octet-stream");
+        if self.auto_auth {
+            builder = builder.header("authorization", test_auth::BEARER);
+        }
+        let mut request = builder.body(Body::from(body)).unwrap();
         let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
         request.extensions_mut().insert(ConnectInfo(peer));
         let response = self.app.clone().oneshot(request).await.unwrap();
@@ -349,6 +374,11 @@ impl Server {
     }
 
     pub fn write_config(&self, text: &str) {
+        let text = if self.auto_auth {
+            test_auth::with_token(text)
+        } else {
+            text.to_owned()
+        };
         std::fs::write(&self.path, text).expect("write config");
     }
 }

@@ -38,7 +38,7 @@ test('stream page: playback addresses, sticky footer with Delete and a Save that
   // The sessions of the stream are on the Play sessions tab.
   await sectionTab(page, 'Play sessions').click();
   const head = page.getByRole('row').first();
-  for (const name of ['Protocol', 'Address', 'Transmitted', 'Duration', 'Token', 'User', 'User agent']) {
+  for (const name of ['Protocol', 'Address', 'User', 'Player', 'Duration', 'Rate', 'Sent']) {
     await expect(head.getByRole('columnheader', { name, exact: true })).toBeVisible();
   }
 });
@@ -46,7 +46,7 @@ test('stream page: playback addresses, sticky footer with Delete and a Save that
 test('create a stream with a UDP input and an HLS output through the form', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
-  await page.getByRole('link', { name: 'Add stream' }).click();
+  await page.getByRole('link', { name: 'New stream' }).click();
   await page.getByLabel(/^ID/).first().fill('e2e-new');
   await page.getByLabel('Name', { exact: true }).fill('E2E stream');
   // Create mode shows the settings tabs only: there is no live state yet.

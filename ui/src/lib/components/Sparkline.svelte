@@ -7,7 +7,7 @@
     height = 26,
     color = 'var(--accent)',
     max = 0,
-    label = 'Bitrate van de laatste minuut',
+    label = 'Bit rate, last minute',
   }: {
     values: number[];
     width?: number;

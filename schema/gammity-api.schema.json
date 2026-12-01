@@ -1360,7 +1360,7 @@
         },
         {
           "const": "loopback",
-          "description": "The anonymous localhost administrator of the no-users mode.",
+          "description": "The anonymous localhost administrator of the former no-users mode (only in records\nof older versions; there is no anonymous access any more).",
           "type": "string"
         },
         {
@@ -1371,6 +1371,11 @@
         {
           "const": "system",
           "description": "gammity itself.",
+          "type": "string"
+        },
+        {
+          "const": "cluster",
+          "description": "The shared config of the cluster, applied on this node (AD-55); `actor_name` is\n`cluster:<controller id>`, the original actor is in `detail`.",
           "type": "string"
         }
       ]
@@ -2068,6 +2073,17 @@
           "description": "The short revision the plan was computed against (for a write: the revision before it).",
           "type": "string"
         },
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanCluster"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the change means for the shared config of the cluster (task 15.3); absent on a\nnode that shares no config."
+        },
         "items": {
           "description": "What happens, most severe first.",
           "items": {
@@ -2686,8 +2702,15 @@
           "description": "The short revision of the version (the id in the paths of the version routes).",
           "type": "string"
         },
+        "shared": {
+          "description": "The revision of the shared cluster config (`<term>.<seq>`) the version carries.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
-          "description": "What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file\nwithout index line).",
+          "description": "What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file\nwithout index line).",
           "type": "string"
         },
         "summary": {
@@ -3065,6 +3088,13 @@
         },
         "enabled": {
           "description": "Default `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "must_change_password": {
+          "description": "The user must choose a new password at the first login. Default `false`.",
           "type": [
             "boolean",
             "null"
@@ -4015,6 +4045,26 @@
         "state",
         "bytes",
         "dropped_segments"
+      ],
+      "type": "object"
+    },
+    "DvrSyncInfo": {
+      "description": "Catch-up of a stream from link upstreams (`streams[].dvr.sync`).",
+      "properties": {
+        "mode": {
+          "description": "`proxy`, `mirror` or `repair`.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The upstream catch-up comes from now, when one offers it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode"
       ],
       "type": "object"
     },
@@ -8017,6 +8067,13 @@
       "additionalProperties": false,
       "description": "`POST /auth/login` request body.",
       "properties": {
+        "code": {
+          "description": "The second factor of a user with two-factor authentication: the 6-digit code of the\nauthenticator app or one of the recovery codes. Without it such a login answers\n`401 two_factor_required` (only when the password is right).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "password": {
           "description": "Password.",
           "type": "string"
@@ -8083,7 +8140,7 @@
       "description": "`GET /auth/me` and `POST /auth/login`: who the client is.",
       "properties": {
         "auth_enabled": {
-          "description": "Whether login is in effect (false: no users configured, localhost only).",
+          "description": "Whether the config has users (always true once the default account exists).",
           "type": "boolean"
         },
         "csrf_token": {
@@ -8093,12 +8150,32 @@
             "null"
           ]
         },
+        "default_password": {
+          "default": false,
+          "description": "An account still has the initial password of the first start (`admin` / `gammity`).",
+          "type": "boolean"
+        },
+        "must_change_password": {
+          "default": false,
+          "description": "The session must set a new password first (`POST /auth/password`); every other route\nanswers `403 password_change_required` until then.",
+          "type": "boolean"
+        },
         "role": {
           "$ref": "#/$defs/UserRole",
           "description": "Role."
         },
+        "two_factor_enabled": {
+          "default": false,
+          "description": "The logged-in user has two-factor authentication.",
+          "type": "boolean"
+        },
+        "two_factor_setup_required": {
+          "default": false,
+          "description": "The session must set up two-factor authentication first (`auth.require_2fa`); every\nother route answers `403 two_factor_setup_required` until then.",
+          "type": "boolean"
+        },
         "user": {
-          "description": "User (or API token) name; `None` for the anonymous localhost administrator when no\nusers are configured.",
+          "description": "User (or API token) name.",
           "type": [
             "string",
             "null"
@@ -8124,6 +8201,119 @@
       },
       "required": [
         "exporters"
+      ],
+      "type": "object"
+    },
+    "MulticastClash": {
+      "description": "A group:port that the config already uses.",
+      "properties": {
+        "address": {
+          "description": "The group address.",
+          "type": "string"
+        },
+        "entry": {
+          "description": "The input or output id.",
+          "type": "string"
+        },
+        "port": {
+          "description": "The port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "Who uses it: `input` or `output`.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "The stream (or multiplex) that has it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "address",
+        "port",
+        "role",
+        "stream",
+        "entry"
+      ],
+      "type": "object"
+    },
+    "MulticastFree": {
+      "description": "A multicast address and port that is free in the config.",
+      "properties": {
+        "address": {
+          "description": "The group address.",
+          "type": "string"
+        },
+        "port": {
+          "description": "The port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "address",
+        "port"
+      ],
+      "type": "object"
+    },
+    "MulticastSuggestion": {
+      "description": "Answer of `GET /suggest/multicast`.",
+      "properties": {
+        "clashes": {
+          "description": "When `check` was asked: the uses of exactly that group:port.",
+          "items": {
+            "$ref": "#/$defs/MulticastClash"
+          },
+          "type": "array"
+        },
+        "free": {
+          "description": "Up to ten free group:ports in the range.",
+          "items": {
+            "$ref": "#/$defs/MulticastFree"
+          },
+          "type": "array"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MulticastFree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first free group:port in the range, in order; `None` when the range is full."
+        },
+        "port": {
+          "description": "The port the suggestion is for.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "range": {
+          "description": "The range that was searched, as asked (`239.255.0.0/24`).",
+          "type": "string"
+        },
+        "used": {
+          "description": "Every use of a group in the range (for the same or another port).",
+          "items": {
+            "$ref": "#/$defs/MulticastClash"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "range",
+        "port",
+        "free",
+        "used",
+        "clashes"
       ],
       "type": "object"
     },
@@ -8989,6 +9179,66 @@
       ],
       "type": "object"
     },
+    "NetInterfaceInfo": {
+      "description": "A network interface of this machine.",
+      "properties": {
+        "ipv4": {
+          "description": "IPv4 addresses.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ipv6": {
+          "description": "IPv6 addresses.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "loopback": {
+          "description": "Loopback.",
+          "type": "boolean"
+        },
+        "multicast": {
+          "description": "Can carry multicast.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Name (`eth0`), what `interface` settings take.",
+          "type": "string"
+        },
+        "up": {
+          "description": "Administratively up.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "up",
+        "loopback",
+        "multicast",
+        "ipv4",
+        "ipv6"
+      ],
+      "type": "object"
+    },
+    "NetInterfaces": {
+      "description": "Answer of `GET /system/interfaces`.",
+      "properties": {
+        "interfaces": {
+          "description": "The interfaces, by name.",
+          "items": {
+            "$ref": "#/$defs/NetInterfaceInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "interfaces"
+      ],
+      "type": "object"
+    },
     "NetRate": {
       "description": "Network interface rates.",
       "properties": {
@@ -9360,6 +9610,14 @@
             "$ref": "#/$defs/ClusterRole"
           },
           "type": "array"
+        },
+        "shared": {
+          "$ref": "#/$defs/SharedSync",
+          "default": {
+            "enabled": false,
+            "out_of_sync": false
+          },
+          "description": "The shared config of the cluster on this node (task 15.3)."
         },
         "uptime_s": {
           "default": 0,
@@ -10055,6 +10313,36 @@
         }
       ]
     },
+    "PlanCluster": {
+      "description": "What a change means for the shared config of the cluster.",
+      "properties": {
+        "controller": {
+          "description": "The controller this node knows, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "not_controller": {
+          "description": "Refused on this node: shared config is changed on the controller.",
+          "type": "boolean"
+        },
+        "scope": {
+          "description": "Where it takes effect: `cluster` (the controller distributes it to every node that\nshares the parts) or `local` (this node only).",
+          "type": "string"
+        },
+        "shared": {
+          "description": "The change touches shared config.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "shared",
+        "scope",
+        "not_controller"
+      ],
+      "type": "object"
+    },
     "PlanItem": {
       "description": "One thing a config change does at runtime.",
       "properties": {
@@ -10444,6 +10732,71 @@
           "type": "string"
         }
       ]
+    },
+    "ProbeResponse": {
+      "description": "Answer of `POST /inputs/probe`: the test answer plus what the signal looked like.",
+      "properties": {
+        "analyzer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalyzerInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The analysis of what arrived: bit rate, PIDs with types and codecs, scrambling, the\nPAT/PMT model. Absent when no transport stream data arrived."
+        },
+        "bytes": {
+          "description": "Transport stream bytes received during the probe.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "details": {
+          "default": [],
+          "description": "Facts behind the headline.",
+          "items": {
+            "$ref": "#/$defs/TestDetail"
+          },
+          "type": "array"
+        },
+        "first_data_ms": {
+          "description": "Seconds from the start to the first data (`None`: no data arrived).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "The input type that was probed.",
+          "type": "string"
+        },
+        "latency_ms": {
+          "description": "How long the test took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "description": "The test passed.",
+          "type": "boolean"
+        },
+        "summary": {
+          "description": "One sentence: what was found, or why it failed. Never holds a secret.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "summary",
+        "latency_ms",
+        "kind",
+        "bytes"
+      ],
+      "type": "object"
     },
     "ProgramRow": {
       "description": "One program of the PAT with its PMT (when received).",
@@ -13406,6 +13759,13 @@
       "additionalProperties": false,
       "description": "`POST /users/{name}/password` request body.",
       "properties": {
+        "must_change_password": {
+          "description": "The user must replace it at the next login (a temporary password). Default `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "password": {
           "description": "New plain password.",
           "type": "string"
@@ -13414,6 +13774,84 @@
       "required": [
         "password"
       ],
+      "type": "object"
+    },
+    "SharedRev": {
+      "description": "A revision of the shared config of the cluster: the term of the controller that wrote it\nand a counter within that term. Revisions are ordered by term, then counter.",
+      "properties": {
+        "seq": {
+          "description": "The counter within the term (from 1).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "term": {
+          "description": "The term of the controller that wrote it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "term",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "SharedSync": {
+      "description": "The shared config of the cluster as one node has it (AD-55, task 15.3).",
+      "properties": {
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedRev"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision this node applied last."
+        },
+        "committed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedRev"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On the controller: the newest revision a majority of the candidates committed; the\nother nodes fetch it when it differs from theirs."
+        },
+        "enabled": {
+          "default": false,
+          "description": "Whether this node's cluster section shares any config (`cluster.sync` or a group's).",
+          "type": "boolean"
+        },
+        "out_of_sync": {
+          "default": false,
+          "description": "This node refused the newest revision (it does not validate here) and runs its last\ngood config (`config_out_of_sync`).",
+          "type": "boolean"
+        },
+        "problems": {
+          "description": "Why, while `out_of_sync`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedRev"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision that was refused, while `out_of_sync`."
+        }
+      },
       "type": "object"
     },
     "SoftcamEcmStats": {
@@ -13850,6 +14288,13 @@
           },
           "type": "array"
         },
+        "remote_ranges": {
+          "description": "The ranges the upstreams have recorded, oldest first (already merged into `ranges`).",
+          "items": {
+            "$ref": "#/$defs/DvrRange"
+          },
+          "type": "array"
+        },
         "retention_h": {
           "description": "Retention in hours (`dvr.retention_h`).",
           "format": "uint32",
@@ -13881,6 +14326,17 @@
           "description": "Stream id.",
           "type": "string"
         },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrSyncInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Catch-up from link upstreams (`dvr.sync`), when configured."
+        },
         "to_ms": {
           "description": "End of the newest recorded data, Unix milliseconds.",
           "format": "int64",
@@ -13901,6 +14357,61 @@
         "extents",
         "dropped_segments",
         "queue_depth"
+      ],
+      "type": "object"
+    },
+    "StreamEcm": {
+      "description": "Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and\nevents only; control words, ECM content and credentials never appear.",
+      "properties": {
+        "events": {
+          "description": "The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,\n`cam_down`, ...), oldest first, at most 50.",
+          "items": {
+            "$ref": "#/$defs/StreamEventInfo"
+          },
+          "type": "array"
+        },
+        "inputs": {
+          "description": "The inputs of the stream that descramble, in config order.",
+          "items": {
+            "$ref": "#/$defs/StreamEcmInput"
+          },
+          "type": "array"
+        },
+        "softcams": {
+          "description": "The softcams those inputs name, with their connection state and ECM numbers.",
+          "items": {
+            "$ref": "#/$defs/SoftcamInfo"
+          },
+          "type": "array"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "inputs",
+        "softcams",
+        "events"
+      ],
+      "type": "object"
+    },
+    "StreamEcmInput": {
+      "description": "One input of a stream in `GET /streams/{id}/ecm`.",
+      "properties": {
+        "descramble": {
+          "$ref": "#/$defs/DescrambleInfo",
+          "description": "The descrambling of the input: counters, the ECM numbers, the softcam in charge."
+        },
+        "input": {
+          "description": "Input id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "descramble"
       ],
       "type": "object"
     },
@@ -15240,6 +15751,57 @@
         }
       ]
     },
+    "TestDetail": {
+      "description": "One fact a test found, for the result line of the dashboard. The labels of one answer are\nunique (the dashboard keys its list on them).",
+      "properties": {
+        "label": {
+          "description": "What it is (\"Card\", \"Clock skew\").",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value, as text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "TestResponse": {
+      "description": "The answer of every `POST .../test` endpoint: `ok` says whether the thing works, `summary`\nis the headline. A test that ran and failed is an ordinary `200` with `ok: false`; the\nHTTP status is an error only when the request could not be run at all (malformed body,\nunknown stream, a secret placeholder without a stored value, rate limit).",
+      "properties": {
+        "details": {
+          "default": [],
+          "description": "Facts behind the headline.",
+          "items": {
+            "$ref": "#/$defs/TestDetail"
+          },
+          "type": "array"
+        },
+        "latency_ms": {
+          "description": "How long the test took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "description": "The test passed.",
+          "type": "boolean"
+        },
+        "summary": {
+          "description": "One sentence: what was found, or why it failed. Never holds a secret.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "summary",
+        "latency_ms"
+      ],
+      "type": "object"
+    },
     "TotInfo": {
       "description": "The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`).",
       "properties": {
@@ -15665,6 +16227,104 @@
         }
       ]
     },
+    "TwoFactorConfirmRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/2fa/confirm` request body.",
+      "properties": {
+        "code": {
+          "description": "A current code of the authenticator app.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "TwoFactorConfirmed": {
+      "description": "`POST /auth/2fa/confirm`: two-factor authentication is on.",
+      "properties": {
+        "name": {
+          "description": "The user name.",
+          "type": "string"
+        },
+        "recovery_codes": {
+          "description": "The one-time recovery codes, shown only now (the server keeps their hashes).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "recovery_codes"
+      ],
+      "type": "object"
+    },
+    "TwoFactorDisableRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/2fa/disable` request body.",
+      "properties": {
+        "code": {
+          "description": "A current code of the authenticator app, or a recovery code.",
+          "type": "string"
+        },
+        "password": {
+          "description": "The current password.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "password",
+        "code"
+      ],
+      "type": "object"
+    },
+    "TwoFactorSetupInfo": {
+      "description": "`POST /auth/2fa/setup`: what the authenticator app needs. Nothing is stored before\n`POST /auth/2fa/confirm`.",
+      "properties": {
+        "digits": {
+          "description": "Digits of a code.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "otpauth_uri": {
+          "description": "The `otpauth://totp/...` URI (the content of the QR code).",
+          "type": "string"
+        },
+        "period_s": {
+          "description": "Seconds per code.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "qr_svg": {
+          "description": "The QR code of the URI as an SVG document.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret": {
+          "description": "The secret in base32, for typing it into the app.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret",
+        "otpauth_uri",
+        "digits",
+        "period_s"
+      ],
+      "type": "object"
+    },
     "UiServerInfo": {
       "description": "One entry of `GET /servers`: another gammity instance of `ui.servers`.",
       "properties": {
@@ -15946,6 +16606,13 @@
             "null"
           ]
         },
+        "must_change_password": {
+          "description": "Require (or stop requiring) a new password at the next login.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "password": {
           "description": "New plain password.",
           "type": [
@@ -15981,6 +16648,10 @@
           "description": "Disabled users cannot log in.",
           "type": "boolean"
         },
+        "must_change_password": {
+          "description": "The user must choose a new password at the next login.",
+          "type": "boolean"
+        },
         "name": {
           "description": "User name.",
           "type": "string"
@@ -15988,13 +16659,19 @@
         "role": {
           "$ref": "#/$defs/Role",
           "description": "Role."
+        },
+        "two_factor": {
+          "description": "The user has two-factor authentication (TOTP).",
+          "type": "boolean"
         }
       },
       "required": [
         "name",
         "role",
         "enabled",
-        "allow"
+        "allow",
+        "must_change_password",
+        "two_factor"
       ],
       "type": "object"
     },
@@ -16237,6 +16914,9 @@
     "monitoring_status": {
       "$ref": "#/$defs/MonitoringStatus"
     },
+    "multicast_suggestion": {
+      "$ref": "#/$defs/MulticastSuggestion"
+    },
     "mux_pids": {
       "$ref": "#/$defs/MuxPidsResponse"
     },
@@ -16252,8 +16932,14 @@
     "mux_write": {
       "$ref": "#/$defs/MuxWrite"
     },
+    "net_interfaces": {
+      "$ref": "#/$defs/NetInterfaces"
+    },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
+    },
+    "probe_response": {
+      "$ref": "#/$defs/ProbeResponse"
     },
     "psi": {
       "$ref": "#/$defs/PsiResponse"
@@ -16315,6 +17001,9 @@
     "stream_dvr": {
       "$ref": "#/$defs/StreamDvrInfo"
     },
+    "stream_ecm": {
+      "$ref": "#/$defs/StreamEcm"
+    },
     "stream_quality": {
       "$ref": "#/$defs/StreamQualityReport"
     },
@@ -16336,8 +17025,23 @@
     "system_update_request": {
       "$ref": "#/$defs/SystemUpdateRequest"
     },
+    "test_response": {
+      "$ref": "#/$defs/TestResponse"
+    },
     "transcoding_capabilities": {
       "$ref": "#/$defs/TranscodingCapabilities"
+    },
+    "two_factor_confirm": {
+      "$ref": "#/$defs/TwoFactorConfirmRequest"
+    },
+    "two_factor_confirmed": {
+      "$ref": "#/$defs/TwoFactorConfirmed"
+    },
+    "two_factor_disable": {
+      "$ref": "#/$defs/TwoFactorDisableRequest"
+    },
+    "two_factor_setup": {
+      "$ref": "#/$defs/TwoFactorSetupInfo"
     },
     "ui_server": {
       "$ref": "#/$defs/UiServerInfo"
@@ -16392,6 +17096,10 @@
     "update_user",
     "set_password",
     "change_password",
+    "two_factor_setup",
+    "two_factor_confirm",
+    "two_factor_confirmed",
+    "two_factor_disable",
     "user_write",
     "stream_write",
     "bulk_request",
@@ -16440,6 +17148,11 @@
     "dvr_programmes",
     "monitoring_status",
     "exporter_test",
+    "test_response",
+    "probe_response",
+    "stream_ecm",
+    "multicast_suggestion",
+    "net_interfaces",
     "transcoding_capabilities",
     "cluster",
     "link",

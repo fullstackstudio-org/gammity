@@ -60,24 +60,26 @@ export async function availableTests(section: SectionKey): Promise<TestSpec[]> {
   return specs.filter((_, i) => flags[i]);
 }
 
-const SKIP = new Set(['ok', 'passed', 'success', 'message', 'summary', 'error']);
-
-function label(key: string): string {
-  const text = key.replace(/_ms$/, '').replace(/_/g, ' ');
-  return text.charAt(0).toUpperCase() + text.slice(1);
+interface TestDetail {
+  label: string;
+  value: string;
 }
 
-/** Turns an answer of a test endpoint into what TestResult shows; unknown fields become numbers. */
+/**
+ * Turns the answer of a test endpoint into what TestResult shows. Every endpoint answers
+ * `{ ok, summary, details: [{ label, value }], latency_ms }` (docs/api.md, "Tests and probes").
+ * A failed test is `ok: false`, not an HTTP error.
+ */
 export function outcomeOf(name: string, reply: unknown): TestOutcome {
   const r = (reply && typeof reply === 'object' ? reply : {}) as Obj;
-  const ok = r.ok === true || r.passed === true || r.success === true || r.status === 'ok';
-  const message = typeof r.message === 'string' ? r.message : typeof r.summary === 'string' ? r.summary : '';
-  const numbers = Object.entries(r)
-    .filter(([k, v]) => !SKIP.has(k) && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean'))
-    .map(([k, v]) => ({ label: label(k), value: `${v}${typeof v === 'number' && k.endsWith('_ms') ? ' ms' : ''}` }));
+  const ok = r.ok === true;
+  const summary = typeof r.summary === 'string' ? r.summary : '';
+  const details = Array.isArray(r.details) ? (r.details as TestDetail[]).filter((d) => d && typeof d.label === 'string') : [];
+  const numbers = details.map((d) => ({ label: d.label, value: String(d.value) }));
+  if (typeof r.latency_ms === 'number') numbers.push({ label: 'Latency', value: `${r.latency_ms} ms` });
   return {
     ok,
-    title: `${name}: ${ok ? 'test passed' : 'test failed'}${message ? `. ${message}` : ''}`,
+    title: `${name}: ${ok ? 'test passed' : 'test failed'}${summary ? `. ${summary}` : ''}`,
     numbers,
     raw: JSON.stringify(reply, null, 2),
   };

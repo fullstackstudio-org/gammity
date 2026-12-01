@@ -237,6 +237,8 @@ A stream with `streams[].epg` and a DVR archive can be replayed by programme: th
 channel with what is recorded of each (`GET /streams/{id}/dvr/programmes`), and `programme-{unix}.m3u8` redirects to the
 programme on air at a time. The guide is only read, never copied into the archive; `streams[].dvr.epg_padding_s` widens
 the range on both sides. See [dvr.md](dvr.md#catch-up-by-programme).
+For that, a source keeps the programmes that have already ended of the channels of streams with a DVR archive, for the
+retention of the archive (rounded up to days, at most 14 days; 7 for an archive bounded by size only), across refreshes.
 
 ## XMLTV exports
 

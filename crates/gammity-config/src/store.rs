@@ -325,6 +325,39 @@ pub struct MutationMeta {
     /// What caused it (default [`VersionSource::Api`]; a restore says
     /// [`VersionSource::Restore`]).
     pub source: VersionSource,
+    /// The revision of the shared cluster config the change carries (`<term>.<seq>`); it can
+    /// be set while the change is made.
+    pub shared: SharedTag,
+}
+
+/// The revision of the shared cluster config a change carries (AD-55). Set while the change
+/// is made: on the controller the mutation itself writes the shared revision, so it is only
+/// known once the mutation ran. Clones share the value.
+#[derive(Debug, Clone, Default)]
+pub struct SharedTag(Arc<Mutex<Option<String>>>);
+
+impl SharedTag {
+    /// A tag with a value.
+    #[must_use]
+    pub fn of(value: impl Into<String>) -> Self {
+        let tag = Self::default();
+        tag.set(value);
+        tag
+    }
+
+    /// Sets the value.
+    pub fn set(&self, value: impl Into<String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(value.into());
+    }
+
+    /// The value.
+    #[must_use]
+    pub fn get(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// Owns the running configuration; cheap to clone (clones share state).
@@ -411,6 +444,7 @@ impl ConfigStore {
                 source: VersionSource::Start,
                 actor: Some("system".to_owned()),
                 summary: None,
+                shared: None,
             },
         );
         Ok(store)
@@ -662,6 +696,7 @@ impl ConfigStore {
                 source: VersionSource::File,
                 actor: Some(actor.unwrap_or("file").to_owned()),
                 summary: Some(VersionSummary::of(&diff)),
+                shared: None,
             },
         );
         let _ = self.inner.events.send(ConfigEvent::Changed {
@@ -811,6 +846,7 @@ impl ConfigStore {
                 source: meta.source,
                 actor: Some(meta.actor.clone().unwrap_or_else(|| "system".to_owned())),
                 summary: Some(VersionSummary::of(&diff)),
+                shared: meta.shared.get(),
             },
         );
         let _ = self.inner.events.send(ConfigEvent::Changed {
@@ -838,6 +874,23 @@ pub struct AppliedMutation {
     pub before: Arc<Config>,
     /// The config after the change.
     pub after: Arc<Config>,
+}
+
+/// The checks [`ConfigStore::apply_mutation`] makes before it writes, for a config that has
+/// already been validated: no secret placeholder in it, and its canonical JSON loads back to
+/// exactly this config. A change that has to succeed elsewhere first (the shared config of a
+/// cluster, stored on a majority before the controller writes it) runs these before that.
+pub fn check_writable(config: &Config) -> Result<(), MutationError> {
+    let text = config.to_canonical_json();
+    refuse_placeholders(&text)?;
+    let reloaded = load_str(&text)
+        .map_err(|e| MutationError::Io(format!("the written config would not load back: {e}")))?;
+    if reloaded.config != *config {
+        return Err(MutationError::Io(
+            "the written config would not load back unchanged".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuses a serialized config that still holds a secret placeholder.

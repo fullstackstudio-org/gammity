@@ -2,9 +2,15 @@
 //! and change one's own password (any logged-in user).
 //!
 //! Passwords are hashed server-side with argon2id on the blocking pool before the mutation
-//! starts; plain passwords are never stored or logged. When users remain, at least one of
-//! them must be an enabled admin (`409 last_admin`), so the dashboard cannot lock itself out.
-//! Removing the last user switches the API back to loopback-only mode.
+//! starts; plain passwords are never stored or logged. At least one enabled admin must
+//! remain (`409 last_admin`), so the dashboard cannot lock itself out; the last user cannot
+//! be deleted either.
+//!
+//! A password a user chooses for themselves (`POST /auth/password`, also the forced change
+//! of the default account) must have at least 12 characters (a passphrase of a few words
+//! qualifies), must differ from the current one and must not be `gammity`, `admin` or the
+//! user name (case-insensitive). Passwords an admin sets for somebody else only have to be
+//! non-empty; `must_change_password` makes them temporary.
 
 #![allow(
     clippy::result_large_err,
@@ -21,7 +27,12 @@ use gammity_config::{MutationError, Revision};
 
 use super::mutate;
 use crate::ApiState;
-use crate::auth::{Principal, Via, password};
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+
+use crate::auth::handlers::{OwnSession, complete_own_change};
+use crate::auth::{AuthState, ClientIp, Principal, Via, password};
 use crate::dto::{
     ChangePasswordRequest, CreateUserRequest, SetPasswordRequest, UpdateUserRequest, UserInfo,
     UserWrite,
@@ -32,6 +43,8 @@ use crate::router::{fail, ok};
 const MAX_PASSWORD: usize = 1024;
 /// Longest accepted user name.
 const MAX_NAME: usize = 128;
+/// Shortest password a user may choose for themselves (characters).
+const MIN_OWN_PASSWORD: usize = 12;
 
 fn user_write(name: String) -> impl FnOnce(&Revision) -> UserWrite {
     move |revision| UserWrite {
@@ -47,6 +60,8 @@ impl From<&User> for UserInfo {
             role: u.role,
             enabled: u.enabled,
             allow: u.allow.clone(),
+            must_change_password: u.must_change_password,
+            two_factor: u.totp.is_some(),
         }
     }
 }
@@ -115,13 +130,42 @@ fn find<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut User, Mutation
         .ok_or_else(|| not_found(name))
 }
 
-/// With users left, at least one must be an enabled admin.
+/// The rules for a password a user chooses for themselves (see the module docs): the ready
+/// `400 weak_password` response when `new` breaks one. `current` is the verified current
+/// password.
+fn check_own_password(user: &str, new: &str, current: &str) -> Result<(), Response> {
+    let weak = |message: &str| fail(StatusCode::BAD_REQUEST, "weak_password", message, &[]);
+    if new.chars().count() < MIN_OWN_PASSWORD {
+        return Err(weak(
+            "the new password must have at least 12 characters (a few words make a good one)",
+        ));
+    }
+    let lower = new.trim().to_lowercase();
+    if lower == crate::auth::DEFAULT_PASSWORD
+        || lower == crate::auth::DEFAULT_USER
+        || lower == user.to_lowercase()
+    {
+        return Err(weak(
+            "the new password must not be gammity, admin or the user name",
+        ));
+    }
+    if new == current {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "same_password",
+            "the new password must differ from the current one",
+            &[],
+        ));
+    }
+    Ok(())
+}
+
+/// At least one enabled admin must remain (which also keeps the last user).
 pub(super) fn keeps_an_admin(config: &Config) -> Result<(), MutationError> {
-    if config.users.is_empty()
-        || config
-            .users
-            .iter()
-            .any(|u| u.enabled && u.role == Role::Admin)
+    if config
+        .users
+        .iter()
+        .any(|u| u.enabled && u.role == Role::Admin)
     {
         Ok(())
     } else {
@@ -178,6 +222,8 @@ pub(crate) async fn create(
                 role: req.role,
                 enabled: req.enabled.unwrap_or(true),
                 allow: req.allow.unwrap_or_default(),
+                must_change_password: req.must_change_password.unwrap_or(false),
+                totp: None,
             });
             keeps_an_admin(config)
         },
@@ -189,6 +235,9 @@ pub(crate) async fn create(
 /// `PUT /users/{name}`: changes role, enabled, allow and/or the password (all optional).
 pub(crate) async fn update(
     State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -209,8 +258,17 @@ pub(crate) async fn update(
         }
         None => None,
     };
+    let own = own_session_of(
+        &api,
+        principal.as_deref(),
+        &name,
+        tls.is_some(),
+        connect,
+        &headers,
+    );
+    let expect = expectation(&api, own.as_ref());
     let target = name.clone();
-    mutate::run(
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -227,11 +285,45 @@ pub(crate) async fn update(
             if let Some(h) = password_hash {
                 user.password_hash = h;
             }
+            if let Some(flag) = req.must_change_password {
+                user.must_change_password = flag;
+            }
+            if let Some((auth, token)) = &expect {
+                auth.expect_own_change(token, user);
+            }
             keeps_an_admin(config)
         },
-        user_write(name),
+        user_write(name.clone()),
     )
-    .await
+    .await;
+    finish_own(&api, own, response)
+}
+
+/// The own session of the caller when an admin changes their own user through the user
+/// routes: that session stays logged in (rotated), every other session of the user ends.
+fn own_session_of(
+    api: &ApiState,
+    principal: Option<&Principal>,
+    name: &str,
+    tls: bool,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+) -> Option<OwnSession> {
+    principal
+        .filter(|p| p.user.as_deref() == Some(name))
+        .and_then(|p| OwnSession::of(api, p, tls, connect.map(|c| c.0.0), headers))
+}
+
+/// What the mutation needs to expect an own change.
+fn expectation(api: &ApiState, own: Option<&OwnSession>) -> Option<(AuthState, String)> {
+    own.map(|o| (api.auth().clone(), o.token.clone()))
+}
+
+fn finish_own(api: &ApiState, own: Option<OwnSession>, response: Response) -> Response {
+    match own {
+        Some(o) => complete_own_change(api, &o.token, o.secure, response),
+        None => response,
+    }
 }
 
 /// `DELETE /users/{name}`.
@@ -269,6 +361,9 @@ pub(crate) async fn delete(
 /// `POST /users/{name}/password`: an admin sets a user's password.
 pub(crate) async fn set_password(
     State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -284,35 +379,56 @@ pub(crate) async fn set_password(
         Ok(h) => h,
         Err(r) => return r,
     };
+    let own = own_session_of(
+        &api,
+        principal.as_deref(),
+        &name,
+        tls.is_some(),
+        connect,
+        &headers,
+    );
+    let expect = expectation(&api, own.as_ref());
     let target = name.clone();
-    mutate::run(
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
-            find(config, &target)?.password_hash = password_hash;
+            let user = find(config, &target)?;
+            user.password_hash = password_hash;
+            user.must_change_password = req.must_change_password.unwrap_or(false);
+            if let Some((auth, token)) = &expect {
+                auth.expect_own_change(token, user);
+            }
             Ok(())
         },
-        user_write(name),
+        user_write(name.clone()),
     )
-    .await
+    .await;
+    finish_own(&api, own, response)
 }
 
 /// `POST /auth/password`: a logged-in user changes their own password, proving the current
-/// one. Only for dashboard sessions (API tokens and the anonymous localhost admin have no
-/// password). The revision is optional here: without it the running revision is used, so an
-/// unrelated config change in the meantime does not get in the way.
+/// one. Only for dashboard sessions (API tokens have no password). The new password must
+/// follow the rules of the module docs; a successful change also clears
+/// `must_change_password`. The revision is optional here: without it the running revision is
+/// used, so an unrelated config change in the meantime does not get in the way.
 pub(crate) async fn change_own(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let user = match principal {
-        Some(Extension(Principal {
-            user: Some(user),
-            via: Via::Session { .. },
-            ..
-        })) => user,
+    let (user, caller) = match principal {
+        Some(Extension(
+            p @ Principal {
+                user: Some(_),
+                via: Via::Session { .. },
+                ..
+            },
+        )) => (p.user.clone().unwrap_or_default(), p),
         _ => {
             return bad_request(
                 "only a user logged in to the dashboard can change their own password",
@@ -342,9 +458,14 @@ pub(crate) async fn change_own(
     };
     let revision = revision.unwrap_or_else(|| api.config().revision().as_str().to_owned());
     drop(config);
-    if req.current_password.len() > MAX_PASSWORD
-        || !password::verify(req.current_password, Some(stored.clone())).await
-    {
+    let (key, reserved) = match crate::auth::handlers::reserve_password_check(&api, &user, ip) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let right = req.current_password.len() <= MAX_PASSWORD
+        && password::verify(req.current_password.clone(), Some(stored.clone())).await;
+    crate::auth::handlers::finish_password_check(&api, key, reserved, right);
+    if !right {
         return fail(
             StatusCode::FORBIDDEN,
             "wrong_password",
@@ -352,12 +473,23 @@ pub(crate) async fn change_own(
             &[],
         );
     }
+    if let Err(r) = check_own_password(&user, &req.new_password, &req.current_password) {
+        return r;
+    }
     let new_hash = match hash(req.new_password).await {
         Ok(h) => h,
         Err(r) => return r,
     };
+    let own = OwnSession::of(
+        &api,
+        &caller,
+        tls.is_some(),
+        connect.map(|c| c.0.0),
+        &headers,
+    );
+    let expect = expectation(&api, own.as_ref());
     let name = user.clone();
-    mutate::run(
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -371,9 +503,15 @@ pub(crate) async fn change_own(
                 ));
             }
             entry.password_hash = new_hash;
+            entry.must_change_password = false;
+            // This session stays logged in (with a new cookie); every other one ends.
+            if let Some((auth, token)) = &expect {
+                auth.expect_own_change(token, entry);
+            }
             Ok(())
         },
         user_write(name),
     )
-    .await
+    .await;
+    finish_own(&api, own, response)
 }

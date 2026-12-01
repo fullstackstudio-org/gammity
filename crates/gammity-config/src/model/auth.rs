@@ -37,6 +37,12 @@ pub struct Auth {
     /// Access backends that a `play` or `publish` policy can name in `backend`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<AuthBackend>,
+    /// Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is
+    /// forced; everyone may set it up), `"admins"` or `"all"`. A user who must but has not
+    /// set it up yet can only set it up after logging in.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<Require2fa>)]
+    pub require_2fa: Require2fa,
 }
 
 impl Default for Auth {
@@ -47,7 +53,86 @@ impl Default for Auth {
             play: PlayPolicy::default(),
             publish: PlayPolicy::default(),
             backends: Vec::new(),
+            require_2fa: Require2fa::Off,
         }
+    }
+}
+
+/// Who must use two-factor authentication (`auth.require_2fa`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Require2fa {
+    /// Nobody is forced (JSON `false`).
+    #[default]
+    Off,
+    /// Users with the admin role (JSON `"admins"`).
+    Admins,
+    /// Every user with dashboard access (JSON `"all"`; not the stream role).
+    All,
+}
+
+impl Require2fa {
+    /// Whether a user with `role` must use two-factor authentication.
+    #[must_use]
+    pub fn applies_to(self, role: Role) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Admins => role == Role::Admin,
+            // The stream role has no dashboard to set it up in.
+            Self::All => role != Role::Stream,
+        }
+    }
+}
+
+impl Serialize for Require2fa {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Off => s.serialize_bool(false),
+            Self::Admins => s.serialize_str("admins"),
+            Self::All => s.serialize_str("all"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Require2fa {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Require2fa;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("false, \"admins\" or \"all\"")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Require2fa, E> {
+                if v {
+                    Err(E::invalid_value(serde::de::Unexpected::Bool(true), &self))
+                } else {
+                    Ok(Require2fa::Off)
+                }
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Require2fa, E> {
+                match v {
+                    "admins" => Ok(Require2fa::Admins),
+                    "all" => Ok(Require2fa::All),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for Require2fa {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Require2fa".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Who must use two-factor authentication: `false` (nobody is forced), `\"admins\"` or `\"all\"`.",
+            "anyOf": [
+                { "type": "boolean", "const": false },
+                { "type": "string", "enum": ["admins", "all"] }
+            ]
+        })
     }
 }
 
@@ -123,6 +208,25 @@ pub struct User {
     /// Networks the user may log in from. Empty means anywhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<IpRule>,
+    /// The user has to choose a new password at the next login; until then the session can
+    /// only change the password. Set for the default `admin` account created at the first
+    /// start and by `gammity user reset-password`.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub must_change_password: bool,
+    /// Two-factor authentication (TOTP) of the user, set up from the dashboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<UserTotp>,
+}
+
+/// The TOTP second factor of a user (RFC 6238: SHA-1, 6 digits, 30-second steps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserTotp {
+    /// The shared secret, base32 (RFC 4648, at least 16 bytes once decoded).
+    pub secret: Secret,
+    /// SHA-256 hashes (64 hexadecimal characters) of the unused one-time recovery codes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_codes: Vec<String>,
 }
 
 /// An API token for scripts.

@@ -20,6 +20,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_auth;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -176,7 +178,9 @@ struct Harness {
 impl Harness {
     async fn start(dir: PathBuf, config: &Value) -> Self {
         let path = dir.join("gammity.json");
-        std::fs::write(&path, serde_json::to_vec_pretty(config).unwrap()).expect("write config");
+        let mut config = config.clone();
+        test_auth::add_token(&mut config);
+        std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).expect("write config");
         let store = ConfigStore::open(&path).expect("open config");
         let mut engine = Engine::new(store.boot_settings(), TaskTracker::new());
         let mut events = store.subscribe();
@@ -225,6 +229,7 @@ impl Harness {
         let mut request = Request::builder()
             .method(Method::GET)
             .uri(uri)
+            .header("authorization", test_auth::BEARER)
             .body(Body::empty())
             .unwrap();
         request.extensions_mut().insert(ConnectInfo(
@@ -538,6 +543,7 @@ async fn black_frozen_silent_and_loud_sections_are_found_without_touching_the_st
     let mut changed = full.clone();
     changed["silence"]["threshold_db"] = json!(-50);
     config["streams"][0]["quality"] = changed;
+    test_auth::add_token(&mut config);
     std::fs::write(&h.path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     let old = ffmpeg_children("silencedetect@s257");

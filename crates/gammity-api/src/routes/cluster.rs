@@ -64,3 +64,48 @@ pub(crate) async fn node(State(api): State<ApiState>, Path(id): Path<String>) ->
         ),
     }
 }
+
+/// `GET /cluster/shared` (task 15.3): the shared config as this node has it: its sync state,
+/// the revision it applied with the manifest and the documents (secrets redacted), and per
+/// node the shared parts (`scope`: `*` for the whole cluster, else the group that shares
+/// it), computed from this node's cluster section.
+pub(crate) async fn shared(State(api): State<ApiState>) -> Response {
+    let Some(c) = api.cluster() else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this node has no cluster section",
+            &[],
+        );
+    };
+    let config = api.config().config();
+    let cluster = c.current();
+    let nodes: Vec<serde_json::Value> = cluster
+        .nodes
+        .iter()
+        .map(
+            |n| match gammity_config::shared::node_pieces(&cluster, &n.id) {
+                Ok(pieces) => serde_json::json!({
+                    "id": n.id,
+                    "parts": pieces.iter().map(|p| serde_json::json!({
+                        "scope": p.scope,
+                        "section": p.section,
+                        "key": p.key(),
+                    })).collect::<Vec<_>>(),
+                }),
+                Err(problems) => {
+                    serde_json::json!({ "id": n.id, "parts": [], "problems": problems })
+                }
+            },
+        )
+        .collect();
+    let value = serde_json::json!({
+        "status": c.shared().status(&config),
+        "controller": c.controller().info().id,
+        "is_controller": c.controller().controller_term().is_some(),
+        "state": c.shared().view(),
+        "nodes": nodes,
+        "storage_error": c.shared().storage_error(),
+    });
+    ok(&api, &value)
+}

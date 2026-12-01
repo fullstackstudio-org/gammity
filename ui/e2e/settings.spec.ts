@@ -169,7 +169,7 @@ test('save & test: shown only when the server has the test endpoint, and runs af
   await page.route('**/api/v1/softcams/test', async (route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 405, headers: { allow: 'POST' }, body: '' });
     posted.push(route.request().postDataJSON());
-    return route.fulfill(envelope({ ok: true, message: '3 ECM answered', latency_ms: 42 }));
+    return route.fulfill(envelope({ ok: true, summary: '3 ECM answered', details: [{ label: 'CAID', value: '7F01' }], latency_ms: 42 }));
   });
   // The saved config holds one softcam; saving is mocked so the real config file stays as it is.
   await page.route('**/api/v1/config', async (route) => {
@@ -192,6 +192,7 @@ test('save & test: shown only when the server has the test endpoint, and runs af
   const results = page.getByRole('region', { name: 'Test results' });
   await expect(results).toContainText('Softcam cam1: test passed');
   await expect(results).toContainText('3 ECM answered');
+  await expect(results).toContainText('7F01');
   await expect(results).toContainText('42 ms');
   expect(posted).toHaveLength(1);
   expect((posted[0] as { id: string }).id).toBe('cam1');

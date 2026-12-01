@@ -65,8 +65,8 @@ fn xmltv(programmes: &[(i64, i64, &str)]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recorded_programme_is_listed_and_plays_by_its_time() {
     // The guide is relative to the moment the test starts; the recording starts a few seconds
-    // later and runs until the "Middle" programme is over. (The XMLTV loader keeps programmes
-    // from now on, so there is no programme from before the test in it.)
+    // later and runs until the "Middle" programme is over. ("Past" ended before the
+    // test: the guide keeps ended programmes for the retention of the archive.)
     let t = now();
     let dir = std::env::temp_dir().join(format!("gammity-dvr-prog-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -75,6 +75,7 @@ async fn a_recorded_programme_is_listed_and_plays_by_its_time() {
     std::fs::write(
         &xml,
         xmltv(&[
+            (t - 3600, t - 60, "Past"),
             (t - 30, t + 12, "Start"),
             (t + 15, t + 35, "Middle"),
             (t + 35, t + 7200, "Open"),
@@ -106,7 +107,7 @@ async fn a_recorded_programme_is_listed_and_plays_by_its_time() {
         let guide = s.get("/api/v1/epg/sources").await.json();
         let loaded = guide["data"]
             .as_array()
-            .is_some_and(|l| l.iter().any(|x| x["events"].as_u64().unwrap_or(0) >= 4));
+            .is_some_and(|l| l.iter().any(|x| x["events"].as_u64().unwrap_or(0) >= 5));
         if to_ms >= (t + 37) * 1000 && loaded {
             break;
         }
@@ -121,7 +122,7 @@ async fn a_recorded_programme_is_listed_and_plays_by_its_time() {
     let r = s
         .get(&format!(
             "/api/v1/streams/ch1/dvr/programmes?from={}&to={}",
-            t - 100,
+            t - 4000,
             t + 12_000
         ))
         .await;
@@ -134,6 +135,8 @@ async fn a_recorded_programme_is_listed_and_plays_by_its_time() {
             .cloned()
             .unwrap_or_else(|| panic!("no {title} in {data}"))
     };
+    assert_eq!(by_title("Past")["recorded"], "none", "{data}");
+    assert!(by_title("Past").get("url").is_none());
     assert_eq!(by_title("Start")["recorded"], "partial", "{data}");
     assert_eq!(by_title("Middle")["recorded"], "full", "{data}");
     assert_eq!(by_title("Open")["recorded"], "partial", "{data}");

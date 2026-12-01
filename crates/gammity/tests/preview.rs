@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_auth;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -92,7 +94,8 @@ impl Harness {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("gammity.json");
-        let text = json!({ "version": 1, "settings": settings, "streams": streams });
+        let mut text = json!({ "version": 1, "settings": settings, "streams": streams });
+        test_auth::add_token(&mut text);
         std::fs::write(&path, serde_json::to_vec_pretty(&text).unwrap()).expect("write config");
         let store = ConfigStore::open(&path).expect("open config");
         let mut engine = Engine::new(store.boot_settings(), TaskTracker::new());
@@ -149,6 +152,9 @@ impl Harness {
         let mut builder = Request::builder().method(method).uri(uri);
         for (name, value) in headers {
             builder = builder.header(*name, *value);
+        }
+        if test_auth::wants_token(uri, headers) {
+            builder = builder.header("authorization", test_auth::BEARER);
         }
         let mut request = builder.body(Body::empty()).unwrap();
         request.extensions_mut().insert(ConnectInfo(
@@ -255,7 +261,16 @@ async fn pictures_on_the_play_and_api_routes_with_etag_and_websocket_event() {
     .await;
 
     // A dashboard connection hears about new pictures.
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/v1/ws", h.addr))
+    let mut request =
+        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://{}/api/v1/ws",
+            h.addr
+        ))
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", test_auth::BEARER.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(request)
         .await
         .expect("connect");
     ws.send(WsMessage::text(

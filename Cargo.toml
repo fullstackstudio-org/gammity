@@ -66,6 +66,7 @@ rten = { version = "0.28.0", default-features = false, features = ["onnx_format"
 rten-imageproc = "0.28.0"
 swash = { version = "0.2.10", default-features = false, features = ["std", "scale", "render"] }
 quick-xml = "0.42.0"
+qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
 proptest ={ version = "1.12.0", default-features = false, features = ["std"] }
 pkg-config = "0.3.34"
 ring = "0.17.14"

@@ -74,10 +74,10 @@
     align-items: center;
     gap: 8px 12px;
     padding: 8px 14px;
-    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-    font-size: 14px;
+    border: 1px solid var(--navy-edge);
+    border-radius: var(--r-panel);
+    background: var(--navy-tint);
+    font-size: var(--t-body);
   }
   .sp {
     flex: 1;
@@ -95,9 +95,9 @@
   .result {
     padding: 8px 14px;
     border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    font-size: 14px;
+    border-radius: var(--r-panel);
+    background: var(--paper);
+    font-size: var(--t-body);
   }
   .result.bad {
     border-color: var(--alarm);
@@ -106,6 +106,6 @@
     margin: 6px 0;
     padding-left: 18px;
     color: var(--alarm);
-    font-size: 13.5px;
+    font-size: var(--t-meta);
   }
 </style>

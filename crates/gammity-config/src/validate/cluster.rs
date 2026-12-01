@@ -22,6 +22,7 @@ impl Validator {
             .listeners
             .iter()
             .any(|l| l.roles.contains(&ListenerRole::Cluster));
+        self.stream_nodes(c);
         let Some(cluster) = &c.cluster else {
             if has_cluster_listener {
                 self.warn(
@@ -40,6 +41,7 @@ impl Validator {
         self.cluster_secrets(cluster);
         self.cluster_nodes(cluster);
         self.cluster_groups(cluster);
+        self.cluster_sync(cluster);
         self.cluster_transport(c, cluster);
         self.range(
             "cluster.dead_after_ms",
@@ -160,6 +162,14 @@ impl Validator {
                     "must be an http:// or https:// URL",
                 );
             }
+            if let Some(api) = &node.api_url
+                && !(api.starts_with("http://") || api.starts_with("https://"))
+            {
+                self.error(
+                    &format!("{base}.api_url"),
+                    "must be an http:// or https:// URL",
+                );
+            }
             for (k, role) in node.roles.iter().enumerate() {
                 if node.roles[..k].contains(role) {
                     self.error(
@@ -276,6 +286,83 @@ impl Validator {
         }
     }
 
+    /// `cluster.sync` and `cluster.groups[].sync` (task 15.3): every selector parses, a list
+    /// names each part once, and no node gets the same part from two of its groups.
+    fn cluster_sync(&mut self, cluster: &Cluster) {
+        if let Some(spec) = &cluster.sync {
+            for message in crate::shared::check_sync(spec) {
+                self.error("cluster.sync", message);
+            }
+        }
+        let mut broken = false;
+        for (i, group) in cluster.groups.iter().enumerate() {
+            let shares = group.sync.as_ref().is_some_and(|s| !s.share.is_empty());
+            let has_candidate = group.nodes.iter().any(|n| {
+                cluster
+                    .node(n)
+                    .is_some_and(|n| n.has_role(ClusterRole::Controller))
+            });
+            if shares && !has_candidate {
+                self.warn(
+                    &format!("cluster.groups[{i}].sync"),
+                    "no member of the group is a controller candidate: the controller takes the parts a group shares from its own config, so these parts stay frozen until a candidate joins the group",
+                );
+            }
+            if let Some(spec) = &group.sync {
+                for message in crate::shared::check_sync(spec) {
+                    broken = true;
+                    self.error(&format!("cluster.groups[{i}].sync"), message);
+                }
+            }
+        }
+        if broken
+            || cluster
+                .sync
+                .as_ref()
+                .is_some_and(|s| !crate::shared::check_sync(s).is_empty())
+        {
+            return;
+        }
+        for node in &cluster.nodes {
+            if let Err(conflicts) = crate::shared::node_pieces(cluster, &node.id) {
+                for message in conflicts {
+                    self.error("cluster.groups", message);
+                }
+            }
+        }
+    }
+
+    /// `streams[].cluster.nodes`: nodes of the cluster.
+    fn stream_nodes(&mut self, c: &Config) {
+        for (i, stream) in c.streams.iter().enumerate() {
+            let Some(nodes) = stream.cluster.as_ref().map(|s| &s.nodes) else {
+                continue;
+            };
+            if nodes.is_empty() {
+                continue;
+            }
+            let path = format!("streams[{i}].cluster.nodes");
+            let Some(cluster) = &c.cluster else {
+                self.warn(&path, "has no effect without a cluster section");
+                continue;
+            };
+            let ids: Vec<&str> = cluster.nodes.iter().map(|n| n.id.as_str()).collect();
+            for (k, node) in nodes.iter().enumerate() {
+                if nodes[..k].contains(node) {
+                    self.error(
+                        &format!("{path}[{k}]"),
+                        format!("node {node:?} is listed twice"),
+                    );
+                } else if cluster.node(node).is_none() {
+                    self.error(
+                        &format!("{path}[{k}]"),
+                        super::unknown_reference(node, "a cluster node", "cluster.nodes", &ids),
+                    );
+                }
+            }
+        }
+    }
+
     fn cluster_transport(&mut self, c: &Config, cluster: &Cluster) {
         if let Some(tls) = &cluster.tls {
             for (name, value) in [("ca", &tls.ca), ("cert", &tls.cert), ("key", &tls.key)] {
@@ -355,6 +442,45 @@ mod tests {
             .filter(|i| i.is_error())
             .map(ToString::to_string)
             .collect()
+    }
+
+    #[test]
+    fn sync_lists_are_checked_with_their_paths() {
+        let ok = three(
+            r#""sync": { "share": ["auth", "streams:tag=news"] },
+               "groups": [ { "id": "g1", "nodes": ["a", "b"], "sync": { "share": ["epg"], "exclude": ["epg.sources"] } } ],"#,
+        );
+        assert!(errors(&issues(&ok, LISTENERS)).is_empty());
+        let bad = three(r#""sync": { "share": ["http", "settings"] },"#);
+        let e = errors(&issues(&bad, LISTENERS));
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().all(|m| m.starts_with("cluster.sync")), "{e:?}");
+        // Two groups of node a both share epg.
+        let conflict = three(
+            r#""groups": [
+                 { "id": "g1", "nodes": ["a", "b"], "sync": { "share": ["epg"] } },
+                 { "id": "g2", "nodes": ["a", "c"], "sync": { "share": ["epg.sources"] } } ],"#,
+        );
+        let e = errors(&issues(&conflict, LISTENERS));
+        assert!(
+            e.iter()
+                .any(|m| m.starts_with("cluster.groups") && m.contains("g1 and g2")),
+            "{e:?}"
+        );
+        // A stream limited to a node that does not exist.
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "cluster": {},
+                 "streams": [ {{ "id": "s", "cluster": {{ "nodes": ["a", "zz"] }},
+                   "inputs": [ {{ "type": "file", "id": "f", "path": "/a.ts" }} ] }} ] }}"#,
+            three("")
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        let e = errors(&crate::validate(&config));
+        assert!(
+            e.iter()
+                .any(|m| m.starts_with("streams[0].cluster.nodes[1]")),
+            "{e:?}"
+        );
     }
 
     #[test]

@@ -82,10 +82,18 @@ impl Reply {
     }
 }
 
+/// The admin API token of this test (there is no anonymous access to the API).
+const TOKEN: &str = "gmt_programmes_test_token_0123456789abcdef";
+
 async fn request(addr: SocketAddr, method: &str, path: &str) -> Reply {
     let mut s = TcpStream::connect(addr).await.unwrap();
+    let auth = if path.starts_with("/api/") {
+        format!("Authorization: Bearer {TOKEN}\r\n")
+    } else {
+        String::new()
+    };
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: programmes-test/1.0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: programmes-test/1.0\r\n{auth}Connection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
@@ -199,7 +207,13 @@ fn guide(t0: i64) -> Vec<Programme> {
 async fn fixture(tag: &str) -> Fixture {
     let tmp = TempDir::new(tag);
     let config_path = tmp.path().join("gammity.json");
-    std::fs::write(&config_path, CONFIG).unwrap();
+    let mut config: Value = serde_json::from_str(CONFIG).unwrap();
+    config["api_tokens"] = serde_json::json!([{
+        "name": "test-admin",
+        "role": "admin",
+        "token_hash": gammity_api::auth::crypto::sha256_hex(TOKEN.as_bytes()),
+    }]);
+    std::fs::write(&config_path, config.to_string()).unwrap();
     let store = ConfigStore::open(&config_path).unwrap();
 
     let mut cfg = DvrConfig::new(tmp.path().join("dvr"));

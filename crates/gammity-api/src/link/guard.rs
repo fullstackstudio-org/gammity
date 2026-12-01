@@ -204,9 +204,10 @@ pub(crate) async fn guard(State(api): State<ApiState>, request: Request, next: N
         .await
 }
 
-/// The rate limit of verified requests (every route except the TS).
+/// The rate limit of verified requests (every route except the TS and catch-up).
 pub(crate) async fn limit(State(api): State<ApiState>, request: Request, next: Next) -> Response {
-    let is_ts = request.uri().path().ends_with("/ts");
+    let path = request.uri().path();
+    let is_ts = path.ends_with("/ts") || (path.contains("/streams/") && path.contains("/dvr/"));
     if !is_ts && let Some(PeerSender(peer)) = request.extensions().get::<PeerSender>().cloned() {
         let link = api.link();
         if !link.inner.limiter.take(&peer, Instant::now()) {

@@ -228,6 +228,11 @@ pub struct StreamCluster {
     /// stream's `link` output. A replica cannot serve what the filter removes.
     #[serde(default, skip_serializing_if = "ComponentFilter::is_empty")]
     pub filter: ComponentFilter,
+    /// The cluster nodes that run the stream (AD-55): on any other node it is kept in the
+    /// config but not started. Empty: every node that has it. A stream that a node holds
+    /// through the shared config can so be limited to the nodes meant to run it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<String>,
 }
 
 #[cfg(test)]

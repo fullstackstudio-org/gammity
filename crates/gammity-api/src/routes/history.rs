@@ -11,8 +11,11 @@
 //! running config is replaced through the one path every change takes
 //! ([`gammity_config::ConfigStore::apply_mutation_as`]): checked against `If-Match`, hot
 //! applied with a change plan, audited (`config.restore`, with the revision it restores) and
-//! saved as a new version. A version that no longer validates (an older schema) can be viewed
-//! and compared as JSON; restoring it answers with the validation problems.
+//! saved as a new version. Credentials are not rolled back: existing users keep their current
+//! `password_hash`, `must_change_password` and `totp`, a restored user that no longer exists
+//! must change its password at the next login (see `restoring`). A version that no longer
+//! validates (an older schema) can be viewed and compared as JSON; restoring it answers with
+//! the validation problems.
 
 #![allow(
     clippy::result_large_err,
@@ -52,6 +55,7 @@ fn view(v: &Version, current: bool) -> ConfigVersion {
             adapters: s.adapters,
             sections: s.sections,
         }),
+        shared: v.shared.clone(),
         current,
     }
 }
@@ -275,13 +279,39 @@ pub(crate) async fn diff(
 }
 
 /// The mutation that replaces the config with a version. A version that does not validate
-/// fails with its problems, as any invalid change does.
+/// fails with its problems, as any invalid change does. On a cluster node that is not the
+/// controller only the local keys are restored: the shared parts stay as the controller
+/// distributed them (task 15.3); on the controller the shared parts are restored for the
+/// whole cluster (the plan's `cluster` part says which).
 fn restoring(
+    api: &ApiState,
     loaded: Result<Config, Vec<ConfigProblem>>,
 ) -> impl FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static {
+    let cluster = api.cluster().cloned();
     move |config| match loaded {
-        Ok(restored) => {
-            *config = restored;
+        Ok(mut restored) => {
+            // Credentials are not rolled back: a restore must not bring back an old password,
+            // recovery codes that were used or a replaced secret. Users of the running config
+            // keep their current password hash, `must_change_password` and `totp`; a restored
+            // user that no longer exists comes back with its stored password, which it must
+            // change at the next login, and without a second factor.
+            for user in &mut restored.users {
+                match config.users.iter().find(|u| u.name == user.name) {
+                    Some(current) => {
+                        user.password_hash.clone_from(&current.password_hash);
+                        user.must_change_password = current.must_change_password;
+                        user.totp.clone_from(&current.totp);
+                    }
+                    None => {
+                        user.must_change_password = true;
+                        user.totp = None;
+                    }
+                }
+            }
+            let before = std::mem::replace(config, restored);
+            if let Some(c) = &cluster {
+                crate::cluster::shared_config::SharedConfig::keep_shared(c, &before, config)?;
+            }
             Ok(())
         }
         Err(problems) => Err(MutationError::Invalid(problems)),
@@ -302,7 +332,7 @@ pub(crate) async fn plan(
     };
     let revision = mutate::revision_of(&headers, None).ok();
     let loaded = analyse(&stored.bytes).config;
-    mutate::plan(&api, revision, restoring(loaded)).await
+    mutate::plan(&api, revision, restoring(&api, loaded)).await
 }
 
 /// `POST /config/history/{rev}/restore`: makes the version the running config.
@@ -335,7 +365,7 @@ pub(crate) async fn restore(
         &api,
         VersionSource::Restore,
         revision,
-        restoring(loaded),
+        restoring(&api, loaded),
         |revision| WriteResult {
             revision: revision.short().to_owned(),
         },

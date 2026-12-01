@@ -146,6 +146,7 @@ fn three_nodes_see_each_other_within_three_seconds() {
     let out = Command::new(env!("CARGO_BIN_EXE_gammity"))
         .args(["cluster", "status", "-c"])
         .arg(cluster.nodes[0].config_path())
+        .env("GAMMITY_TOKEN", support::test_auth::TOKEN)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);

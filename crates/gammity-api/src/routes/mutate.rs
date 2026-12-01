@@ -31,7 +31,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Config;
 use gammity_config::{
-    ConfigProblem, IdKind, IdRename, MutationError, MutationMeta, Revision, VersionSource, redact,
+    ConfigProblem, IdKind, IdRename, MutationError, MutationMeta, Revision, SharedTag,
+    VersionSource, redact,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -39,7 +40,8 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 use crate::ApiState;
-use crate::dto::{ConfigIssue, ErrorDetail, ValidationResult};
+use crate::cluster::shared_store::SharedRev;
+use crate::dto::{ConfigIssue, ErrorDetail, PlanCluster, ValidationResult};
 use crate::router::{fail, ok};
 
 /// Largest accepted request body of a mutation.
@@ -267,17 +269,24 @@ where
     let before = Arc::clone(&snapshot.config);
     let base = snapshot.revision.clone();
     let store = api.config().clone();
+    let cluster = api.cluster().cloned();
     let result = tokio::task::spawn_blocking(move || {
         let mut next = (*before).clone();
         mutate(&mut next)?;
         let plan = match gammity_config::load::finish(next) {
-            Ok(loaded) => crate::plan::build_renamed(
-                &store.effective_of(&before),
-                &store.effective_of(&Arc::new(loaded.config)),
-                &base,
-                valid_with(&loaded.warnings),
-                rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
-            ),
+            Ok(loaded) => {
+                let mut plan = crate::plan::build_renamed(
+                    &store.effective_of(&before),
+                    &store.effective_of(&Arc::new(loaded.config.clone())),
+                    &base,
+                    valid_with(&loaded.warnings),
+                    rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+                );
+                plan.cluster = cluster
+                    .as_ref()
+                    .and_then(|c| cluster_note(c, &before, &loaded.config));
+                plan
+            }
             Err(e) => crate::plan::invalid(
                 &base,
                 ValidationResult {
@@ -377,11 +386,41 @@ where
     T: Serialize,
 {
     let store = api.config().clone();
+    let tag = SharedTag::default();
     let meta = MutationMeta {
         actor: actor_label(),
         source,
+        shared: tag.clone(),
     };
+    let cluster = api.cluster().cloned();
+    let gate_cluster = cluster.clone();
+    let gate_actor = meta.actor.clone();
+    let written: Arc<std::sync::Mutex<Option<Committed>>> = Arc::default();
+    let gate_written = Arc::clone(&written);
+    let base = store.revision();
     let result = tokio::task::spawn_blocking(move || {
+        // In a cluster that shares config, a change of shared parts is refused on a node
+        // that is not the controller, and on the controller stored on a majority of the
+        // candidates before it is written here (task 15.3).
+        let mutate = move |config: &mut Config| -> Result<(), MutationError> {
+            let Some(cluster) = gate_cluster else {
+                return mutate(config);
+            };
+            let before = config.clone();
+            let prepared = cluster.shared().prepare(&cluster, config)?;
+            mutate(config)?;
+            if let Some(rev) = cluster.shared_gate(&before, config, gate_actor, &prepared)? {
+                tag.set(rev.to_string());
+                *gate_written
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Committed {
+                    rev,
+                    before: Arc::new(before),
+                    after: Arc::new(config.clone()),
+                });
+            }
+            Ok(())
+        };
         let applied = store.apply_mutation_as(&meta, &if_match, mutate)?;
         let warnings = store.snapshot().warnings.clone();
         // What the change does at runtime: both sides with the derived overlay in use (the
@@ -396,8 +435,18 @@ where
         Ok::<_, MutationError>((applied, plan))
     })
     .await;
+    let committed = written
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     match result {
-        Ok(Ok((applied, plan))) => {
+        Ok(Ok((applied, mut plan))) => {
+            if let (Some(c), Some(done)) = (&cluster, &committed) {
+                c.shared().mark_applied(done.rev, applied.revision.clone());
+            }
+            plan.cluster = cluster
+                .as_ref()
+                .and_then(|c| cluster_note(c, &applied.before, &applied.after));
             // The one place every config change passes: the audit record of the request.
             api.audit().config_change(
                 crate::audit::context::current().as_deref(),
@@ -414,6 +463,49 @@ where
             }))
             .into_response()
         }
+        Ok(Err(e)) if committed.is_some() => {
+            // The shared revision is committed on a majority, so it takes effect cluster-wide
+            // (the controller applies it to itself as soon as it can): never report it as a
+            // change that did not happen, and record who made it.
+            let Some(done) = committed else {
+                return error_response(&e);
+            };
+            tracing::error!(rev = %done.rev, "a change of shared config is committed cluster-wide but could not be written here: {e}");
+            if let Some(request) = crate::audit::context::current() {
+                let mut hint = request.hint();
+                hint.detail = Some(json!({
+                    "shared_revision": done.rev.to_string(),
+                    "local_write_failed": true,
+                }));
+                request.set_hint(hint);
+            }
+            api.audit().config_change(
+                crate::audit::context::current().as_deref(),
+                done.before,
+                done.after,
+                base.short(),
+                base.short(),
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": {
+                        "code": "shared_committed_local_failed",
+                        "message": format!(
+                            "the change is committed cluster-wide as shared revision {} but could not be written on this controller ({e}); the controller will apply it",
+                            done.rev
+                        ),
+                        "details": [],
+                    },
+                    "shared_revision": done.rev.to_string(),
+                })),
+            )
+                .into_response()
+        }
+        Ok(Err(MutationError::Rejected { code, message, .. })) if code == "not_controller" => {
+            not_controller_response(api, &message)
+        }
         Ok(Err(e)) => error_response(&e),
         Err(_) => fail(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -422,6 +514,68 @@ where
             &[],
         ),
     }
+}
+
+/// A shared revision a change committed before its local write.
+struct Committed {
+    rev: SharedRev,
+    before: Arc<Config>,
+    after: Arc<Config>,
+}
+
+/// `409 not_controller`: shared config is changed on the controller; the answer names it
+/// (`controller.id`, `controller.api_url` for the dashboard, `controller.url` its cluster
+/// listener).
+pub(crate) fn not_controller_response(api: &ApiState, message: &str) -> Response {
+    let (id, urls) = api
+        .cluster()
+        .map(crate::cluster::ClusterService::controller_urls)
+        .unwrap_or_default();
+    let (api_url, url) = urls.map_or((None, None), |(a, u)| (a, Some(u)));
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "ok": false,
+            "error": {
+                "code": "not_controller",
+                "message": message,
+                "details": [],
+            },
+            "controller": { "id": id, "api_url": api_url, "url": url },
+        })),
+    )
+        .into_response()
+}
+
+/// What a change from `before` to `after` means for the shared config of the cluster;
+/// `None` when neither side shares config.
+pub(crate) fn cluster_note(
+    cluster: &crate::cluster::ClusterService,
+    before: &Config,
+    after: &Config,
+) -> Option<PlanCluster> {
+    let shares = |c: &Config| {
+        c.cluster
+            .as_ref()
+            .is_some_and(gammity_config::model::Cluster::shares_config)
+    };
+    if !shares(before) && !shares(after) {
+        return None;
+    }
+    let shared = gammity_config::shared::touches_shared(before, after);
+    let controller = cluster.controller().info().id;
+    let not_controller = shared && cluster.controller().controller_term().is_none();
+    Some(PlanCluster {
+        shared,
+        scope: if shared && !not_controller {
+            "cluster"
+        } else {
+            "local"
+        }
+        .to_owned(),
+        not_controller,
+        controller,
+    })
 }
 
 /// The problems as response details.

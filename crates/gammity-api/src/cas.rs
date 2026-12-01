@@ -279,7 +279,12 @@ struct HubState {
     ecmg_open: HashMap<String, bool>,
     /// Per scrambled (publisher, service): extended crypto periods at the previous sample.
     extended: HashMap<(String, Option<u16>), u64>,
+    /// The latest descrambling events of all streams, oldest first.
+    events: VecDeque<Arc<StreamEventInfo>>,
 }
+
+/// Descrambling events kept for `GET /streams/{id}/ecm`.
+const EVENT_HISTORY: usize = 256;
 
 struct Inner {
     registry: CasRegistry,
@@ -661,8 +666,25 @@ impl CasHub {
         });
     }
 
+    /// The latest descrambling events of `stream` (`bad_key`, `cam_switch`, `cw_timeout`,
+    /// `cam_down`, `ecmg_down`, `cp_extended`), oldest first, at most `limit`.
+    #[must_use]
+    pub fn recent_events(&self, stream: &str, limit: usize) -> Vec<StreamEventInfo> {
+        let state = self.state();
+        let mut list: Vec<StreamEventInfo> = state
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e.stream == stream)
+            .take(limit)
+            .map(|e| (**e).clone())
+            .collect();
+        list.reverse();
+        list
+    }
+
     fn event(&self, stream: &str, kind: &str, input: &str, from: Option<String>, reason: String) {
-        let _ = self.inner.relay.send(Arc::new(StreamEventInfo {
+        let event = Arc::new(StreamEventInfo {
             stream: stream.to_owned(),
             kind: kind.to_owned(),
             input: (!input.is_empty()).then(|| input.to_owned()),
@@ -671,7 +693,15 @@ impl CasHub {
             at_ms: now_ms(),
             scte35: None,
             switch: None,
-        }));
+        });
+        {
+            let mut state = self.state();
+            if state.events.len() >= EVENT_HISTORY {
+                state.events.pop_front();
+            }
+            state.events.push_back(Arc::clone(&event));
+        }
+        let _ = self.inner.relay.send(event);
     }
 
     /// One sample of the Simulcrypt side: EMM bitrates, and `ecmg_down` / `cp_extended`

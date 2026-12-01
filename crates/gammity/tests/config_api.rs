@@ -772,7 +772,7 @@ async fn user_management_and_own_password() {
             Method::POST,
             "/api/v1/auth/password",
             &session,
-            Some(json!({ "current_password": "wrong", "new_password": "mine now" })),
+            Some(json!({ "current_password": "wrong", "new_password": "mine now, for good" })),
         )
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
@@ -782,11 +782,11 @@ async fn user_management_and_own_password() {
             Method::POST,
             "/api/v1/auth/password",
             &session,
-            Some(json!({ "current_password": "reset by admin", "new_password": "mine now" })),
+            Some(json!({ "current_password": "reset by admin", "new_password": "mine now, for good" })),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert!(h.login("nina", "mine now").await.is_some());
+    assert!(h.login("nina", "mine now, for good").await.is_some());
     let r = h
         .as_token(
             &h.tokens.observer,

@@ -377,6 +377,95 @@ impl EpgManager {
 
 /// The location of an XMLTV source, or `None` when its settings are not usable (validation
 /// normally catches that first).
+/// What reading an XMLTV source once showed (see [`test_source`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceTest {
+    /// Size of the document as read (compressed when it was compressed).
+    pub bytes: u64,
+    /// Channels in it.
+    pub channels: usize,
+    /// Programmes kept (the next 14 days of every channel).
+    pub events: usize,
+    /// Start of the earliest kept programme, Unix seconds.
+    pub first: Option<i64>,
+    /// End of the latest kept programme, Unix seconds.
+    pub last: Option<i64>,
+    /// Things worth telling the operator.
+    pub warnings: Vec<String>,
+}
+
+/// Reads the candidate XMLTV `source` once, from its url or file, and tells what it holds.
+/// Nothing is stored and no task is started.
+///
+/// # Errors
+///
+/// A message for people: not an XMLTV source, no usable location, or the load failed.
+pub async fn test_source(source: &EpgSource, limits: Limits) -> Result<SourceTest, String> {
+    if source.kind != EpgSourceType::Xmltv {
+        return Err("only XMLTV sources fetch a document".to_owned());
+    }
+    if source.link.is_some() {
+        return Err("the guide of a gammity upstream is fetched through the link".to_owned());
+    }
+    let location = xmltv_location(source)
+        .ok_or_else(|| "the source has neither a usable url nor a path".to_owned())?;
+    let timeout = Duration::from_secs(u64::from(source.timeout_s.max(1)));
+    let spec = LoadSpec {
+        location,
+        timezone: source.timezone.clone(),
+        timeout,
+        id_map: SourceIdMap {
+            source: source.id_map.clone(),
+            global: IdTable::default(),
+        },
+        limits,
+    };
+    let client = source::build_client(timeout).map_err(|e| e.to_string())?;
+    let demand = Arc::new(Demand {
+        all_days: Some(14),
+        channels: std::collections::BTreeMap::new(),
+        ..Demand::default()
+    });
+    let loaded = source::load(
+        &client,
+        &spec,
+        None,
+        unix_now(),
+        demand,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    match loaded {
+        Loaded::NotModified => {
+            Err("the source answered 304 to an unconditional request".to_owned())
+        }
+        Loaded::Data {
+            data,
+            warnings,
+            bytes,
+            ..
+        } => {
+            let mut first: Option<i64> = None;
+            let mut last: Option<i64> = None;
+            for channel in data.channels() {
+                for p in channel.programmes.iter() {
+                    first = Some(first.map_or(p.start, |f| f.min(p.start)));
+                    last = Some(last.map_or(p.stop, |l| l.max(p.stop)));
+                }
+            }
+            Ok(SourceTest {
+                bytes,
+                channels: data.channel_count(),
+                events: data.event_count(),
+                first,
+                last,
+                warnings,
+            })
+        }
+    }
+}
+
 fn xmltv_location(source: &EpgSource) -> Option<Location> {
     match (&source.url, &source.path) {
         (Some(url), None) => Url::parse(url).ok().map(Location::Url),
@@ -449,6 +538,7 @@ impl SourceTask {
                     data,
                     warnings,
                     validators: new,
+                    ..
                 }) => {
                     failures = 0;
                     tracing::info!(
@@ -459,6 +549,12 @@ impl SourceTask {
                     );
                     for w in &warnings {
                         tracing::warn!(source = %self.id, "{w}");
+                    }
+                    // Programmes that ended since the last load may be gone from the file:
+                    // keep them for as long as an archive can still be replayed.
+                    let mut data = data;
+                    if let Some(old) = self.store.data(&self.id) {
+                        data.carry_over_past(&old, |c| demand.past_days_for(c), now);
                     }
                     self.store.publish(&self.id, data, warnings, now);
                     validators = Some(new);

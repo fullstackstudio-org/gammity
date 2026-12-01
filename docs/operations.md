@@ -60,7 +60,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 |---|---|---|
 | `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
 | `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
-| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit` | `live` | `meta` |
+| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit`, `auth.require_2fa` | `live` | `meta` |
 | `auth.play`, `auth.publish`, `auth.backends` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
@@ -183,6 +183,46 @@ net.core.wmem_max = 16777216
 EOF
 sysctl --system
 ```
+
+## First start
+
+There is no anonymous access to the API or the dashboard, not even from localhost. `gammity service install` and
+`gammity init` write a config with the user `admin` and a generated password. When `gammity run` starts with a
+config that has **no users at all**, it writes the account `admin` with the password `gammity` (argon2id) and
+`"must_change_password": true` into the config file itself, so the file stays the one place where users live:
+
+1. open the dashboard and sign in as `admin` / `gammity`;
+2. the dashboard asks for a new password before anything else (the API refuses every other call of that session
+   with 403 `password_change_required`); it needs at least 12 characters (a few words make a good one) and must
+   not be `gammity`, `admin` or the user name;
+3. optionally set up two-factor authentication under the user menu, "Change password" (any authenticator app;
+   keep the ten recovery codes). `auth.require_2fa: "admins"` or `"all"` makes it mandatory.
+
+While an account still has the password `gammity`, every start logs a warning and the dashboard shows a banner.
+The default password is only accepted from local networks (loopback, private IPv4 such as 10.x, 172.16-31.x and
+192.168.x, link-local and IPv6 unique local addresses); from anywhere else the login fails like a wrong password
+and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0.1`, for the first time. Behind a
+reverse proxy on the same host every client looks local (the proxy connects from `127.0.0.1`) unless the proxy is
+listed in `http.trusted_proxies`: then gammity takes the client address from `X-Forwarded-For`. gammity warns
+once in the log when a request with `X-Forwarded-For` arrives from an untrusted loopback peer while an account
+still has its initial password. Anybody
+on that network who reaches the dashboard before you can use it too, so change it right after the first start.
+A password change ends every other session of the account.
+
+A read-only config (`--read-only-config` or `settings.config_writable: false`) gets no default account: the new
+password could never be stored there. gammity logs a warning; add a user to the file yourself (`gammity
+hash-password` makes the hash). Until a user exists only API tokens work, and only from localhost.
+
+Locked out? On the server, as a user that may write the config file:
+
+```sh
+sudo -u gammity gammity user reset-password admin -c /etc/gammity/gammity.json   # prints a new temporary password
+sudo -u gammity gammity user reset-2fa admin -c /etc/gammity/gammity.json        # turns two-factor authentication off
+```
+
+Both edit the config file like the API does (validated, written atomically, a new config version); the running
+server reloads it and ends the sessions of that user. The temporary password must be changed at the next sign-in. With
+`settings.config_writable: false` they refuse; edit the file by hand there.
 
 ## Updating
 
@@ -324,8 +364,7 @@ To take the possibility away again, set `settings.update.api: false` or run
 `/metrics` serves the text exposition format (0.0.4). Who may read it:
 
 - On a listener with the `api` role: like the API itself. Any dashboard role (admin, operator, observer) or an
-  API token works (`Authorization: Bearer ...`); the `stream` role does not. While no users are configured only
-  localhost may read it.
+  API token works (`Authorization: Bearer ...`); the `stream` role does not.
 - On a listener with only the `play` role: not at all, unless `http.metrics_public` is `true` (default
   `false`). Then it is served **without authentication**; use it only on a listener that is not reachable from
   the internet.
@@ -674,6 +713,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager-task-136)) | `input` (the transcoder), `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
+| `cluster_config_out_of_sync` | this node refused the shared config of the cluster (it does not validate here) and keeps running its last good config; reported once per refused revision; the stream is empty (see [cluster.md](cluster.md#shared-configuration)) | `input` (the refused shared revision), `from` (the controller), `reason` (the problems) |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body
@@ -724,7 +764,8 @@ failed logins. It answers "who disabled that stream last night".
   current month is never touched. `0` keeps everything. `enabled: false` stops recording (existing files stay).
   Both apply live.
 - A record: `time` (UTC), `actor` (`user` for a dashboard session, `token` for an API token, `loopback` for the
-  anonymous localhost administrator of the no-users mode, `file` for an edit of the config file, `system`),
+  anonymous localhost administrator of older versions (there is no anonymous access any more), `file` for an
+  edit of the config file, `system`),
   `actor_name`, `role`, `ip` (the client address after trusted-proxy handling), `action`, `target`,
   `revision_before` and `revision_after` (the config revision), `changes`, `detail` and `result`.
 - Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,
@@ -773,7 +814,7 @@ as it is (it only ever holds the one version before the last write).
 - Where: `<data_dir>/config-history/` (`data_dir` is `settings.data_dir`, default `data` next to the config file).
   One file per version, `<unix_ms>-<revision>.json` (the exact bytes of the config file; `<revision>` is the short
   revision, 16 characters), and `index.jsonl` with one line per version: `time`, `revision`, `source` (`start`,
-  `api`, `file`, `restore`), `actor` and a `summary` (how many streams, multiplexes, adapters and sections the
+  `api`, `file`, `restore`, `cluster`), `actor`, `shared` (cluster only) and a `summary` (how many streams, multiplexes, adapters and sections the
   change touched). A missing or damaged index is rebuilt from the files the next time the history is read (versions
   without an index line show as source `unknown`).
 - Retention: `keep` (default 50) is the number of versions that stay; the oldest are deleted as new ones come in.
@@ -795,6 +836,15 @@ as it is (it only ever holds the one version before the last write).
 - In the dashboard: Config, Versions lists the versions (time, who, source, what changed) and compares each with the
   running config or with the version before it. "Restore this version" opens the usual review with the diff and
   the plan. A record in the audit log links its revisions to their versions as long as those are kept.
+- In a cluster that shares config ([cluster.md](cluster.md#shared-configuration)): applying the shared config is a
+  version with source `cluster`, actor `cluster:<controller>` and the shared revision (`shared`), plus an audit
+  record with actor `cluster` (the original actor in `detail`). A restore on the controller restores the shared
+  parts for the whole cluster; on any other node it restores the local parts only and keeps the shared ones (the
+  plan's `cluster.scope` says `cluster` or `local`). The candidates keep the shared state in
+  `<data_dir>/cluster/shared.json` and `shared-<term>-<seq>.json` (`0600`, they hold secrets like the config file);
+  back them up with the data directory and never copy them between nodes. A node that refuses the shared config
+  (`config_out_of_sync`, alert event `cluster_config_out_of_sync`, metric `gammity_cluster_config_out_of_sync`)
+  runs its last good config until its local config or the shared config is fixed.
 
 ## Logging
 

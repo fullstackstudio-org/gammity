@@ -182,6 +182,7 @@ async fn a_50_mib_guide_loads_within_80_mib_of_extra_peak_memory() {
     let everything = Demand {
         all_days: Some(14),
         channels: std::collections::BTreeMap::new(),
+        ..Demand::default()
     };
     #[cfg(target_os = "linux")]
     let before = {

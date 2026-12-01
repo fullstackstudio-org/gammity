@@ -162,7 +162,7 @@ pub struct FixedFacts {
     pub epg: Option<FixedEpg>,
     /// The preview, when the stream has an enabled preview output.
     pub preview: Option<FixedPreview>,
-    /// The archive, when the stream records.
+    /// The archive, when the stream records or relays catch-up from its own upstream.
     pub dvr: Option<FixedDvr>,
     /// Segment target of the first enabled HLS output.
     pub hls_segment_s: Option<u32>,
@@ -201,10 +201,14 @@ impl FixedFacts {
                 },
                 width: p.width,
             }),
-            dvr: stream.dvr.as_ref().filter(|d| d.enabled).map(|d| FixedDvr {
-                retention_h: d.retention_h,
-                segment_s: d.segment_s,
-            }),
+            dvr: stream
+                .dvr
+                .as_ref()
+                .filter(|d| d.serves())
+                .map(|d| FixedDvr {
+                    retention_h: d.retention_h,
+                    segment_s: d.segment_s,
+                }),
             hls_segment_s: stream.outputs.iter().find_map(|o| match o {
                 Output::Hls(h) if h.enabled => Some(h.segment_s),
                 _ => None,

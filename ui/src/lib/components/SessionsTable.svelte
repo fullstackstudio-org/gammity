@@ -16,6 +16,8 @@
   import { streamHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
   import ConfirmButton from './ConfirmButton.svelte';
+  import EmptyState from './EmptyState.svelte';
+  import Toolbar from './Toolbar.svelte';
 
   let { streamId = null }: { streamId?: string | null } = $props();
 
@@ -87,7 +89,8 @@
   const totalBytes = $derived(visible.reduce((sum, s) => sum + s.bytes_sent, 0));
   const totalRate = $derived(visible.reduce((sum, s) => sum + s.bitrate_bps, 0));
   const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter);
-  const columns = $derived((streamId ? 11 : 12) + (auth.canOperate ? 1 : 0));
+  const activeFilters = $derived((streamFilter !== '' ? 1 : 0) + (protocolFilter !== '' ? 1 : 0) + (userFilter ? 1 : 0));
+  const columns = $derived((streamId ? 8 : 9) + (auth.canOperate ? 1 : 0));
 
   const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
   const userChoices = $derived(
@@ -150,21 +153,16 @@
 </script>
 
 <div class="sessions" class:stale={live.stale}>
-  <div class="bar">
-    <label class="search">
-      <span class="sr-only">Search sessions</span>
-      <input
-        type="search"
-        bind:value={search}
-        placeholder={streamId ? 'Search by IP, player or user' : 'Search by stream, IP, player or user'}
-        class="field"
-      />
-    </label>
-
-    {#if !streamId}
-      <label class="pick">
-        <span class="t-label">Stream</span>
-        <span class="pickbox">
+  <Toolbar
+    bind:query={search}
+    placeholder={streamId ? 'Search IP, player or user' : 'Search stream, IP, player or user'}
+    searchLabel="Search sessions"
+    {activeFilters}
+  >
+    {#snippet filters()}
+      {#if !streamId}
+        <div class="f">
+          <span class="t-label">Stream</span>
           <SearchableSelect
             id="sessions-stream"
             label="Stream"
@@ -175,45 +173,35 @@
             placeholder="All streams"
             mono
           />
-        </span>
-      </label>
-    {/if}
-    <label class="pick">
-      <span class="t-label">User</span>
-      <span class="pickbox">
+        </div>
+      {/if}
+      <div class="f">
+        <span class="t-label">User</span>
         <SearchableSelect id="sessions-user" label="User" options={userChoices} bind:value={userFilter} clearable noneLabel="All users" placeholder="All users" />
-      </span>
-    </label>
-
-    <div class="chips" role="group" aria-label="Filter by protocol">
-      <button type="button" class="chip" aria-pressed={protocolFilter === ''} onclick={() => (protocolFilter = '')}>
-        All <span class="n num">{scoped.length}</span>
-      </button>
-      {#each protocolCounts as [p, n] (p)}
-        <button
-          type="button"
-          class="chip"
-          aria-pressed={protocolFilter === p}
-          onclick={() => (protocolFilter = protocolFilter === p ? '' : p)}
-        >
-          {protocolName(p)} <span class="n num">{n}</span>
-        </button>
-      {/each}
-    </div>
-
-    {#if !streamId}
-      <label class="toggle">
-        <input type="checkbox" bind:checked={grouped} />
-        Group by stream
+      </div>
+      <label class="f">
+        <span class="t-label">Protocol</span>
+        <select class="field" bind:value={protocolFilter} aria-label="Protocol">
+          <option value="">All protocols ({scoped.length})</option>
+          {#each protocolCounts as [p, n] (p)}<option value={p}>{protocolName(p)} ({n})</option>{/each}
+        </select>
       </label>
-    {/if}
+      {#if activeFilters > 0}<button type="button" class="btn small" onclick={clear}>Clear filters</button>{/if}
+    {/snippet}
+    {#snippet trailing()}
+      {#if !streamId}
+        <div class="seg" role="group" aria-label="Layout">
+          <button type="button" aria-pressed={!grouped} onclick={() => (grouped = false)}>All sessions</button>
+          <button type="button" aria-pressed={grouped} onclick={() => (grouped = true)}>By stream</button>
+        </div>
+      {/if}
+    {/snippet}
+  </Toolbar>
 
-    <div class="sums">
-      <span class="t-label">Showing <strong class="num ink">{int(visible.length)}</strong></span>
-      <span class="t-label">Rate <strong class="num ink">{bitrate(totalRate)}</strong></span>
-      <span class="t-label">Sent <strong class="num ink">{bytes(totalBytes)}</strong></span>
-    </div>
-  </div>
+  <p class="sums num" aria-live="polite">
+    <strong>{int(visible.length)}</strong>
+    {visible.length === 1 ? 'session' : 'sessions'}{visible.length > 0 ? `, ${bitrate(totalRate)} out, ${bytes(totalBytes)} sent` : ''}
+  </p>
 
   {#if auth.canOperate}
     <BulkBar selection={sel} noun="session" {order} {runner}>
@@ -228,175 +216,242 @@
     </BulkBar>
   {/if}
 
-  <div class="panel scroll">
-    <table class="tbl">
-      <thead>
-        <tr>
-          {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed sessions" /></th>{/if}
-          {#if !streamId}<th>Stream</th>{/if}
-          <th>Protocol</th><th>Address</th><th class="r">Transmitted</th><th class="r">Rate</th><th class="r">Duration</th>
-          <th>Token</th><th>User</th><th>User agent</th><th>Output</th><th class="r">Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each rows as row (row.kind === 'group' ? `g:${row.stream}` : row.s.id)}
-          {#if row.kind === 'group'}
-            <tr class="grp">
-              <td colspan={columns}>
-                <a href={streamHref(row.stream)} class="sname">{names[row.stream] ?? row.stream}</a>
-                <span class="t-small">
-                  {row.list.length === 1 ? '1 session' : `${row.list.length} sessions`},
-                  {bitrate(row.list.reduce((sum, x) => sum + x.bitrate_bps, 0))}
-                </span>
-              </td>
-            </tr>
-          {:else}
-            {@const s = row.s}
-            <tr>
-              {#if auth.canOperate}
-                <td class="chk"><SelectCheck selection={sel} {order} id={String(s.id)} label="Select session {s.id}" /></td>
-              {/if}
-              {#if !streamId}
-                <td>
-                  <a href={streamHref(s.stream)} class="sname">{names[s.stream] ?? s.stream}</a>
-                  <div class="mono muted">{s.stream}</div>
-                </td>
-              {/if}
-              <td><span class="tag kind">{protocolName(s.protocol)}</span></td>
-              <td class="mono" title={queryText(s) ? `Request parameters: ${queryText(s)}` : ''}>{s.ip ?? s.remote ?? '-'}</td>
-              <td class="r num">{bytes(s.bytes_sent)}</td>
-              <td class="r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
-              <td class="r num" title={dateTime(s.started_at_ms)}>{duration(age(s))}</td>
-              <td title="The request carried a token (its value is never shown)">{hasToken(s) ? 'token' : '-'}</td>
-              <td>{s.user ?? '-'}</td>
-              <td class="ua muted" title={s.user_agent ?? s.peer_info ?? ''}>{s.user_agent ?? s.peer_info ?? '-'}</td>
-              <td class="mono">{s.output}</td>
-              <td class="r">
-                {#if auth.canOperate}
-                  <ConfirmButton
-                    label="Close session"
-                    confirmText="Close this session?"
-                    danger
-                    small
-                    onconfirm={() => close(s)}
-                  />
-                {/if}
-              </td>
-            </tr>
-          {/if}
-        {:else}
+  <div class="list">
+      <table class="tbl">
+        <thead>
           <tr>
-            <td colspan={columns} class="empty">
-              {#if !live.sessionsLoaded}
-                Waiting for the server.
-              {:else if filtering && scoped.length > 0}
-                No session matches these filters. <button type="button" class="link" onclick={clear}>Clear filters</button>
-              {:else if streamId}
-                No one is watching this stream right now.
-              {:else}
-                No active sessions. Viewers show up here as soon as they start watching.
-              {/if}
-            </td>
+            {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed sessions" /></th>{/if}
+            {#if !streamId}<th class="c-stream">Stream</th>{/if}
+            <th class="c-proto">Protocol</th>
+            <th class="c-addr">Address</th>
+            <th class="c-user">User</th>
+            <th class="c-ua">Player</th>
+            <th class="c-dur r">Duration</th>
+            <th class="c-rate r">Rate</th>
+            <th class="c-sent r">Sent</th>
+            <th class="act r"><span class="sr-only">Action</span></th>
           </tr>
-        {/each}
-      </tbody>
-    </table>
-  </div>
+        </thead>
+        <tbody>
+          {#each rows as row (row.kind === 'group' ? `g:${row.stream}` : row.s.id)}
+            {#if row.kind === 'group'}
+              <tr class="grp">
+                <td colspan={columns}>
+                  <a href={streamHref(row.stream)} class="sname narrow">{names[row.stream] ?? row.stream}</a>
+                  <span class="t-small">
+                    {row.list.length === 1 ? '1 session' : `${row.list.length} sessions`}, {bitrate(row.list.reduce((sum, x) => sum + x.bitrate_bps, 0))}
+                  </span>
+                </td>
+              </tr>
+            {:else}
+              {@const s = row.s}
+              <tr>
+                {#if auth.canOperate}
+                  <td class="chk"><SelectCheck selection={sel} {order} id={String(s.id)} label="Select session {s.id}" /></td>
+                {/if}
+                {#if !streamId}
+                  <td class="c-stream">
+                    <a href={streamHref(s.stream)} class="sname narrow" title={s.stream}>{names[s.stream] ?? s.stream}</a>
+                  </td>
+                {/if}
+                <td class="c-proto"><span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span></td>
+                <td class="c-addr mono" title={[queryText(s) ? `Request parameters: ${queryText(s)}` : '', hasToken(s) ? 'The request carried a token (its value is never shown)' : ''].filter(Boolean).join('. ')}>
+                  {s.ip ?? s.remote ?? '-'}{#if hasToken(s)}<span class="t-meta"> token</span>{/if}
+                </td>
+                <td class="c-user">{s.user ?? ''}</td>
+                <td class="c-ua" title={s.user_agent ?? s.peer_info ?? ''}>{s.user_agent ?? s.peer_info ?? ''}</td>
+                <td class="c-dur r num" title="Since {dateTime(s.started_at_ms)}">{duration(age(s))}</td>
+                <td class="c-rate r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
+                <td class="c-sent r num">{bytes(s.bytes_sent)}</td>
+                <td class="act r">
+                  {#if auth.canOperate}
+                    <ConfirmButton
+                      label="Close"
+                      confirmText="Close this session?"
+                      small
+                      onconfirm={() => close(s)}
+                    />
+                  {/if}
+                </td>
+              </tr>
+            {/if}
+          {/each}
+        </tbody>
+      </table>
+    </div>
+
+  {#if rows.length === 0}
+    {#if !live.sessionsLoaded}
+      <p class="t-small">Waiting for the server.</p>
+    {:else if filtering && scoped.length > 0}
+      <EmptyState title="No session matches these filters.">
+        <button type="button" class="btn" onclick={clear}>Clear filters</button>
+      </EmptyState>
+    {:else if streamId}
+      <EmptyState title="Nobody is watching this stream." />
+    {:else}
+      <EmptyState art="sessions" title="Nobody is watching." text="Viewers show up here as soon as they start playing a stream." />
+    {/if}
+  {/if}
 </div>
 
 <style>
-  .pickbox {
-    display: inline-block;
-    min-width: 200px;
+  .sessions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+  .sessions.stale {
+    opacity: 0.8;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+  }
+  .sums {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .sums strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .list {
+    overflow-x: auto;
+  }
+  .tbl {
+    table-layout: fixed;
+  }
+  .tbl td {
+    padding-top: 0;
+    padding-bottom: 0;
+    height: 36px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tbl th.chk,
   .tbl td.chk {
     width: 40px;
   }
-  .sessions {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+  .c-proto {
+    width: 92px;
   }
-  .sessions.stale {
-    opacity: 0.8;
+  .c-addr {
+    width: 190px;
   }
-  .bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
+  .c-user {
+    width: 130px;
   }
-  .search {
-    flex: 0 1 22rem;
+  .c-dur {
+    width: 100px;
   }
-  .search .field {
-    width: 100%;
+  .c-rate {
+    width: 110px;
   }
-  .pick {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
+  .c-sent {
+    width: 96px;
   }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .tbl th.act,
+  .tbl td.act {
+    width: 110px;
+    overflow: visible;
   }
-  .toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 14px;
-  }
-  .sums {
-    display: flex;
-    gap: 20px;
-    margin-left: auto;
-  }
-  .ink {
-    color: var(--ink);
-    margin-left: 4px;
-  }
-  .scroll {
-    overflow-x: auto;
+  .c-ua {
+    color: var(--ink-2);
+    font-size: var(--t-meta);
   }
   .sname {
-    font-weight: 600;
+    font-weight: 500;
+    color: var(--ink);
     text-decoration: none;
   }
   .sname:hover {
-    color: var(--accent);
+    color: var(--navy);
     text-decoration: underline;
-  }
-  .muted {
-    color: var(--muted);
-  }
-  .ua {
-    max-width: 22rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 13px;
   }
   .grp td {
-    background: var(--surface-2);
-    padding-top: 6px;
-    padding-bottom: 6px;
+    height: 32px;
+    background: var(--sunk);
   }
-  .empty {
-    padding: 36px 16px !important;
-    text-align: center;
-    color: var(--muted);
+  .grp .t-small {
+    margin-left: var(--s-2);
   }
-  .link {
-    all: unset;
-    cursor: pointer;
-    color: var(--accent);
-    text-decoration: underline;
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+
+  /* Phone: each session is a small stack. */
+  @media (max-width: 760px) {
+    .list {
+      overflow-x: visible;
+    }
+    .tbl,
+    .tbl tbody {
+      display: block;
+    }
+    .tbl thead {
+      display: none;
+    }
+    .tbl tbody tr {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+      grid-template-areas:
+        'chk stream stream act'
+        'chk addr addr addr'
+        'chk proto dur rate';
+      align-items: center;
+      gap: 2px var(--s-2);
+      padding: var(--s-2) 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .tbl tbody tr.grp {
+      display: block;
+      padding: 0;
+    }
+    .tbl tbody td {
+      display: block;
+      height: auto;
+      padding: 0;
+      border: 0;
+    }
+    .tbl tbody tr:hover td {
+      background: transparent;
+    }
+    .tbl .grp td {
+      padding: var(--s-2);
+    }
+    .tbl .chk {
+      grid-area: chk;
+      width: auto;
+      padding: 0 0 0 var(--s-1);
+    }
+    .tbl .c-stream {
+      grid-area: stream;
+    }
+    .tbl .c-addr {
+      grid-area: addr;
+    }
+    .tbl .c-proto {
+      grid-area: proto;
+      width: auto;
+    }
+    .tbl .c-dur {
+      grid-area: dur;
+      width: auto;
+      text-align: left;
+    }
+    .tbl .c-rate {
+      grid-area: rate;
+      width: auto;
+    }
+    .tbl .act {
+      grid-area: act;
+      width: auto;
+      padding: 0;
+    }
+    .tbl .c-user,
+    .tbl .c-ua,
+    .tbl .c-sent {
+      display: none;
+    }
   }
 </style>

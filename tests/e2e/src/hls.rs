@@ -137,7 +137,12 @@ pub async fn get_with(
         .collect();
     s.write_all(
         format!(
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: {user_agent}\r\n{extra}Connection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: {user_agent}\r\n{extra}{}Connection: close\r\n\r\n",
+            if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+                String::new()
+            } else {
+                crate::auth::header_for(path)
+            }
         )
         .as_bytes(),
     )

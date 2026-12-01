@@ -62,7 +62,7 @@
     <span class="cell">
       <span class="k">Streams</span>
       <span class="num"><strong>{sys ? int(sys.streams_onair) : '-'}</strong>{sys ? ` / ${int(sys.streams_total)}` : ''}</span>
-      {#if sys && sys.streams_error > 0}<span class="num bad" title="Streams in error">{int(sys.streams_error)} error</span>{/if}
+      {#if sys && sys.streams_error > 0}<span class="num bad" title="Streams off air">{int(sys.streams_error)} off air</span>{/if}
     </span>
     <span class="cell"><span class="k">Clients</span> <span class="num"><strong>{sys ? int(sys.sessions) : '-'}</strong></span></span>
     <span class="cell"><span class="k">In</span> <span class="num"><strong>{sys ? inRate.value : '-'}</strong> {sys ? inRate.unit : ''}</span></span>

@@ -24,18 +24,33 @@ fn bad(message: &str) -> Response {
     fail(StatusCode::BAD_REQUEST, "bad_request", message, &[])
 }
 
-/// The recorded ranges of the archive of `id`, merged. The programmes join takes ranges as
-/// plain input, so a second source (the archive of a gammity peer over the link) is added here
-/// by appending its ranges before [`join`] merges them.
-pub(crate) async fn recorded_ranges(api: &ApiState, id: &str) -> std::io::Result<Vec<TimeRange>> {
-    match api
+/// The recorded ranges of `id`: the local archive and, for a stream that relays its catch-up
+/// from link upstreams (`dvr.sync.mode: "proxy"`), the ranges of the upstreams. The programmes
+/// join merges them.
+pub(crate) async fn recorded_ranges(
+    api: &ApiState,
+    id: &str,
+    dvr: &gammity_config::model::StreamDvr,
+) -> std::io::Result<Vec<TimeRange>> {
+    let mut ranges = match api
         .dvr()
         .and_then(gammity_dvr::DvrHandle::get)
         .and_then(|m| m.reader(id))
     {
-        Some(reader) => reader.ranges_async().await,
-        None => Ok(Vec::new()),
+        Some(reader) => reader.ranges_async().await?,
+        None => Vec::new(),
+    };
+    if dvr.proxies() {
+        ranges.extend(
+            api.link()
+                .dvr_proxy()
+                .remote(id)
+                .ranges
+                .iter()
+                .map(|&(start_ms, end_ms)| TimeRange { start_ms, end_ms }),
+        );
     }
+    Ok(ranges)
 }
 
 /// `GET /streams/{id}/dvr/programmes`.
@@ -97,7 +112,7 @@ pub(crate) async fn get(
                 .programmes_between(&epg.source, &epg.channel, from, to)
         })
         .unwrap_or_default();
-    let ranges = match recorded_ranges(&api, &id).await {
+    let ranges = match recorded_ranges(&api, &id, dvr).await {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(stream = %id, error = %e, "reading the DVR ranges failed");

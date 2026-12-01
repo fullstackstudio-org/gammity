@@ -3,13 +3,15 @@
 //! REST responses use the envelope of the plan: `{ "ok": true, "data": ..., "revision": ... }`
 //! and `{ "ok": false, "error": { "code", "message", "details" } }`.
 //!
-//! Without users in the config the API and the UI are only served to loopback clients, and
-//! the localhost client is an anonymous administrator. In that loopback-only mode every API
-//! and UI request (any method, including the WebSocket upgrade) must also carry a loopback
-//! `Host` (or the listener's own address), which stops DNS rebinding. With users, every API
-//! request except the public ones (health, login, logout, me) must be authenticated (session
-//! cookie or API token, see [`crate::auth`]) and its role must permit the route (the matrix in
-//! [`crate::auth::roles`]). In both modes mutating requests and the WebSocket upgrade check
+//! Every API request except the public ones (health, login, logout, me) must be
+//! authenticated (session cookie or API token, see [`crate::auth`]; there is no anonymous
+//! access) and its role must permit the route (the matrix in [`crate::auth::roles`]). A
+//! session that must first change its password or set up two-factor authentication may only
+//! do that ([`crate::auth::Pending`]). While the config has no users at all (normally only
+//! until `gammity run` created the default account, or with a read-only config) the API and
+//! the UI are moreover only served to loopback clients, and every API and UI request (any
+//! method, including the WebSocket upgrade) must carry a loopback `Host` (or the listener's
+//! own address), which stops DNS rebinding. Mutating requests and the WebSocket upgrade check
 //! that `Origin`, when present, is the page's own host or a loopback name, and cookie-
 //! authenticated mutations need the session's CSRF token in `X-CSRF-Token`. Play routes are
 //! not subject to any of this: they have their own access policy (`auth.play`).
@@ -123,6 +125,9 @@ pub fn router_with_api(
                 .route("/auth/logout", post(auth::handlers::logout))
                 .route("/auth/me", get(auth::handlers::me))
                 .route("/auth/password", post(routes::users::change_own))
+                .route("/auth/2fa/setup", post(auth::two_factor::setup))
+                .route("/auth/2fa/confirm", post(auth::two_factor::confirm))
+                .route("/auth/2fa/disable", post(auth::two_factor::disable))
                 .route("/config", get(get_config).put(routes::config::put))
                 .route("/config/schema", get(get_schema))
                 .route("/config/reload", post(reload_config))
@@ -207,6 +212,7 @@ pub fn router_with_api(
                     put(routes::users::update).delete(routes::users::delete),
                 )
                 .route("/users/{name}/password", post(routes::users::set_password))
+                .route("/users/{name}/2fa/reset", post(auth::two_factor::reset))
                 .route("/streams/{id}/status", get(stream_status))
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
@@ -220,6 +226,7 @@ pub fn router_with_api(
                 )
                 .route("/cluster", get(routes::cluster::overview))
                 .route("/cluster/controller", get(routes::cluster::controller))
+                .route("/cluster/shared", get(routes::cluster::shared))
                 .route("/cluster/nodes", get(routes::cluster::nodes))
                 .route("/cluster/nodes/{id}", get(routes::cluster::node))
                 .route("/servers", get(routes::servers::list))
@@ -246,6 +253,21 @@ pub fn router_with_api(
                 .route("/adapters/{id}/restart", post(routes::adapters::restart))
                 .route("/softcams", get(routes::cas::list))
                 .route("/softcams/{id}/reconnect", post(routes::cas::reconnect))
+                .route("/softcams/test", post(routes::testing::softcam))
+                .route("/epg/sources/test", post(routes::testing::epg_source))
+                .route("/auth/backends/test", post(routes::testing::auth_backend))
+                .route("/link/peers/test", post(routes::testing::link_peer))
+                .route("/link/upstreams/test", post(routes::testing::link_upstream))
+                .route("/monitoring/test", post(routes::testing::exporter))
+                .route("/inputs/probe", post(routes::probe::input))
+                .route("/outputs/test", post(routes::probe::output))
+                .route("/streams/{id}/capture", get(routes::capture::get))
+                .route("/streams/{id}/ecm", get(routes::helpers::ecm))
+                .route(
+                    "/suggest/multicast",
+                    get(routes::helpers::suggest_multicast),
+                )
+                .route("/system/interfaces", get(routes::helpers::interfaces))
                 .route("/cas", get(routes::cas::systems))
                 .route("/cas/{id}", get(routes::cas::system))
                 .route("/monitoring", get(routes::monitoring::get))
@@ -531,6 +553,7 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
     let client = api.auth().client_ip(peer, request.headers());
+    api.auth().note_forwarding(peer, request.headers());
     let loopback = loopback_only(api.config().config().users.len());
     if loopback {
         if let Some(denied) = loopback_only_violation(&api, client) {
@@ -579,11 +602,11 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         }
     };
     let principal = if cross_origin {
-        // Never a cookie session or the anonymous localhost administrator from another
-        // origin: only an API token proves who is calling.
+        // Never a cookie session from another origin: only an API token proves who is
+        // calling.
         principal.filter(|p| matches!(p.via, Via::ApiToken))
     } else {
-        principal.or_else(|| loopback.then(Principal::loopback))
+        principal
     };
     let level = roles::required(request.method(), &path);
     if level != roles::Level::Public {
@@ -615,6 +638,18 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
                 StatusCode::FORBIDDEN,
                 "csrf_failed",
                 "missing or wrong X-CSRF-Token header",
+                &[],
+            );
+        }
+        // A session that must change its password or set up two-factor authentication
+        // first may only do that step (and the public routes: me, logout).
+        if let Some(pending) = p.pending
+            && !pending.allows(request.method(), &path)
+        {
+            return fail(
+                StatusCode::FORBIDDEN,
+                pending.code(),
+                pending.message(),
                 &[],
             );
         }

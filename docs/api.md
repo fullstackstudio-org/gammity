@@ -2,30 +2,75 @@
 # API v1 and dashboard
 
 The API lives under `/api/v1` (role `api` of a listener), the dashboard on the same listener (role `ui`).
-As long as there are no users in the config, both roles only accept connections from localhost
-(`/api/v1/health` is always open), the localhost client is an anonymous administrator, every request must carry a
-loopback `Host` (against DNS rebinding), and gammity warns in the log when such a listener is bound to another
-address. With users, the API is reachable from the network but needs a login (see Authentication).
-Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
+Every API request needs a login or an API token (see Authentication); there is no anonymous access, not even from
+localhost. A config without users gets the account `admin` / `gammity` at the first start (see
+[operations.md](operations.md#first-start)). While a config has no users at all (a read-only config, see there),
+both roles moreover only accept connections from localhost (`/api/v1/health` is always open), every request must
+carry a loopback `Host` (against DNS rebinding), and gammity warns in the log when such a listener is bound to
+another address. Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
 
 ## Authentication
 
-- `POST /api/v1/auth/login` with `{ "user", "password" }` sets the `gammity_session` cookie (`HttpOnly`,
+- `POST /api/v1/auth/login` with `{ "user", "password", "code"? }` sets the `gammity_session` cookie (`HttpOnly`,
   `SameSite=Strict`, `Path=/`, `Secure` when a trusted proxy reports `X-Forwarded-Proto: https`) and returns
-  `MeInfo` (`user`, `role`, `csrf_token`, `auth_enabled`). `POST /auth/logout` ends the session, `GET /auth/me`
-  says who you are (401 when nobody). Sessions live in memory, their lifetime (`auth.session_ttl_s`) slides with
+  `MeInfo` (`user`, `role`, `csrf_token`, `auth_enabled`, `must_change_password`, `two_factor_setup_required`,
+  `two_factor_enabled`, `default_password`). `POST /auth/logout` ends the session, `GET /auth/me` says who you
+  are (401 when nobody). Sessions live in memory, their lifetime (`auth.session_ttl_s`) slides with
   every request, and they end at the next request once the user is removed, disabled or no longer allowed from the
   client address (after a config reload).
 - Wrong logins: after `auth.login_rate_limit` (5) failures within a minute, one client address gets 429 (with
-  `Retry-After`) for 60 seconds. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
+  `Retry-After`) for 60 seconds; IPv6 addresses count per /64. The password checks inside a session (`POST
+  /auth/password`, `POST /auth/2fa/disable`) have the same limit per user and address. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
   of failed logins are logged.
+- Initial passwords: a user with `must_change_password: true` (the default `admin` account, and a password set by
+  an admin or by `gammity user reset-password` as temporary) logs in normally, but the session may only call
+  `GET /auth/me`, `POST /auth/password` and `POST /auth/logout`; everything else answers 403
+  `password_change_required` (the WebSocket too) until the password is changed, and play routes treat the session
+  as not logged in. The dashboard shows a "Set a new password" page. A password a user chooses for themselves
+  must have at least 12 characters (a passphrase of a few words qualifies), must differ from the current one and
+  must not be `gammity`, `admin` or the user name, case-insensitive (400 `weak_password` / `same_password`).
+  `MeInfo.default_password` is true while an account still has the password `gammity` (shown to admins, and to
+  that account itself); the dashboard shows a banner and the log warns at every start. The default password is
+  only accepted from local networks (loopback, 10/8, 172.16/12, 192.168/16, link-local, IPv6 ULA `fc00::/7`); from
+  any other address it is answered like a wrong password and logged as a warning. API tokens are never
+  restricted.
+- Sessions end when the credentials of their user change: a session remembers a fingerprint of the password
+  hash, the TOTP secret and `must_change_password` from its login, and once any of them changed (the user, an
+  admin, `gammity user reset-password`/`reset-2fa`, an edit of the file, a restore) it answers 401. The session
+  that changed its own password or second factor stays logged in, with a new cookie value and CSRF token (read
+  the new token from `GET /auth/me`); every other session of the user ends. (So a second login with the default
+  password cannot wait until the owner set a new one.)
+- Two-factor authentication (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, one step of clock drift either
+  way), optional per user: `POST /auth/2fa/setup` (dashboard session) answers `TwoFactorSetupInfo` (`secret` in
+  base32, `otpauth_uri`, `qr_svg`, the QR code rendered by the server as SVG); nothing is stored until
+  `POST /auth/2fa/confirm` `{ "code" }` proves it, which writes `users[].totp` (the secret and the SHA-256 of ten
+  recovery codes) and answers the recovery codes once (`TwoFactorConfirmed`). `POST /auth/2fa/disable`
+  `{ "password", "code" }` (a current code or a recovery code) turns it off; an admin turns it off for another user with `POST /users/{name}/2fa/reset`
+  (revision required), locally `gammity user reset-2fa <name>`. With 2FA, a login without `code` answers 401
+  `two_factor_required` once the password is right (the usual two-step pattern: only somebody who knows the
+  password learns that it is right), a wrong or used code 401 `invalid_code`. `code` is the 6-digit code of the
+  app or a recovery code (`xxxx-xxxx-xxxx-xxxx`, any case, dashes optional), which is removed from the config when
+  used (403 `config_read_only` while the config is read-only). A code is refused for the rest of its window once it
+  was used (the last step per user is kept in memory, so right after a restart a code of the last minute could be
+  used once more). Wrong codes count towards the login rate limit like wrong passwords; a missing code does not. After 10
+  wrong codes in a row for one account (from any addresses) its codes are refused for 5 minutes: a login
+  then answers like a wrong password (401 `invalid_credentials`, counted towards the rate limit, so the lock
+  does not reveal that the password was right), turning 2FA off answers `invalid_code`, and the lock is
+  recorded (`auth.2fa_locked` in the audit log, a warning in the log). A restore of an older config
+  version keeps the current `password_hash`, `must_change_password` and `totp` of existing users (no old
+  password or used recovery code comes back); a restored user that no longer exists must change its password at
+  the next login and has no second factor.
+  `auth.require_2fa` (`false`, `"admins"` or `"all"`; the stream role has no dashboard and is never concerned)
+  makes it mandatory: a session of a concerned user without 2FA may only set it up (403
+  `two_factor_setup_required` otherwise) and cannot turn it off (409 `two_factor_required`). The secret and the
+  recovery code hashes are shown as `***` in every config view, like other secrets.
 - API tokens for scripts: `gammity token create --name ci --role operator` prints the token once and the
   `api_tokens` entry (SHA-256 only) to add. Send it as `Authorization: Bearer <token>`; an invalid token is 401
   `invalid_token`.
 - CSRF: cookie-authenticated mutating requests need the session's `csrf_token` in `X-CSRF-Token` (403
   `csrf_failed`) on top of the `Origin` check and `SameSite=Strict`. Bearer requests need neither cookie nor CSRF
   token.
-- The client address (rate limit, user `allow` lists, loopback rule) honours `http.trusted_proxies` like the play
+- The client address (rate limit, user `allow` lists, loopback-only rule) honours `http.trusted_proxies` like the play
   routes do.
 
 Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need `observer`, unknown mutations
@@ -34,9 +79,10 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | Route | admin | operator | observer | stream |
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
-| `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
+| `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable` (own account, dashboard sessions only) | yes | yes | yes | no |
+| `GET /streams/{id}/capture`, `GET /system/interfaces` | yes | yes | no | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 `POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
 off and close sessions in bulk, everything else is an administrator's (see [Bulk actions](#bulk-actions)).
@@ -57,8 +103,8 @@ only possible for origins listed in `http.cors_origins` (exact `scheme://host[:p
   check, with `Access-Control-Allow-Origin: <origin>`, the methods `GET, POST, PUT, PATCH, DELETE` and the headers
   `authorization, content-type, if-match, if-none-match`; responses carry `Access-Control-Allow-Origin` and
   `Vary: Origin`. `Access-Control-Allow-Credentials` is never sent;
-- a cross-origin request must authenticate with an API token (`Authorization: Bearer`). A session cookie or the
-  anonymous localhost administrator is never accepted from another origin (401), even from a listed one; the
+- a cross-origin request must authenticate with an API token (`Authorization: Bearer`). A session cookie is never
+  accepted from another origin (401), even from a listed one; the
   page's own origin may be listed too and stays same-origin;
 - mutations and the WebSocket from a listed origin pass the `Origin` check; from any other foreign origin they
   stay 403 `forbidden_origin`, and reads get no CORS header, so the browser hides the answer;
@@ -129,12 +175,14 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /multiplexes/{id}/psi`, `/pids` | PSI/SI tree and PID table of the outgoing stream |
 | `GET /multiplexes/{id}/sessions` | the clients of one multiplex |
 | `POST /multiplexes/{id}/restart` | restart the multiplexer task (bus, outputs, sessions and continuity counters stay; writes nothing) |
-| `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow` |
-| `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"? }`; the password is hashed server-side (argon2id) |
-| `PUT /users/{name}` | change `role`, `enabled`, `allow` and/or `password` (all optional) |
-| `DELETE /users/{name}` | remove a user |
-| `POST /users/{name}/password` | `{ "password" }`: set a user's password |
-| `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
+| `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow`, `must_change_password`, `two_factor` |
+| `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"?, "must_change_password"? }`; the password is hashed server-side (argon2id) |
+| `PUT /users/{name}` | change `role`, `enabled`, `allow`, `password` and/or `must_change_password` (all optional) |
+| `DELETE /users/{name}` | remove a user (not the last enabled admin) |
+| `POST /users/{name}/password` | `{ "password", "must_change_password"? }`: set a user's password (temporary with `must_change_password: true`) |
+| `POST /users/{name}/2fa/reset` | turn off the two-factor authentication of a user (admin) |
+| `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional; clears `must_change_password`; the rules of [Authentication](#authentication)) |
+| `POST /auth/2fa/setup`, `/confirm`, `/disable` | two-factor authentication of your own account (dashboard session; revision optional), see [Authentication](#authentication) |
 | `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls); an output that pushes over HTTP adds `push` with the counters and the last error, see [push.md](push.md#status)), analyzer numbers, PID table, PAT/PMT model, sessions |
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
@@ -159,13 +207,18 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /transcoding/overlays` | the logo files in `<data_dir>/overlays/` (`file`, `bytes`) |
 | `PUT /transcoding/overlays/{name}`, `DELETE /transcoding/overlays/{name}` | admin. Stores a logo (the body is a PNG, at most 1 MiB; the name is 5 to 64 characters of letters, digits, `.`, `_` and `-` and ends in `.png`) as `<data_dir>/overlays/<name>` in one step, or removes it. A transcoder reads its logo when its worker starts. 400 `overlay_name`, 413 `overlay_too_large`, 415 `overlay_type`, 404 `overlay_not_found` |
 | `GET /dvr` | the DVR archives (every dashboard role): `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`, `on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`, `dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md) |
-| `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; 404 `dvr_not_found` |
+| `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`) and `remote_ranges`, the upstreams' ranges, which `ranges` already includes (see [link.md](link.md#catch-up-the-archive-of-a-linked-stream)); 404 `dvr_not_found` |
 | `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts` (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a play listener); body (optional) `from`, `duration_s`, `delay_s`; answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h` (see [dvr.md](dvr.md#access)) |
 | `GET /streams/{id}/dvr/programmes` | the programmes of the stream's guide channel (`streams[].epg`) that overlap `from`..`to` (Unix seconds or RFC 3339; default the last 24 hours; at most 14 days), each with `start`, `stop`, `title`, `sub_title`, `description`, `categories`, `recorded` (`full`, `partial`, `none`), `recorded_s` and, where something is recorded, `url` and `clip_url` (with `streams[].dvr.epg_padding_s` on both sides); answers `{ stream, from, to, padding_s, programmes }`; 404 `dvr_not_found`, 404 `epg_not_found`, 400 for a bad window (see [dvr.md](dvr.md#catch-up-by-programme)) |
 | `DELETE /streams/{id}/dvr?before=` | admin: deletes the closed extents that ended at or before `before` (Unix seconds or RFC 3339, required; 400 without it); answers `{ extents, bytes }`; audited as `dvr.delete` (see [dvr.md](dvr.md#api)) |
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /monitoring` | the monitoring exporters of the config (admin): `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`, `last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md) |
 | `POST /monitoring/exporters/{id}/test` | send one clearly marked test message through an alert exporter of the running config, in one attempt (admin); answers `{ ok, error?, duration_ms }` even when the receiver refuses; 404 `not_found`, 400 for an exporter that pushes metrics, 422 `exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter) |
+| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test` | "Save & test": test an entry that is **not saved yet** and change nothing; admin, rate limited. See [Tests and probes](#tests-and-probes) |
+| `GET /streams/{id}/capture?side=input\|output&input=&seconds=` | a `.ts` download of what a stream sends (`output`, default) or one input receives (`input`, with `input=<id>`): at most 60 s and 128 MiB, one per stream (operator). See [Capture](#capture) |
+| `GET /streams/{id}/ecm` | the ECM side of a stream (every dashboard role): `inputs` (`input`, `descramble` as in the stream status: counters, ECM numbers, the softcam in charge), `softcams` (the softcams these inputs name, as in `GET /softcams`) and `events` (the latest descrambling events of the stream, oldest first, at most 50: `bad_key`, `cam_switch`, `cw_timeout`, `cam_down`, `ecmg_down`, `cp_extended`). No control words, ECM content or credentials; 404 `stream_not_found` |
+| `GET /suggest/multicast?range=&port=&check=` | the next free multicast group (every dashboard role): `range` is an IPv4 network of at most 65536 groups (default `239.255.0.0/16`), `port` defaults to 1234; a group is free when no UDP input or output of the config (streams and multiplexes, enabled or not) uses it on any port, and `224.0.0.0/23` is never suggested. Answers `{ range, port, next, free (up to 10), used (every use in the range: address, port, role, stream, entry), clashes }`; with `check=address[:port]`, `clashes` lists who has exactly that group and port. 400 for a range outside multicast space, a prefix shorter than /16, or a bad `check` |
+| `GET /system/interfaces` | the network interfaces of this machine (operator): `interfaces[]` with `name`, `up`, `loopback`, `multicast`, `ipv4[]`, `ipv6[]`; what `interface` settings take |
 | `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
 | `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
 | `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
@@ -176,6 +229,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
 | `GET /cluster` | the cluster as this node sees it (see [docs/cluster.md](cluster.md)): `enabled` (false without a `cluster` section), `node`, `protocol`, `states` (nodes per state), `groups`, `nodes`; aggregated on the server, no browser-to-peer calls |
 | `GET /cluster/controller` | the controller election as this node sees it (see [docs/cluster.md](cluster.md#controller-election)): `id` (the controller, absent when there is none), `self`, `term` (the highest controller term seen), `role` (`controller`, `candidate`, `follower`, `observer`, `disabled`), `lease_remaining_ms`, `lease_expires_ms` (this node's clock), `since_ms`, `candidates`, `majority`, `lease_ms`, `voted_term` and `voted_for` (the term file), `error`; 404 `not_found` without a `cluster` section. `GET /cluster` has the same object as `controller` |
+| `GET /cluster/shared` | admins: the shared config as this node has it (see [docs/cluster.md](cluster.md#shared-configuration)): `status` (`enabled`, `committed` on the controller, `applied`, `out_of_sync`, `problems`, `refused`), `controller`, `is_controller`, `state` (the applied revision `rev`, `controller`, `actor`, `manifest`, `docs` per scope and part, secrets as `***`), `nodes` (per node the shared `parts` with `scope`: `*` for the whole cluster, else the group), `storage_error`; 404 `not_found` without a `cluster` section |
 | `GET /cluster/nodes`, `GET /cluster/nodes/{id}` | every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`, `clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per resource); 404 `not_found` for an unknown id |
 | `GET /link` | the gammity link of this server (every dashboard role; see [link.md](link.md)): `publishing` (false without `link.peers`), `id` (the link id peers sign to), `instance`, `protocol`, `peers` (`id`, `enabled`, `usable`, `streams` as `linked`/`all`/`selector`, `share`, `allow`, `max_streams`, `sessions`, `bytes_out`; never a key), `sessions` (the running pulls: `id`, `peer`, `stream`, `transport`, `address`, `bytes`, `since_ms`; not viewer sessions) and `refusals` (`reason`, `count`); for the subscriber side `upstreams` (`id`, `url`, `peer`, `publisher`, `state` as `connecting`/`up`/`unauthorized`/`incompatible`/`down`, `error`, `since_ms`, `clock_skew_ms`, `hint`, `version`, `instance`, `share`, `descriptor_fetches`, `streams` with `state`, `generation`, `on_air`, `name`, `via`) and `inputs` (the `gammity` inputs: `stream`, `input`, `upstream_stream`, `state`, `reason`, `provider`, `transport`, `generation`, `via`, `reconnects`, `bytes`, `providers` with `id`, `state`, `error`), `mirrors` (the mirror rules: `id`, `enabled`, `from`, `streams` it derives now) and `derived_warnings` (a configured stream that wins over a derived one, an upstream id that cannot be used) |
 | `DELETE /link/sessions/{id}` | operator: ends a pull of a link peer (the peer may pull again; writes nothing); 404 `session_not_found` |
@@ -194,8 +248,8 @@ Outside `/api/v1`:
 
 | Path | Purpose |
 |---|---|
-| `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token; localhost while no users exist). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
-| `/link/v1/...` | the gammity link, on listeners with the `link` role only: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty; routes `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`, `catalogue`, `watch`. See [link.md](link.md) |
+| `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
+| `/link/v1/...` | the gammity link, on listeners with the `link` role only: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty; routes `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`, `streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode), `catalogue`, `watch`, `epg.xml.gz`. See [link.md](link.md) |
 | `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
 
 Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured
@@ -235,7 +289,7 @@ Every change from the API is written back to the config file (AD-11); the file s
   `streams[2].outputs[0].port` (stream routes use the full path too; a stream keeps its index, a new one is
   appended). Request errors have their own codes: `stream_not_found`, `stream_exists`, `multiplex_not_found`, `multiplex_exists`, `multiplex_disabled` (409, restart of
   a disabled multiplex), `id_mismatch`,
-  `user_not_found`, `user_exists`, `last_admin` (409: when users remain, at least one enabled admin must stay),
+  `user_not_found`, `user_exists`, `last_admin` (409: at least one enabled admin must stay),
   `wrong_password`, `bad_json`, `bad_request`.
 - **Read-only.** With `settings.config_writable: false` or `gammity run --read-only-config` every config mutation
   (including enable/disable and user changes) answers 403 `config_read_only`; runtime actions (restart, input
@@ -259,6 +313,19 @@ Every change from the API is written back to the config file (AD-11); the file s
   config and the old file stay. Writing back an unchanged, already canonical config does not touch the file (same
   revision). The file watcher ignores the store's own writes.
 - **Passwords** are hashed with argon2id on the server; plain passwords are never stored or logged.
+- **Shared cluster config** (see [cluster.md](cluster.md#shared-configuration)). On a cluster node that shares config,
+  a change that touches shared parts is accepted only by the controller. Any other node answers
+  `409 not_controller` with `controller: { "id", "api_url", "url" }` at the top level (`api_url` from
+  `cluster.nodes[].api_url`, absent when not configured; `id` absent when there is no controller); changes of local
+  parts work on every node. On the controller such a change is stored on a majority of the controller candidates
+  before it is written and answered: `503 shared_write_failed` (nothing changed anywhere), `503 shared_write_unknown`
+  (a minority committed it; the next controller decides), right after a controller change `503 shared_not_ready`
+  (try again), `503 shared_committed_local_failed` (committed cluster-wide with `shared_revision`, but the
+  controller could not write its own file yet; it applies it as soon as it can) or `422 shared_base_refused` (the
+  controller refuses the newest shared state with its local config; the change must fix the problems named). The
+  `plan` of every write and dry run then has `cluster: { "shared", "scope": "cluster" | "local",
+  "not_controller", "controller" }`; a restore on a node that is not the controller keeps the shared parts and
+  restores the local ones only.
 
 ### Change plans
 
@@ -399,7 +466,7 @@ newest one is meant.
 
 | Route | Meaning |
 |---|---|
-| `GET /config/history` | `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`, `source` (`start`, `api`, `file`, `restore`, `unknown`), `actor`, `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the running config) |
+| `GET /config/history` | `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`, `source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `unknown`), `actor` (`cluster:<controller>` for `cluster`), `shared` (the shared revision `<term>.<seq>` it carries, when it has one), `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the running config) |
 | `GET /config/history/{rev}` | `{ "version", "config", "redacted", "restorable", "problems" }`. `config` is the config in the form of `GET /config` with secrets as `***`; `?secrets=1` shows them (`redacted: false`). A version that no longer loads is shown as it is in the file, with `restorable: false` and the validation `problems` |
 | `GET /config/history/{rev}/diff?against=current\|{rev}` | `{ "from", "against", "changes", "truncated" }`: the changes from the version of the path to `against` (default `current`, the running config), as `{ path, before, after, changed }` like the [audit log](#audit-log); secrets are never in it |
 | `POST /config/history/{rev}/plan` | the change plan of restoring the version (see [Change plans](#change-plans)); nothing is written. An invalid version gets a plan with `validation.valid: false` |
@@ -565,6 +632,54 @@ other_transponder`). Other codes: `scan_not_found`, `scan_running`, `no_transpon
 `history.tick` (1 per minute, only with topic `history`), `multiplexes.snapshot` and `multiplexes.update` (topic
 `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic `multiplex:<id>`), `config.changed` (with
 `streams` and `multiplexes`: the ids whose config changed), `config.invalid`, `error`, `pong`.
+
+## Tests and probes
+
+"Save & test" of the dashboard: endpoints that try an entry **before or right after it was saved** and never
+change anything (no config write, no stored state, no stream touched). All of them are admin routes (they take
+secrets and connect to the addresses in the body), share one rate limit (30 a minute, 4 at a time; `429
+rate_limited` with `Retry-After`) and a time box of their own.
+
+Request: `POST` with `{ "id": "<entry id>", "<kind>": { ... the entry as the form has it ... } }`. The kind is `softcam`,
+`source`, `backend`, `peer`, `upstream` or `exporter`. A secret the form never saw (it comes from `GET /config` as `***`)
+is replaced by the stored secret **of the entry with the same id**, never by position and never of another id; a `***`
+without a stored value is `422 unresolved_secret` with the paths. Inputs and outputs live inside a stream or multiplex,
+so their body also names the owner (`stream` or `multiplex`) and `***` resolves inside that owner's entry of the same id.
+A body without the entry or an id is `400 bad_request`; an entry that does not parse is `422 invalid_entry`.
+
+Answer (`data`), always the same shape: `{ "ok": bool, "summary": "one sentence", "details": [ { "label", "value" } ],
+"latency_ms": n }`. A test that ran and failed is a `200` with `ok: false` (no answer in time included); the HTTP
+status is an error only when the test could not run. Labels in `details` are unique per answer. Answers never contain a
+secret: addresses are shown without credentials and query, passwords, keys and tokens not at all.
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `POST /softcams/test` | `softcam` | Logs in to the newcamd server once and drops the connection: no ECM and no EMM is sent, so the card is not touched. Details: server, CAID, provider idents, card updates, login time. A server that allows one connection per user may close the connection of the running softcam while the test logs in. |
+| `POST /epg/sources/test` | `source` | Fetches the XMLTV document (at most 64 MiB, 45 s) and parses it like a refresh would, without storing it: channels, programmes, time span, size, the first warnings. `422 not_testable` for an `eit` source. |
+| `POST /auth/backends/test` | `backend`, `sample` | Asks the backend about a made-up client once, without cache. `sample` takes `stream`, `output`, `protocol`, `ip`, `user_agent`, `token`, `user`, `path`, `host` and `query` (`[[name, value]]`). `ok` means the backend could be asked and decided; a refusal is `ok: true` with `Decision: refuse` and its reason. A backend that cannot be reached is `ok: false`, with the decision `on_error` would give shown as `Fallback (on_error)`. |
+| `POST /link/peers/test` | `peer` | Checks the peer entry of this server (peers connect to us): the keys resolve and are long enough, the streams the grant shows it, the shares, and whether a listener has the `link` role. |
+| `POST /link/upstreams/test` | `upstream` | Signs a `hello` to the other server, then reads the first page of its catalogue: version, link protocol, clock skew (with the hint when signatures would be refused), shares, number of streams (`500+` when there is more). |
+| `POST /monitoring/test` | `exporter` | An alert exporter (webhook, Slack, Telegram, e-mail) sends one clearly marked test message in one attempt; a metrics exporter (InfluxDB, Zabbix) has no message, so the test connects to its address. |
+| `POST /inputs/probe` | `stream`, `input`, `seconds` | Opens the input on its own (nothing of the stream is touched), reads for `seconds` (1 to 15, default 6) and closes it. Answers the test shape plus `kind`, `bytes`, `first_data_ms` and `analyzer`: the analysis of what arrived (bit rate, the PIDs with type, codec and language, scrambling, continuity errors, the PAT/PMT model), as in `GET /streams/{id}/pids`. A unicast UDP port that an input of the config already listens on is `409 port_in_use` (a second socket would take its packets); listeners (SRT listener, RTMP listener) and inputs fed by the server itself are `422 not_testable`. A `dvb` input opens no frontend: the answer is the state of its adapter (lock, signal, bit rate, services) and an adapter is never tuned by a probe. |
+| `POST /outputs/test` | `stream` or `multiplex`, `output` | Connects a push output to its destination and closes again: an RTMP push does TCP, TLS and the RTMP handshake (the stream key is not sent and nothing is published), an SRT caller does the real SRT handshake with its passphrase and stream id, an HTTP push sends one `HEAD` without credentials (nothing is uploaded). Any other output has no destination: `422 not_testable`. |
+
+### Capture
+
+`GET /streams/{id}/capture?side=output|input&input=<input id>&seconds=N` streams a transport stream file
+(`video/mp2t`, `Content-Disposition: attachment`) of the outgoing stream (`side=output`, the default) or of one input
+(`side=input`, `input` required): for the support case "send me a piece of the stream". Operators and admins only.
+
+- `seconds` is 1 to 60 (default 10); more is `400 bad_request`, never silently cut. The file also ends at 128 MiB
+  (`X-Capture-Limit-Bytes`), at a whole packet.
+- One capture per stream at a time (`409 capture_running`) and three in all (`429 rate_limited`); the place is free when
+  the body ends or the client goes away.
+- Nothing is sent before the first data is there: no data within 10 s is `409 no_data`; a stream that does not run is `409
+  stream_not_running`.
+- An input is only tapped while its source runs (`409 input_not_running`, `404 input_not_found`): a capture never opens a
+  source, so it cannot open a socket, tune a frontend or widen the PID filters of an adapter (it subscribes with an empty
+  demand).
+- It is a plain subscriber, so a slow client can never slow the stream down. A client that falls so far behind that the bus
+  overwrites chunks it has not read gets an aborted download instead of a file with silent gaps.
 
 ## Conditional access
 

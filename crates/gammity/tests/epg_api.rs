@@ -6,6 +6,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_auth;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -80,7 +82,7 @@ fn guide() -> String {
 }
 
 fn config_text(xml_path: &std::path::Path, id_map: &str) -> String {
-    format!(
+    test_auth::with_token(&format!(
         r#"{{
   "version": 1,
   "epg": {{
@@ -99,7 +101,7 @@ fn config_text(xml_path: &std::path::Path, id_map: &str) -> String {
         } else {
             "npo1.nl"
         }
-    )
+    ))
 }
 
 struct Harness {
@@ -171,6 +173,7 @@ impl Harness {
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
+            .header("authorization", test_auth::BEARER)
             .body(Body::empty())
             .unwrap();
         let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();

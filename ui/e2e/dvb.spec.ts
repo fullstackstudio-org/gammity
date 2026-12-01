@@ -181,7 +181,7 @@ test('the scan wizard creates two streams in one config change and reports a tak
   // Both streams run: they read their program from the adapter.
   await page.goto('/#/streams');
   for (const name of ['Demo One', 'Demo Two HD']) {
-    await expect(page.getByRole('row').filter({ hasText: name }).getByText('Online')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('row').filter({ hasText: name }).getByText('On air')).toBeVisible({ timeout: 30_000 });
   }
 
   // Scanning again and choosing a service that already has a stream: the id clash is reported

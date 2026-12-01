@@ -27,6 +27,7 @@
     api: 'Dashboard or API',
     file: 'File edit',
     restore: 'Restore',
+    cluster: 'Cluster',
     unknown: 'Unknown',
   };
   const sourceLabel = (s: string) => SOURCES[s] ?? s;
@@ -239,7 +240,9 @@
               <td class="num" title={v.time}>{when(v)}</td>
               <td>{v.actor ?? ''}</td>
               <td>
-                <span class="tag kind">{sourceLabel(v.source)}</span>
+                <span class="tag kind" title={v.source === 'cluster' && v.shared ? `Shared config revision ${v.shared}, from the cluster controller` : undefined}
+                  >{sourceLabel(v.source)}{#if v.shared} {v.shared}{/if}</span
+                >
                 {#if v.current}<span class="tag ok">Running</span>{/if}
               </td>
               <td class="muted">{summary(v.summary)}</td>

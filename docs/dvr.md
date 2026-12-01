@@ -226,7 +226,23 @@ curl -OJ http://host:8000/dvr/news/archive-1796040000-3600.ts
 3600 } ] }`: the state of the archive (`recording`, `disk_full`, `error`, `paused`, `disabled`, or `none` when no
 archive exists yet) and the recorded ranges merged, in Unix seconds (`from` rounded down, the end rounded up). It is
 sent with `Cache-Control: no-store`, under `/dvr/{stream}/` and, with `flussonic_urls`, at `/{stream}/`, after the same
-access check as the playlists.
+access check as the playlists. For a stream that relays catch-up from another gammity (below) the ranges are the
+local ones merged with the upstreams', and without a local archive the state is the upstream's.
+
+### Catch-up from another gammity
+
+A stream that arrives over the gammity link can offer the catch-up of its upstream without recording anything:
+
+```json
+"dvr": { "enabled": false, "sync": { "from": "input", "mode": "proxy" } }
+```
+
+Every catch-up URL of this page (thumbnails included) is then checked and authorised here (this server's `dvr.play`,
+sessions and limits) and relayed from the upstream; the viewer's query string and credentials never reach the
+upstream. With `enabled: true` and a retention the stream records too and only relays the ranges its own archive
+lacks (a time before it started recording, a hole). A stream with a `gammity` input gets the section above
+automatically when its upstream shares catch-up and it has no `dvr` section of its own. `sync.mode: "proxy"` cannot be
+combined with `encryption`. The details are in [link.md](link.md#catch-up-the-archive-of-a-linked-stream).
 
 ### Access
 
@@ -268,10 +284,15 @@ most 5000 programmes). Every row has `start`, `stop`, `title`, `sub_title`, `des
 | `recorded_s` | Seconds of the programme that are recorded. |
 | `url`, `clip_url` | The VOD playlist (`/dvr/{id}/index-{from}-{duration}.m3u8`) and the clip download (`archive-{from}-{duration}.ts`) of the programme with `epg_padding_s` seconds on both sides, cut to `max_clip_h`. Absent when `recorded` is `none`. |
 
-The guide is read from the EPG store as it is. A source of type `xmltv` keeps the programmes that have not ended yet
-when it loads, so a programme is offered while the last load of its source still holds it: one that ended before the
-last refresh of the source is no longer listed (and `programme-{unix}` has nothing to resolve), although its recording
-is still in the archive and plays through `index-{from}-{duration}.m3u8`.
+The guide is read from the EPG store as it is. To make past programmes available, a stream that uses a guide channel
+makes its source keep the programmes that have already ended for as long as the archive reaches back: the retention of
+`retention_h` in whole days (7 days for an archive bounded by size only, at most 14). They are kept across refreshes,
+even when the provider's file no longer lists them, and the memory is bounded by that many days of the demanded
+channels only. Programmes older than that, and everything from before gammity first loaded the source (when the file
+does not list it), are not offered, although their recording plays through `index-{from}-{duration}.m3u8`.
+
+A stream with `sync.mode: "proxy"` and no recording of its own counts the ranges its link upstreams hold as recorded, so
+the list and `programme-{unix}` work on an edge too; the playlist the URL points to is relayed from the upstream.
 
 The padding only widens the URLs; `recorded` is judged on the programme itself. Programmes missing from the guide (a
 source that has not delivered the channel yet) give an empty list. A stream without `dvr` is a 404 `dvr_not_found`,
@@ -341,7 +362,7 @@ All under `/api/v1`, see [api.md](api.md).
 
 | Route | Role | Purpose |
 |---|---|---|
-| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream. 404 `dvr_not_found` when the stream has no archive. |
+| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`) and `remote_ranges` (the upstreams' ranges, already merged into `ranges`). 404 `dvr_not_found` when the stream has no archive. |
 | `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
 | `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive (see [access](#access)). |
 | `GET /streams/{id}/dvr/programmes` | observer | The programmes of the stream's guide channel with what is recorded of each and the URLs to play it (see [catch-up by programme](#catch-up-by-programme)). Query: `from`, `to`. 404 `dvr_not_found`, 404 `epg_not_found`, 400 for a bad window. |

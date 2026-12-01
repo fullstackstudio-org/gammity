@@ -132,8 +132,8 @@ pub fn offered_preview(stream: &Stream) -> Option<&gammity_config::model::Previe
 }
 
 /// The facilities `stream` has: always the TS and the metadata; the guide with an `epg`
-/// section; the picture with an enabled preview output; catch-up and the archive with an
-/// enabled `dvr`.
+/// section; the picture with an enabled preview output; catch-up with a `dvr` that records
+/// or relays from its own upstream (task 15L.8); the raw archive only when it records.
 #[must_use]
 pub fn facilities(stream: &Stream) -> ShareSet {
     let mut set = vec![LinkShare::Ts, LinkShare::Meta];
@@ -143,9 +143,11 @@ pub fn facilities(stream: &Stream) -> ShareSet {
     if offered_preview(stream).is_some() {
         set.push(LinkShare::Preview);
     }
-    if stream.dvr.as_ref().is_some_and(|d| d.enabled) {
+    if let Some(d) = stream.dvr.as_ref().filter(|d| d.serves()) {
         set.push(LinkShare::Dvr);
-        set.push(LinkShare::DvrMirror);
+        if d.enabled {
+            set.push(LinkShare::DvrMirror);
+        }
     }
     ShareSet::of(&set)
 }

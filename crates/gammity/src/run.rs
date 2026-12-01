@@ -65,6 +65,12 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
         "starting gammity"
     );
 
+    // No anonymous access: a config without users gets the default account (written to the
+    // file, see `first_start`); every start warns while a default password is unchanged.
+    if crate::first_start::ensure_default_admin(&store) != crate::first_start::FirstStart::Created {
+        crate::first_start::warn_default_passwords(&store.config());
+    }
+
     configure_ocr(&config, config_path);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -154,9 +160,13 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_exports(epg.exports().clone())
         .with_dvr(engine.dvr().clone(), store.clone())
         .with_epg_store(epg.store().clone())
+        // Catch-up of streams with `dvr.sync.mode: "proxy"` is relayed from link upstreams.
+        .with_dvr_relay(api.link().dvr_proxy())
         // A play request for a stream a mirror rule does not derive yet reads the mirrored
         // catalogues once before its 404.
         .with_miss(Arc::new(api.link().deriver().clone()));
+    // Link peers with the `dvr` share are answered by the archive code of the play routes.
+    api.link().set_play(play.clone());
     let api = api
         .with_epg(epg.clone())
         .with_previews(engine.play().previews().clone())
@@ -165,6 +175,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_adapters(engine.adapters().clone())
         .with_cas(engine.cas().clone())
         .with_rtmp(engine.rtmp().clone())
+        .with_sources(engine.sources().clone())
         .with_dvr(engine.dvr().clone())
         .with_transcoders(engine.transcoders().clone());
     api.hub().set_pushes(engine.play().pushes().clone());

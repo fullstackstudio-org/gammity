@@ -1028,6 +1028,26 @@ mod tests {
     }
 
     #[test]
+    fn a_relayed_archive_only_reconciles_outputs() {
+        let up = upstream("https://hq.example.net:8443");
+        let without = config(&pulled("p", ""), &up);
+        let relayed = config(
+            r#"{ "id": "p", "inputs": [{ "type": "gammity", "id": "g", "from": ["hq"] }],
+                 "dvr": { "enabled": false, "sync": { "mode": "proxy" } } }"#,
+            &up,
+        );
+        // Adding or removing the relayed archive touches no input: the stream keeps running.
+        assert_eq!(
+            changes(&diff(&without, &relayed)),
+            vec![("p", StreamChange::ReconcileOutputs)]
+        );
+        assert_eq!(
+            changes(&diff(&relayed, &without)),
+            vec![("p", StreamChange::ReconcileOutputs)]
+        );
+    }
+
+    #[test]
     fn a_relayed_preview_output_only_reconciles_outputs() {
         let up = upstream("https://hq.example.net:8443");
         let without = config(&pulled("p", ""), &up);

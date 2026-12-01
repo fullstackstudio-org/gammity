@@ -18,6 +18,7 @@ mod mux;
 mod rtmp;
 mod scte35;
 mod stats;
+mod testing;
 pub use cas::*;
 pub use cluster::*;
 pub use dvr::*;
@@ -28,6 +29,7 @@ pub use mux::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
+pub use testing::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
 
@@ -1517,7 +1519,7 @@ pub struct ConfigVersion {
     pub time: String,
     /// The short revision of the version (the id in the paths of the version routes).
     pub revision: String,
-    /// What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file
+    /// What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file
     /// without index line).
     pub source: String,
     /// Who: a user or token name, `loopback`, `file` or `system`.
@@ -1526,6 +1528,9 @@ pub struct ConfigVersion {
     /// What changed compared with the version before it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub summary: Option<ConfigVersionSummary>,
+    /// The revision of the shared cluster config (`<term>.<seq>`) the version carries.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub shared: Option<String>,
     /// This version is the running config.
     pub current: bool,
 }
@@ -2168,13 +2173,17 @@ pub struct LoginRequest {
     pub user: String,
     /// Password.
     pub password: String,
+    /// The second factor of a user with two-factor authentication: the 6-digit code of the
+    /// authenticator app or one of the recovery codes. Without it such a login answers
+    /// `401 two_factor_required` (only when the password is right).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// `GET /auth/me` and `POST /auth/login`: who the client is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MeInfo {
-    /// User (or API token) name; `None` for the anonymous localhost administrator when no
-    /// users are configured.
+    /// User (or API token) name.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user: Option<String>,
     /// Role.
@@ -2182,8 +2191,68 @@ pub struct MeInfo {
     /// Token to send in `X-CSRF-Token` on mutating requests (session logins only).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub csrf_token: Option<String>,
-    /// Whether login is in effect (false: no users configured, localhost only).
+    /// Whether the config has users (always true once the default account exists).
     pub auth_enabled: bool,
+    /// The session must set a new password first (`POST /auth/password`); every other route
+    /// answers `403 password_change_required` until then.
+    #[serde(default)]
+    pub must_change_password: bool,
+    /// The session must set up two-factor authentication first (`auth.require_2fa`); every
+    /// other route answers `403 two_factor_setup_required` until then.
+    #[serde(default)]
+    pub two_factor_setup_required: bool,
+    /// The logged-in user has two-factor authentication.
+    #[serde(default)]
+    pub two_factor_enabled: bool,
+    /// An account still has the initial password of the first start (`admin` / `gammity`).
+    #[serde(default)]
+    pub default_password: bool,
+}
+
+/// `POST /auth/2fa/setup`: what the authenticator app needs. Nothing is stored before
+/// `POST /auth/2fa/confirm`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TwoFactorSetupInfo {
+    /// The secret in base32, for typing it into the app.
+    pub secret: String,
+    /// The `otpauth://totp/...` URI (the content of the QR code).
+    pub otpauth_uri: String,
+    /// The QR code of the URI as an SVG document.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub qr_svg: Option<String>,
+    /// Digits of a code.
+    pub digits: u32,
+    /// Seconds per code.
+    pub period_s: u32,
+}
+
+/// `POST /auth/2fa/confirm` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TwoFactorConfirmRequest {
+    /// A current code of the authenticator app.
+    pub code: String,
+}
+
+/// `POST /auth/2fa/confirm`: two-factor authentication is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TwoFactorConfirmed {
+    /// The user name.
+    pub name: String,
+    /// The new short revision.
+    pub revision: String,
+    /// The one-time recovery codes, shown only now (the server keeps their hashes).
+    pub recovery_codes: Vec<String>,
+}
+
+/// `POST /auth/2fa/disable` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TwoFactorDisableRequest {
+    /// The current password.
+    pub password: String,
+    /// A current code of the authenticator app, or a recovery code.
+    pub code: String,
 }
 
 /// A dashboard user as `GET /users` shows it (never the password hash).
@@ -2197,6 +2266,10 @@ pub struct UserInfo {
     pub enabled: bool,
     /// Client networks the user may log in from; empty means anywhere.
     pub allow: Vec<gammity_config::model::IpRule>,
+    /// The user must choose a new password at the next login.
+    pub must_change_password: bool,
+    /// The user has two-factor authentication (TOTP).
+    pub two_factor: bool,
 }
 
 /// `POST /users` request body. The password is hashed on the server.
@@ -2215,6 +2288,9 @@ pub struct CreateUserRequest {
     /// Networks the user may log in from. Default: anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<gammity_config::model::IpRule>>,
+    /// The user must choose a new password at the first login. Default `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub must_change_password: Option<bool>,
 }
 
 /// `PUT /users/{name}` request body: every field is optional.
@@ -2233,6 +2309,9 @@ pub struct UpdateUserRequest {
     /// New plain password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Require (or stop requiring) a new password at the next login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub must_change_password: Option<bool>,
 }
 
 /// `POST /users/{name}/password` request body.
@@ -2241,6 +2320,9 @@ pub struct UpdateUserRequest {
 pub struct SetPasswordRequest {
     /// New plain password.
     pub password: String,
+    /// The user must replace it at the next login (a temporary password). Default `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub must_change_password: Option<bool>,
 }
 
 /// `POST /auth/password` request body.
@@ -2528,6 +2610,25 @@ pub struct ChangePlan {
     /// Validation of the changed config, like `POST /config/validate`. When it is not valid
     /// there are no items and nothing could be applied.
     pub validation: ValidationResult,
+    /// What the change means for the shared config of the cluster (task 15.3); absent on a
+    /// node that shares no config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<PlanCluster>,
+}
+
+/// What a change means for the shared config of the cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanCluster {
+    /// The change touches shared config.
+    pub shared: bool,
+    /// Where it takes effect: `cluster` (the controller distributes it to every node that
+    /// shares the parts) or `local` (this node only).
+    pub scope: String,
+    /// Refused on this node: shared config is changed on the controller.
+    pub not_controller: bool,
+    /// The controller this node knows, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
 }
 
 /// Result of `POST /import/{platform}`. Nothing is saved.
@@ -3182,6 +3283,10 @@ struct ApiTypes {
     update_user: UpdateUserRequest,
     set_password: SetPasswordRequest,
     change_password: ChangePasswordRequest,
+    two_factor_setup: TwoFactorSetupInfo,
+    two_factor_confirm: TwoFactorConfirmRequest,
+    two_factor_confirmed: TwoFactorConfirmed,
+    two_factor_disable: TwoFactorDisableRequest,
     user_write: UserWrite,
     stream_write: StreamWrite,
     bulk_request: BulkRequest,
@@ -3230,6 +3335,11 @@ struct ApiTypes {
     dvr_programmes: DvrProgrammes,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
+    test_response: TestResponse,
+    probe_response: ProbeResponse,
+    stream_ecm: StreamEcm,
+    multicast_suggestion: MulticastSuggestion,
+    net_interfaces: NetInterfaces,
     transcoding_capabilities: TranscodingCapabilities,
     cluster: ClusterOverview,
     link: LinkOverview,

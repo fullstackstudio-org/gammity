@@ -3,13 +3,11 @@
   // is none), filtered by tag or category. Pictures refresh when the server announces a new one
   // (`stream.preview`); a stream with an error gets a red frame and "No signal". Kiosk mode hides
   // the top bar for a wall screen.
-  import type { StreamRow } from '../lib/api-types';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import StreamTile from '../lib/components/StreamTile.svelte';
   import { live } from '../lib/live.svelte';
   import { COLUMN_CHOICES, mosaic } from '../lib/mosaic.svelte';
-
-  const rank: Record<StreamRow['status'], number> = { error: 0, starting: 1, onair: 2, idle: 3, off: 4 };
+  import { ATTENTION_RANK, statusOf, tally } from '../lib/status';
 
   const tags = $derived([...new Set(live.streams.flatMap((s) => s.tags))].sort());
   const categories = $derived(
@@ -23,14 +21,11 @@
       if (f.startsWith('category:')) return s.category === f.slice(9);
       return true;
     });
-    if (mosaic.problemsFirst) list = [...list].sort((a, b) => rank[a.status] - rank[b.status]);
+    if (mosaic.problemsFirst) list = [...list].sort((a, b) => ATTENTION_RANK[statusOf(a)] - ATTENTION_RANK[statusOf(b)]);
     return list;
   });
 
-  const counts = $derived({
-    onair: shown.filter((s) => s.status === 'onair').length,
-    error: shown.filter((s) => s.status === 'error').length,
-  });
+  const counts = $derived(tally(shown));
 
   /** A filter that no longer exists falls back to all streams. */
   const filterValid = $derived(
@@ -80,7 +75,7 @@
           <input type="checkbox" checked={mosaic.names} onchange={(e) => mosaic.setNames((e.currentTarget as HTMLInputElement).checked)} />
           Names
         </label>
-        <span class="num count">{counts.onair} of {shown.length} online{#if counts.error > 0}, <span class="bad">{counts.error} with errors</span>{/if}</span>
+        <span class="num count">{counts.onair + counts.degraded} of {shown.length} on air{#if counts.offair > 0}, <span class="bad">{counts.offair} off air</span>{/if}</span>
         <button type="button" class="btn small" onclick={() => void mosaic.enterKiosk()}>Full screen</button>
       </div>
     {/snippet}

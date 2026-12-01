@@ -55,6 +55,13 @@ fn fetch(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Reply {
     for (n, v) in headers {
         head.push_str(&format!("{n}: {v}\r\n"));
     }
+    // The API needs the test token; play routes ignore it.
+    if path.starts_with("/api/") {
+        head.push_str(&format!(
+            "Authorization: {}\r\n",
+            support::test_auth::BEARER
+        ));
+    }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).unwrap();
     let mut raw = Vec::new();
@@ -194,7 +201,11 @@ fn an_edge_without_ffmpeg_shows_the_picture_of_the_origin() {
         reconnects,
         "the pull of the stream was not restarted"
     );
-    assert!(b.on_air("explicit") && b.on_air("auto"));
+    // Removing an output reconciles the outputs only; the status row is a snapshot of the last
+    // second, so give it a moment under load.
+    wait_until("both streams stay on air", Duration::from_secs(5), || {
+        b.on_air("explicit") && b.on_air("auto")
+    });
     // The origin kept running too.
     assert!(a.on_air("cam"));
 
