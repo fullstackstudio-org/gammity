@@ -7516,6 +7516,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Link statistics of the running pull, for `srt`."
+        },
         "state": {
           "description": "`idle`, `connecting`, `running` or `failed`.",
           "type": "string"
@@ -7525,7 +7537,7 @@
           "type": "string"
         },
         "transport": {
-          "description": "How it pulls: `http`.",
+          "description": "How it pulls: `http` or `srt`.",
           "type": "string"
         },
         "upstream_stream": {
@@ -7657,6 +7669,18 @@
             "$ref": "#/$defs/LinkSessionView"
           },
           "type": "array"
+        },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The SRT listener of the link (`link.srt_port`); `None` while no port is configured."
         },
         "upstreams": {
           "default": [],
@@ -7906,6 +7930,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Link statistics (SRT only): round-trip time in microseconds, packets lost on the way\nto the peer and packets sent again."
+        },
         "stream": {
           "description": "Stream id.",
           "type": "string"
@@ -7922,6 +7958,79 @@
         "transport",
         "bytes",
         "since_ms"
+      ],
+      "type": "object"
+    },
+    "LinkSrtStats": {
+      "description": "Link statistics of an SRT pull, from the side that shows them.",
+      "properties": {
+        "dropped": {
+          "description": "Receiver: packets given up on because they could not be recovered within the latency.\nSender (publisher's session list): messages dropped because libsrt's send buffer was\nfull, as the session's own `dropped` counter counts them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latency_ms": {
+          "description": "The latency the connection runs with, in milliseconds (receiver only).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lost": {
+          "description": "Packets lost (detected by the receiver; from the sender's side: reported by it).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Packets retransmitted (sender) or recovered by a retransmission (receiver).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Smoothed round-trip time in microseconds (0: not measured yet).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rtt_us",
+        "lost",
+        "retransmitted",
+        "dropped"
+      ],
+      "type": "object"
+    },
+    "LinkSrtView": {
+      "description": "The SRT listener of the link publisher.",
+      "properties": {
+        "error": {
+          "description": "Why it is not up although it should be (the port could not be bound).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listening": {
+          "description": "The listener is up.",
+          "type": "boolean"
+        },
+        "port": {
+          "description": "The configured UDP port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "listening"
       ],
       "type": "object"
     },
@@ -8015,6 +8124,61 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "LinkStreamSummary": {
+      "description": "The facilities and timing facts of one upstream stream, taken from its cached descriptor\n(never the stream's address, key or any file path).",
+      "properties": {
+        "dvr": {
+          "description": "The upstream offers catch-up (archive) of the stream to this server.",
+          "type": "boolean"
+        },
+        "dvr_mirror": {
+          "description": "The upstream lets this server copy the raw archive (`dvr_mirror`).",
+          "type": "boolean"
+        },
+        "epg": {
+          "description": "The upstream shares the guide of the stream with this server.",
+          "type": "boolean"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Timing facts of the upstream (keyframe interval, segment length, start time)."
+        },
+        "on_demand": {
+          "description": "The stream runs at the upstream only while someone pulls it.",
+          "type": "boolean"
+        },
+        "preview": {
+          "description": "The upstream shares the preview picture with this server.",
+          "type": "boolean"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkService"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The service in the transport stream (name, tracks), when the `ts` share covers it."
+        }
+      },
+      "required": [
+        "on_demand",
+        "epg",
+        "preview",
+        "dvr",
+        "dvr_mirror"
+      ],
       "type": "object"
     },
     "LinkTrack": {
@@ -8163,6 +8327,17 @@
         "state": {
           "description": "`present`, `absent` (the upstream does not have it for this server) or `pending`.",
           "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkStreamSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the cached descriptor says about the stream (the dashboard's \"what the upstream\nshares\"); absent while the state is not `present`."
         },
         "via": {
           "description": "The servers the stream passed through, the upstream's own last.",
@@ -13698,6 +13873,34 @@
           "properties": {
             "type": {
               "const": "cas.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LinkOverview",
+          "description": "The gammity link (what `GET /link` answers); sent after subscribing to `link`.",
+          "properties": {
+            "type": {
+              "const": "link.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LinkOverview",
+          "description": "The gammity link, once per second while something changed (topic `link`); \"latest\nwins\": a dropped message is replaced by the next one.",
+          "properties": {
+            "type": {
+              "const": "link.update",
               "type": "string"
             }
           },

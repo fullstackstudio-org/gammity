@@ -9,6 +9,32 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
+  over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
+  on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the
+  next one, or a backup input, takes over). Every SRT caller is authorised in the handshake with the link key,
+  before a byte moves: a signed stream id (peer, stream, time, nonce, HMAC; replays, expired ids, other keys,
+  address and grant checked like HTTP, refused with an SRT reject code) and an AES-256 passphrase derived from the
+  peer's key. The latency is the largest of the input's `latency_ms`, the new `link.upstreams[].srt_latency_ms` and
+  what the publisher offers (200 ms by default); the descriptor offers `srt` only while the listener is
+  configured; AES-256 is mandatory (a caller without the passphrase or with another key length is refused or closed before any data), and the nodes of a cluster pull over the same listener (`link.srt_port` on a node, `transport: "srt"` on a `gammity` input that names nodes). `GET /api/v1/link` shows the listener, and the round-trip time, loss and retransmissions of every
+  SRT pull on both sides. See "SRT as a transport" and its threat model in docs/link.md.
+
+
+- The gammity link in the dashboard (task 15L.12): a **Link** view on the Cluster page (tab Link) and in Settings,
+  Link & cluster. Peers (state, streams, what they may read, their pulls with bit rate and **Disconnect**), upstreams
+  (state in words with the reason of a failure, the clock hint, version, what the other server shares, the streams
+  used), mirror rules with the number of streams they derive, the `gammity` inputs with their providers and the
+  archives that come over the link with the mirror state and lag. Adding or changing a peer, upstream or rule opens a
+  drawer with **Save** and **Save & test** and goes through the review dialog with the revision it was opened at (a
+  409 reviews the change again). **Generate key** makes a key in the browser (32 random bytes), shown once and then
+  handed over (peer id, key, address, link id, the entry to paste on the other server); keys stay write-only
+  (the review shows "(new key)", the server only ever sends `***`). A stream's `gammity` input shows its link status,
+  searches the catalogue of its upstreams for the stream and the upstreams for `from`; derived streams and parts are
+  marked **from link**; the archive panel shows the catch-up mode, state and lag. WebSocket topic `link`
+  (`link.snapshot`, `link.update`, latest wins). `GET /api/v1/link` upstream streams carry a `summary` (service,
+  tracks, timing hints, and whether the guide, preview, catch-up and archive copy are shared). Walk-through in
+  [docs/link.md](docs/link.md#the-link-in-the-dashboard).
 - Cluster on the link (task 15.4): inside a cluster every node pulls any stream from the node that runs it over the
   gammity link, with no `link` section. Every other node is an implicit link peer (every stream, every share, keys
   derived from the cluster secret, both secrets during a rotation) answered on `cluster` listeners only, and an

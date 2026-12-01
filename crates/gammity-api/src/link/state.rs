@@ -490,6 +490,7 @@ impl Upstream {
                     on_air: Some(c.descriptor.state.on_air),
                     name: c.descriptor.stream.name.clone(),
                     via: c.descriptor.via.clone(),
+                    summary: Some(summary_of(&c.descriptor)),
                 },
                 Some(Slot::Absent) => LinkUpstreamStream {
                     id: id.clone(),
@@ -498,6 +499,7 @@ impl Upstream {
                     on_air: None,
                     name: None,
                     via: Vec::new(),
+                    summary: None,
                 },
                 None => LinkUpstreamStream {
                     id: id.clone(),
@@ -506,6 +508,7 @@ impl Upstream {
                     on_air: None,
                     name: None,
                     via: Vec::new(),
+                    summary: None,
                 },
             })
             .collect();
@@ -625,6 +628,7 @@ pub fn node_upstreams(config: &Config) -> BTreeMap<String, LinkUpstream> {
                     previous_key: None,
                     publisher: Some(n.id.clone()),
                     transport: gammity_config::model::LinkPull::Auto,
+                    srt_latency_ms: None,
                     allow_plaintext: cluster.allow_plaintext,
                     ca: None,
                     enabled: true,
@@ -1086,6 +1090,7 @@ impl LinkState {
                         reason: info.reason,
                         provider: info.provider,
                         transport: info.transport.to_owned(),
+                        srt: info.srt,
                         generation: info.generation,
                         via: info.via,
                         reconnects: stats.reconnects.get(),
@@ -1312,6 +1317,19 @@ fn provider_state(up: &Upstream, stream: &str, own: &str) -> ProviderState {
                 }
             }
         },
+    }
+}
+
+/// What the dashboard shows of a cached descriptor.
+fn summary_of(d: &LinkDescriptor) -> crate::dto::LinkStreamSummary {
+    crate::dto::LinkStreamSummary {
+        service: d.service.clone(),
+        hints: d.hints.clone(),
+        on_demand: d.state.on_demand,
+        epg: d.epg.is_some(),
+        preview: d.preview.is_some(),
+        dvr: d.dvr.is_some(),
+        dvr_mirror: d.dvr.as_ref().is_some_and(|b| b.mirror),
     }
 }
 

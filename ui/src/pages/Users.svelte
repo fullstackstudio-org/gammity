@@ -1,6 +1,9 @@
 <script lang="ts">
   // Dashboard users (administrators only): list, add, change, turn off, remove, set a password.
   // Users live in the config file; every change names the revision of the list it was based on.
+  // Add, edit, turn on or off and delete go through the review dialog (the diff of the user entry,
+  // never the password) and send the revision the review was opened at; a conflict reloads the list
+  // and asks for a new review instead of writing over the other change.
   import type { CreateUserRequest, Role, UpdateUserRequest, UserInfo, UserWrite } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
@@ -15,6 +18,8 @@
   import SelectCheck from '../lib/components/SelectCheck.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+  import { stableJson } from '../lib/streamedit';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
   import Switch from '../lib/components/Switch.svelte';
@@ -82,18 +87,67 @@
     return errorText(e);
   }
 
-  async function change(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<boolean> {
+  type Outcome = 'ok' | 'conflict' | 'fail';
+
+  /** One write with the revision the caller names; says whether it was stored, conflicted or failed. */
+  async function change(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, rev: string = revision): Promise<Outcome> {
     busy = true;
     try {
-      const reply = await api.change<UserWrite>(method, path, revision, body);
+      const reply = await api.change<UserWrite>(method, path, rev, body);
       revision = reply.data.revision;
       await load();
-      return true;
+      return 'ok';
     } catch (e) {
       toasts.show('bad', explain(e), 8000);
-      return false;
+      return e instanceof ApiFailure && e.code === 'revision_conflict' ? 'conflict' : 'fail';
     } finally {
       busy = false;
+    }
+  }
+
+  // ---- the review ---------------------------------------------------------------------------
+
+  interface Pending {
+    title: string;
+    verb: string;
+    before: string;
+    after: string;
+    /** The revision of the list when the review was opened: what the write is checked against. */
+    rev: string;
+    withPassword: boolean;
+    run: (rev: string) => Promise<Outcome>;
+  }
+  let pending = $state<Pending | null>(null);
+  let reviewing = $state(false);
+
+  /** The user entry as the review shows it: the password never appears. */
+  const entryText = (e: { name: string; role: Role; enabled: boolean; allow: string[] }) =>
+    stableJson({ name: e.name, role: e.role, enabled: e.enabled, allow: e.allow }, 2);
+
+  function askReview(p: Omit<Pending, 'rev'>, rev: string = revision) {
+    pending = { ...p, rev };
+    reviewing = true;
+  }
+
+  async function confirmReview() {
+    const p = pending;
+    if (!p) return;
+    const outcome = await p.run(p.rev);
+    reviewing = false;
+    if (outcome === 'conflict') rebase();
+  }
+
+  /** After a conflict: the open form is measured against the latest list, its fields stay as typed. */
+  function rebase() {
+    if (!formOpen) return;
+    formRev = revision;
+    if (editing) {
+      const latest = users.find((u) => u.name === editing?.name);
+      if (latest) editing = { ...latest, allow: [...latest.allow] };
+      else {
+        formOpen = false;
+        toasts.show('warn', `User ${editing.name} no longer exists.`);
+      }
     }
   }
 
@@ -107,8 +161,11 @@
   let fAllow = $state<(string | number)[]>([]);
   let fPassword = $state('');
   let fError = $state<string | null>(null);
+  /** The revision of the user list when the form was opened (refreshed after a conflict). */
+  let formRev = '';
 
   function openAdd() {
+    formRev = revision;
     editing = null;
     fName = '';
     fRole = users.length === 0 ? 'admin' : 'observer';
@@ -120,7 +177,8 @@
   }
 
   function openEdit(u: UserInfo) {
-    editing = u;
+    formRev = revision;
+    editing = { ...u, allow: [...u.allow] };
     fName = u.name;
     fRole = u.role;
     fEnabled = u.enabled;
@@ -130,7 +188,7 @@
     formOpen = true;
   }
 
-  async function submitForm() {
+  function submitForm() {
     fError = null;
     if (!editing) {
       if (fName.trim() === '') return void (fError = 'Enter a user name.');
@@ -142,29 +200,78 @@
         enabled: fEnabled,
         allow: fAllow.map(String),
       };
-      if (await change('POST', '/users', body)) {
-        formOpen = false;
-        toasts.show('ok', `User ${body.name} added.`);
-      }
+      askReview(
+        {
+          title: `Add user ${body.name}`,
+          verb: 'Add user',
+          before: '',
+          after: entryText({ name: body.name, role: fRole, enabled: fEnabled, allow: body.allow ?? [] }),
+          withPassword: true,
+          run: async (rev) => {
+            const outcome = await change('POST', '/users', body, rev);
+            if (outcome === 'ok') {
+              formOpen = false;
+              toasts.show('ok', `User ${body.name} added.`);
+            }
+            return outcome;
+          },
+        },
+        formRev,
+      );
       return;
     }
+    const target = editing;
     const body: UpdateUserRequest = { role: fRole, enabled: fEnabled, allow: fAllow.map(String) };
     if (fPassword !== '') body.password = fPassword;
-    if (await change('PUT', `/users/${encodeURIComponent(editing.name)}`, body)) {
-      formOpen = false;
-      toasts.show('ok', `User ${editing.name} saved.`);
-    }
+    askReview(
+      {
+        title: `Change user ${target.name}`,
+        verb: 'Save',
+        before: entryText(target),
+        after: entryText({ name: target.name, role: fRole, enabled: fEnabled, allow: fAllow.map(String) }),
+        withPassword: fPassword !== '',
+        run: async (rev) => {
+          const outcome = await change('PUT', `/users/${encodeURIComponent(target.name)}`, body, rev);
+          if (outcome === 'ok') {
+            formOpen = false;
+            toasts.show('ok', `User ${target.name} saved.`);
+          }
+          return outcome;
+        },
+      },
+      formRev,
+    );
   }
 
-  async function toggle(u: UserInfo, enabled: boolean) {
+  function toggle(u: UserInfo, enabled: boolean) {
     const body: UpdateUserRequest = { enabled };
-    if (await change('PUT', `/users/${encodeURIComponent(u.name)}`, body)) {
-      toasts.show('ok', enabled ? `User ${u.name} turned on.` : `User ${u.name} turned off.`);
-    }
+    askReview({
+      title: `${enabled ? 'Turn on' : 'Turn off'} ${u.name}`,
+      verb: 'Save',
+      before: entryText(u),
+      after: entryText({ ...u, enabled }),
+      withPassword: false,
+      run: async (rev) => {
+        const outcome = await change('PUT', `/users/${encodeURIComponent(u.name)}`, body, rev);
+        if (outcome === 'ok') toasts.show('ok', enabled ? `User ${u.name} turned on.` : `User ${u.name} turned off.`);
+        return outcome;
+      },
+    });
   }
 
-  async function remove(u: UserInfo) {
-    if (await change('DELETE', `/users/${encodeURIComponent(u.name)}`)) toasts.show('ok', `User ${u.name} deleted.`);
+  function remove(u: UserInfo) {
+    askReview({
+      title: `Delete ${u.name}`,
+      verb: 'Delete user',
+      before: entryText(u),
+      after: '',
+      withPassword: false,
+      run: async (rev) => {
+        const outcome = await change('DELETE', `/users/${encodeURIComponent(u.name)}`, undefined, rev);
+        if (outcome === 'ok') toasts.show('ok', `User ${u.name} deleted.`);
+        return outcome;
+      },
+    });
   }
 
   // ---- password ----------------------------------------------------------------------------
@@ -184,7 +291,7 @@
   }
 
   async function resetTwoFactor(u: UserInfo) {
-    if (await change('POST', `/users/${encodeURIComponent(u.name)}/2fa/reset`)) {
+    if ((await change('POST', `/users/${encodeURIComponent(u.name)}/2fa/reset`)) === 'ok') {
       toasts.show('ok', `Two-factor authentication of ${u.name} is off.`);
     }
   }
@@ -193,7 +300,7 @@
     if (!pwFor) return;
     if (pwValue === '') return void (pwError = 'Enter the new password.');
     const body = { password: pwValue, must_change_password: pwMustChange };
-    if (await change('POST', `/users/${encodeURIComponent(pwFor.name)}/password`, body)) {
+    if ((await change('POST', `/users/${encodeURIComponent(pwFor.name)}/password`, body)) === 'ok') {
       pwOpen = false;
       toasts.show('ok', `Password of ${pwFor.name} changed.`);
     }
@@ -262,7 +369,7 @@
                     checked={u.enabled}
                     label="Turn {u.name} {u.enabled ? 'off' : 'on'}"
                     disabledReason={editable ? undefined : 'The configuration is read-only'}
-                    onchange={(next) => void toggle(u, next)}
+                    onchange={(next) => toggle(u, next)}
                   />
                 </td>
                 <td class="r acts">
@@ -278,14 +385,7 @@
                         onconfirm={() => void resetTwoFactor(u)}
                       />
                     {/if}
-                    <ConfirmButton
-                      small
-                      danger
-                      label="Delete"
-                      confirmText="Delete {u.name}?"
-                      busy={busy}
-                      onconfirm={() => void remove(u)}
-                    />
+                    <button type="button" class="btn small danger" disabled={busy} onclick={() => remove(u)}>Delete</button>
                   {/if}
                 </td>
               </tr>
@@ -306,7 +406,7 @@
     class="stack"
     onsubmit={(e) => {
       e.preventDefault();
-      void submitForm();
+      submitForm();
     }}
   >
     {#if !editing}
@@ -342,6 +442,20 @@
     <button type="submit" form="user-form" class="btn primary" disabled={busy}>{busy ? 'Saving' : editing ? 'Save user' : 'Add user'}</button>
   {/snippet}
 </Modal>
+
+{#snippet passwordNote()}
+  {#if pending?.withPassword}<p class="t-small">A password is set; it is not shown here.</p>{/if}
+{/snippet}
+<ReviewDialog
+  bind:open={reviewing}
+  title={pending?.title ?? 'Review the change'}
+  before={pending?.before ?? ''}
+  after={pending?.after ?? ''}
+  verb={pending?.verb ?? 'Save'}
+  saving={busy}
+  note={passwordNote}
+  onconfirm={() => void confirmReview()}
+/>
 
 <Modal title={pwFor ? `New password for ${pwFor.name}` : 'New password'} bind:open={pwOpen}>
   <form

@@ -35,6 +35,8 @@
   const detail = $derived(st.detail);
   const items = $derived((s.draft?.outputs ?? []) as Obj[]);
   const liveOf = (item: Obj): OutputInfo | undefined => detail?.outputs.find((o) => o.id === item?.id);
+  /** The output is derived by the gammity link (a mirror rule, or taken over from an input's upstream). */
+  const fromLink = (item: Obj) => !!st.row?.origin || !!st.row?.derived?.some((p) => p.kind === 'output' && p.id === item?.id);
   const urlsOf = (item: Obj) => st.urls.filter((u) => u.output === item.id);
 
   let openAt = $state<number | null>(null);
@@ -101,7 +103,7 @@
           <li class="row" class:off={item.enabled === false}>
             <button type="button" class="main" onclick={() => openDrawer(i)} aria-label="Edit output {String(item.id)}">
               <StatusMark status={state.mark} word={false} />
-              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="id t-meta">{String(item.id)}</span></span>
+              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="id t-meta">{String(item.id)}</span>{#if fromLink(item)}<span class="tag from" title="Comes from the gammity link: read-only">from link</span>{/if}</span>
               <span class="state t-meta">{state.word}</span>
               <span class="viewers num t-meta">{lo ? `${int(lo.sessions)} ${lo.sessions === 1 ? 'viewer' : 'viewers'}` : ''}</span>
               <span class="rate num t-meta">{lo && lo.state === 'running' && st.outputRates[String(item.id)] !== undefined ? bitrate(st.outputRates[String(item.id)]) : ''}</span>
@@ -245,6 +247,11 @@
   }
   .id {
     margin-left: 6px;
+  }
+  .tag.from {
+    margin-left: 8px;
+    background: var(--navy-tint);
+    color: var(--navy);
   }
   .state,
   .what {

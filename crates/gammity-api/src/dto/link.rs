@@ -38,6 +38,20 @@ pub struct LinkOverview {
     /// derived one, an id that cannot be used, ...).
     #[serde(default)]
     pub derived_warnings: Vec<String>,
+    /// The SRT listener of the link (`link.srt_port`); `None` while no port is configured.
+    #[serde(default)]
+    pub srt: Option<LinkSrtView>,
+}
+
+/// The SRT listener of the link publisher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSrtView {
+    /// The configured UDP port.
+    pub port: u16,
+    /// The listener is up.
+    pub listening: bool,
+    /// Why it is not up although it should be (the port could not be bound).
+    pub error: Option<String>,
 }
 
 /// One mirror rule as `GET /link` shows it.
@@ -94,6 +108,27 @@ pub struct LinkSessionView {
     pub bytes: u64,
     /// When the pull started, Unix milliseconds.
     pub since_ms: u64,
+    /// Link statistics (SRT only): round-trip time in microseconds, packets lost on the way
+    /// to the peer and packets sent again.
+    #[serde(default)]
+    pub srt: Option<LinkSrtStats>,
+}
+
+/// Link statistics of an SRT pull, from the side that shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkSrtStats {
+    /// Smoothed round-trip time in microseconds (0: not measured yet).
+    pub rtt_us: u64,
+    /// Packets lost (detected by the receiver; from the sender's side: reported by it).
+    pub lost: u64,
+    /// Packets retransmitted (sender) or recovered by a retransmission (receiver).
+    pub retransmitted: u64,
+    /// Receiver: packets given up on because they could not be recovered within the latency.
+    /// Sender (publisher's session list): messages dropped because libsrt's send buffer was
+    /// full, as the session's own `dropped` counter counts them.
+    pub dropped: u64,
+    /// The latency the connection runs with, in milliseconds (receiver only).
+    pub latency_ms: Option<u32>,
 }
 
 /// Refused requests of one reason.
@@ -158,6 +193,32 @@ pub struct LinkUpstreamStream {
     pub name: Option<String>,
     /// The servers the stream passed through, the upstream's own last.
     pub via: Vec<String>,
+    /// What the cached descriptor says about the stream (the dashboard's "what the upstream
+    /// shares"); absent while the state is not `present`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<LinkStreamSummary>,
+}
+
+/// The facilities and timing facts of one upstream stream, taken from its cached descriptor
+/// (never the stream's address, key or any file path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkStreamSummary {
+    /// The service in the transport stream (name, tracks), when the `ts` share covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<crate::dto::LinkService>,
+    /// Timing facts of the upstream (keyframe interval, segment length, start time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hints: Option<crate::dto::LinkHints>,
+    /// The stream runs at the upstream only while someone pulls it.
+    pub on_demand: bool,
+    /// The upstream shares the guide of the stream with this server.
+    pub epg: bool,
+    /// The upstream shares the preview picture with this server.
+    pub preview: bool,
+    /// The upstream offers catch-up (archive) of the stream to this server.
+    pub dvr: bool,
+    /// The upstream lets this server copy the raw archive (`dvr_mirror`).
+    pub dvr_mirror: bool,
 }
 
 /// One `gammity` input of a stream.
@@ -175,8 +236,11 @@ pub struct LinkInputView {
     pub reason: Option<String>,
     /// The upstream it pulls from now.
     pub provider: Option<String>,
-    /// How it pulls: `http`.
+    /// How it pulls: `http` or `srt`.
     pub transport: String,
+    /// Link statistics of the running pull, for `srt`.
+    #[serde(default)]
+    pub srt: Option<LinkSrtStats>,
     /// The generation of the descriptor of the stream at the provider when the pull started.
     pub generation: Option<u64>,
     /// The servers the stream passed through, the provider's own last.

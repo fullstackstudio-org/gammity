@@ -12,6 +12,7 @@
   import { toasts } from '../toast.svelte';
   import ConfirmButton from './ConfirmButton.svelte';
   import Icon from './Icon.svelte';
+  import DvrSync from './DvrSync.svelte';
 
   let { stream, name }: { stream: string; name: string } = $props();
 
@@ -184,6 +185,8 @@
           </dd>
         </div>
       </dl>
+
+      {#if info.sync}<DvrSync sync={info.sync} remote={info.remote_ranges?.length ?? 0} />{/if}
 
       {#if info.ranges.length > 0}
         <h3>Recorded ranges</h3>

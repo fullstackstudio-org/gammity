@@ -15,6 +15,8 @@
 //!   `dvr_mirror` share (task 15L.9); [`dvr_mirror`] is the subscriber's side of it.
 //! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
 //!   rule of the HTTP-TS output, counted as demand for on-demand streams.
+//! - [`serve_srt`]: the same stream over SRT (task 15L.11), on its own UDP listener: every
+//!   caller is authorised in the SRT handshake with the same link keys.
 //! - [`sessions`]: the peer sessions, apart from the viewer sessions.
 //!
 //! **The audience of a link signature** is the publisher's *link id*: `link.id`, else
@@ -51,6 +53,7 @@ pub mod serve_dvr;
 pub mod serve_epg;
 pub mod serve_extents;
 pub mod serve_preview;
+pub mod serve_srt;
 pub mod serve_ts;
 pub mod sessions;
 pub mod source;
@@ -78,7 +81,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
-use crate::dto::{LinkOverview, LinkPeerView, LinkRefusalCount, LinkSessionView};
+use crate::dto::{
+    LinkOverview, LinkPeerView, LinkRefusalCount, LinkSessionView, LinkSrtStats, LinkSrtView,
+};
 use crate::peer::auth::{KeyRing, LINK, Secrets, SigningKeys, Verifier, now_ms};
 use crate::peer::{PeerEndpoint, PeerSender, RoutePolicy, refuse};
 use sessions::PeerSessions;
@@ -242,6 +247,8 @@ struct Inner {
     /// The derivation of the effective config from the link state (task 15L.5).
     deriver: derive::Deriver,
     sessions: PeerSessions,
+    /// The SRT listener's state (task 15L.11).
+    srt: serve_srt::SrtShared,
     /// The guide documents offered to peers, per distinct channel set (task 15L.6).
     epg_docs: serve_epg::EpgDocs,
     /// The timing of the mirrored guide.
@@ -406,6 +413,7 @@ impl LinkPublisher {
                 seen: Mutex::new(None),
                 published: Mutex::new(None),
                 sessions: PeerSessions::default(),
+                srt: serve_srt::SrtShared::default(),
                 epg_docs: serve_epg::EpgDocs::with_rebuild_min(timings.rebuild_min),
                 guide_timings: timings,
                 refusals: Default::default(),
@@ -761,6 +769,13 @@ impl LinkPublisher {
                     address: s.address().map(|a| a.to_string()),
                     bytes: s.bytes.load(Ordering::Relaxed),
                     since_ms: s.since_ms(),
+                    srt: s.net().map(|(rtt_us, lost, retransmitted)| LinkSrtStats {
+                        rtt_us,
+                        lost,
+                        retransmitted,
+                        dropped: s.dropped.load(Ordering::Relaxed),
+                        latency_ms: None,
+                    }),
                 })
                 .collect(),
             refusals: self
@@ -789,6 +804,14 @@ impl LinkPublisher {
                     .collect()
             },
             derived_warnings: self.inner.store.effective_state().markers.warnings.clone(),
+            srt: config.link.srt_port.map(|port| {
+                let status = self.srt_status();
+                LinkSrtView {
+                    port,
+                    listening: status.port == Some(port),
+                    error: status.error,
+                }
+            }),
         }
     }
 

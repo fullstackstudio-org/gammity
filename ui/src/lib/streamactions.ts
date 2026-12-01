@@ -21,7 +21,7 @@ async function currentRevision(id: string): Promise<string> {
 
 function failureText(e: unknown): string {
   if (e instanceof ApiFailure && e.code === 'revision_conflict') {
-    return 'The configuration changed in the meantime. Try again.';
+    return 'The configuration changed in the meantime. Nothing was changed; review it again.';
   }
   if (e instanceof ApiFailure && e.code === 'config_read_only') {
     return 'The configuration is read-only on this server.';
@@ -42,11 +42,14 @@ export async function setStreamEnabled(id: string, name: string, enabled: boolea
   }
 }
 
-/** Removes a stream from the config; returns whether it worked. */
-export async function deleteStream(id: string, name: string): Promise<boolean> {
+/**
+ * Removes a stream from the config; returns whether it worked. `revision` is the one a review was
+ * opened at: a config that moved on meanwhile answers 409 and nothing is removed.
+ */
+export async function deleteStream(id: string, name: string, revision?: string): Promise<boolean> {
   try {
-    const revision = await currentRevision(id);
-    await api.change<StreamWrite>('DELETE', `/streams/${encodeURIComponent(id)}`, revision);
+    const rev = revision ?? (await currentRevision(id));
+    await api.change<StreamWrite>('DELETE', `/streams/${encodeURIComponent(id)}`, rev);
     toasts.show('ok', `Stream ${name} deleted.`);
     return true;
   } catch (e) {

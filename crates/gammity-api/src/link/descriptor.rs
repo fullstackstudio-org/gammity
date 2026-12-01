@@ -52,10 +52,6 @@ const MAX_LIST: usize = 32;
 /// Longest tag taken from the config, in characters.
 const MAX_ITEM: usize = 64;
 
-/// Whether the descriptor offers the SRT transport. The listener comes with task 15L.11; a
-/// descriptor must not offer what does not exist.
-pub const SRT_OFFERED: bool = false;
-
 /// Suggested seconds without data before a pull is given up.
 const HINT_TIMEOUT_S: u32 = 10;
 
@@ -193,7 +189,11 @@ impl FixedFacts {
     pub fn from_config(config: &Config, stream: &Stream) -> Self {
         let link = grants::link_output(stream);
         let offered = |t: LinkTransport| link.is_none_or(|o| o.transports.contains(&t));
-        let srt_port = if SRT_OFFERED && offered(LinkTransport::Srt) {
+        // The SRT listener runs while there are peers and a port (task 15L.11); a descriptor
+        // must not offer what does not exist.
+        let srt_port = if (config.link.publishes() || config.cluster.is_some())
+            && offered(LinkTransport::Srt)
+        {
             config.link.srt_port
         } else {
             None
@@ -771,6 +771,60 @@ mod tests {
         assert_eq!(k.service.as_ref().unwrap().tracks.len(), 1);
     }
 
+    /// The transports a stream offers, for a config with `link` and a `link` output with
+    /// `output` keys.
+    fn offered_transports(link: &str, output: &str) -> Vec<(String, Option<u16>, Option<u32>)> {
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1, "link": {link}, "streams": [ {{
+                "id": "ch1",
+                "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                "outputs": [ {{ "type": "link", "id": "l" {output} }} ] }} ] }}"#
+        ))
+        .unwrap();
+        let fixed = Arc::new(FixedFacts::from_config(&config, &config.streams[0]));
+        let facts = StreamFacts { fixed, ..facts() };
+        build(&facts, 1, 1, ShareSet::all(), "inst")
+            .transports
+            .into_iter()
+            .map(|t| (t.kind, t.port, t.latency_ms))
+            .collect()
+    }
+
+    #[test]
+    fn srt_is_offered_only_while_the_listener_exists_and_the_output_allows_it() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let peers = format!(r#""peers": [{{ "id": "edge", "key": "{KEY}" }}]"#);
+        let http = ("http_ts".to_owned(), None, None);
+        // No port: HTTP only.
+        let only_http = offered_transports(&format!("{{ {peers} }}"), "");
+        assert_eq!(only_http, vec![http.clone()]);
+        // A port: SRT too, with the output's latency.
+        let both = offered_transports(&format!(r#"{{ {peers}, "srt_port": 9100 }}"#), "");
+        assert_eq!(
+            both,
+            vec![http.clone(), ("srt".to_owned(), Some(9100), Some(200))]
+        );
+        let slow = offered_transports(
+            &format!(r#"{{ {peers}, "srt_port": 9100 }}"#),
+            r#", "srt_latency_ms": 500"#,
+        );
+        assert_eq!(slow[1], ("srt".to_owned(), Some(9100), Some(500)));
+        // The output can leave SRT out, or HTTP.
+        let no_srt = offered_transports(
+            &format!(r#"{{ {peers}, "srt_port": 9100 }}"#),
+            r#", "transports": ["http"]"#,
+        );
+        assert_eq!(no_srt, vec![http]);
+        let no_http = offered_transports(
+            &format!(r#"{{ {peers}, "srt_port": 9100 }}"#),
+            r#", "transports": ["srt"]"#,
+        );
+        assert_eq!(no_http, vec![("srt".to_owned(), Some(9100), Some(200))]);
+        // Without peers there is no listener, so nothing is offered.
+        let none = offered_transports(r#"{ "srt_port": 9100 }"#, "");
+        assert_eq!(none, vec![("http_ts".to_owned(), None, None)]);
+    }
+
     #[test]
     fn the_full_share_shows_every_block() {
         let d = build(&facts(), 418, 77, ShareSet::all(), "inst");
@@ -799,7 +853,7 @@ mod tests {
         assert_eq!(
             json["transports"].as_array().unwrap().len(),
             1,
-            "no SRT yet"
+            "no SRT port configured"
         );
         assert_eq!(json["epg"]["revision"], "a1b2c3");
         assert_eq!(json["epg"]["channel"], "ch1");

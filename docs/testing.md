@@ -83,6 +83,23 @@ ssh -p <port> root@<vm-host> 'cd /opt/gammity-<name> && E2E_REQUIRE=all ~/.cargo
 `E2E_REQUIRE=all` makes a missing tool fail the test instead of skipping it.
 Nothing should be skipped on the VM.
 
+### The gammity link over SRT on a lossy loopback
+
+`crates/gammity/tests/link_srt.rs` runs real `gammity` processes on loopback: a subscriber pulls over SRT while HTTP
+stays the default for the inputs that do not ask for it, an explicit `srt` is never silently HTTP, a provider that
+dies is replaced, and a removed peer is refused in the handshake. One more test, `a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms`,
+only runs when the loopback really loses packets (it skips itself without `GAMMITY_TEST_NETEM`): 2 % loss, a stream
+over SRT at 200 ms latency that has no continuity errors after the join and shows the retransmissions that repaired it.
+Put the loss in a network namespace of its own, so nothing else on the machine feels it:
+
+```sh
+ip netns add srt15
+ip netns exec srt15 ip link set lo up
+ip netns exec srt15 tc qdisc add dev lo root netem loss 2%
+ip netns exec srt15 env GAMMITY_TEST_NETEM=1 ~/.cargo/bin/cargo test -p gammity --test link_srt a_lossy_link -- --nocapture
+ip netns del srt15
+```
+
 ## Required tools (e2e)
 
 Only `cargo` is required. The rest adds extra validation and is skipped with a visible message
@@ -523,6 +540,43 @@ finishes a half-done repair without duplicates; an upstream missing part of or a
 unreachable and a busy upstream; a paused and a removed archive; a locally deleted range; a refused import backing
 off; a crash at every step of an import's placement; and a property test of sequence numbers and archive order over
 random outage patterns on both sides.
+
+### The link in the dashboard (`ui/e2e/link.spec.ts`, `crates/gammity/tests/link.rs`)
+
+`link.spec.ts` runs against the same `gammity run` as the other dashboard tests, which has no link peers, so it
+answers `GET /link`, the link part of the config, the test endpoints, the catalogue and the `link` topic of the
+WebSocket itself (`page.routeWebSocket`, the real socket carries everything else). It checks: a peer added with a
+generated key (made in the browser, absent from the review, written once with the revision the review was opened at,
+handed over once, and sent nowhere but the saved entry and its plan), an upstream added with Save & test, a short key
+and a plain `http://` address refused in words, a 409 that reviews the change again against the latest config, a
+refused upstream showing its reason and the clock hint, two updates collapsing into the newest state, the bit rate
+of a pull, Disconnect, the mirror lag of an archive over the link, the stream picker fed by the catalogue of the
+upstream and the link status of an input, the **from link** marks of derived streams and parts, an observer without
+controls, and the same view in Settings. `link.rs` has a WebSocket test: `link.snapshot` after subscribing, `link.update`
+when a peer starts a pull, and no key in any message.
+
+### Manual smoke test: origin and edge in the dashboard (two processes)
+
+The harness of `crates/gammity/tests/support/link.rs` starts two `gammity run` processes on loopback; by hand it is
+the same with two config files (test keys only, nothing real):
+
+1. Origin `origin.json`: listeners `127.0.0.1:18001` (roles `api`, `ui`, `play`) and `127.0.0.1:18002` (role `link`), a
+   user `admin`, `link.id: "origin"`, one stream `ch1` with a `file` input (`tests/fixtures/h264_aac_spts.ts`, `loop`)
+   and an `http_ts` output, `dvr` on. Edge `edge.json`: listeners `127.0.0.1:18011` (`api`, `ui`, `play`), a user
+   `admin`, no `link` section, and `settings.dvr` with a free-space limit that suits the machine.
+2. `gammity run -c origin.json` and `gammity run -c edge.json` in two terminals; open `http://127.0.0.1:18001` and
+   `http://127.0.0.1:18011` in two browser windows.
+3. Origin, Settings, Link & cluster: Add a peer `edge-1`, Generate key, Save, confirm the review. Copy the details
+   from the hand-over, with the address `http://127.0.0.1:18002`.
+4. Edge, Settings, Link & cluster: Add an upstream `origin` with that address, `edge-1` and the key; Advanced, Allow
+   plain HTTP; Save & test. Expect "test passed", the upstream `Connected`, the origin's peer `Not pulling`.
+5. Edge, Streams, New stream, Other gammity servers: pick `ch1` and create the stream. Expect it on air, the origin's
+   peer `Pulling 1 stream` with a bit rate and the edge's input `Running`, and on the edge's stream page the input with
+   its provider, "keyframes every ... on demand" and the guide, preview and archive marked **from link**.
+6. Edge: set the stream's archive to a copy (`dvr.sync.mode: "mirror"`, in the stream's Advanced or the raw JSON) and
+   the origin's peer share to include the archive copy; watch Archives over the link catch up to "Up to date". Stop the
+   origin: the upstream turns `Unreachable` within seconds with the reason; start it again and it recovers.
+7. Break the key on purpose (edit the upstream's key, Save): the upstream shows `Key refused` and says why.
 
 ### T2-MI (`crates/gammity-input/tests/t2mi.rs`, `crates/gammity-dvb/tests/t2mi.rs`)
 

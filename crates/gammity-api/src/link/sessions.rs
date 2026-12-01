@@ -25,6 +25,12 @@ pub struct PeerSession {
     pub bytes: AtomicU64,
     /// Chunks dropped because the peer was behind.
     pub dropped: AtomicU64,
+    /// Round-trip time in microseconds (SRT; 0 until measured).
+    rtt_us: AtomicU64,
+    /// Packets lost on the way to the peer (SRT).
+    lost: AtomicU64,
+    /// Packets sent again (SRT).
+    retransmitted: AtomicU64,
     cancel: CancellationToken,
     reason: OnceLock<&'static str>,
     filter: u64,
@@ -71,6 +77,26 @@ impl PeerSession {
     #[must_use]
     pub fn since_ms(&self) -> u64 {
         self.since_ms
+    }
+
+    /// Records the link statistics of an SRT connection.
+    pub fn set_net(&self, rtt_us: u64, lost: u64, retransmitted: u64) {
+        self.rtt_us.store(rtt_us, Ordering::Relaxed);
+        self.lost.store(lost, Ordering::Relaxed);
+        self.retransmitted.store(retransmitted, Ordering::Relaxed);
+    }
+
+    /// Round-trip time (microseconds), packets lost and packets retransmitted: only for
+    /// SRT sessions.
+    #[must_use]
+    pub fn net(&self) -> Option<(u64, u64, u64)> {
+        (self.transport == "srt").then(|| {
+            (
+                self.rtt_us.load(Ordering::Relaxed),
+                self.lost.load(Ordering::Relaxed),
+                self.retransmitted.load(Ordering::Relaxed),
+            )
+        })
     }
 
     /// Cancelled when the session is closed from this side.
@@ -175,6 +201,9 @@ impl PeerSessions {
             since_ms: now_ms(),
             bytes: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            rtt_us: AtomicU64::new(0),
+            lost: AtomicU64::new(0),
+            retransmitted: AtomicU64::new(0),
             cancel: CancellationToken::new(),
             reason: OnceLock::new(),
             filter: new.filter,

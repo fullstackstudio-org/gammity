@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkUpstream, ListenerRole,
-    MAX_LINK_MIRRORS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, Output,
+    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkTransport,
+    LinkUpstream, ListenerRole, MAX_LINK_MIRRORS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS,
+    MIN_LINK_KEY_LEN, Output,
 };
 use crate::secret::Secret;
 
@@ -43,6 +44,12 @@ impl Validator {
         }
         if link.srt_port == Some(0) {
             self.error("link.srt_port", "must be a port from 1 to 65535");
+        }
+        if link.srt_port.is_some() && !link.publishes() && c.cluster.is_none() {
+            self.warn(
+                "link.srt_port",
+                "no link.peers and no cluster: nobody may connect, so no SRT listener is started",
+            );
         }
         if link.peers.len() > MAX_LINK_PEERS {
             self.error(
@@ -334,6 +341,12 @@ impl Validator {
                 "must name at least one transport",
             );
         }
+        if o.enabled && o.transports == [LinkTransport::Srt] && self.link_srt_port.is_none() {
+            self.warn(
+                &format!("{base}.transports"),
+                "only srt is offered but link.srt_port is not set: peers cannot pull this stream",
+            );
+        }
     }
 
     /// Remembers the upstream ids, for the `from` of `gammity` inputs (before the streams are
@@ -345,6 +358,7 @@ impl Validator {
             .iter()
             .map(|u| (u.id.clone(), u.enabled))
             .collect();
+        self.link_srt_port = c.link.srt_port;
         self.cluster_names = c
             .cluster
             .as_ref()
@@ -414,10 +428,18 @@ impl Validator {
         if let Some(previous) = &u.previous_key {
             self.link_key(&format!("{base}.previous_key"), previous);
         }
-        if u.transport == LinkPull::Srt {
+        if u.srt_latency_ms.is_some() && u.transport == LinkPull::Http {
+            self.warn(
+                &format!("{base}.srt_latency_ms"),
+                "only the SRT transport uses a latency; this upstream's transport is \"http\": ignored",
+            );
+        }
+        if let Some(ms) = u.srt_latency_ms
+            && !(20..=10_000).contains(&ms)
+        {
             self.error(
-                &format!("{base}.transport"),
-                "the SRT transport of the link comes with a later version; use \"auto\" or \"http\"",
+                &format!("{base}.srt_latency_ms"),
+                "must be from 20 to 10000 milliseconds",
             );
         }
         if let Some(ca) = &u.ca
@@ -508,12 +530,6 @@ impl Validator {
                     "peer, key, previous_key, publisher, allow_plaintext and ca belong to the inline form: set url too, or use from",
                 );
             }
-            if i.transport == LinkPull::Srt {
-                self.error(
-                    &format!("{base}.transport"),
-                    "the SRT transport of the link comes with a later version; use \"auto\" or \"http\"",
-                );
-            }
         }
         let mut named: HashSet<&str> = HashSet::new();
         for (k, id) in i.from.iter().enumerate() {
@@ -581,10 +597,10 @@ impl Validator {
                 );
             }
         }
-        if i.latency_ms.is_some() {
+        if i.latency_ms.is_some() && i.transport == LinkPull::Http {
             self.warn(
                 &format!("{base}.latency_ms"),
-                "only the SRT transport uses a latency, and that comes with a later version: ignored",
+                "only the SRT transport uses a latency; the transport is \"http\": ignored",
             );
         }
     }
@@ -847,10 +863,106 @@ mod tests {
             "link.upstreams[2].id",
             "link.upstreams[2].peer",
             "link.upstreams[2].key",
-            "link.upstreams[2].transport",
         ] {
             assert!(at(&found, path)[0].is_error(), "{path}: {found:?}");
         }
+    }
+
+    #[test]
+    fn the_srt_transport_is_accepted_and_its_latency_is_checked() {
+        // SRT on an upstream and on an input.
+        let found = pulling(
+            &format!(
+                "[{}]",
+                upstream(r#", "transport": "srt", "srt_latency_ms": 300"#)
+            ),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "transport": "srt", "latency_ms": 400 }"#,
+        );
+        assert!(found.is_empty(), "{found:?}");
+        // A latency SRT does not take.
+        let found = pulling(
+            &format!("[{}]", upstream(r#", "srt_latency_ms": 5"#)),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"] }"#,
+        );
+        assert!(
+            at(&found, "link.upstreams[0].srt_latency_ms")[0].is_error(),
+            "{found:?}"
+        );
+        // A latency next to HTTP does nothing: said, not refused.
+        let found = pulling(
+            &format!(
+                "[{}]",
+                upstream(r#", "transport": "http", "srt_latency_ms": 300"#)
+            ),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "transport": "http", "latency_ms": 300 }"#,
+        );
+        for path in [
+            "link.upstreams[0].srt_latency_ms",
+            "streams[0].inputs[0].latency_ms",
+        ] {
+            let w = at(&found, path);
+            assert_eq!(w.len(), 1, "{path}: {found:?}");
+            assert!(!w[0].is_error(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_srt_port_needs_peers_and_a_link_output_that_offers_it() {
+        let streams = |transports: &str| {
+            format!(
+                r#"[{{ "id": "ch1", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                    "outputs": [{{ "type": "link", "id": "l", "transports": {transports} }}] }}]"#
+            )
+        };
+        // A port and peers, the default transports: clean.
+        let json = config(
+            &format!(r#"{{ "srt_port": 9100, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["http", "srt"]"#),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(found.is_empty(), "{found:?}");
+        // A port without peers: nobody can connect.
+        let json = config(
+            r#"{ "srt_port": 9100 }"#,
+            STREAM,
+            r#"[{ "bind": "127.0.0.1:8000" }]"#,
+        );
+        let found = issues(&json);
+        let w = at(&found, "link.srt_port");
+        assert_eq!(w.len(), 1, "{found:?}");
+        assert!(!w[0].is_error());
+        // An output that offers only SRT without a port offers nothing.
+        let json = config(
+            &format!(r#"{{ "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["srt"]"#),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        let w = at(&found, "streams[0].outputs[0].transports");
+        assert_eq!(w.len(), 1, "{found:?}");
+        assert!(!w[0].is_error());
+        // With the port set it is fine.
+        let json = config(
+            &format!(r#"{{ "srt_port": 9100, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["srt"]"#),
+            LISTENERS,
+        );
+        assert!(issues(&json).is_empty());
+        // The UDP port is not shared with an SRT listener output.
+        let json = config(
+            &format!(r#"{{ "srt_port": 9100, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            r#"[{ "id": "ch1", "inputs": [{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }],
+                "outputs": [{ "type": "srt", "id": "s", "mode": "listener", "port": 9100 }] }]"#,
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(
+            found
+                .iter()
+                .any(|i| i.is_error() && i.message.contains("9100")),
+            "{found:?}"
+        );
     }
 
     #[test]

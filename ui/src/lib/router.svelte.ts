@@ -143,6 +143,8 @@ interface Location {
   adapterView: AdapterView;
   adapterTab: AdapterTab;
   settingsSub: string | null;
+  /** The tab of the Cluster page the address names (null: the page picks). */
+  clusterTab: string | null;
   sessionsTab: SessionsTab;
   settingsSection: SectionKey;
   transcodersView: TranscodersView;
@@ -188,6 +190,7 @@ function current(): Location {
     adapterView: 'list',
     adapterTab: 'overview',
     settingsSub: null,
+    clusterTab: null,
     sessionsTab: 'live',
     settingsSection: 'general',
     transcodersView: 'live',
@@ -201,6 +204,10 @@ function current(): Location {
     if (first === 'capabilities') return { ...here, transcodersView: 'capabilities' };
     if (!first) return here;
     return { ...here, transcodersView: 'detail', transcoderId: decodeURIComponent(first), transcoderTab: pick(transcoderTabs, tab) };
+  }
+  if (path === '/cluster' || path.startsWith('/cluster/')) {
+    const tab = path.split('/')[2] ?? null;
+    return { ...base, path: '/cluster', clusterTab: tab === 'link' || tab === 'shared' ? tab : null };
   }
   if (path === '/settings' || path.startsWith('/settings/')) {
     const { section, sub } = parseSettingsPath(path);
@@ -263,6 +270,7 @@ class RouterState {
   adapterView = $state<AdapterView>('list');
   adapterTab = $state<AdapterTab>('overview');
   settingsSub = $state<string | null>(null);
+  clusterTab = $state<string | null>(null);
   sessionsTab = $state<SessionsTab>('live');
   settingsSection = $state<SectionKey>('general');
   transcodersView = $state<TranscodersView>('live');
@@ -299,6 +307,7 @@ class RouterState {
     this.adapterView = here.adapterView;
     this.adapterTab = here.adapterTab;
     this.settingsSub = here.settingsSub;
+    this.clusterTab = here.clusterTab;
     this.sessionsTab = here.sessionsTab;
     this.settingsSection = here.settingsSection;
     this.transcodersView = here.transcodersView;

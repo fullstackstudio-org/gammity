@@ -199,6 +199,8 @@ pub struct SigningKeys {
     domain: Domain,
     /// The first entry is the current key.
     keys: Vec<(KeySlot, hmac::Key)>,
+    /// The SRT passphrase of every secret (hex of the `srt` expansion), same order as `keys`.
+    srt: Vec<(KeySlot, zeroize::Zeroizing<String>)>,
 }
 
 impl fmt::Debug for SigningKeys {
@@ -257,14 +259,22 @@ impl SigningKeys {
     #[must_use]
     pub fn derive(domain: Domain, secrets: Secrets<'_>) -> Self {
         let key = |s: &[u8]| hmac::Key::new(hmac::HMAC_SHA256, &derive(domain, s, "sign")[..]);
+        let srt = |s: &[u8]| zeroize::Zeroizing::new(hex(&derive(domain, s, "srt")[..]));
         let mut keys = vec![(KeySlot::Current, key(secrets.current))];
+        let mut passphrases = vec![(KeySlot::Current, srt(secrets.current))];
         if let Some(p) = secrets.previous {
             keys.push((KeySlot::Previous, key(p)));
+            passphrases.push((KeySlot::Previous, srt(p)));
         }
         if let Some(n) = secrets.next {
             keys.push((KeySlot::Next, key(n)));
+            passphrases.push((KeySlot::Next, srt(n)));
         }
-        Self { domain, keys }
+        Self {
+            domain,
+            keys,
+            srt: passphrases,
+        }
     }
 
     /// Keys from a single secret (no rotation in progress).
@@ -309,6 +319,34 @@ impl SigningKeys {
             }
         }
         found
+    }
+
+    /// The signature (hex) of `message` with the key of `slot`. For protocols that do not
+    /// fit the request/response shape (the SRT stream id of the link): the caller owns the
+    /// canonical string, and starts it with a label of its own so no signature of another
+    /// use is valid for it.
+    #[must_use]
+    pub fn sign_message(&self, slot: KeySlot, message: &str) -> String {
+        self.sign_with(slot, message)
+    }
+
+    /// The slot whose key makes `signature` (hex) valid for `message`, trying every key
+    /// whatever the outcome (constant time each).
+    #[must_use]
+    pub fn verify_message(&self, message: &str, signature: &str) -> Option<KeySlot> {
+        self.verify(message, signature)
+    }
+
+    /// The SRT passphrase of the secret in `slot`: 64 hex characters of
+    /// `HKDF(secret, "<domain>/srt")`, so a link key never is the passphrase itself and
+    /// every domain and purpose gets an unrelated one. Never log it.
+    #[must_use]
+    pub fn srt_passphrase(&self, slot: KeySlot) -> &str {
+        self.srt
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .or_else(|| self.srt.first())
+            .map_or("", |(_, p)| p.as_str())
     }
 
     /// The headers that sign a request of `sender` (with the current key).
@@ -544,7 +582,7 @@ impl fmt::Debug for Verifier {
     }
 }
 
-fn parse_nonce(text: &str) -> Option<[u8; 16]> {
+pub(crate) fn parse_nonce(text: &str) -> Option<[u8; 16]> {
     if text.len() != 32 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
@@ -711,7 +749,7 @@ impl Verifier {
 /// The nonces seen within the window, per sender, each sender with its own quota. Entries
 /// expire from the front of an insertion-ordered queue, so no insert ever scans the cache.
 #[derive(Debug)]
-struct NonceCache {
+pub(crate) struct NonceCache {
     quota: usize,
     senders: HashMap<String, SenderNonces>,
 }
@@ -741,14 +779,14 @@ impl SenderNonces {
 }
 
 impl NonceCache {
-    fn new(quota: usize) -> Self {
+    pub(crate) fn new(quota: usize) -> Self {
         Self {
             quota,
             senders: HashMap::new(),
         }
     }
 
-    fn insert(
+    pub(crate) fn insert(
         &mut self,
         sender: &str,
         nonce: [u8; 16],

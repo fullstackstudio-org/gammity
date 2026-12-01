@@ -128,7 +128,12 @@ those of the old one.
   `discontinuity_indicator` on the PCR PID, and HLS outputs start a new segment with
   `#EXT-X-DISCONTINUITY`.
 
-A source discontinuity inside one input (a looping file) is passed on as it is in both modes.
+A source discontinuity inside one input (a looping file) is passed on as it is in both modes. The holdback of the
+input on air (see above) releases everything it holds when the video goes back in time, so the old pass ends before
+the new one starts, and audio the old input sent before such a jump does not trim the next input's audio at a switch.
+When a switch cuts at the first keyframe after such a jump, an audio frame muxed before the keyframe starts the new
+input's audio only if its PTS is at most 1 s after the keyframe's, so the last audio of the previous pass (later on the
+old timeline) is not taken; from the keyframe on, the first frame at or after it starts the audio, however far after.
 
 PCR restamping for constant-bitrate UDP (`cbr_kbps`) and in the multiplexer follows the rebased
 PCR: with `continuous` the PCR after a seamless switch continues, so they keep their anchor; after

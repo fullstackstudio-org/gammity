@@ -4,8 +4,8 @@
 // with its review, the conflict flow and the rename.
 //
 // Saving sends the revision the form was loaded at (If-Match): when the config moved on meanwhile
-// the server answers 409 and the page offers to re-apply the edits on the latest version, or to
-// overwrite after a confirmation. Problems from the server (422) appear at their fields.
+// the server answers 409 and the page offers to re-apply the edits on the latest version and review
+// them again; nothing is ever overwritten blind. Problems from the server (422) appear at their fields.
 
 import { api, ApiFailure, errorText } from './api';
 import type { ConfigView } from './api-types';
@@ -123,9 +123,6 @@ export class EditSession {
   blocked = $state<string | null>(null);
   /** The page shows this tab: set by the page so a problem opens the tab that holds it. */
   goTab: (tab: string) => void = () => undefined;
-  /** A new entity also goes through the review dialog first (the new stream wizard sets this). */
-  reviewNew = false;
-
   // Parameter properties are set before the fields below are initialised.
   constructor(
     readonly kind: EditKind,
@@ -217,7 +214,7 @@ export class EditSession {
   get planPath(): string | undefined {
     if (this.mode === 'new') {
       const id = typeof this.mine.id === 'string' ? this.mine.id : '';
-      return this.reviewNew && id !== '' ? `${this.kind.base}/${encodeURIComponent(id)}/plan?action=create` : undefined;
+      return id !== '' ? `${this.kind.base}/${encodeURIComponent(id)}/plan?action=create` : undefined;
     }
     const base = `${this.kind.base}/${encodeURIComponent(this.id ?? '')}/plan`;
     return this.renamed ? `${base}?action=rename` : base;
@@ -319,12 +316,8 @@ export class EditSession {
     if (issues.length > 0) this.goTab(this.kind.tabOf(issues[0].path, this.draft));
   }
 
-  /** Asks first: the diff and what saving does to the running channels. A new entity saves at once. */
+  /** Asks first: the diff and what saving does to the running channels (a new entity too). */
   review() {
-    if (this.mode === 'new' && !this.reviewNew) {
-      void this.save();
-      return;
-    }
     this.attempted = true;
     this.general = null;
     if (this.blocked) {
@@ -339,7 +332,7 @@ export class EditSession {
     this.reviewing = true;
   }
 
-  async save(overwrite = false) {
+  async save() {
     if (!this.model || !this.node || !this.editable) return;
     this.attempted = true;
     this.general = null;
@@ -360,7 +353,7 @@ export class EditSession {
     const mine = this.mine;
     const body = this.body();
     try {
-      const rev = overwrite ? await this.freshRevision() : this.revision;
+      const rev = this.revision;
       let reply: { data: { id?: string; revision: string } };
       if (this.mode === 'new') {
         reply = await api.change('POST', base, rev, body);
@@ -411,15 +404,15 @@ export class EditSession {
     }
   }
 
-  /** Reloads the latest stored version and puts the edits on top of it. */
-  async reapply() {
-    if (!this.model || !this.node) return;
+  /** Reloads the latest stored version and puts the edits on top of it. Returns whether it worked. */
+  async reapply(): Promise<boolean> {
+    if (!this.model || !this.node) return false;
     try {
       if (this.mode === 'new') {
         this.revision = await this.freshRevision();
         this.conflict = null;
-        toasts.show('info', `Reloaded the config. Your ${this.kind.noun} is unchanged; save again.`);
-        return;
+        toasts.show('info', `Reloaded the config. Your ${this.kind.noun} is unchanged; review it again.`);
+        return true;
       }
       const reply = await this.kind.read(this.id ?? '');
       const theirs = (prune(this.model, this.node, clone(reply.data)) as Obj | undefined) ?? {};
@@ -436,15 +429,22 @@ export class EditSession {
       if (merged.clashes.length > 0) parts.push(`both changed ${merged.clashes.join(', ')}: yours were kept`);
       toasts.show(
         merged.clashes.length > 0 ? 'warn' : 'ok',
-        `Reloaded revision ${shortRevision(reply.revision)}${parts.length > 0 ? `. ${parts.join('; ')}` : ''}. Check the settings and save again.`,
+        `Reloaded revision ${shortRevision(reply.revision)}${parts.length > 0 ? `. ${parts.join('; ')}` : ''}. Review the change against it.`,
         10000,
       );
+      return true;
     } catch (e) {
       if (e instanceof ApiFailure && e.code === this.kind.codes.notFound) {
         this.conflict = null;
         this.missing = true;
       } else toasts.show('bad', `Could not reload: ${errorText(e)}`);
+      return false;
     }
+  }
+
+  /** Reloads, re-applies the edits on the latest version and opens the review against it. */
+  async reapplyAndReview() {
+    if (await this.reapply()) this.review();
   }
 }
 
