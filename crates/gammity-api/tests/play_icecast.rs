@@ -115,6 +115,7 @@ async fn server(fixture: &str, output: serde_json::Value) -> Server {
         factory: Arc::new(
             IcecastFactory::new("s1", Some("Radio One"), &cfg, play.icecast().clone()).unwrap(),
         ),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let source = MockSourceFactory::new("mock://radio");
     let mut sup = Supervisor::new(

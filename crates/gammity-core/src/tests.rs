@@ -20,6 +20,7 @@ fn output(id: &str, f: &MockOutputFactory) -> OutputSpec {
         id: OutputId::new(id),
         fingerprint: 1,
         factory: f.as_factory(),
+        gate: crate::gate::SendGate::open(),
     }
 }
 

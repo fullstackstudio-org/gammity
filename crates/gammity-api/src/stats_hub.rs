@@ -835,6 +835,9 @@ impl StatsHub {
                         })
                     }),
                     low_latency: self.output_low_latency(output, id),
+                    gate_open: running
+                        .filter(|o| o.gate.is_gated())
+                        .map(|o| o.gate.is_open()),
                 }
             })
             .collect();

@@ -21,6 +21,38 @@ All notable changes to gammity are documented in this file. The format is based 
   other nodes' ranges as recorded, and its requests go to the recording nodes; with a node gone the next holder serves.
   Outside a cluster nothing changes.
 
+- Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
+  config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
+  push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from
+  the node that ingests it (one `gammity` input from the ingest group, so a move switches provider without a
+  restart); DVR replicas pull and record; a transcoder with `placement` runs with its rendition streams on its node.
+  One node holding every role runs one local stream without a hop. The new `outputs[].stage` (`ingest` or
+  `deliver`; default `ingest` for push outputs and previews) moves an output to the other stage. Placed streams and
+  transcoders never run by default (also not before the first table): only what the table gives a node runs there.
+  Exclusive jobs are safe on the wire: every push output of a placed stream sends through a gate that follows the
+  node's fence and table at every flush and closes by itself when the fence ends (no timer or packet needed); a
+  tuner or Simulcrypt job stops while its node is not fenced in. Nodes now report the jobs their data plane
+  actually runs (a stopping job until it stopped), `fenced` only once nothing exclusive leaves the node, and
+  `failed` (with a reason) for a job whose adapter has no device, which the scheduler then places elsewhere. A
+  stream that waits to come back after a controller change keeps running with its gates closed, so viewers do not
+  notice the change. `GET /api/v1/cluster/streams/{id}` shows the node per stage, state and bitrate per hop; the
+  catalogue says the stage a node runs a stream as (`ingest`, `transcode`, `dvr`, `deliver`). See "Stage
+  derivation" in [docs/cluster.md](docs/cluster.md#stage-derivation).
+  - HLS and DASH outputs with `push` are push outputs (ingest stage, gated: no upload while the gate is closed, an
+    upload in progress is abandoned when it closes); an RTMP output is a push output only in `push` mode.
+  - The gate is checked where bytes leave: every UDP batch and pacer datagram, every modulator write, every frame of
+    an HTTP push body, every chunk and socket write of SRT and RTMP. SRT callers, RTMP push and HTTP push connect only
+    while the gate is open and end their session after 250 ms closed, so a waiting node never holds a second session.
+  - Tuner and Simulcrypt jobs are released by stopping the stream: the node's stage loop looks at the fence every
+    250 ms on the cluster clock, the stream stops (within 1 s) and its tuner read lingers up to 5 s in the source
+    registry (the DVB adapter itself stays tuned as configured); the node reports the job meanwhile and the
+    controller waits `fence_ms` + 10 s before it gives such a job of a silent node to another node.
+  - DVR replicas (two or more) repair their archives from each other (`sync: { from: [<dvr group>], mode:
+    "repair" }`, unless the stream sets `dvr.sync`).
+  - In a cluster a multiplex with a `udp` or `srt` caller output must name exactly one node in the new
+    `multiplexes[].cluster.nodes`; it runs there only and its push outputs are gated on that node's fence.
+  - The output list shows `gate_open` for gated outputs (dashboard: "Cluster: held, sends nothing").
+
 - `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
   the qdiscs over rtnetlink) without root and reports, per check, a severity, what it found, the recommended value, why
   it matters and the command that fixes it: `rmem_max`/`wmem_max`/`netdev_max_backlog`, packets dropped in the input
@@ -50,6 +82,23 @@ All notable changes to gammity are documented in this file. The format is based 
   `GET /api/v1/cluster/dvr` shows per stream and node the mode, provider, lag, holes and bytes behind, and the node
   status carries `dvr_lag_ms` for the topology view. The catalogue entry now says `has_dvr` for streams a node
   records. See "DVR replication between nodes" in docs/cluster.md.
+
+- Common encryption of HLS (fMP4) and DASH outputs (task 16.3, AD-67): `drm: { "provider", "scheme", "systems",
+  "rotate_s" }` on an output encrypts its CMAF segments with `cenc` (AES-128-CTR) or `cbcs` (AES-128-CBC, 1:9
+  pattern), with keys from `drm.providers[]` of type `static` (key ids and keys in the config, keys shown as `***`,
+  optional Widevine and PlayReady `pssh` data). Video is encrypted per NAL unit with the NAL and slice headers clear (the slice header measured
+  bit-exact with the SPS/PPS; an unmeasurable one keeps a 1024-byte clear margin, counted), audio as whole samples; init segments carry `encv`/`enca` with `sinf`/`tenc` and `pssh`, every fragment and every
+  LL-HLS chunk `senc`/`saiz`/`saio`. Key rotation by media time (`rotate_s`, a `seig` sample group and `pssh` per
+  fragment; DASH then names no key in the manifest, HLS gets a new `EXT-X-KEY` and a per-key init segment behind a
+  new `EXT-X-MAP`); a changed key provider restarts the outputs that use it. DASH manifests get `ContentProtection` (`mp4protection` with `cenc:default_KID`,
+  ClearKey with `dashif:laurl`, Widevine, PlayReady), HLS playlists `EXT-X-KEY` and `EXT-X-SESSION-KEY` with
+  `SAMPLE-AES-CTR`/`SAMPLE-AES` and the `KEYFORMAT` of each system. `settings.clearkey_licence` switches on a
+  ClearKey licence endpoint for tests (`POST {path}/clearkey`, HLS `{path}/drm/{kid}.key`; loopback only unless
+  `allow` says otherwise; only outputs that signal `clearkey`). Validation: `drm` with `encryption` or with TS
+  segments, unknown providers, systems without `pssh` data and ABR ladder members with another `drm` are errors;
+  outputs of a protected stream without `drm`, and the ClearKey endpoint without `http.trusted_proxies`, are
+  warnings. Shaka Player in headless Chromium plays `cenc` DASH and `cbcs` HLS-fMP4 with ClearKey, also with
+  rotating keys (opt-in test in `tests/drm-player`). See docs/drm.md.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups

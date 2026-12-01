@@ -227,8 +227,9 @@ pub struct JobReport {
     pub id: String,
     /// Generation of the assignment the node runs.
     pub generation: u64,
-    /// State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the
-    /// node stopped by itself: no controller that sees it for `lease_ms`).
+    /// State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that
+    /// produces nothing exclusive on the node: no controller that sees it for `lease_ms`, or
+    /// the table took it away) or `failed` (the node cannot run it, see `reason`).
     pub state: String,
     /// The node runs the job only as the old side of a handover (make-before-break): it
     /// stops once the new node is on air.
@@ -237,6 +238,9 @@ pub struct JobReport {
     /// Measured bitrate of the job, Mbit/s.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mbps: Option<f64>,
+    /// Why the node cannot run it (`failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// An assignment table (task 15.6): `(term, generation)` orders tables; in

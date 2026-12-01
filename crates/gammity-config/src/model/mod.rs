@@ -6,6 +6,7 @@ mod auth;
 mod cas;
 mod cluster;
 mod defaults;
+mod drm;
 mod dvr;
 mod epg;
 mod filter;
@@ -54,6 +55,10 @@ pub use cluster::{
     NodeCapacity, RebalanceMode, SchedulerSettings, StreamPlacement, TranscoderPlacement,
     TransportRule, ZONE_SELECTOR,
 };
+pub use drm::{
+    ClearKeyLicence, DrmConfig, DrmProvider, DrmScheme, DrmSystem, OutputDrm, PsshData,
+    StaticDrmProvider, StaticKey,
+};
 pub use dvr::{
     DvrOnFull, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode, StreamDvr,
 };
@@ -88,10 +93,10 @@ pub use net::{Cidr, IpRule, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
-    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
-    PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput, SubtitleConfig,
-    SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
-    TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
+    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, OutputStage, PreviewMode,
+    PreviewOutput, PreviewSource, RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput,
+    SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,
+    Subtitles, TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
@@ -210,6 +215,10 @@ pub struct Config {
     /// `/link/v1/`. Without peers nothing is offered.
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     pub link: Link,
+    /// DRM (AD-67): the key providers that HLS (fMP4) and DASH outputs with `drm` take their
+    /// keys from. See docs/drm.md.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    pub drm: DrmConfig,
 }
 
 impl Default for Config {
@@ -237,6 +246,7 @@ impl Default for Config {
             transcode_profiles: Vec::new(),
             cluster: None,
             link: Link::default(),
+            drm: DrmConfig::default(),
         }
     }
 }

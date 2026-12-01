@@ -1408,6 +1408,20 @@
       ],
       "type": "string"
     },
+    "ClearKeyLicence": {
+      "additionalProperties": false,
+      "description": "`settings.clearkey_licence`: the ClearKey licence endpoint of the HLS and DASH outputs\nwith `drm` (`{path}/clearkey`, and `{path}/drm/{kid}.key` for HLS). It hands out the\ncontent keys in the clear: for tests and players under your control only.",
+      "properties": {
+        "allow": {
+          "description": "Networks whose clients get keys (after the output's own access check). Default:\nloopback only (`127.0.0.0/8`, `::1`).",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Cluster": {
       "additionalProperties": false,
       "description": "The cluster this node belongs to.",
@@ -2415,6 +2429,96 @@
         {
           "const": "committed_first",
           "description": "The committed switch first.",
+          "type": "string"
+        }
+      ]
+    },
+    "DrmConfig": {
+      "additionalProperties": false,
+      "description": "Top-level `drm`: the key providers that outputs with `drm` name.",
+      "properties": {
+        "providers": {
+          "description": "Key providers. Ids are unique; an output's `drm.provider` names one.",
+          "items": {
+            "$ref": "#/$defs/DrmProvider"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "DrmProvider": {
+      "description": "A key provider. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keys written in the configuration (ClearKey tests, simple setups with a DRM service\nthat was given the same keys).",
+          "properties": {
+            "id": {
+              "description": "Provider id.",
+              "type": "string"
+            },
+            "keys": {
+              "description": "The content keys, at least one. An output with `rotate_s` uses them in turn (key\nperiod `p` uses key `p` modulo their number); otherwise only the first one.",
+              "items": {
+                "$ref": "#/$defs/StaticKey"
+              },
+              "type": "array"
+            },
+            "pssh": {
+              "$ref": "#/$defs/PsshData",
+              "description": "System-specific `pssh` data that the DRM service made for these keys (base64 of the\ndata inside the `pssh` box: a Widevine `WidevinePsshData`, a PlayReady object). An\noutput that signals `widevine` or `playready` needs the data of that system."
+            },
+            "type": {
+              "const": "static",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "keys"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DrmScheme": {
+      "description": "The protection scheme of common encryption (ISO/IEC 23001-7).",
+      "oneOf": [
+        {
+          "const": "cenc",
+          "description": "AES-128-CTR (`SAMPLE-AES-CTR` in HLS): Widevine, PlayReady, ClearKey in DASH.",
+          "type": "string"
+        },
+        {
+          "const": "cbcs",
+          "description": "AES-128-CBC with a 1:9 pattern (`SAMPLE-AES` in HLS): FairPlay, and Widevine and\nPlayReady on newer devices.",
+          "type": "string"
+        }
+      ]
+    },
+    "DrmSystem": {
+      "description": "A DRM system that an output signals.",
+      "oneOf": [
+        {
+          "const": "clearkey",
+          "description": "W3C ClearKey: the key itself from the ClearKey licence endpoint\n(`settings.clearkey_licence`). For tests.",
+          "type": "string"
+        },
+        {
+          "const": "widevine",
+          "description": "Google Widevine (needs the provider's Widevine `pssh` data).",
+          "type": "string"
+        },
+        {
+          "const": "playready",
+          "description": "Microsoft PlayReady (needs the provider's PlayReady object).",
+          "type": "string"
+        },
+        {
+          "const": "fairplay",
+          "description": "Apple FairPlay (needs a key provider that returns `skd://` key URIs; not available\nwith the `static` provider).",
           "type": "string"
         }
       ]
@@ -6872,6 +6976,17 @@
           "default": "utf8",
           "description": "Text encoding of the names in SDT and NIT."
         },
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamCluster"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). A multiplex with a `udp` output (or an\n`srt` caller) needs it in a cluster, or every node would send the same multicast; its\npush outputs send only while that node is fenced in (they are gated like an exclusive\njob, task 15.7). Placement by the scheduler is a later step."
+        },
         "delay_ms": {
           "default": 250,
           "description": "How long packets wait in the multiplexer to smooth input jitter, in milliseconds.",
@@ -7576,6 +7691,17 @@
                 "null"
               ]
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
               "description": "Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track)."
@@ -7662,6 +7788,17 @@
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
               "description": "Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track)."
@@ -7690,6 +7827,17 @@
               "$ref": "#/$defs/HlsContainer",
               "default": "ts",
               "description": "Segment container."
+            },
+            "drm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputDrm"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from\na key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /\n`SAMPLE-AES`) per system. Needs `container: \"fmp4\"`; cannot be combined with\n`encryption`. See docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -7766,6 +7914,17 @@
               "description": "Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within\na quarter second), so ad boundaries fall on segment boundaries. Never cuts without a\nkeyframe; segments stay at least one second long.",
               "type": "boolean"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
               "description": "Subtitle renditions (WebVTT). Default: `\"auto\"`."
@@ -7803,6 +7962,17 @@
               "$ref": "#/$defs/DashAdMarkers",
               "default": "none",
               "description": "SCTE-35 ad cues in the manifest. Default: `none`."
+            },
+            "drm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputDrm"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key\nprovider (`drm.providers`), signalled with `ContentProtection` elements per system.\nSee docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -7856,6 +8026,17 @@
             "split_at_cues": {
               "description": "Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the\nHLS output).",
               "type": "boolean"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
@@ -7950,6 +8131,17 @@
                 }
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "type": {
               "const": "icecast",
@@ -8105,6 +8297,17 @@
               ],
               "description": "Scramble the output with BISS. Not supported yet by the runtime: validation rejects it."
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "statsout_s": {
               "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
               "format": "uint32",
@@ -8193,6 +8396,17 @@
               "$ref": "#/$defs/PreviewSource",
               "default": "decode",
               "description": "Where the picture comes from: decoded here (`decode`) or relayed from the gammity\nupstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a\nviewer asks for it)."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "type": {
               "const": "preview",
@@ -8287,6 +8501,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "type": {
               "const": "rtmp",
               "type": "string"
@@ -8379,6 +8604,17 @@
               "default": "qam256",
               "description": "Constellation."
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "standard": {
               "$ref": "#/$defs/ModulatorStandard",
               "default": "dvb_c",
@@ -8447,6 +8683,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "timeout_s": {
               "default": 10,
               "description": "Seconds to wait for the connection and for each write. Default: 10.",
@@ -8512,6 +8759,17 @@
               "minimum": 20,
               "type": "integer"
             },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+            },
             "transports": {
               "default": [
                 "http",
@@ -8535,6 +8793,38 @@
           "type": "object"
         }
       ]
+    },
+    "OutputDrm": {
+      "additionalProperties": false,
+      "description": "Common encryption of an HLS (fMP4) or DASH output (AD-67).",
+      "properties": {
+        "provider": {
+          "description": "Id of the key provider (`drm.providers[].id`).",
+          "type": "string"
+        },
+        "rotate_s": {
+          "description": "A new key every `rotate_s` seconds of media (needs a provider with more than one\nkey); 0 keeps one key. Default: 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scheme": {
+          "$ref": "#/$defs/DrmScheme",
+          "default": "cenc",
+          "description": "The protection scheme. Default: `cenc`."
+        },
+        "systems": {
+          "description": "The DRM systems signalled in the manifest or playlists. Default: `[\"clearkey\"]`.",
+          "items": {
+            "$ref": "#/$defs/DrmSystem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
     },
     "OutputScramble": {
       "description": "How an output is scrambled. The `type` key selects the variant.",
@@ -8567,6 +8857,21 @@
             "key"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "OutputStage": {
+      "description": "`outputs[].stage`: which stage of a placed stream an output runs with (AD-48).",
+      "oneOf": [
+        {
+          "const": "ingest",
+          "description": "On the one node that ingests the stream.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "On every node of the stream's deliver groups.",
+          "type": "string"
         }
       ]
     },
@@ -9165,6 +9470,27 @@
           "type": "string"
         }
       ]
+    },
+    "PsshData": {
+      "additionalProperties": false,
+      "description": "`pssh` data per system (base64).",
+      "properties": {
+        "playready": {
+          "description": "PlayReady `pssh` data: the PlayReady object (base64).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "widevine": {
+          "description": "Widevine `pssh` data (base64).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "PushAuth": {
       "description": "How an upload authenticates. The `type` key selects the variant.",
@@ -10006,6 +10332,17 @@
           "default": {},
           "description": "The audit log: who changed what, when and from where, kept as JSON Lines files under\n`data_dir/audit/` (one per month). Applies live."
         },
+        "clearkey_licence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClearKeyLicence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.\nIt hands out content keys in the clear, so it is for tests and players under your\ncontrol; by default only loopback clients get keys. Default: off."
+        },
         "config_history": {
           "$ref": "#/$defs/ConfigHistorySettings",
           "default": {},
@@ -10378,6 +10715,25 @@
           "type": "string"
         }
       ]
+    },
+    "StaticKey": {
+      "additionalProperties": false,
+      "description": "One content key.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The AES-128 content key: 32 hex digits (or an `${env:NAME}` reference). Shown as\n`***` by the API."
+        },
+        "key_id": {
+          "description": "The key id: 32 hex digits, or a UUID (`8-4-4-4-12`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "key"
+      ],
+      "type": "object"
     },
     "StaticToken": {
       "additionalProperties": false,
@@ -13177,6 +13533,10 @@
         }
       ],
       "description": "The default descrambling of every input that has none of its own and whose adapter has\nnone: `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an\ninput is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;\n`{ \"type\": \"none\" }` at a level ends the chain there. Descrambling is only lawful for\ncontent you hold the rights to or have the provider's permission for; see docs/cas.md."
+    },
+    "drm": {
+      "$ref": "#/$defs/DrmConfig",
+      "description": "DRM (AD-67): the key providers that HLS (fMP4) and DASH outputs with `drm` take their\nkeys from. See docs/drm.md."
     },
     "epg": {
       "$ref": "#/$defs/EpgConfig",

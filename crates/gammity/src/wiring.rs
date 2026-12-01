@@ -76,6 +76,9 @@ pub struct WiringCtx<'a> {
     /// `link.upstreams` of the config being applied (they are part of the identity of a
     /// `gammity` input).
     pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
+    /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
+    /// through. `None` for every other stream: its outputs are never gated.
+    pub gates: Option<&'a gammity_core::gate::Gates>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -179,6 +182,13 @@ pub fn configure_hls_keys(
         .set_dir(gammity_api::data_dir(config, config_path).join(HLS_KEY_DIR));
 }
 
+/// Sets the DRM key providers and the ClearKey policy of `play` from `config` (AD-67). An
+/// output with `drm` takes its keys when it is built, so a changed key reaches an output when
+/// it restarts.
+pub fn configure_drm(play: &PlayRegistry, config: &gammity_config::model::Config) {
+    play.drm().configure(config);
+}
+
 /// Wraps the factory of `output` in BISS scrambling when the output has `scramble` (only
 /// `udp` and `srt` outputs can). A key that cannot be used makes the output unusable: it must
 /// never send in clear by mistake.
@@ -198,6 +208,9 @@ pub fn with_scramble(
     }
 }
 
+/// Mixed into the fingerprint of a gated output.
+pub(crate) const GATED_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
+
 /// Fingerprint of an output: a hash of its canonical JSON. A change restarts the output.
 #[must_use]
 pub fn output_fingerprint(output: &Output) -> u64 {
@@ -205,6 +218,28 @@ pub fn output_fingerprint(output: &Output) -> u64 {
     let mut h = DefaultHasher::new();
     json.hash(&mut h);
     h.finish()
+}
+
+/// [`output_fingerprint`] of an output of a stream, with the key generation of its DRM key
+/// provider (AD-67): an output that encrypts restarts when its keys change, even when its own
+/// config did not.
+#[must_use]
+pub fn stream_output_fingerprint(output: &Output, play: &PlayRegistry) -> u64 {
+    let drm = match output {
+        Output::Hls(o) => o.drm.as_ref(),
+        Output::Dash(o) => o.drm.as_ref(),
+        _ => None,
+    };
+    let base = output_fingerprint(output);
+    match drm {
+        None => base,
+        Some(d) => {
+            let mut h = DefaultHasher::new();
+            base.hash(&mut h);
+            play.drm().generation(&d.provider).hash(&mut h);
+            h.finish()
+        }
+    }
 }
 
 /// Fingerprint of the recording part of the `dvr` section: a change restarts the recorder (and
@@ -609,11 +644,28 @@ pub fn build_stream(
             .and_then(|f| with_scramble(output, f))
             .map(|f| gammity_output::filter::with_filter(output, f))
         {
-            Ok(factory) => outputs.push(OutputSpec {
-                id: OutputId::new(output.id()),
-                fingerprint: output_fingerprint(output),
-                factory,
-            }),
+            Ok(factory) => {
+                // Push outputs of a placed stream send through the cluster's gate (task
+                // 15.7); whether an output is gated is part of its fingerprint, so an output
+                // that becomes gated restarts once with its gate.
+                let gate = match ctx.gates.filter(|_| output.is_push()) {
+                    Some(gates) => {
+                        gates.gate(&gammity_core::gate::Gates::key(&stream.id, output.id()))
+                    }
+                    None => gammity_core::gate::SendGate::open(),
+                };
+                let fingerprint = if gate.is_gated() {
+                    stream_output_fingerprint(output, ctx.play) ^ GATED_SALT
+                } else {
+                    stream_output_fingerprint(output, ctx.play)
+                };
+                outputs.push(OutputSpec {
+                    id: OutputId::new(output.id()),
+                    fingerprint,
+                    factory,
+                    gate,
+                });
+            }
             Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),
                 reason,
@@ -634,6 +686,7 @@ pub fn build_stream(
                     crate::dvr::recorder_config(stream, dvr),
                     analyzers.backup.events().clone(),
                 )),
+                gate: gammity_core::gate::SendGate::open(),
             }),
             None => output_problems.push(OutputProblem {
                 id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),
@@ -1023,6 +1076,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -1060,6 +1114,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1133,6 +1188,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1184,6 +1240,7 @@ mod tests {
                 transcode: None,
                 link: None,
                 link_upstreams: &[],
+                gates: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1344,6 +1401,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            gates: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);
@@ -1360,5 +1418,40 @@ mod tests {
         let fa = output_fingerprint(&a.outputs[0]);
         assert_eq!(fa, output_fingerprint(&a.outputs[0].clone()));
         assert_ne!(fa, output_fingerprint(&a.outputs[1]));
+    }
+
+    /// A new key of the provider changes the fingerprint of an encrypting output (it
+    /// restarts with the new key), not of the others.
+    #[test]
+    fn a_new_drm_key_changes_the_fingerprint_of_the_encrypting_outputs() {
+        let a: gammity_config::model::Stream = serde_json::from_str(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+                 "outputs": [{ "type": "dash", "id": "d", "drm": { "provider": "p" } },
+                             { "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
+        )
+        .unwrap();
+        let config = |key: &str| -> gammity_config::model::Config {
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "drm": { "providers": [{ "id": "p", "type": "static",
+                    "keys": [{ "key_id": "0123456789abcdef0123456789abcdef", "key": key }] }] }
+            }))
+            .unwrap()
+        };
+        let play = PlayRegistry::default();
+        play.drm()
+            .configure(&config("00112233445566778899aabbccddeeff"));
+        let (d1, u1) = (
+            stream_output_fingerprint(&a.outputs[0], &play),
+            stream_output_fingerprint(&a.outputs[1], &play),
+        );
+        // The same keys again: unchanged.
+        play.drm()
+            .configure(&config("00112233445566778899aabbccddeeff"));
+        assert_eq!(d1, stream_output_fingerprint(&a.outputs[0], &play));
+        play.drm()
+            .configure(&config("ffeeddccbbaa99887766554433221100"));
+        assert_ne!(d1, stream_output_fingerprint(&a.outputs[0], &play));
+        assert_eq!(u1, stream_output_fingerprint(&a.outputs[1], &play));
     }
 }

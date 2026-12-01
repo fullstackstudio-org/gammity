@@ -314,13 +314,13 @@ fn a_node_without_the_range_sends_catch_up_to_the_node_that_has_it_or_plays_it_t
     let marked = fetch(api(1), &format!("{query}&_r=1"));
     assert_eq!(marked.status, 404, "{}", marked.text());
     assert!(marked.header("location").is_none());
-    // The Flussonic layout of the same file redirects with its own path.
+    // The Flussonic layout of the same file redirects to the canonical path.
     let alias = fetch(api(1), &format!("/cam/index-{from_s}-10.m3u8"));
     assert_eq!(alias.status, 302);
     assert!(
         alias
             .header("location")
-            .is_some_and(|l| l.contains(&format!("/cam/index-{from_s}-10.m3u8?_r=1"))),
+            .is_some_and(|l| l.ends_with(&format!("/dvr/cam/index-{from_s}-10.m3u8?_r=1"))),
         "{:?}",
         alias.header("location")
     );
@@ -451,4 +451,72 @@ fn a_node_without_the_range_sends_catch_up_to_the_node_that_has_it_or_plays_it_t
     let none = fetch(api(1), &query);
     assert_eq!(none.status, 404, "{}", none.text());
     let _ = std::fs::remove_file(&guide);
+}
+
+/// The policy of the node the viewer asked decides before anything else: without the token
+/// there is neither a redirect nor a request to another node.
+#[test]
+fn the_local_policy_decides_before_a_redirect_or_a_relay() {
+    let recorder = json!({ "streams": [{ "id": "cam", "inputs": [looping()],
+        "outputs": [{ "type": "http_ts", "id": "ts" }],
+        "dvr": { "retention_h": 1, "segment_s": 1 } }] });
+    let delivery = json!({
+        "auth": { "backends": [{ "type": "static", "id": "list",
+            "tokens": [{ "token": "tok", "streams": ["cam"] }] }] },
+        "streams": [{ "id": "cam", "inputs": [looping()],
+            "outputs": [{ "type": "http_ts", "id": "ts" }],
+            "dvr": { "enabled": false, "play": { "backend": "list" } } }]
+    });
+    let env = |name: &str, value: &str| -> Vec<(usize, String, String)> {
+        (0..3)
+            .map(|i| (i, name.to_owned(), value.to_owned()))
+            .collect()
+    };
+    let mut options = Options {
+        extra: vec![(0, recorder.clone()), (1, delivery), (2, recorder)],
+        play: vec![0, 1, 2],
+        play_urls: true,
+        env: env("GAMMITY_DVR_EXTENT_S", EXTENT_S),
+        ..Options::default()
+    };
+    options.env.extend(env("GAMMITY_TEST", "1"));
+    let mut c = TestCluster::start("dvr-catchup-policy", 3, &options);
+    let n1 = c.nodes[1].api();
+    wait_or_dump(
+        &c,
+        "n1 sees 15 s recorded on n0",
+        Duration::from_secs(150),
+        |c| {
+            ranges_of(c, 1, "n0")
+                .first()
+                .is_some_and(|r| r.1 - r.0 >= 15_000)
+        },
+    );
+    let from_s = ranges_of(&c, 1, "n0")[0].0 / 1000 + 3;
+    let range = format!("/dvr/cam/index-{from_s}-8.m3u8");
+
+    // redirect (the default): the token decides.
+    let no_token = fetch(n1, &range);
+    assert_eq!(no_token.status, 401, "{}", no_token.text());
+    assert!(no_token.header("location").is_none());
+    let with = fetch(n1, &format!("{range}?token=tok"));
+    assert_eq!(with.status, 302, "{}", with.text());
+    assert!(with.header("location").is_some());
+
+    // proxy: the same, and with both holders gone a refused viewer still gets the 401 of this
+    // node (a request to a holder would have been a 502), so nothing was asked of them.
+    set_fallback(&c, 1, "proxy", &format!("{range}?token=tok"), 200);
+    let no_token = fetch(n1, &range);
+    assert_eq!(no_token.status, 401, "{}", no_token.text());
+    let wrong = fetch(n1, &format!("{range}?token=nope"));
+    assert!(matches!(wrong.status, 401 | 403), "{}", wrong.text());
+    c.stop(0);
+    c.stop(2);
+    for i in [0, 2] {
+        c.wait_until("a holder down on n1", Duration::from_secs(20), |c| {
+            c.state(1, i).as_deref() == Some("down")
+        });
+    }
+    let refused = fetch(n1, &range);
+    assert_eq!(refused.status, 401, "{}", refused.text());
 }

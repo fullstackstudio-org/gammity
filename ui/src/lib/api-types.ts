@@ -2264,8 +2264,11 @@ export interface JobReport {
   id?: string;
   /** Measured bitrate of the job, Mbit/s. */
   mbps?: number | null;
-  /** State of the job: `running` (on air), `starting`, or `fenced` (an exclusive job the
-   * node stopped by itself: no controller that sees it for `lease_ms`). */
+  /** Why the node cannot run it (`failed`). */
+  reason?: string | null;
+  /** State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that
+   * produces nothing exclusive on the node: no controller that sees it for `lease_ms`, or
+   * the table took it away) or `failed` (the node cannot run it, see `reason`). */
   state?: string;
 }
 
@@ -3393,6 +3396,10 @@ export interface OutputInfo {
   encryption?: OutputEncryption | null;
   /** Times the output task failed. */
   failures: number;
+  /** For a push output of a placed stream in a cluster (task 15.7): whether its send gate
+   * is open (`true`) or closed (`false`: the node's fence or table holds it, it sends
+   * nothing). Absent for every other output. */
+  gate_open?: boolean | null;
   /** Output id. */
   id: string;
   /** Output type. */

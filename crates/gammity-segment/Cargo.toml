@@ -12,7 +12,7 @@ authors.workspace = true
 test-util = []
 
 [dependencies]
-aes.workspace = true
+aes = { workspace = true, features = ["zeroize"] }
 cbc.workspace = true
 getrandom.workspace = true
 hmac.workspace = true

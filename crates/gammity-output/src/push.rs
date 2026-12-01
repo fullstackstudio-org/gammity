@@ -27,6 +27,7 @@
 pub(crate) mod fake_origin;
 pub(crate) mod sigv4;
 
+use gammity_core::gate::SendGate;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -795,6 +796,7 @@ async fn worker(
     stats: Arc<PushStats>,
     cancel: CancellationToken,
     target: String,
+    gate: SendGate,
 ) {
     loop {
         let job = tokio::select! {
@@ -802,8 +804,21 @@ async fn worker(
             () = cancel.cancelled() => return,
             job = queue.next() => job,
         };
+        // The cluster fence of the output (task 15.7): nothing is uploaded while the gate is
+        // closed, and an upload in progress is abandoned (its request dropped) when it closes.
+        if !gate.is_open() {
+            stats.drop_one();
+            continue;
+        }
         let size = job.len() as u64;
-        match uploader.run(&job, &cancel, &stats).await {
+        let result = tokio::select! {
+            r = uploader.run(&job, &cancel, &stats) => r,
+            () = gate.closed_for(std::time::Duration::ZERO) => {
+                stats.drop_one();
+                continue;
+            }
+        };
+        match result {
             Ok(()) => {
                 match job.kind {
                     JobKind::Put { .. } => {
@@ -888,13 +903,21 @@ impl Pusher {
         output: &str,
         stats: Arc<PushStats>,
         cancel: CancellationToken,
+        gate: SendGate,
     ) -> Result<Self, String> {
         let uploader = Uploader::new(cfg)?;
         let target = uploader.target();
         let queue = Arc::new(PushQueue::new(cfg.queue, Arc::clone(&stats)));
         let registration = registry.register(stream, output, Arc::clone(&stats));
         tracing::info!(stream, output, target = %target, "pushing to a server over HTTP");
-        let worker = tokio::spawn(worker(uploader, Arc::clone(&queue), stats, cancel, target));
+        let worker = tokio::spawn(worker(
+            uploader,
+            Arc::clone(&queue),
+            stats,
+            cancel,
+            target,
+            gate,
+        ));
         Ok(Self {
             queue,
             delete_old: cfg.delete_old,

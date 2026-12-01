@@ -89,6 +89,8 @@ pub struct CmafSegmentParts {
     pub program_time: SystemTime,
     /// Start of the segment on the 90 kHz timeline (the anchor track's).
     pub start_90k: u64,
+    /// The key period of the common encryption of the segment (AD-67), if it encrypts.
+    pub drm_period: Option<u64>,
 }
 
 impl CmafSegmentParts {
@@ -333,6 +335,7 @@ impl CmafStore {
                     .pinned_time
                     .unwrap_or_else(|| program_time(now, part.duration_90k, follows)),
                 start_90k: part.segment_start_90k,
+                drm_period: part.drm_period,
             });
             inner.open_parts = 0;
             inner.broken = None;
@@ -429,6 +432,41 @@ impl CmafStore {
     pub fn init(&self, key: &str) -> Option<Bytes> {
         self.period_of(key)
             .and_then(|p| p.track(key).map(|(_, t)| t.init.clone()))
+    }
+
+    /// The init segment of track `key` for common encryption key period `drm_period` (AD-67,
+    /// rotating keys): the period's init segment with the key of that key period in its
+    /// `tenc` and `pssh`, so a player that takes the key id from the init segment (HLS
+    /// `identity`) follows a key change. `None` unless a kept segment (or the open one) of the
+    /// track uses that key period.
+    pub fn init_for_key(&self, key: &str, drm_period: u64) -> Option<Bytes> {
+        let used = {
+            let inner = self.read();
+            inner
+                .segments
+                .iter()
+                .any(|s| s.drm_period == Some(drm_period) && s.period.track(key).is_some())
+                || inner.open.as_ref().is_some_and(|o| {
+                    o.drm_period == Some(drm_period) && o.period.track(key).is_some()
+                })
+        };
+        if !used {
+            return None;
+        }
+        let period = self.period_of(key)?;
+        let enc = period.drm.as_ref()?;
+        let (_, t) = period.track(key)?;
+        let codec = match &t.entry {
+            super::boxes::SampleEntry::Avc(_) => super::encrypt::SampleCodec::Avc,
+            super::boxes::SampleEntry::Hevc(_) => super::encrypt::SampleCodec::Hevc,
+            super::boxes::SampleEntry::Audio { .. } => super::encrypt::SampleCodec::Audio,
+        };
+        Some(Bytes::from(super::boxes::init_segment_protected(
+            &t.entry,
+            t.timescale,
+            t.language.as_deref(),
+            Some(&enc.init_protection(codec, drm_period)),
+        )))
     }
 
     /// The period that has a track with this key (also the period of the open segment).

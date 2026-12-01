@@ -88,6 +88,9 @@ pub const DVR_PREFIX: &str = "/dvr/";
 pub const SLIDING_WINDOW: usize = 5;
 /// Concurrent archive requests of one client (token, else address and `User-Agent`).
 pub const MAX_PER_CLIENT: usize = 8;
+/// Concurrent archive requests of one other node of the cluster (a delivery node relaying the
+/// catch-up of its viewers, `cluster.dvr_fallback: proxy`).
+pub const MAX_PER_CLUSTER_NODE: usize = 64;
 /// Longest stream id in a path (config ids are at most 64 characters).
 const MAX_STREAM_ID: usize = 64;
 /// First Unix second accepted in a path (2000-01-01) and the first one refused (2100-01-01).
@@ -347,7 +350,7 @@ pub(crate) struct DvrPlay {
     handle: DvrHandle,
     config: ConfigStore,
     sessions: Mutex<HashMap<String, Arc<ClientSessions>>>,
-    limits: Mutex<HashMap<String, Arc<Semaphore>>>,
+    limits: Mutex<HashMap<String, (Arc<Semaphore>, usize)>>,
     /// Running clip exports (`settings.dvr.max_exports`).
     exports: Arc<AtomicUsize>,
     /// Running HTTP-TS sessions of the archive routes, with their stream and, for a link
@@ -490,17 +493,32 @@ impl DvrPlay {
         }
         self.close_orphans(|stream| config.stream(stream).is_some_and(|s| s.dvr.is_some()));
         lock(&self.limits)
-            .retain(|_, s| Arc::strong_count(s) > 1 || s.available_permits() < MAX_PER_CLIENT);
+            .retain(|_, (s, cap)| Arc::strong_count(s) > 1 || s.available_permits() < *cap);
     }
 
     /// A permit for one more archive request of `client` (of the link peer, in peer mode),
-    /// or `None` when it has [`MAX_PER_CLIENT`] running.
+    /// or `None` when it has [`MAX_PER_CLIENT`] running ([`MAX_PER_CLUSTER_NODE`] for another
+    /// node of the cluster, which aggregates the viewers of its own).
     fn permit(&self, client: &SegmentClient, mode: Mode<'_>) -> Option<OwnedSemaphorePermit> {
         let key = client_key(client, mode);
+        let cap = match mode.peer() {
+            Some(peer)
+                if self
+                    .config
+                    .effective()
+                    .cluster
+                    .as_ref()
+                    .is_some_and(|c| crate::cluster::link_keys::is_other_node(c, peer)) =>
+            {
+                MAX_PER_CLUSTER_NODE
+            }
+            _ => MAX_PER_CLIENT,
+        };
         let sem = Arc::clone(
-            lock(&self.limits)
+            &lock(&self.limits)
                 .entry(key)
-                .or_insert_with(|| Arc::new(Semaphore::new(MAX_PER_CLIENT))),
+                .or_insert_with(|| (Arc::new(Semaphore::new(cap)), cap))
+                .0,
         );
         sem.try_acquire_owned().ok()
     }
@@ -570,11 +588,16 @@ fn redirected(uri: &Uri) -> bool {
         .is_some_and(|q| q.split('&').any(|p| p == REDIRECT_MARK))
 }
 
-/// The redirect target on `play_url`: the path and query of the request as they came in,
-/// plus the mark. `None` when the result is not a header value.
-fn redirect_location(play_url: &str, uri: &Uri) -> Option<HeaderValue> {
+/// The redirect target on `play_url`: the canonical path `/dvr/{stream}/{file}`, the file name
+/// rendered again from its parsed values (nothing of the request path is copied, so the
+/// Flussonic alias lands on the canonical route), the query of the request as it came in and
+/// the mark. `None` when the result is not a header value.
+fn redirect_location(play_url: &str, stream: &str, name: &str, uri: &Uri) -> Option<HeaderValue> {
     let mut location = String::from(play_url.trim_end_matches('/'));
-    location.push_str(uri.path());
+    location.push_str(DVR_PREFIX);
+    location.push_str(stream);
+    location.push('/');
+    location.push_str(name);
     location.push('?');
     if let Some(query) = uri.query().filter(|q| !q.is_empty()) {
         location.push_str(query);
@@ -661,10 +684,9 @@ impl DvrPlay {
                     return Ok(Fallback::Local);
                 }
                 // Only a configured `play_url` is a target.
-                let Some(location) = holders
-                    .iter()
-                    .find_map(|h| h.play_url.as_deref())
-                    .and_then(|u| redirect_location(u, uri))
+                let Some(location) = proxy::render(file)
+                    .zip(holders.iter().find_map(|h| h.play_url.as_deref()))
+                    .and_then(|(name, u)| redirect_location(u, &stream.id, &name, uri))
                 else {
                     tracing::debug!(stream = %stream.id, "no node that holds the range has a play_url");
                     return Ok(Fallback::Local);
@@ -897,7 +919,9 @@ async fn serve_file(
     };
     let relay = dvr.relay_for(stream_dvr);
     let manager = dvr.handle.get();
-    if manager.is_none() && relay.is_none() && !dvr.in_cluster() {
+    // A delivery node of a cluster (nothing recorded here) may answer without a manager; a
+    // stream that records here waits for it.
+    if manager.is_none() && relay.is_none() && (stream_dvr.records() || !dvr.in_cluster()) {
         let mut r = plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "the archive is not ready\n",
@@ -908,7 +932,19 @@ async fn serve_file(
     }
     let reader = manager.as_ref().and_then(|m| m.reader(&stream.id));
     if file == DvrFile::Status {
-        let remote = relay.map(|r| r.remote(&stream.id));
+        let mut remote = relay.map(|r| r.remote(&stream.id));
+        // The ranges of the other nodes of a cluster that answer catch-up for this node.
+        if mode == Mode::Viewer
+            && let Some(proxy) = dvr.relay.get()
+        {
+            let cluster = proxy.cluster_ranges(&stream.id);
+            if !cluster.is_empty() {
+                remote
+                    .get_or_insert_with(Default::default)
+                    .ranges
+                    .extend(cluster);
+            }
+        }
         let local_state = manager.as_ref().and_then(|m| m.state(&stream.id));
         return ts::status(&stream.id, reader.as_ref(), local_state, remote, head)
             .await
@@ -1690,20 +1726,20 @@ mod tests {
             .parse()
             .unwrap();
         for base in ["https://n1.example:8000", "https://n1.example:8000/"] {
-            let loc = redirect_location(base, &uri).unwrap();
+            let loc = redirect_location(base, "cam", "index-1796040000-60.m3u8", &uri).unwrap();
             assert_eq!(
                 loc.to_str().unwrap(),
                 "https://n1.example:8000/dvr/cam/index-1796040000-60.m3u8?token=ab%20c&x=1&_r=1"
             );
         }
-        // Without a query the mark is the query; the Flussonic layout keeps its path.
+        // Without a query the mark is the query; the Flussonic layout lands on the canonical path.
         let uri: Uri = "/cam/timeshift_rel-60.m3u8".parse().unwrap();
         assert_eq!(
-            redirect_location("http://n2:1", &uri)
+            redirect_location("http://n2:1", "cam", "timeshift_rel-60.m3u8", &uri)
                 .unwrap()
                 .to_str()
                 .unwrap(),
-            "http://n2:1/cam/timeshift_rel-60.m3u8?_r=1"
+            "http://n2:1/dvr/cam/timeshift_rel-60.m3u8?_r=1"
         );
     }
 
@@ -1720,7 +1756,7 @@ mod tests {
         assert!(!marked("/dvr/cam/x.m3u8?x_r=1"));
         // What a redirect adds is recognised by the target.
         let uri: Uri = "/dvr/cam/x.m3u8?a=1".parse().unwrap();
-        let loc = redirect_location("http://n1:1", &uri).unwrap();
+        let loc = redirect_location("http://n1:1", "cam", "x.m3u8", &uri).unwrap();
         let target: Uri = loc.to_str().unwrap().parse().unwrap();
         assert!(redirected(&target));
     }

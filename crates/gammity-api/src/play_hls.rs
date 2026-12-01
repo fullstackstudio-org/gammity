@@ -65,16 +65,21 @@ pub(super) async fn serve(
             )
         });
     };
+    let licence = matches!(resource, gammity_output::HlsResource::ClearKeyLicence);
     if method == Method::OPTIONS {
         let mut r = StatusCode::NO_CONTENT.into_response();
         let h = r.headers_mut();
         h.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+            HeaderValue::from_static(if licence {
+                "POST, OPTIONS"
+            } else {
+                "GET, HEAD, OPTIONS"
+            }),
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("range"),
+            HeaderValue::from_static(if licence { "content-type" } else { "range" }),
         );
         h.insert(
             header::ACCESS_CONTROL_MAX_AGE,
@@ -150,6 +155,7 @@ pub(super) async fn serve(
         HlsReply::WebVtt(text) => mp4_response(Bytes::from(text), "text/vtt; charset=utf-8", head),
         HlsReply::Srt(text) => srt_response(text, head),
         HlsReply::Key(key) => key_response(key.as_bytes(), head),
+        HlsReply::ClearKey(reply) => clearkey_response(reply, head),
         HlsReply::Unsupported(reason) => unsupported(&reason),
         HlsReply::NotReady { retry_after_s } => {
             let mut r = (StatusCode::SERVICE_UNAVAILABLE, "stream is starting\n").into_response();
@@ -298,6 +304,39 @@ fn key_response(key: &[u8; 16], head: bool) -> Response {
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(key.len()));
     r
+}
+
+/// The answer of the ClearKey test endpoint (AD-67): a key (`application/octet-stream`) or a
+/// licence (`application/json`), never cached; a refused client gets `403`.
+pub(super) fn clearkey_response(reply: gammity_output::drm::ClearKeyReply, head: bool) -> Response {
+    use gammity_output::drm::ClearKeyReply;
+    match reply {
+        ClearKeyReply::Key(key) => key_response(&key, head),
+        ClearKeyReply::Licence(json) => {
+            let len = json.len();
+            let mut r = Response::new(if head {
+                Body::empty()
+            } else {
+                Body::from(json)
+            });
+            let h = r.headers_mut();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+            r
+        }
+        ClearKeyReply::Refused => no_store(
+            StatusCode::FORBIDDEN,
+            "the ClearKey licence endpoint is off or not open to this address\n".to_owned(),
+        ),
+        ClearKeyReply::NotFound => no_store(StatusCode::NOT_FOUND, "no such key\n".to_owned()),
+        ClearKeyReply::BadRequest(reason) => {
+            no_store(StatusCode::BAD_REQUEST, format!("{reason}\n"))
+        }
+    }
 }
 
 /// An SRT download: plain text that is always re-read (it is a window on the live

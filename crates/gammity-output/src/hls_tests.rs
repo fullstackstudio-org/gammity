@@ -94,6 +94,7 @@ impl Running {
             status: status_tx,
             cancel: cancel.clone(),
             stats: Arc::clone(&stats),
+            gate: gammity_core::gate::SendGate::open(),
         };
         let task = tokio::spawn(factory.create().unwrap().run(ctx));
         assert!(
@@ -1735,6 +1736,8 @@ impl LlEndpoint {
             ads: None,
             gate: None,
             cipher: None,
+            drm: None,
+            drm_registry: crate::drm::DrmRegistry::default(),
             part_target_90k: Some(45_000),
             registry: play.hls().clone(),
             variants: Vec::new(),

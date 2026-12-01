@@ -16,6 +16,25 @@ use crate::secret::Secret;
 /// A literal cluster secret shorter than this gets a warning.
 const GOOD_SECRET_LEN: usize = 32;
 
+/// Whether `url` can be the base of redirects: scheme, host, optional port, optional path
+/// prefix of plain characters; no query, fragment, user info or `..`.
+fn valid_play_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    !authority.is_empty()
+        && !authority.contains(['@', '?', '#', ' '])
+        && !authority.starts_with(':')
+        && path
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '\\'))
+        && !path.split('/').any(|seg| seg == ".." || seg == ".")
+}
+
 impl Validator {
     pub(super) fn cluster(&mut self, c: &Config) {
         let has_cluster_listener = c
@@ -159,11 +178,11 @@ impl Validator {
                 );
             }
             if let Some(play) = &node.play_url
-                && !(play.starts_with("http://") || play.starts_with("https://"))
+                && !valid_play_url(play)
             {
                 self.error(
                     &format!("{base}.play_url"),
-                    "must be an http:// or https:// URL",
+                    "must be an http:// or https:// URL with a host and optional port and an optional path prefix, and no query, fragment or user info",
                 );
             }
             if let Some(api) = &node.api_url
@@ -373,12 +392,64 @@ impl Validator {
                 }
             }
         }
+        self.mux_nodes(c);
+    }
+
+    /// `multiplexes[].cluster.nodes` (task 15.7): multiplexes are not placed by the
+    /// scheduler, so in a cluster one with a push output (`udp`, an `srt` caller) must name
+    /// exactly one node, or every node would send the same multicast.
+    fn mux_nodes(&mut self, c: &Config) {
+        for (i, m) in c.multiplexes.iter().enumerate() {
+            let path = format!("multiplexes[{i}].cluster.nodes");
+            let nodes: &[String] = m.cluster.as_ref().map_or(&[], |s| s.nodes.as_slice());
+            let Some(cluster) = &c.cluster else {
+                if !nodes.is_empty() {
+                    self.warn(&path, "has no effect without a cluster section");
+                }
+                continue;
+            };
+            let pushes = m.enabled && m.outputs.iter().any(|o| o.enabled() && o.is_push());
+            if pushes && nodes.len() != 1 {
+                self.error(
+                    &path,
+                    "in a cluster a multiplex with a push output (udp, srt caller) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
+                );
+            } else if nodes.len() > 1 {
+                self.error(
+                    &path,
+                    "names at most one node (multiplexes are not placed yet)",
+                );
+            }
+            for (k, node) in nodes.iter().enumerate() {
+                if cluster.node(node).is_none() {
+                    let ids: Vec<&str> = cluster.nodes.iter().map(|n| n.id.as_str()).collect();
+                    self.error(
+                        &format!("{path}[{k}]"),
+                        super::unknown_reference(node, "a cluster node", "cluster.nodes", &ids),
+                    );
+                }
+            }
+        }
     }
 
     /// `streams[].placement` and `transcoders[].placement` (AD-48, task 15.6): every group
     /// exists and shares the role of its stage, DVR replicas fit the group, a zone names a
     /// zone of a member.
     fn placements(&mut self, c: &Config) {
+        // `outputs[].stage` (task 15.7) only means something for a placed stream.
+        for (i, stream) in c.streams.iter().enumerate() {
+            if crate::effective::is_placed(c, stream) {
+                continue;
+            }
+            for (k, o) in stream.outputs.iter().enumerate() {
+                if o.stage_setting().is_some() {
+                    self.warn(
+                        &format!("streams[{i}].outputs[{k}].stage"),
+                        "has no effect: the stream is not placed by a cluster (no placement)",
+                    );
+                }
+            }
+        }
         for (i, stream) in c.streams.iter().enumerate() {
             let Some(p) = &stream.placement else {
                 continue;
@@ -835,6 +906,33 @@ mod tests {
     }
 
     #[test]
+    fn play_urls_are_a_base_with_an_optional_path_prefix() {
+        use super::super::cluster::valid_play_url;
+        for ok in [
+            "http://n1:8000",
+            "https://tv.example.net/",
+            "https://tv.example.net/edge/a",
+            "http://127.0.0.1:8000",
+        ] {
+            assert!(valid_play_url(ok), "{ok}");
+        }
+        for bad in [
+            "ftp://n1",
+            "n1:8000",
+            "https://",
+            "https://u:p@n1",
+            "https://n1?x=1",
+            "https://n1/a?x=1",
+            "https://n1/a#f",
+            "https://n1/../x",
+            "https://n1/a b",
+            "https://:8000",
+        ] {
+            assert!(!valid_play_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn dvr_fallback_defaults_to_redirect_and_warns_where_it_cannot_work() {
         let dvr = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
                          "dvr": { "retention_h": 24 } } ]"#;
@@ -1015,6 +1113,62 @@ mod tests {
             w.iter()
                 .any(|i| !i.is_error() && i.to_string().contains("transport_rules[0]")),
             "{w:?}"
+        );
+    }
+
+    #[test]
+    fn a_multiplex_that_pushes_in_a_cluster_names_one_node() {
+        let mux = |cluster: &str| {
+            format!(
+                r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                    "streams": [ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ] }} ],
+                    "multiplexes": [ {{ "id": "m1", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
+                        "services": [ {{ "stream": "s1", "service_id": 1 }} ],
+                        "outputs": [ {{ "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 }} ]
+                        {cluster} }} ],
+                    "cluster": {} }}"#,
+                three("")
+            )
+        };
+        let check = |text: String| {
+            let config: crate::Config = serde_json::from_str(&text).expect("model");
+            errors(&crate::validate(&config))
+        };
+        let e = check(mux("")).join("\n");
+        assert!(
+            e.contains("multiplexes[0].cluster.nodes") && e.contains("exactly one"),
+            "{e}"
+        );
+        let ok = check(mux(r#", "cluster": { "nodes": ["a"] }"#));
+        assert!(!ok.iter().any(|e| e.contains("cluster.nodes")), "{ok:?}");
+        let e = check(mux(r#", "cluster": { "nodes": ["a", "b"] }"#)).join("\n");
+        assert!(e.contains("exactly one"), "{e}");
+        let e = check(mux(r#", "cluster": { "nodes": ["zz"] }"#)).join("\n");
+        assert!(e.contains("multiplexes[0].cluster.nodes[0]"), "{e}");
+    }
+
+    #[test]
+    fn an_output_stage_without_placement_is_a_warning() {
+        let streams = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "hls", "id": "h", "stage": "ingest" } ] } ]"#;
+        let issues = placed(GROUPS, streams, "[]");
+        assert!(errors(&issues).is_empty(), "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.to_string().contains("streams[0].outputs[0].stage")),
+            "{issues:?}"
+        );
+        let placed_ok = placed(
+            GROUPS,
+            r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "hls", "id": "h", "stage": "ingest" } ],
+              "placement": { "ingest": "in", "deliver": ["edge"] } } ]"#,
+            "[]",
+        );
+        assert!(
+            !placed_ok.iter().any(|i| i.to_string().contains(".stage")),
+            "{placed_ok:?}"
         );
     }
 

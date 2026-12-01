@@ -713,6 +713,26 @@ mod tests {
     }
 
     #[test]
+    fn drm_content_keys_are_redacted_and_restored() {
+        let original = json!({
+            "drm": { "providers": [ { "id": "test", "type": "static", "keys": [
+                { "key_id": "0123456789abcdef0123456789abcdef", "key": "00112233445566778899aabbccddeeff" },
+                { "key_id": "fedcba9876543210fedcba9876543210", "key": "${env:DRM_KEY}" }
+            ], "pssh": { "widevine": "CAES" } } ] }
+        });
+        let mut v = original.clone();
+        redact(&mut v);
+        let keys = &v["drm"]["providers"][0]["keys"];
+        assert_eq!(keys[0]["key"], REDACTED);
+        assert_eq!(keys[0]["key_id"], "0123456789abcdef0123456789abcdef");
+        assert_eq!(keys[1]["key"], "${env:DRM_KEY}");
+        assert!(!v.to_string().contains("00112233445566778899"));
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v, original);
+    }
+
+    #[test]
     fn upstream_keys_and_the_inline_key_are_redacted_and_restored() {
         let original = json!({
             "link": { "upstreams": [

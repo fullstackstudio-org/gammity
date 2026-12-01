@@ -92,6 +92,7 @@ async fn blocking_reloads_and_hinted_parts_over_http() {
         id: OutputId::new("hls"),
         fingerprint: 1,
         factory: Arc::new(HlsFactory::new("s1", &cfg, play.clone()).unwrap()),
+        gate: gammity_core::gate::SendGate::open(),
     };
     let source = MockSourceFactory::new("mock://ll");
     let mut sup = Supervisor::new(

@@ -199,6 +199,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     );
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
     let cluster = start_cluster(&store, &api, &mut listeners, &cancel)?;
+    if let Some(c) = &cluster {
+        // The push outputs of placed streams send through the cluster's gates (task 15.7).
+        engine.set_gates(c.placement().gates());
+    }
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
 
@@ -208,10 +212,13 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let deriver = api.link().deriver().clone();
     // The runtime applies the effective config: the file config plus what the gammity link
     // derives (the file config itself while nothing is derived).
-    let config = store.effective();
+    let state = store.effective_state();
+    let config = Arc::clone(&state.config);
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
     crate::wiring::configure_hls_keys(engine.play(), &config, store.path());
+    crate::wiring::configure_drm(engine.play(), &config);
     engine.apply(Arc::clone(&config)).await;
+    note_applied(cluster.as_ref(), &state);
     epg::apply(&epg, &config);
     epg::apply_eit(&mut eit, &engine, &config);
     monitoring.apply(&config.monitoring.exporters);
@@ -250,10 +257,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                 // Only what the gammity link derives changed: the streams follow, nothing
                 // else is touched.
                 let generation = *overlay.borrow_and_update();
-                let config = store.effective();
-                if !Arc::ptr_eq(&config, engine.applied()) {
-                    apply_streams(&store, &mut engine, &epg, &mut eit, &config).await;
+                let state = store.effective_state();
+                if !Arc::ptr_eq(&state.config, engine.applied()) {
+                    apply_streams(&store, &mut engine, &epg, &mut eit, &state.config).await;
                 }
+                note_applied(cluster.as_ref(), &state);
                 deriver.mark_applied(generation);
             }
             event = events.recv() => match event {
@@ -262,12 +270,14 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     // applied in between.
                     deriver.refresh_now();
                     let generation = *overlay.borrow_and_update();
-                    let config = store.effective();
+                    let state = store.effective_state();
+                    let config = Arc::clone(&state.config);
                     play.set_trusted_proxies(config.http.trusted_proxies.clone());
                     // Sessions of removed or disabled users end now (they are also refused
                     // per request).
                     api.auth().prune();
                     apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
+                    note_applied(cluster.as_ref(), &state);
                     deriver.mark_applied(generation);
                     if cluster.as_ref().is_some_and(gammity_api::cluster::ClusterService::restart_pending) {
                         tracing::warn!(
@@ -357,6 +367,17 @@ fn start_cluster(
     Ok(Some(service))
 }
 
+/// Tells the cluster which effective config the runtime applied (task 15.7): the jobs the
+/// data plane runs from now on, reported in the node's status.
+fn note_applied(
+    cluster: Option<&gammity_api::cluster::ClusterService>,
+    state: &gammity_config::Effective,
+) {
+    if let Some(c) = cluster {
+        c.set_applied(state);
+    }
+}
+
 /// The next wake request, or pending forever when there is no receiver.
 async fn recv_wake(
     rx: &mut Option<tokio::sync::mpsc::Receiver<gammity_core::Wake>>,
@@ -401,6 +422,7 @@ async fn apply_streams(
     config: &Arc<Config>,
 ) {
     crate::wiring::configure_hls_keys(engine.play(), config, store.path());
+    crate::wiring::configure_drm(engine.play(), config);
     let diff = engine.apply(Arc::clone(config)).await;
     epg::apply(epg, config);
     epg::apply_eit(eit, engine, config);

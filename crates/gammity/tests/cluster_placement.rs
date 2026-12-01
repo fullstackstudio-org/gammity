@@ -5,9 +5,9 @@
 //! drained node one job at a time; a manual move works on the controller and is refused
 //! elsewhere with the controller's URL; a rebalance preview changes nothing.
 //!
-//! Stage derivation (task 15.7) is not built yet, so every node still runs every stream of
-//! its config: the streams are only there to be placed (and to be on air, which ends a
-//! make-before-break handover).
+//! With stage derivation (task 15.7) a placed stream runs only on the node its job is on
+//! (`cluster_stage.rs` tests that end to end); here the streams are there to be placed (and to
+//! be on air, which ends a make-before-break handover).
 
 #![allow(
     clippy::unwrap_used,

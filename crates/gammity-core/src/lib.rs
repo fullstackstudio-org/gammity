@@ -32,6 +32,7 @@ pub mod batch;
 pub mod bus;
 pub mod chunk;
 pub mod component_filter;
+pub mod gate;
 pub mod mux;
 pub mod output;
 pub(crate) mod outputs;

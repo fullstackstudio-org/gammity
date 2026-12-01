@@ -152,6 +152,9 @@ fn spawn_writer(
     let (tx, rx) = sync_channel::<Bytes>(QUEUE_CHUNKS);
     let name = format!("modulator-{}-{}", ctx.stream_id, ctx.output_id);
     let log_name = name.clone();
+    // The cluster fence of the output (task 15.7): asked right before every write.
+    let gate = ctx.gate.clone();
+    let gated = Arc::clone(&ctx.stats);
     let handle = std::thread::Builder::new()
         .name(name)
         .spawn(move || {
@@ -160,6 +163,10 @@ fn spawn_writer(
             while let Ok(chunk) = rx.recv() {
                 let mut rest: &[u8] = &chunk;
                 while !rest.is_empty() {
+                    if !gate.is_open() {
+                        gated.gated_chunks.inc();
+                        break;
+                    }
                     match device.write(rest) {
                         Ok(0) => {
                             fail(&shared, "the modulator accepted no data".to_owned());

@@ -80,6 +80,8 @@ pub struct OutputInfo {
     pub stats: Arc<OutputStats>,
     /// Current status.
     pub status: watch::Receiver<OutputStatus>,
+    /// The send gate the output sends through (task 15.7).
+    pub gate: crate::gate::SendGate,
 }
 
 /// Read-only information about one stream.

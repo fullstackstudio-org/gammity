@@ -393,6 +393,15 @@ export type CiTsNode = "ci" | "sec";
 /** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
 export type Cidr = string;
 
+/** `settings.clearkey_licence`: the ClearKey licence endpoint of the HLS and DASH outputs
+ * with `drm` (`{path}/clearkey`, and `{path}/drm/{kid}.key` for HLS). It hands out the
+ * content keys in the clear: for tests and players under your control only. */
+export interface ClearKeyLicence {
+  /** Networks whose clients get keys (after the output's own access check). Default:
+   * loopback only (`127.0.0.0/8`, `::1`). */
+  allow?: Cidr[];
+}
+
 /** The cluster this node belongs to. */
 export interface Cluster {
   /** Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the
@@ -717,6 +726,32 @@ export type DiseqcOrder = "uncommitted_first" | "committed_first";
 /** What a node does with a catch-up request for a range only another node has
  * (`cluster.dvr_fallback`). */
 export type DvrFallback = "redirect" | "proxy" | "off";
+
+/** Top-level `drm`: the key providers that outputs with `drm` name. */
+export interface DrmConfig {
+  /** Key providers. Ids are unique; an output's `drm.provider` names one. */
+  providers?: DrmProvider[];
+}
+
+/** A key provider. The `type` key selects the variant. */
+export type DrmProvider = {
+  /** Provider id. */
+  id: string;
+  /** The content keys, at least one. An output with `rotate_s` uses them in turn (key
+   * period `p` uses key `p` modulo their number); otherwise only the first one. */
+  keys: StaticKey[];
+  /** System-specific `pssh` data that the DRM service made for these keys (base64 of the
+   * data inside the `pssh` box: a Widevine `WidevinePsshData`, a PlayReady object). An
+   * output that signals `widevine` or `playready` needs the data of that system. */
+  pssh?: PsshData;
+  type: "static";
+};
+
+/** The protection scheme of common encryption (ISO/IEC 23001-7). */
+export type DrmScheme = "cenc" | "cbcs";
+
+/** A DRM system that an output signals. */
+export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
@@ -2053,6 +2088,12 @@ export interface Multiplex {
   bitrate_kbps: number;
   /** Text encoding of the names in SDT and NIT. */
   charset?: EpgCharset;
+  /** In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
+   * every other node it is kept but not started). A multiplex with a `udp` output (or an
+   * `srt` caller) needs it in a cluster, or every node would send the same multicast; its
+   * push outputs send only while that node is fenced in (they are gated like an exclusive
+   * job, task 15.7). Placement by the scheduler is a later step. */
+  cluster?: StreamCluster | null;
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
   /** Free-form description. */
@@ -2286,6 +2327,12 @@ export type Output = {
   scramble?: OutputScramble | null;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
@@ -2311,6 +2358,12 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   type: "http_ts";
@@ -2319,6 +2372,11 @@ export type Output = {
   ad_markers?: HlsAdMarkers;
   /** Segment container. */
   container?: HlsContainer;
+  /** DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
+   * a key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /
+   * `SAMPLE-AES`) per system. Needs `container: "fmp4"`; cannot be combined with
+   * `encryption`. See docs/drm.md. Default: off. */
+  drm?: OutputDrm | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** AES-128 encryption of the segments, with the key served at `{path}/key/{period}.key`
@@ -2353,6 +2411,12 @@ export type Output = {
    * a quarter second), so ad boundaries fall on segment boundaries. Never cuts without a
    * keyframe; segments stay at least one second long. */
   split_at_cues?: boolean;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "hls";
@@ -2368,6 +2432,10 @@ export type Output = {
 } | {
   /** SCTE-35 ad cues in the manifest. Default: `none`. */
   ad_markers?: DashAdMarkers;
+  /** DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key
+   * provider (`drm.providers`), signalled with `ContentProtection` elements per system.
+   * See docs/drm.md. Default: off. */
+  drm?: OutputDrm | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
@@ -2394,6 +2462,12 @@ export type Output = {
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
    * HLS output). */
   split_at_cues?: boolean;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "dash";
@@ -2427,6 +2501,12 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   type: "icecast";
 } | {
   /** Connection timeout in seconds. */
@@ -2473,6 +2553,12 @@ export type Output = {
   port: number;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
@@ -2504,6 +2590,12 @@ export type Output = {
    * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
    * viewer asks for it). */
   source?: PreviewSource;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   type: "preview";
   /** Image width in pixels. */
   width?: number;
@@ -2538,6 +2630,12 @@ export type Output = {
    * wait doubles up to 30 seconds (or this value, if larger) while the server stays
    * unavailable. Default: 5. */
   reconnect_s?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   type: "rtmp";
   /** `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
    * 1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names
@@ -2574,6 +2672,12 @@ export type Output = {
   input_bitrate_kbps?: number | null;
   /** Constellation. */
   modulation?: ModulatorModulation;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Broadcast standard. */
   standard?: ModulatorStandard;
   /** DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the
@@ -2599,6 +2703,12 @@ export type Output = {
   /** Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this
    * value, if larger) while the server stays unavailable. Default: 5. */
   reconnect_s?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Seconds to wait for the connection and for each write. Default: 10. */
   timeout_s?: number;
   type: "http_push";
@@ -2621,10 +2731,29 @@ export type Output = {
   share?: LinkShare[] | null;
   /** SRT latency offered to subscribers, in milliseconds. Default: 200. */
   srt_latency_ms?: number;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
+   * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
+   * streams with `placement`. */
+  stage?: OutputStage | null;
   /** Transports offered. Default: `http` and `srt` (SRT is only offered while `link.srt_port` is set). */
   transports?: LinkTransport[];
   type: "link";
 };
+
+/** Common encryption of an HLS (fMP4) or DASH output (AD-67). */
+export interface OutputDrm {
+  /** Id of the key provider (`drm.providers[].id`). */
+  provider: string;
+  /** A new key every `rotate_s` seconds of media (needs a provider with more than one
+   * key); 0 keeps one key. Default: 0. */
+  rotate_s?: number;
+  /** The protection scheme. Default: `cenc`. */
+  scheme?: DrmScheme;
+  /** The DRM systems signalled in the manifest or playlists. Default: `["clearkey"]`. */
+  systems?: DrmSystem[];
+}
 
 /** How an output is scrambled. The `type` key selects the variant. */
 export type OutputScramble = {
@@ -2636,6 +2765,9 @@ export type OutputScramble = {
   pids?: ScramblePids;
   type: "biss";
 };
+
+/** `outputs[].stage`: which stage of a placed stream an output runs with (AD-48). */
+export type OutputStage = "ingest" | "deliver";
 
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
@@ -2788,6 +2920,14 @@ export interface Psi {
 
 /** Whether PSI is rebuilt or passed through. */
 export type PsiMode = "regenerate" | "passthrough";
+
+/** `pssh` data per system (base64). */
+export interface PsshData {
+  /** PlayReady `pssh` data: the PlayReady object (base64). */
+  playready?: string | null;
+  /** Widevine `pssh` data (base64). */
+  widevine?: string | null;
+}
 
 /** How an upload authenticates. The `type` key selects the variant. */
 export type PushAuth = {
@@ -3030,6 +3170,10 @@ export interface Settings {
   /** The audit log: who changed what, when and from where, kept as JSON Lines files under
    * `data_dir/audit/` (one per month). Applies live. */
   audit?: AuditSettings;
+  /** The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.
+   * It hands out content keys in the clear, so it is for tests and players under your
+   * control; by default only loopback clients get keys. Default: off. */
+  clearkey_licence?: ClearKeyLicence | null;
   /** Config versions: a copy of the config file for every accepted change, kept under
    * `data_dir/config-history/` so an earlier version can be inspected and restored.
    * Applies live. */
@@ -3188,6 +3332,15 @@ export interface StableMode {
 
 /** Refill level of a stable input after its buffer ran dry. */
 export type StableRefill = "half" | "full";
+
+/** One content key. */
+export interface StaticKey {
+  /** The AES-128 content key: 32 hex digits (or an `${env:NAME}` reference). Shown as
+   * `***` by the API. */
+  key: Secret;
+  /** The key id: 32 hex digits, or a UUID (`8-4-4-4-12`). */
+  key_id: string;
+}
 
 /** A token of a static access backend. */
 export interface StaticToken {

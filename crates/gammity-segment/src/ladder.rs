@@ -234,6 +234,7 @@ pub fn render_cmaf_master(
     let has_video = period.tracks.iter().any(|t| t.kind == TrackKind::Video);
     let with_audio = has_video && !audio.is_empty();
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+    out.push_str(&crate::hls_playlist::session_keys(latest, uri_suffix));
     out.push_str(&subtitle_renditions(subs, uri_suffix));
     let (mut audio_peak, mut audio_mean) = (0, 0);
     if with_audio {

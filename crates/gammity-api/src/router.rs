@@ -236,6 +236,7 @@ pub fn router_with_api(
                 )
                 .route("/cluster/dvr", get(routes::cluster::dvr))
                 .route("/cluster/jobs", get(routes::cluster::jobs))
+                .route("/cluster/streams/{id}", get(routes::cluster::stream))
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
                 .route("/cluster/rebalance", post(routes::cluster::rebalance))
                 .route("/servers", get(routes::servers::list))
@@ -1131,7 +1132,7 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
         .extensions()
         .get::<crate::tls::ListenerTls>()
         .is_some();
-    let (parts, _body) = request.into_parts();
+    let (parts, body) = request.into_parts();
     let path = parts.uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_not_found().await;
@@ -1161,6 +1162,20 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0);
+        if play::is_clearkey_path(&parts.method, path) {
+            // The ClearKey licence endpoint of an output with `drm` (AD-67) needs the body.
+            let Ok(bytes) =
+                axum::body::to_bytes(body, gammity_output::drm::MAX_LICENCE_REQUEST).await
+            else {
+                return (StatusCode::PAYLOAD_TOO_LARGE, "licence request too large\n")
+                    .into_response();
+            };
+            if let Some(response) =
+                play::serve_clearkey(play, &parts.uri, &parts.headers, peer, &bytes).await
+            {
+                return response;
+            }
+        }
         if let Some(response) =
             play::serve(play, &parts.method, &parts.uri, &parts.headers, peer).await
         {

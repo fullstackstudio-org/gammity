@@ -112,6 +112,8 @@ pub struct Options {
     pub tls_without_id: Option<usize>,
     /// `cluster.dead_after_ms` (default 2000 in the harness).
     pub dead_after_ms: Option<u32>,
+    /// The `roles` of node `i` in `cluster.nodes` (default: controller and ingest).
+    pub roles: Vec<(usize, Value)>,
     /// Extra top-level config keys per node (merged into the generated config).
     pub extra: Vec<(usize, Value)>,
     /// Extra keys of the `cluster` section per node (merged into it).
@@ -310,7 +312,10 @@ impl TestCluster {
                     "api_url": format!("http://127.0.0.1:{ap}"),
                     "play_url": (options.play_urls && options.play.contains(&i))
                         .then(|| format!("http://127.0.0.1:{ap}")),
-                    "roles": if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
+                    "roles": options.roles.iter().find(|(k, _)| *k == i).map_or_else(
+                        || if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
+                        |(_, r)| r.clone(),
+                    ),
                 })
             })
             .collect();

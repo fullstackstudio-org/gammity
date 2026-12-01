@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_config::model::{RtmpAdMarkers, RtmpOutput, RtmpOutputMode};
+use gammity_core::gate::SESSION_STOP;
 use gammity_core::repeat::RepeatedFailure;
 use gammity_core::rtmp_play::RtmpPlayRegistry;
 use gammity_core::stats::Counter;
@@ -266,6 +267,8 @@ enum End {
     Unsupported,
     /// The connection was lost; `carried` tells whether it delivered frames.
     Lost { reason: String, carried: bool },
+    /// The send gate stayed closed for [`SESSION_STOP`]: the publish was ended on purpose.
+    Gated,
 }
 
 #[async_trait]
@@ -280,6 +283,21 @@ impl Output for RtmpOutputTask {
         loop {
             if !self.wait_for_stream(&mut ctx, &mut conv).await {
                 return Ok(());
+            }
+            // Publish only while the send gate is open (task 15.7): a node waiting for its
+            // cluster fence never holds a second publish ("already publishing").
+            if !ctx.may_send() {
+                ctx.set_status(OutputStatus::Idle);
+                let gate = ctx.gate.clone();
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = gate.opened() => break,
+                        ev = ctx.next() => if matches!(ev, OutputEvent::Closed | OutputEvent::Cancelled) {
+                            return Ok(());
+                        },
+                    }
+                }
             }
             ctx.set_status(OutputStatus::Starting);
             self.stats.attempts.inc();
@@ -300,6 +318,10 @@ impl Output for RtmpOutputTask {
                     match self.publish(io, session, &mut ctx, &mut conv).await {
                         End::Stop => return Ok(()),
                         End::Unsupported => continue,
+                        End::Gated => {
+                            tracing::info!(stream = %self.stream, output = %self.output, "RTMP output to {label} closed: the cluster fence closed its gate");
+                            continue;
+                        }
                         End::Lost { reason, carried } => {
                             self.stats.disconnects.inc();
                             if carried {
@@ -471,9 +493,11 @@ impl RtmpOutputTask {
         conv.restart();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let gate = ctx.gate.clone();
         let end = 'conn: loop {
             tokio::select! {
                 biased;
+                () = gate.closed_for(SESSION_STOP) => break End::Gated,
                 r = rd.read(&mut rbuf) => match r {
                     Ok(0) => break End::Lost { reason: "connection closed by the server".into(), carried },
                     Ok(n) => {
@@ -490,7 +514,8 @@ impl RtmpOutputTask {
                     }
                     Err(e) => break End::Lost { reason: format!("read failed: {e}"), carried },
                 },
-                w = wr.write(&pending), if !pending.is_empty() => match w {
+                // Bytes leave only while the send gate is open.
+                w = wr.write(&pending), if !pending.is_empty() && gate.is_open() => match w {
                     Ok(0) => break End::Lost { reason: "connection closed".into(), carried },
                     Ok(n) => {
                         pending.drain(..n);

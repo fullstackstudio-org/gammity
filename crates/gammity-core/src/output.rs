@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bus::{RecvError, StreamBusRx, TryRecvError};
 use crate::chunk::TsChunk;
+use crate::gate::SendGate;
 use crate::stats::OutputStats;
 use crate::stream::StreamId;
 
@@ -106,16 +107,39 @@ pub struct OutputCtx {
     pub cancel: CancellationToken,
     /// Counters of this output (shared over restarts).
     pub stats: Arc<OutputStats>,
+    /// Whether the output may send (a cluster fence, task 15.7): while it is closed
+    /// [`OutputCtx::next`] and [`OutputCtx::try_next`] drop the chunks, and an output that
+    /// buffers checks it again at every flush ([`OutputCtx::may_send`]).
+    pub gate: SendGate,
 }
 
 impl OutputCtx {
+    /// Whether the output may send now (its [`SendGate`]). Ask it right before the bytes
+    /// leave: the gate closes by itself at the end of a cluster fence.
+    #[inline]
+    #[must_use]
+    pub fn may_send(&self) -> bool {
+        self.gate.is_open()
+    }
+
     /// Waits for the next chunk, a lag notice, bus closure or cancellation, and updates stats.
+    /// Chunks that arrive while the gate is closed are dropped (counted in `gated_chunks`).
     pub async fn next(&mut self) -> OutputEvent {
-        let received = tokio::select! {
-            biased;
-            _ = self.cancel.cancelled() => return OutputEvent::Cancelled,
-            r = self.bus.recv() => r,
-        };
+        loop {
+            let received = tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => return OutputEvent::Cancelled,
+                r = self.bus.recv() => r,
+            };
+            if received.is_ok() && !self.gate.is_open() {
+                self.stats.gated_chunks.inc();
+                continue;
+            }
+            return self.account(received);
+        }
+    }
+
+    fn account(&self, received: Result<TsChunk, RecvError>) -> OutputEvent {
         match received {
             Ok(chunk) => {
                 self.stats.chunks.inc();
@@ -135,7 +159,18 @@ impl OutputCtx {
     /// closure of the bus. `None` when nothing is ready. Does not look at cancellation; a
     /// batching output drains with this after [`OutputCtx::next`] and checks `cancel` itself.
     pub fn try_next(&mut self) -> Option<OutputEvent> {
-        match self.bus.try_recv() {
+        loop {
+            match self.bus.try_recv() {
+                Ok(_) if !self.gate.is_open() => {
+                    self.stats.gated_chunks.inc();
+                }
+                other => return self.account_try(other),
+            }
+        }
+    }
+
+    fn account_try(&self, received: Result<TsChunk, TryRecvError>) -> Option<OutputEvent> {
+        match received {
             Ok(chunk) => {
                 self.stats.chunks.inc();
                 self.stats.bytes.add(chunk.len() as u64);
@@ -187,4 +222,8 @@ pub struct OutputSpec {
     pub fingerprint: u64,
     /// Builds the output.
     pub factory: Arc<dyn OutputFactory>,
+    /// The gate the output sends through ([`SendGate::open`] for all but the push outputs of
+    /// placed streams in a cluster). Not part of the fingerprint: the cell behind it moves,
+    /// the output keeps running.
+    pub gate: SendGate,
 }

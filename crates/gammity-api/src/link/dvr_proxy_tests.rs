@@ -236,7 +236,8 @@ async fn rig() -> Rig {
                 "auth": {{ "backends": [{{ "type": "static", "id": "list", "tokens": [
                     {{ "token": "tok", "streams": ["ch1"] }} ] }}] }},
                 "link": {{ "upstreams": [
-                    {{ "id": "hq", "url": "https://hq.example.net", "peer": "edge", "key": "{KEY}" }} ] }},
+                    {{ "id": "hq", "url": "https://hq.example.net", "peer": "edge", "key": "{KEY}" }},
+                    {{ "id": "hq2", "url": "https://hq2.example.net", "peer": "edge", "key": "{KEY}" }} ] }},
                 "streams": [ {{ "id": "ch1", "play": {{ "backend": "list" }},
                     "dvr": {{ "enabled": false, "sync": {{ "mode": "proxy" }} }},
                     "inputs": [ {{ "type": "gammity", "id": "g", "from": ["hq"], "stream": "up" }} ] }},
@@ -267,6 +268,7 @@ async fn rig() -> Rig {
         });
         script.descriptors.insert("up".to_owned(), d);
     }
+    connector.fake("hq2").script.lock().unwrap().hello = Some(hello(1, 0));
     state.apply(&store.config());
     settle().await;
     let proxy = Arc::new(DvrProxy::new(state.clone(), store.clone()));
@@ -896,4 +898,40 @@ async fn the_cluster_fallback_asks_the_chosen_nodes_in_order_under_the_streams_o
         .unwrap_err();
     assert_eq!(e, RelayError::TooManyHops);
     assert_eq!(rig.asks().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_that_answers_404_hands_on_to_the_next_one() {
+    // Task 15.11: a node's archive may have moved on since its table was read.
+    let rig = rig().await;
+    rig.connector
+        .fake("hq2")
+        .script
+        .lock()
+        .unwrap()
+        .dvr
+        .insert("index-1796000000-60.m3u8".to_owned(), playlist());
+    let proxy = DvrProxy::new(rig._state.clone(), rig.store.clone());
+    let ask = DvrAsk {
+        range: None,
+        if_none_match: None,
+        hops: 1,
+    };
+    let name = "index-1796000000-60.m3u8";
+    // hq has nothing (404), hq2 plays.
+    let both = vec!["hq".to_owned(), "hq2".to_owned()];
+    let r = proxy.open_via(&both, "cam", name, &ask).await.unwrap();
+    assert_eq!((r.status, r.provider.as_str()), (StatusCode::OK, "hq2"));
+    // Every holder answering 404 gives the 404.
+    let r = proxy
+        .open_via(&both, "cam", "index-1796000060-60.m3u8", &ask)
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // A 404 with a holder that is not reachable is not "nobody has it": a 502.
+    let mixed = vec!["hq".to_owned(), "gone".to_owned()];
+    assert!(matches!(
+        proxy.open_via(&mixed, "cam", name, &ask).await,
+        Err(RelayError::Unavailable(_))
+    ));
 }
