@@ -723,10 +723,6 @@ export interface Diseqc {
 /** The order of the committed and uncommitted switch. */
 export type DiseqcOrder = "uncommitted_first" | "committed_first";
 
-/** What a node does with a catch-up request for a range only another node has
- * (`cluster.dvr_fallback`). */
-export type DvrFallback = "redirect" | "proxy" | "off";
-
 /** Top-level `drm`: the key providers that outputs with `drm` name. */
 export interface DrmConfig {
   /** Key providers. Ids are unique; an output's `drm.provider` names one. */
@@ -752,6 +748,10 @@ export type DrmScheme = "cenc" | "cbcs";
 
 /** A DRM system that an output signals. */
 export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
+
+/** What a node does with a catch-up request for a range only another node has
+ * (`cluster.dvr_fallback`). */
+export type DvrFallback = "redirect" | "proxy" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
