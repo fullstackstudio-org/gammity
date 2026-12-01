@@ -76,6 +76,7 @@
     background: var(--paper);
     color: var(--ink);
     box-shadow: var(--shadow-float);
+    overflow-x: hidden;
   }
   .drawer[open] {
     animation: slide-in 200ms var(--ease-out);
@@ -101,6 +102,12 @@
     gap: var(--s-3);
     padding: var(--s-4) var(--s-5) var(--s-3);
     border-bottom: 1px solid var(--line);
+  }
+  .ttl {
+    min-width: 0;
+  }
+  .ttl p {
+    overflow-wrap: anywhere;
   }
   h2 {
     font-size: var(--t-section);

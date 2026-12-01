@@ -3,22 +3,45 @@
 
 import type { StreamTab } from './router.svelte';
 
-/** The top-level settings of a stream that live in a tab other than Overview. */
-const STREAM_TAB_OF: Record<string, StreamTab> = {
-  inputs: 'inputs',
-  backup: 'inputs',
-  processing: 'processing',
-  outputs: 'outputs',
-  cluster: 'outputs',
-  epg: 'epg',
-  scramble: 'cas',
-  dvr: 'dvr',
-  play: 'access',
+/** Where a top-level setting of a stream is edited: its tab and whether it is a key setting. */
+export interface Placement {
+  tab: StreamTab;
+  /** `key`: shown directly; `advanced`: in the one Advanced section of that tab; `header`: a header action. */
+  area: 'key' | 'advanced' | 'header';
+}
+
+/**
+ * Every top-level setting of a stream and where its form is. A setting that is not listed lands
+ * in Overview > Advanced, so a new setting of the schema is never unreachable (the Playwright
+ * test `stream-detail` walks the whole schema against this table and the page).
+ */
+export const STREAM_PLACEMENT: Record<string, Placement> = {
+  id: { tab: 'overview', area: 'key' },
+  name: { tab: 'overview', area: 'key' },
+  category: { tab: 'overview', area: 'key' },
+  tags: { tab: 'overview', area: 'key' },
+  on_demand: { tab: 'overview', area: 'key' },
+  epg: { tab: 'overview', area: 'key' },
+  enabled: { tab: 'overview', area: 'header' },
+  inputs: { tab: 'inputs', area: 'key' },
+  backup: { tab: 'inputs', area: 'key' },
+  outputs: { tab: 'outputs', area: 'key' },
+  play: { tab: 'outputs', area: 'key' },
+  cluster: { tab: 'outputs', area: 'advanced' },
+  processing: { tab: 'processing', area: 'key' },
+  scramble: { tab: 'processing', area: 'advanced' },
 };
+
+/** Where a setting that has no entry of its own goes. */
+export const OTHER_PLACEMENT: Placement = { tab: 'overview', area: 'advanced' };
+
+export function placementOf(key: string): Placement {
+  return STREAM_PLACEMENT[key] ?? OTHER_PLACEMENT;
+}
 
 /** The tab that shows the setting at `path`. */
 export function streamTabOf(path: string): StreamTab {
-  return STREAM_TAB_OF[path.split(/[.[]/)[0]] ?? 'overview';
+  return placementOf(path.split(/[.[]/)[0]).tab;
 }
 
 export function clone<T>(value: T): T {

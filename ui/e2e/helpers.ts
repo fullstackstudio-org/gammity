@@ -1,7 +1,8 @@
 // Helpers shared by the dashboard specs (shell, streams, stream-detail, multiplexes, settings).
 // The tests run against one server and one config file, in file order (see playwright.config.ts).
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { pick } from './pick';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -80,3 +81,51 @@ export const unsavedBar = (page: Page) => page.getByRole('region', { name: 'Unsa
 
 /** The vertical sub-navigation of Settings. */
 export const settingsMenu = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
+
+/** Opens the Advanced section of the page (or of `within`, a drawer or dialog) when it is closed. */
+export async function openAdvanced(page: Page, within?: Locator) {
+  const scope = within ?? page;
+  const head = scope.getByRole('button', { name: /^Advanced/ }).first();
+  if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+  await expect(head).toHaveAttribute('aria-expanded', 'true');
+}
+
+export type WizardSource =
+  | { kind: 'udp'; address: string; port: number }
+  | { kind: 'srt'; host: string; port: number }
+  | { kind: 'file'; path: string };
+
+/**
+ * Walks the new stream wizard: the source on its Network or File tab, the default outputs, the name
+ * and id, then "Review and create" and "Create stream" in the review dialog.
+ */
+export async function createStreamWithWizard(page: Page, o: { source: WizardSource; name: string; id: string }) {
+  await page.goto('/#/streams/+new');
+  const wizard = page.getByRole('dialog', { name: 'New stream' });
+  await expect(wizard).toBeVisible();
+  // The wizard keeps every step in the page and hides the ones that are not current.
+  const step = wizard.locator('.step:not([hidden])');
+  if (o.source.kind === 'file') {
+    await step.getByRole('tab', { name: 'File' }).click();
+    await step.getByLabel('File path').fill(o.source.path);
+  } else {
+    await step.getByRole('tab', { name: 'Network' }).click();
+    if (o.source.kind === 'udp') {
+      await step.getByLabel('Address').fill(o.source.address);
+    } else {
+      await pick(page, step.getByLabel('Protocol'), /^srt\b/);
+      await step.getByLabel('Host').fill(o.source.host);
+    }
+    await step.getByLabel('Port').fill(String(o.source.port));
+  }
+  await wizard.getByRole('button', { name: 'Next' }).click();
+  await wizard.getByRole('button', { name: 'Next' }).click();
+  await step.getByLabel('Name', { exact: true }).fill(o.name);
+  await step.getByLabel(/^ID/).fill(o.id);
+  await wizard.getByRole('button', { name: 'Next' }).click();
+  await wizard.getByRole('button', { name: 'Review and create' }).click();
+  const review = page.getByRole('dialog', { name: 'Create stream' });
+  await expect(review).toBeVisible();
+  await review.getByRole('button', { name: /^Create stream/ }).click();
+  await expect(page.getByText(`Stream ${o.id} created.`)).toBeVisible();
+}

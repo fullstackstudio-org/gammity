@@ -103,14 +103,20 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-    margin: auto -28px -32px;
-    padding: 10px 28px;
+    margin: auto calc(var(--s-5) * -1) -32px;
+    padding: 10px var(--s-5);
     border-top: 1px solid var(--line);
     background: var(--surface);
     font-size: 13.5px;
   }
   .bar.dirty {
     box-shadow: 0 -2px 0 color-mix(in srgb, var(--caution) 55%, var(--line));
+  }
+  @media (max-width: 640px) {
+    .bar {
+      margin-inline: calc(var(--s-4) * -1);
+      padding-inline: var(--s-4);
+    }
   }
   .left {
     display: flex;
