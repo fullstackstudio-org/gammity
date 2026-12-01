@@ -21,6 +21,8 @@ export const EVENT_TEXT: Record<string, string> = {
   manual: 'Manual selection',
   bad_key: 'Wrong key',
   cam_switch: 'Softcam switch',
+  softcam_failover: 'Softcam failover',
+  softcam_recovered: 'Softcam back',
   cam_down: 'Softcam down',
   cw_timeout: 'ECM timeout',
   ecmg_down: 'ECMG down',
@@ -40,7 +42,7 @@ export const EVENT_TEXT: Record<string, string> = {
 };
 
 /** Events that are bad news, for the colour of the line. */
-export const BAD_EVENTS = new Set(['all_failed', 'input_down', 'bad_key', 'cam_down', 'ecmg_down', 'cw_timeout', 'transcoder_down']);
+export const BAD_EVENTS = new Set(['all_failed', 'input_down', 'bad_key', 'cam_down', 'ecmg_down', 'cw_timeout', 'transcoder_down', 'softcam_failover']);
 
 export class StreamState {
   readonly id!: string;

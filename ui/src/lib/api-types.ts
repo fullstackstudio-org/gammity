@@ -584,6 +584,16 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
+/** Since when and why an input is served by a backup softcam instead of its primary. */
+export interface CamFailoverInfo {
+  /** The primary softcam (the first of `cams`). */
+  primary: string;
+  /** Why the primary is not in charge (the kind of answer it gave). */
+  reason: EcmFailureInfo;
+  /** When the input left its primary softcam, Unix milliseconds. */
+  since_ms: number;
+}
+
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
 export interface CasSnapshot {
@@ -1062,6 +1072,8 @@ export interface DescrambleInfo {
   ecm_pid?: number | null;
   /** ECM sections with new content. */
   ecm_sections: number;
+  /** Set while a backup softcam is in charge: since when, and why the primary is not. */
+  failover?: CamFailoverInfo | null;
   /** Whether the mode was verified against real equipment (BISS mode E is not). */
   hardware_verified: boolean;
   /** The adapter whose default this input uses (`source` is `adapter`). */
@@ -1074,6 +1086,8 @@ export interface DescrambleInfo {
   missing_key_packets: number;
   /** Mode. */
   mode: DescrambleModeInfo;
+  /** The input asks the first two connected softcams at once (`mode: parallel`). */
+  parallel?: boolean;
   /** Key halves used provisionally (from the source of an already verified key). */
   provisional_keys: number;
   /** The outgoing stream still carries scrambled packets. */

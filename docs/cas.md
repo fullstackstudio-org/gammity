@@ -77,6 +77,42 @@ A `cam` descrambler follows the program the stream takes (its PMT and ECMs): an 
 softcam from its adapter or the global default gets a validation warning, because only that one program is
 descrambled. Set a `pnr` per input.
 
+### Primary, backups and parallel mode
+
+The first softcam of `cams` is the primary softcam, the others are backups, in the order they take over. In the
+dashboard the descrambling editor (of an input, an adapter and the global default in Settings, DVB & CAS) shows
+them as **Primary softcam** and **Backup softcams**: a searchable select for the primary, and for the backups a list
+you reorder (drag the handle, or the up and down buttons) with a select that adds one. Each softcam shows its
+connection state, so a backup that is down is visible before it is needed. The global default is the same editor,
+so every channel that follows the global setting gets the same primary and backups; an input or adapter that sets
+its own list ends that.
+
+`mode` chooses how the softcams share the work:
+
+- `failover` (default): only the softcam in charge is asked (the rules above). After `failover_after` failures in a
+  row (default 3; 1..100) or a lost connection the next backup takes over; an earlier softcam is used again once it
+  has been connected and healthy for `return_after_s` (default 30; 1..3600).
+- `parallel`: every new ECM is asked of the first two connected softcams at once (the pair follows the failover
+  rules: a softcam that keeps failing drops out and the next one joins). The first valid control word wins, so a
+  zap is as fast as the fastest of the two and a slow or silent server costs nothing. The scheduler is unchanged: one
+  request per ECM content and channel, the same backoff and demotion, the urgent-first queue and the shared
+  negative answers. Each connection still sends at most `max_ecm_per_s` requests per second, so asking two
+  softcams costs each of them what failover mode would have cost the one: the card of the second softcam does see
+  the load of the input, which is the price of the speed. Both requests count in the `requests` of the input. The
+  answer of the slower softcam is not used, but it still counts for its health: a time-out of it counts as a
+  failure like any other. With one softcam the mode works like `failover` (the validation warns).
+
+What the dashboard and the API show:
+
+- The descrambling panel of an input says which softcam is in charge, and while a backup is in charge since when and
+  why: "Using backup oscam-b since 21:40, primary oscam-a: no answer". The status of the input has `failover`
+  (`since_ms`, `primary`, `reason`: the kind of answer the primary gave, as `failure` does) while it is away from
+  the primary, and `parallel` for the parallel mode; both are absent otherwise.
+- The events `softcam_failover` (a later softcam took over because the one in charge failed: `from` is the softcam
+  that failed, the `reason` names the new one and what happened) and `softcam_recovered` (an earlier softcam is in
+  charge again) appear in the stream's event log and are sent to alerts and webhooks. A change of softcam because an
+  ECM has another CAID than the softcam in charge accepts is not a failover and raises no event.
+
 ### BISS mode E (not verified against hardware)
 
 ```json
@@ -125,7 +161,9 @@ Softcam keys:
 - `emm`: forward EMMs (off by default).
 - `shift_ms`, `skip_ecm`: defaults for the inputs that name this softcam first.
 
-Input keys of `"type": "cam"`: `cams` (in order of preference), `caid`, `ecm_pid` (force one ECM PID), `shift_ms`
+Input keys of `"type": "cam"`: `cams` (the primary softcam first, then the backups, in order of preference), `mode`
+(`failover` or `parallel`, see [Primary, backups and parallel mode](#primary-backups-and-parallel-mode)),
+`failover_after` and `return_after_s` (the failover tunables), `caid`, `ecm_pid` (force one ECM PID), `shift_ms`
 (delay the stream so a slow softcam answers in time; 0..10000), `skip_ecm` (the first N ECMs after the input goes on
 air are not sent), `on_missing_key`.
 
@@ -172,9 +210,9 @@ How it works:
   leave the PMT are forgotten.
 - Answers are cached for 60 s per (CAID, ECM): two streams of the same service make one request per ECM, and a
   restarted stream or a returning input needs no new request.
-- Failover over `cams`: requests go to the first connected softcam whose CAID fits. After three failures in a row,
-  or when its connection drops, the next one takes over; an earlier one is used again once it has been connected
-  (and not failed) for 30 s. Failures are time-outs, lost connections, and empty answers while no channel of the
+- Failover over `cams`: requests go to the first connected softcam whose CAID fits. After three failures in a row
+  (`failover_after`), or when its connection drops, the next one takes over; an earlier one is used again once it has
+  been connected (and not failed) for 30 s (`return_after_s`). Failures are time-outs, lost connections, and empty answers while no channel of the
   key slot can deliver: an unsubscribed channel answering empty while another channel delivers is no failure of
   the softcam. A request that timed out while another softcam can take over is asked again at once (so the switch
   takes three ECM timeouts, not a backoff). What the channels learned is kept per softcam: after a switch the new
@@ -426,8 +464,9 @@ UDP). It scrambles a whole stream or single services of a multiplex.
   latency, errors, the EMMG listener with its connected EMM generators (bandwidth granted and used), and the streams
   and services that use it. `GET /api/v1/softcams` does the same for softcams, with the ECM numbers `requests`, `ok`,
   `empty`, `timeouts`, `deduped`, `suppressed` and `capped` (requests that waited for `max_ecm_per_s`). The WebSocket topic `cas` sends both.
-- Events (`stream.event`): `bad_key`, `cam_switch`, `cw_timeout`, `cam_down` for descrambling; `ecmg_down` and
-  `cp_extended` for Simulcrypt.
+- Events (`stream.event`): `bad_key`, `cw_timeout`, `cam_down`, `softcam_failover` and `softcam_recovered` for
+  descrambling; `ecmg_down` and `cp_extended` for Simulcrypt. The last two are also alert and webhook events
+  ([alerts.md](alerts.md)).
 - Metrics: see `docs/api.md` (softcam and descrambling families, ECMG state, errors and ECM latency histogram, EMM
   bytes, crypto period switches and extensions).
 - Dashboard: the CAS page (Softcams and CA systems with their EMM generators), a descrambling panel per input and a

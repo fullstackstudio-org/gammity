@@ -9,6 +9,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Softcam failover made visible and easier (task 16.14). The descrambling editor shows a **Primary softcam** and
+  **Backup softcams** (searchable select, reorder by dragging or with the up and down buttons, the connection state
+  of each softcam); the global default in Settings, DVB & CAS is the same editor, so channels that follow it share
+  one primary and backups. The descrambling panel of an input says which softcam is in charge and, while a backup is,
+  "using backup oscam-b since 21:40, primary: no answer" (new `failover` and `parallel` in the status of the input).
+  New events `softcam_failover` and `softcam_recovered` in the stream's event log and as alert and webhook events;
+  the old `cam_switch` event is replaced by them. New optional keys of `descramble.type = "cam"`: `mode` (`failover`
+  or `parallel`: ask the first two connected softcams at once and use the first valid control word, within the
+  per-connection `max_ecm_per_s` cap of each), `failover_after` (failures before a backup takes over, default 3) and
+  `return_after_s` (seconds an earlier softcam must be healthy before it takes over again, default 30).
 
 - DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
   guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs

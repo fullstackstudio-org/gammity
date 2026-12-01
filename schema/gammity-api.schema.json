@@ -1875,6 +1875,31 @@
         }
       ]
     },
+    "CamFailoverInfo": {
+      "description": "Since when and why an input is served by a backup softcam instead of its primary.",
+      "properties": {
+        "primary": {
+          "description": "The primary softcam (the first of `cams`).",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/EcmFailureInfo",
+          "description": "Why the primary is not in charge (the kind of answer it gave)."
+        },
+        "since_ms": {
+          "description": "When the input left its primary softcam, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "since_ms",
+        "primary",
+        "reason"
+      ],
+      "type": "object"
+    },
     "CasSnapshot": {
       "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
       "properties": {
@@ -3372,6 +3397,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CamFailoverInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while a backup softcam is in charge: since when, and why the primary is not."
+        },
         "hardware_verified": {
           "description": "Whether the mode was verified against real equipment (BISS mode E is not).",
           "type": "boolean"
@@ -3405,6 +3441,10 @@
         "mode": {
           "$ref": "#/$defs/DescrambleModeInfo",
           "description": "Mode."
+        },
+        "parallel": {
+          "description": "The input asks the first two connected softcams at once (`mode: parallel`).",
+          "type": "boolean"
         },
         "provisional_keys": {
           "description": "Key halves used provisionally (from the source of an already verified key).",

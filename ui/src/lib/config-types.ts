@@ -357,6 +357,9 @@ export type CableModulation2 = "qam16" | "qam32" | "qam64" | "qam128" | "qam256"
 /** Conditional access system id: exactly four hex digits, for example `0B00`. */
 export type Caid = string;
 
+/** How the softcams of a `cam` descrambling share the work. */
+export type CamMode = "failover" | "parallel";
+
 /** A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,
  * optionally, its EMM generator. */
 export interface Cas {
@@ -636,12 +639,22 @@ export type Descramble = {
 } | {
   /** Only use ECMs of this CAID. Default: the first CAID the softcams accept. */
   caid?: Caid | null;
-  /** Ids of the softcams (`softcam[].id`) to ask, in order of preference. */
+  /** Ids of the softcams (`softcam[].id`) to ask, in order of preference: the first is the
+   * primary softcam, the others are backups. */
   cams: string[];
   /** Use the ECMs on this PID. Default: the PID found in the PMT. */
   ecm_pid?: number | null;
+  /** Failures in a row (time-outs or empty answers) after which the next softcam takes over.
+   * A lost connection switches at once. Default: 3. */
+  failover_after?: number | null;
+  /** `failover` (default): backups take over when the primary fails. `parallel`: the first
+   * two connected softcams are asked at once, the first valid control word wins. */
+  mode?: CamMode;
   /** What to do with packets that cannot be descrambled. Default: `drop`. */
   on_missing_key?: OnMissingKey;
+  /** Seconds an earlier softcam must be connected and healthy before it takes over again.
+   * Default: 30. */
+  return_after_s?: number | null;
   /** Override the softcam's `shift_ms`. */
   shift_ms?: number | null;
   /** Override the softcam's `skip_ecm`. */
@@ -3726,7 +3739,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "softcam_failover" | "softcam_recovered";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

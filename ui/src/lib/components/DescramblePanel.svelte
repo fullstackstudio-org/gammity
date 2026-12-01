@@ -2,7 +2,7 @@
   // The descrambling of one input: mode, state, trust in the key, the packet counters and, for
   // a softcam input, the ECM numbers. Only counters and states reach the browser; keys never do.
   import type { DescrambleInfo, DescrambleStateInfo, EcmFailureInfo, KeyStateInfo } from '../api-types';
-  import { duration, hex, int } from '../format';
+  import { clockShort, duration, hex, int } from '../format';
   import { live } from '../live.svelte';
   import { adapterHref } from '../router.svelte';
   import Icon from './Icon.svelte';
@@ -37,6 +37,14 @@
     connection_lost: 'the connection to the softcam was lost',
     rejected: 'the ECM could not be sent to the softcam',
     no_softcam: 'no softcam is connected for this CAID',
+  };
+  // Why the primary softcam is not in charge, in a few words (the kind of answer it gave).
+  const awayText: Record<EcmFailureInfo, string> = {
+    not_found: 'empty answers',
+    timeout: 'no answer',
+    connection_lost: 'connection lost',
+    rejected: 'ECM refused',
+    no_softcam: 'not connected',
   };
   const advice = $derived.by(() => {
     const failure = d.mode === 'cam' ? d.ecm?.failure : undefined;
@@ -86,6 +94,20 @@
       <p class="t-small">Inherited from adapter <a class="mono" href={adapterHref(d.inherited_from)}>{d.inherited_from}</a>: this input has no descrambling of its own.</p>
     {:else if d.source === 'global'}
       <p class="t-small">Inherited from the <a href="#/settings/dvb">global default descrambling</a>: this input has no descrambling of its own.</p>
+    {/if}
+    {#if d.mode === 'cam' && d.failover}
+      <p class="away" role="status">
+        Using backup <strong class="mono">{d.active_cam ?? 'none'}</strong> since {clockShort(d.failover.since_ms)}
+        &mdash; primary <span class="mono">{d.failover.primary}</span>: {awayText[d.failover.reason]}
+      </p>
+    {:else if d.mode === 'cam' && (d.cams ?? []).length > 1}
+      <p class="t-small">
+        {#if d.parallel}
+          Asking the first two connected softcams at once; the first answer wins.
+        {:else}
+          Primary softcam <span class="mono">{d.cams?.[0]}</span> is in charge; {(d.cams ?? []).length - 1} backup{(d.cams ?? []).length > 2 ? 's' : ''} ready.
+        {/if}
+      </p>
     {/if}
     {#if advice}<p class="advice">{advice}</p>{/if}
 
@@ -197,6 +219,11 @@
   .advice {
     margin: 8px 0 0;
     font-size: 13px;
+  }
+  .away {
+    margin: 8px 0 0;
+    font-size: 13px;
+    color: var(--caution);
   }
   .facts {
     display: grid;

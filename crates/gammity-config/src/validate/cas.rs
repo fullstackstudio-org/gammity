@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use super::{ID_RULE, Validator, valid_id};
 use crate::{
     model::{
-        BissDescramble, BissEDescramble, CamDescramble, Config, Descramble, DescrambleSource,
-        Input, OutputScramble, PsiMode, Softcam, Stream,
+        BissDescramble, BissEDescramble, CamDescramble, CamMode, Config, Descramble,
+        DescrambleSource, Input, OutputScramble, PsiMode, Softcam, Stream,
     },
     secret::{Secret, SecretKind},
 };
@@ -264,6 +264,18 @@ impl Validator {
             self.range(&format!("{base}.ecm_pid"), pid.into(), 0x20, 0x1FFE);
         }
         self.cam_tunables(base, cam.shift_ms, cam.skip_ecm);
+        if let Some(v) = cam.failover_after {
+            self.range(&format!("{base}.failover_after"), v.into(), 1, 100);
+        }
+        if let Some(v) = cam.return_after_s {
+            self.range(&format!("{base}.return_after_s"), v.into(), 1, 3600);
+        }
+        if cam.mode == CamMode::Parallel && cam.cams.len() < 2 {
+            self.warn(
+                &format!("{base}.mode"),
+                "mode \"parallel\" needs a backup softcam: with one softcam it works like \"failover\"",
+            );
+        }
     }
 
     /// The `scramble` of an output at `base`.

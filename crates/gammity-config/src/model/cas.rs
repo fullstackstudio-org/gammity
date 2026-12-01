@@ -229,13 +229,45 @@ pub struct BissEDescramble {
     pub on_missing_key: OnMissingKey,
 }
 
+/// How the softcams of a `cam` descrambling share the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CamMode {
+    /// Ask the first connected softcam only; the next one takes over after `failover_after`
+    /// failures in a row or a lost connection, and an earlier one is used again once it has
+    /// been healthy for `return_after_s`.
+    #[default]
+    Failover,
+    /// Ask the first two connected softcams at once for every new ECM and use the first valid
+    /// control word: faster zaps, and a slow or silent server costs nothing. Both requests
+    /// count against the `max_ecm_per_s` cap of their connection. Failover rules still apply
+    /// to the pair (a softcam that keeps failing drops out of it).
+    Parallel,
+}
+
 /// Descrambling with control words from one or more softcams.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CamDescramble {
-    /// Ids of the softcams (`softcam[].id`) to ask, in order of preference.
+    /// Ids of the softcams (`softcam[].id`) to ask, in order of preference: the first is the
+    /// primary softcam, the others are backups.
     #[schemars(length(min = 1))]
     pub cams: Vec<String>,
+    /// `failover` (default): backups take over when the primary fails. `parallel`: the first
+    /// two connected softcams are asked at once, the first valid control word wins.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<CamMode>)]
+    pub mode: CamMode,
+    /// Failures in a row (time-outs or empty answers) after which the next softcam takes over.
+    /// A lost connection switches at once. Default: 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
+    pub failover_after: Option<u32>,
+    /// Seconds an earlier softcam must be connected and healthy before it takes over again.
+    /// Default: 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 3600))]
+    pub return_after_s: Option<u32>,
     /// Only use ECMs of this CAID. Default: the first CAID the softcams accept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caid: Option<Caid>,

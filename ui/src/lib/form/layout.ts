@@ -44,7 +44,8 @@ export const PRIMARY: Record<string, string[]> = {
   // Descrambling of an input: the key or the softcams first; secrets are write-only fields.
   'Descramble:biss': ['key', 'checksum', 'on_missing_key'],
   'Descramble:biss_e': ['esw', 'id', 'on_missing_key'],
-  'Descramble:cam': ['cams', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
+  // The softcams (a primary and backups) and how they share the work first; the failover tunables, CAID and PID under "More options".
+  'Descramble:cam': ['cams', 'mode', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
   Processing: ['set_pnr', 'set_tsid', 'set_onid', 'service', 'pid_layout', 'pid_map', 'drop_pids', 'keep_pids', 'languages', 'psi'],
   StreamEpg: ['source', 'channel', 'xmltv_id'],
   PlayPolicy: ['require', 'allow', 'backend'],

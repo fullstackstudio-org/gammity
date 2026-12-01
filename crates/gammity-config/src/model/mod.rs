@@ -41,10 +41,10 @@ pub use auth::{
     PlayRequire, Require2fa, Role, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp,
 };
 pub use cas::{
-    BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,
-    CasFail, CiDescramble, DEFAULT_NEWCAMD_DES_KEY, Descramble, DescrambleSource, Ecmg,
-    EffectiveDescramble, Emmg, EmmgProtocol, NoDescramble, OnMissingKey, OutputScramble, Scramble,
-    ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
+    BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble,
+    CamMode, Cas, CasFail, CiDescramble, DEFAULT_NEWCAMD_DES_KEY, Descramble, DescrambleSource,
+    Ecmg, EffectiveDescramble, Emmg, EmmgProtocol, NoDescramble, OnMissingKey, OutputScramble,
+    Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     effective_descramble, hex_bytes,
 };
 pub use cluster::{

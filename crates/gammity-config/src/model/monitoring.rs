@@ -266,6 +266,14 @@ pub enum WebhookEvent {
     /// keeps running its last good config. The stream is empty, `input` names the shared
     /// revision, `reason` why.
     ClusterConfigOutOfSync,
+    /// A softcam input switched to a backup softcam because the softcam in charge failed
+    /// (time-outs, empty answers or a lost connection). `input` names the stream's input,
+    /// `from` the softcam that failed, `reason` the new softcam and why.
+    SoftcamFailover,
+    /// A softcam input is served by an earlier (preferred) softcam again after the softcam in
+    /// charge had failed. `input` names the stream's input, `from` the softcam that was in
+    /// charge, `reason` the softcam that took over again.
+    SoftcamRecovered,
 }
 
 impl WebhookEvent {
@@ -301,6 +309,8 @@ impl WebhookEvent {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::SoftcamFailover => "softcam_failover",
+            Self::SoftcamRecovered => "softcam_recovered",
         }
     }
 
@@ -321,7 +331,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -350,6 +360,8 @@ impl WebhookEvent {
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
         Self::ClusterConfigOutOfSync,
+        Self::SoftcamFailover,
+        Self::SoftcamRecovered,
     ];
 }
 
