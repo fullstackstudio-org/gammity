@@ -4453,6 +4453,17 @@
                 "null"
               ]
             },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
+            },
             "t2mi": {
               "anyOf": [
                 {
@@ -4527,6 +4538,13 @@
               "description": "Input id, unique within the stream.",
               "type": "string"
             },
+            "mirrors": {
+              "description": "Alternate URLs with the same content (other CDN edges or hosts). A failing request\nmoves to the next healthy one; the URLs are scored by their recent results.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "pnr": {
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
@@ -4552,6 +4570,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "t2mi": {
               "anyOf": [
@@ -4605,6 +4634,14 @@
           "additionalProperties": false,
           "description": "HLS playlist.",
           "properties": {
+            "abr": {
+              "description": "Adaptive variant choice: when segments download at less than 1.2 times real time for\nthree segments in a row, play the next lower variant of the master playlist; go back\nup after a healthy minute. Off by default (the configured `variant` is kept).",
+              "type": "boolean"
+            },
+            "cache_buster": {
+              "description": "When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get\npast a cache. Never done to a URL that has a query (it may be signed). Off by default.",
+              "type": "boolean"
+            },
             "descramble": {
               "anyOf": [
                 {
@@ -4639,6 +4676,13 @@
               "minimum": 1,
               "type": "integer"
             },
+            "mirrors": {
+              "description": "Alternate URLs with the same content (other CDN edges or hosts). A failing request\nmoves to the next healthy one; the URLs are scored by their recent results.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "pnr": {
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
@@ -4664,6 +4708,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4822,6 +4877,17 @@
                 }
               ],
               "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply."
+            },
+            "stable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "statsout_s": {
               "description": "Log the libsrt statistics of the connection every this many seconds as one JSON line\n(log target `gammity::srt::stats`).",
@@ -10057,6 +10123,74 @@
         }
       ]
     },
+    "StableMode": {
+      "additionalProperties": false,
+      "description": "Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,\npaced by the source's own PCR, so stalls, slow segments and short outages are absorbed.",
+      "properties": {
+        "delay_s": {
+          "default": 15,
+          "description": "How far (seconds) the output runs behind the source: the size of the buffer that\nabsorbs stalls.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "hold_s": {
+          "default": 5,
+          "description": "Seconds without output when the buffer runs dry, before the input counts as failed\nand the normal failover takes over.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_bitrate_mbps": {
+          "default": 20,
+          "description": "Bit-rate cap (Mbit/s) that bounds the memory of the buffer: it never holds more than\n`max_delay_s` times this rate; beyond it the oldest data is dropped at a keyframe.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_delay_s": {
+          "description": "When the buffer holds more than this (seconds), after an outage, it skips forward to\n`delay_s` at a keyframe. Default: twice `delay_s`.",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 11,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "redundant": {
+          "description": "Other inputs of this stream (ids) with the same programme, fetched at the same time\nand merged with this one per GOP: the first complete, error-free GOP wins, so a loss\non one source does not reach the output. Sources whose timestamps do not line up\n(different encoders) are used as a hot standby instead.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refill": {
+          "$ref": "#/$defs/StableRefill",
+          "default": "half",
+          "description": "How far the buffer refills after it ran dry before the output continues: `half` (half\nthe delay, a short pause) or `full` (the whole delay, full protection again)."
+        }
+      },
+      "type": "object"
+    },
+    "StableRefill": {
+      "description": "Refill level of a stable input after its buffer ran dry.",
+      "oneOf": [
+        {
+          "const": "half",
+          "description": "Half the delay.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "The whole delay.",
+          "type": "string"
+        }
+      ]
+    },
     "StaticToken": {
       "additionalProperties": false,
       "description": "A token of a static access backend.",
@@ -12576,6 +12710,21 @@
         {
           "const": "cluster_config_out_of_sync",
           "description": "This node refused the shared config of the cluster (it does not validate here) and\nkeeps running its last good config. The stream is empty, `input` names the shared\nrevision, `reason` why.",
+          "type": "string"
+        },
+        {
+          "const": "input_stalled",
+          "description": "A stable input delivered nothing for longer than its `hold_s`; the normal failover\ntakes over. `input` names the input.",
+          "type": "string"
+        },
+        {
+          "const": "mirror_down",
+          "description": "A mirror (or the main URL) of an HLS or HTTP input failed twice in a row and is\nskipped for a while. `input` names the input, `reason` the host.",
+          "type": "string"
+        },
+        {
+          "const": "buffer_underrun",
+          "description": "The delay buffer of a stable input ran dry; the output holds until it refills.\n`input` names the input.",
           "type": "string"
         }
       ]

@@ -53,6 +53,15 @@ impl SourceKey {
         }
     }
 
+    /// A key with an explicit display form (which must hold no secrets), for keys composed
+    /// of other keys.
+    pub fn with_display(key: impl AsRef<str>, display: impl AsRef<str>) -> Self {
+        Self {
+            identity: Arc::from(key.as_ref()),
+            display: Arc::from(display.as_ref()),
+        }
+    }
+
     /// The full key, for identity only. Never log or expose it: use [`Self::display`].
     pub fn as_str(&self) -> &str {
         &self.identity
@@ -301,6 +310,16 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
     /// Where the sources of this factory publish the state of their T2-MI decapsulation, for
     /// factories with a `t2mi` setting; `None` for every other source.
     fn t2mi_slot(&self) -> Option<Arc<crate::t2mi::T2miSlot>> {
+        None
+    }
+
+    /// The fetch figures (segments, retries, mirrors) of a network driver that keeps them.
+    fn fetch_report(&self) -> Option<Arc<crate::stable::FetchReport>> {
+        None
+    }
+
+    /// The figures of a stable source ([`crate::stable::StableFactory`]).
+    fn stable_report(&self) -> Option<Arc<crate::stable::StableReport>> {
         None
     }
 }

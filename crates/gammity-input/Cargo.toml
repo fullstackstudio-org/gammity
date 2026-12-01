@@ -34,7 +34,7 @@ tracing.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 gammity-core = { workspace = true, features = ["test-util"] }
-tokio = { workspace = true, features = ["net", "time", "fs", "io-util", "rt", "rt-multi-thread", "macros", "sync"] }
+tokio = { workspace = true, features = ["net", "time", "fs", "io-util", "rt", "rt-multi-thread", "macros", "sync", "test-util"] }
 
 [lints]
 workspace = true

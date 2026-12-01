@@ -80,6 +80,12 @@ pub enum StreamEventKind {
     /// This node refused the shared config of the cluster and keeps its last good config
     /// (the stream is empty; `input` names the shared revision, `reason` why).
     ClusterConfigOutOfSync,
+    /// A stable input delivered nothing for longer than its hold time.
+    InputStalled,
+    /// A mirror of an HLS or HTTP input failed twice in a row and is skipped for a while.
+    MirrorDown,
+    /// The delay buffer of a stable input ran dry.
+    BufferUnderrun,
 }
 
 impl StreamEventKind {
@@ -107,6 +113,9 @@ impl StreamEventKind {
             Self::TranscoderDown => "transcoder_down",
             Self::TranscoderUp => "transcoder_up",
             Self::TranscoderSlow => "transcoder_slow",
+            Self::InputStalled => "input_stalled",
+            Self::MirrorDown => "mirror_down",
+            Self::BufferUnderrun => "buffer_underrun",
             Self::GpuDegraded => "gpu_degraded",
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",

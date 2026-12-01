@@ -21,6 +21,24 @@ All notable changes to gammity are documented in this file. The format is based 
   upstreams count as recorded. A source now keeps the programmes that have already ended of the channels of streams
   with a DVR archive, for the retention of the archive (at most 14 days), across refreshes, so past programmes stay
   listed.
+
+- Stable mode for unstable internet and CDN sources (task 13.13). `stable` on an `hls`, `http`, `srt` or `udp`
+  input puts a delay buffer (`delay_s`, default 15 s) between the input and the stream: the output plays behind live
+  at the rate of the source's PCR, so stalls, slow segments and short outages are absorbed; when the buffer runs dry
+  it holds for up to `hold_s` before the normal failover takes over, and after an outage it skips forward at a
+  keyframe only past `max_delay_s` (no speed-up). Continuity counters and timestamps stay continuous across
+  reconnects, skips and discontinuities. Memory is bounded by `max_delay_s` times `max_bitrate_mbps`.
+  `stable.redundant` merges other inputs of the stream with the same programme GOP by GOP: the first complete,
+  clean GOP wins, so a loss on one source does not reach the output; sources with other timestamps serve as hot
+  standby. HLS and HTTP inputs got `mirrors` (per-segment switching with health scoring), segment retries within the
+  buffer budget, every A/AAAA address of a host, connection reuse, stuck playlist detection, a master playlist reload
+  on 401/403/410 and (HLS, `abr: true`) an adaptive variant choice; HTTP-TS reconnects within 100 ms in stable mode.
+  The stream page shows a status line per input, the API `inputs[].stable` and `inputs[].fetch`, Prometheus
+  `gammity_input_stable_*`, `gammity_input_fetch_*` and `gammity_input_mirror_*`, and the events `input_stalled`,
+  `mirror_down` and `buffer_underrun`. `stable.refill` (`half`/`full`) sets how far the buffer refills after
+  it ran dry; `cache_buster` (HLS, off by default) adds a query parameter to a stuck playlist URL without a query.
+  Sources without a usable PCR, with a misplaced PCR or with a changed PMT are handled within the memory bound.
+  See `docs/inputs.md`, "Unstable internet sources".
 - Catch-up over the gammity link (task 15L.8). The publisher answers `GET /link/v1/streams/{id}/dvr/<file>` for
   every catch-up file (playlists, segments, timeshift, clip export, `recording_status.json`, thumbnails) to peers
   with the `dvr` share, through the normal archive code in a peer mode: no play policy, no viewer session, never

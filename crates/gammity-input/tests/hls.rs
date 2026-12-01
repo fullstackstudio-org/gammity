@@ -35,6 +35,8 @@ struct Response {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// Wait this long before answering (a slow link).
+    delay: Duration,
 }
 
 impl Response {
@@ -43,6 +45,7 @@ impl Response {
             status: 200,
             headers: Vec::new(),
             body: body.into(),
+            delay: Duration::ZERO,
         }
     }
 
@@ -51,6 +54,7 @@ impl Response {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            delay: Duration::ZERO,
         }
     }
 
@@ -59,6 +63,7 @@ impl Response {
             status: 302,
             headers: vec![("Location".into(), to.into())],
             body: Vec::new(),
+            delay: Duration::ZERO,
         }
     }
 }
@@ -126,6 +131,7 @@ async fn start_server(
                 let request = Request { path, head };
                 let response = handler(&request);
                 log.lock().unwrap().push(request);
+                tokio::time::sleep(response.delay).await;
                 let mut out = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                     response.status,
@@ -875,4 +881,105 @@ async fn a_hung_segment_times_out_and_is_skipped() {
     assert_eq!(got.len(), len);
     assert_eq!(stats.segments_failed.get(), 1);
     assert_eq!(stats.segments_fetched.get(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_token_reloads_the_master_playlist_and_continues() {
+    use gammity_core::SourceFactory;
+    let pieces = Arc::new(pieces());
+    let masters = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let (pieces, masters) = (Arc::clone(&pieces), Arc::clone(&masters));
+        start_server(move |r| {
+            let path = r.path.split('?').next().unwrap_or_default();
+            // Every master load hands out a new token; only the newest one is valid.
+            let token = masters.load(Ordering::SeqCst);
+            let valid = r.path.ends_with(&format!("tok={token}"));
+            match path {
+                "/master.m3u8" => {
+                    let next = masters.fetch_add(1, Ordering::SeqCst) + 1;
+                    Response::ok(format!(
+                        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nmedia.m3u8?tok={next}\n"
+                    ))
+                }
+                "/media.m3u8" if valid => Response::ok(playlist(
+                    1,
+                    0,
+                    &[
+                        &extinf(0.2, &format!("s0.ts?tok={token}")),
+                        &extinf(0.2, &format!("s1.ts?tok={token}")),
+                        &extinf(0.2, &format!("s2.ts?tok={token}")),
+                    ],
+                    true,
+                )),
+                // The token of the first master load expires right after s0.
+                "/s1.ts" if token == 1 => Response::status(403),
+                p if valid => match p.strip_prefix("/s").and_then(|s| s.strip_suffix(".ts")) {
+                    Some(i) => Response::ok(pieces[i.parse::<usize>().unwrap()].clone()),
+                    None => Response::status(404),
+                },
+                _ => Response::status(403),
+            }
+        })
+        .await
+    };
+    let factory = HlsFactory::new(&hls_input(
+        server.url("/master.m3u8"),
+        serde_json::json!({}),
+    ))
+    .unwrap();
+    let stats = stats_of(&factory);
+    let report = factory.fetch_report().unwrap();
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let parts = [&pieces[0], &pieces[1], &pieces[2]];
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let (got, _, _) = collect(&mut sub, len, Duration::from_secs(10)).await;
+    assert_eq!(got.len(), len);
+    assert_eq!(got, concat(&parts));
+    assert_eq!(stats.segments_failed.get(), 0);
+    assert!(masters.load(Ordering::SeqCst) >= 2);
+    assert!(report.refetches.get() >= 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_but_working_link_plays_every_segment() {
+    // A 6 s segment that takes 5 s to arrive: slow, but in time. Every attempt may take the
+    // whole segment_timeout_s (10 s); the retry budget does not cut it short.
+    let pieces = Arc::new(pieces());
+    let server = {
+        let pieces = Arc::clone(&pieces);
+        start_server(move |r| match r.path.as_str() {
+            "/slow.m3u8" => Response::ok(playlist(
+                6,
+                0,
+                &[&extinf(6.0, "s0.ts"), &extinf(6.0, "s1.ts")],
+                true,
+            )),
+            p => match p.strip_prefix("/s").and_then(|s| s.strip_suffix(".ts")) {
+                Some(i) => {
+                    let mut r = Response::ok(pieces[i.parse::<usize>().unwrap()].clone());
+                    r.delay = Duration::from_secs(5);
+                    r
+                }
+                None => Response::status(404),
+            },
+        })
+        .await
+    };
+    let factory =
+        HlsFactory::new(&hls_input(server.url("/slow.m3u8"), serde_json::json!({}))).unwrap();
+    let stats = stats_of(&factory);
+    let reg = registry();
+    let mut sub = subscribe(&reg, factory);
+    let len = pieces[0].len();
+    // Five seconds to arrive, then paced over its six.
+    let (got, _, _) = collect(&mut sub, len, Duration::from_secs(14)).await;
+    assert_eq!(got.len(), len);
+    assert_eq!(stats.segments_failed.get(), 0);
+    assert_eq!(
+        server.count("/s0.ts"),
+        1,
+        "no retry of a download in progress"
+    );
 }

@@ -5787,6 +5787,71 @@
         }
       ]
     },
+    "FetchInfo": {
+      "description": "Fetch figures of an HLS or HTTP input.",
+      "properties": {
+        "mirrors": {
+          "description": "The URL and its mirrors, as scored.",
+          "items": {
+            "$ref": "#/$defs/MirrorInfo"
+          },
+          "type": "array"
+        },
+        "reconnects": {
+          "description": "Reconnects of the whole input.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refetches": {
+          "description": "Playlists fetched again out of turn (stuck playlist, expired token).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retries": {
+          "description": "Requests repeated after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segment_failures": {
+          "description": "Segments given up after their retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segments": {
+          "description": "Segments (HLS) or connections (HTTP) that delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stuck_playlists": {
+          "description": "Times the playlist did not advance in time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "variant_switches": {
+          "description": "Variant changes of the adaptive choice.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "segments",
+        "segment_failures",
+        "retries",
+        "refetches",
+        "stuck_playlists",
+        "reconnects",
+        "variant_switches",
+        "mirrors"
+      ],
+      "type": "object"
+    },
     "FfmpegInfo": {
       "description": "What was found about ffmpeg itself.",
       "properties": {
@@ -6484,6 +6549,17 @@
             "null"
           ]
         },
+        "fetch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fetch figures of an HLS or HTTP input (segments, retries, mirrors)."
+        },
         "health": {
           "$ref": "#/$defs/InputHealth",
           "description": "Health as the failover controller sees it."
@@ -6525,6 +6601,17 @@
         "signal": {
           "description": "Data arrives on this input.",
           "type": "boolean"
+        },
+        "stable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StableInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stable mode of this input (delay buffer, redundant sources), when it has `stable`."
         },
         "t2mi": {
           "anyOf": [
@@ -8185,6 +8272,50 @@
       "required": [
         "role",
         "auth_enabled"
+      ],
+      "type": "object"
+    },
+    "MirrorInfo": {
+      "description": "One URL (the main URL or a mirror) of an input.",
+      "properties": {
+        "active": {
+          "description": "The last request went here.",
+          "type": "boolean"
+        },
+        "failures": {
+          "description": "Requests that failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "description": "Host and port.",
+          "type": "string"
+        },
+        "score": {
+          "description": "Health score, 0 to 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "successes": {
+          "description": "Requests that succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "up": {
+          "description": "Usable (not in its penalty time).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "up",
+        "score",
+        "successes",
+        "failures",
+        "active"
       ],
       "type": "object"
     },
@@ -14126,6 +14257,191 @@
         "failed_over"
       ],
       "type": "object"
+    },
+    "StableInfo": {
+      "description": "The stable mode of an input: its delay buffer and, with redundant sources, the merge.",
+      "properties": {
+        "buffer_bytes": {
+          "description": "Bytes held by the buffer.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "buffer_ms": {
+          "description": "Media held ahead of playout, in milliseconds (the current delay).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capped": {
+          "description": "The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay.",
+          "type": "boolean"
+        },
+        "chosen": {
+          "description": "Index into `sources` of the source of the GOP played last.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "damaged": {
+          "description": "Damaged GOPs played because no source had a clean one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "Target delay, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "description": "GOPs missing on every source.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "description": "The most the buffer may hold (`max_delay_s` times the bit-rate cap).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skips": {
+          "description": "Times the buffer skipped forward to the delay after an outage.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sources": {
+          "description": "The sources: the input itself first, then its redundant partners.",
+          "items": {
+            "$ref": "#/$defs/StableSourceInfo"
+          },
+          "type": "array"
+        },
+        "stall_s": {
+          "description": "Seconds spent holding after underruns.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "standby_switches": {
+          "description": "Hot-standby switches to a source whose timestamps do not line up.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/StableState",
+          "description": "Playout state."
+        },
+        "underruns": {
+          "description": "Times the buffer ran dry while playing.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "untimed_packets": {
+          "description": "Packets timed by the estimated bit rate because the source sent no usable PCR.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "delay_ms",
+        "buffer_ms",
+        "buffer_bytes",
+        "max_bytes",
+        "underruns",
+        "stall_s",
+        "skips",
+        "gaps",
+        "damaged",
+        "standby_switches",
+        "chosen",
+        "capped",
+        "untimed_packets",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "StableSourceInfo": {
+      "description": "One source of a stable input.",
+      "properties": {
+        "alignment": {
+          "description": "`aligned` (its GOPs line up with the others), `unaligned` (hot standby only) or\n`unknown`.",
+          "type": "string"
+        },
+        "cc_errors": {
+          "description": "Continuity errors on the way in.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fetch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fetch figures of this source (HLS or HTTP), including its mirrors."
+        },
+        "label": {
+          "description": "The source (URL without credentials).",
+          "type": "string"
+        },
+        "running": {
+          "description": "The source delivers.",
+          "type": "boolean"
+        },
+        "units": {
+          "description": "GOPs that arrived.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "won": {
+          "description": "GOPs that went to the output.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "label",
+        "running",
+        "alignment",
+        "units",
+        "won",
+        "cc_errors"
+      ],
+      "type": "object"
+    },
+    "StableState": {
+      "description": "Playout state of a stable input.",
+      "oneOf": [
+        {
+          "const": "filling",
+          "description": "Filling the buffer to the delay.",
+          "type": "string"
+        },
+        {
+          "const": "playing",
+          "description": "Playing behind live.",
+          "type": "string"
+        },
+        {
+          "const": "holding",
+          "description": "The buffer ran dry; holding until it holds half the delay again.",
+          "type": "string"
+        }
+      ]
     },
     "StateCount": {
       "description": "How many nodes are in one state.",

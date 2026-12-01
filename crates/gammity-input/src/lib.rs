@@ -35,6 +35,7 @@ macro_rules! info_on_air {
     };
 }
 
+mod fetch;
 mod file;
 mod hls;
 mod hls_playlist;
@@ -117,6 +118,40 @@ pub fn factory_for_stream(
         )),
         other => factory_for(other),
     }
+}
+
+/// Builds the factory of a source that feeds a stable group (`stable.redundant`): like
+/// [`factory_for_stream`], but the driver runs in stable mode (it delivers as fast as it
+/// fetches and leaves pacing and continuity to the stable source) even when the input has no
+/// `stable` block of its own.
+pub fn stable_member_factory(
+    stream: &str,
+    input: &Input,
+    gate: &gammity_core::AccessGate,
+) -> Result<Arc<dyn SourceFactory>, InputError> {
+    let mut input = input.clone();
+    match &mut input {
+        Input::Hls(i) => {
+            i.stable
+                .get_or_insert_with(Default::default)
+                .redundant
+                .clear();
+        }
+        Input::Http(i) => {
+            i.stable
+                .get_or_insert_with(Default::default)
+                .redundant
+                .clear();
+        }
+        Input::Udp(_) | Input::Srt(_) => {}
+        other => {
+            return Err(InputError::Invalid(format!(
+                "a {} input cannot be merged",
+                other.kind()
+            )));
+        }
+    }
+    factory_for_stream(stream, &input, gate)
 }
 
 /// Builds the source factory for a configured input.

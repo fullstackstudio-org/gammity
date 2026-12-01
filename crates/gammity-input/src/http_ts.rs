@@ -1,4 +1,9 @@
 //! HTTP(S) MPEG-TS source: one long-running GET, reconnecting with backoff.
+//!
+//! With `mirrors` every reconnect goes to the best mirror that is up (see [`crate::fetch`]);
+//! a failed connection counts against its mirror. In stable mode the reconnect starts after
+//! 100 ms and backs off to at most 5 s (the stable source covers the gap and keeps the
+//! output continuous across the reconnect).
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Once};
@@ -8,6 +13,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::HttpInput;
 use gammity_core::repeat::{RetryLog, RetryNote};
+use gammity_core::stable::FetchReport;
 use gammity_core::stats::Counter;
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
@@ -16,6 +22,7 @@ use gammity_ts::aligner::{Aligned, TsAligner};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Url};
 
+use crate::fetch::{Mirrors, POOL_IDLE, RotatingResolver, TCP_KEEPALIVE};
 use crate::{AlignStats, AlignerSync, InputError};
 
 /// Largest wait between two connection attempts.
@@ -26,6 +33,10 @@ const MIN_BACKOFF: Duration = Duration::from_millis(100);
 const DEFAULT_STALL_S: u32 = 5;
 /// Redirects followed per request (Security Considerations: at most 5).
 const MAX_REDIRECTS: usize = 5;
+/// First reconnect delay in stable mode.
+const STABLE_BACKOFF: Duration = Duration::from_millis(100);
+/// Longest reconnect delay in stable mode.
+const STABLE_MAX_BACKOFF: Duration = Duration::from_secs(5);
 
 /// Counters of an HTTP source; they survive restarts of the source.
 #[derive(Debug, Default)]
@@ -47,8 +58,10 @@ pub struct HttpStats {
 pub struct HttpFactory {
     input: HttpInput,
     url: Url,
+    mirrors: Vec<Url>,
     key: SourceKey,
     stats: Arc<HttpStats>,
+    report: Arc<FetchReport>,
     t2mi: Option<(gammity_config::model::T2mi, Arc<gammity_core::T2miSlot>)>,
 }
 
@@ -58,20 +71,31 @@ impl HttpFactory {
     /// Secrets in the headers are not resolved here but on every (re)start, so a changed
     /// environment variable is picked up at the next reconnect.
     pub fn new(input: &HttpInput) -> Result<Self, InputError> {
-        let mut url =
-            Url::parse(&input.url).map_err(|e| InputError::Invalid(format!("invalid URL: {e}")))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(InputError::Invalid(
-                "URL must be http:// or https://".into(),
-            ));
-        }
-        url.set_fragment(None);
+        let parse = |raw: &str| {
+            let mut url =
+                Url::parse(raw).map_err(|e| InputError::Invalid(format!("invalid URL: {e}")))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(InputError::Invalid(
+                    "URL must be http:// or https://".into(),
+                ));
+            }
+            url.set_fragment(None);
+            Ok(url)
+        };
+        let url = parse(&input.url)?;
+        let mirrors = input
+            .mirrors
+            .iter()
+            .map(|m| parse(m))
+            .collect::<Result<Vec<_>, _>>()?;
         install_crypto_provider();
         Ok(Self {
-            key: key_of(&url, input),
+            key: key_of(&url, &mirrors, input),
             url,
+            mirrors,
             input: input.clone(),
             stats: Arc::new(HttpStats::default()),
+            report: FetchReport::new(),
             t2mi: input.t2mi.map(|t| (t, gammity_core::T2miSlot::new())),
         })
     }
@@ -86,7 +110,7 @@ impl HttpFactory {
 /// credentials, so only a keyed hash ([`crate::secret_hasher`]) of the raw (unresolved)
 /// values goes into the key. The URL itself may hold credentials too (`user:pass@`,
 /// `?token=`): [`SourceKey::new`] keeps them out of the display form used by logs.
-fn key_of(url: &Url, input: &HttpInput) -> SourceKey {
+fn key_of(url: &Url, mirrors: &[Url], input: &HttpInput) -> SourceKey {
     let mut key = url.to_string();
     let mut hasher = crate::secret_hasher();
     let mut custom = false;
@@ -101,6 +125,14 @@ fn key_of(url: &Url, input: &HttpInput) -> SourceKey {
     }
     if !input.tls_verify {
         "insecure".hash(&mut hasher);
+        custom = true;
+    }
+    for m in mirrors {
+        m.as_str().hash(&mut hasher);
+        custom = true;
+    }
+    if input.stable.is_some() {
+        "stable".hash(&mut hasher);
         custom = true;
     }
     if custom {
@@ -145,15 +177,32 @@ impl SourceFactory for HttpFactory {
                 self.input.timeout_s.unwrap_or(DEFAULT_STALL_S).max(1),
             )))
             .danger_accept_invalid_certs(!self.input.tls_verify)
+            .pool_idle_timeout(POOL_IDLE)
+            .tcp_keepalive(TCP_KEEPALIVE)
+            .dns_resolver(RotatingResolver::new())
             .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
             .build()
             .map_err(|e| SourceError::Other(format!("cannot build HTTP client: {e}")))?;
+        let stable = self.input.stable.is_some();
+        let (base_delay, max_delay) = if stable {
+            (STABLE_BACKOFF, STABLE_MAX_BACKOFF)
+        } else {
+            (
+                Duration::from_secs(u64::from(self.input.reconnect_delay_s)).max(MIN_BACKOFF),
+                MAX_BACKOFF,
+            )
+        };
         Ok(Box::new(HttpSource {
             client,
-            url: self.url.clone(),
-            base_delay: Duration::from_secs(u64::from(self.input.reconnect_delay_s))
-                .max(MIN_BACKOFF),
+            mirrors: Mirrors::new(
+                self.url.clone(),
+                self.mirrors.clone(),
+                Arc::clone(&self.report),
+            ),
+            base_delay,
+            max_delay,
             stats: Arc::clone(&self.stats),
+            report: Arc::clone(&self.report),
             reader: TsBodyReader::new(
                 self.t2mi
                     .as_ref()
@@ -165,13 +214,19 @@ impl SourceFactory for HttpFactory {
     fn t2mi_slot(&self) -> Option<Arc<gammity_core::T2miSlot>> {
         self.t2mi.as_ref().map(|(_, slot)| Arc::clone(slot))
     }
+
+    fn fetch_report(&self) -> Option<Arc<FetchReport>> {
+        Some(Arc::clone(&self.report))
+    }
 }
 
 struct HttpSource {
     client: Client,
-    url: Url,
+    mirrors: Mirrors,
     base_delay: Duration,
+    max_delay: Duration,
     stats: Arc<HttpStats>,
+    report: Arc<FetchReport>,
     reader: TsBodyReader,
 }
 
@@ -193,10 +248,18 @@ impl Source for HttpSource {
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
-            match self.connection(&ctx).await {
+            let mirror = self.mirrors.best(tokio::time::Instant::now());
+            match self.connection(&ctx, mirror).await {
                 Ended::Cancelled => return Ok(()),
                 Ended::Lost { reason, got_data } => {
                     self.stats.disconnects.inc();
+                    self.report.reconnects.inc();
+                    if got_data {
+                        self.mirrors.success(mirror);
+                    } else {
+                        self.mirrors.failure(mirror, tokio::time::Instant::now());
+                        self.report.retries.inc();
+                    }
                     if got_data {
                         delay = self.base_delay;
                         retry_log.recovered();
@@ -218,7 +281,7 @@ impl Source for HttpSource {
                         () = ctx.cancel.cancelled() => return Ok(()),
                         () = tokio::time::sleep(delay) => {}
                     }
-                    delay = (delay * 2).min(MAX_BACKOFF.max(self.base_delay));
+                    delay = (delay * 2).min(self.max_delay.max(self.base_delay));
                 }
             }
         }
@@ -227,8 +290,8 @@ impl Source for HttpSource {
 
 impl HttpSource {
     /// One connection: request, stream the body, until it ends, fails or is cancelled.
-    async fn connection(&mut self, ctx: &SourceCtx) -> Ended {
-        let request = self.client.get(self.url.clone()).send();
+    async fn connection(&mut self, ctx: &SourceCtx, mirror: usize) -> Ended {
+        let request = self.client.get(self.mirrors.url(mirror).clone()).send();
         let mut response = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => return Ended::Cancelled,
@@ -242,6 +305,7 @@ impl HttpSource {
         }
 
         self.stats.connections.inc();
+        self.report.segments.inc();
         self.reader.reset();
         ctx.set_status(SourceStatus::Running);
         let mut got_data = false;

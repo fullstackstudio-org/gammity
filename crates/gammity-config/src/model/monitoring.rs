@@ -266,6 +266,15 @@ pub enum WebhookEvent {
     /// keeps running its last good config. The stream is empty, `input` names the shared
     /// revision, `reason` why.
     ClusterConfigOutOfSync,
+    /// A stable input delivered nothing for longer than its `hold_s`; the normal failover
+    /// takes over. `input` names the input.
+    InputStalled,
+    /// A mirror (or the main URL) of an HLS or HTTP input failed twice in a row and is
+    /// skipped for a while. `input` names the input, `reason` the host.
+    MirrorDown,
+    /// The delay buffer of a stable input ran dry; the output holds until it refills.
+    /// `input` names the input.
+    BufferUnderrun,
 }
 
 impl WebhookEvent {
@@ -301,6 +310,9 @@ impl WebhookEvent {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::InputStalled => "input_stalled",
+            Self::MirrorDown => "mirror_down",
+            Self::BufferUnderrun => "buffer_underrun",
         }
     }
 
@@ -321,7 +333,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 31] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -350,6 +362,9 @@ impl WebhookEvent {
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
         Self::ClusterConfigOutOfSync,
+        Self::InputStalled,
+        Self::MirrorDown,
+        Self::BufferUnderrun,
     ];
 }
 

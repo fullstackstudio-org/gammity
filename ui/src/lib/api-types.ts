@@ -1780,6 +1780,26 @@ export interface ExporterTestResult {
 /** Inner FEC / code rate. */
 export type Fec = "auto" | "none" | "1/2" | "1/3" | "1/4" | "2/3" | "2/5" | "3/4" | "3/5" | "4/5" | "5/6" | "7/8" | "8/9" | "9/10";
 
+/** Fetch figures of an HLS or HTTP input. */
+export interface FetchInfo {
+  /** The URL and its mirrors, as scored. */
+  mirrors: MirrorInfo[];
+  /** Reconnects of the whole input. */
+  reconnects: number;
+  /** Playlists fetched again out of turn (stuck playlist, expired token). */
+  refetches: number;
+  /** Requests repeated after a failure. */
+  retries: number;
+  /** Segments given up after their retries. */
+  segment_failures: number;
+  /** Segments (HLS) or connections (HTTP) that delivered. */
+  segments: number;
+  /** Times the playlist did not advance in time. */
+  stuck_playlists: number;
+  /** Variant changes of the adaptive choice. */
+  variant_switches: number;
+}
+
 /** What was found about ffmpeg itself. */
 export interface FfmpegInfo {
   /** Why ffmpeg could not be probed (not found, not running); everything below is then empty. */
@@ -1985,6 +2005,8 @@ export interface InputInfo {
   enabled: boolean;
   /** Why the input cannot be used. */
   error?: string | null;
+  /** Fetch figures of an HLS or HTTP input (segments, retries, mirrors). */
+  fetch?: FetchInfo | null;
   /** Health as the failover controller sees it. */
   health: InputHealth;
   /** Why the input is unhealthy (`no_data`, `no_psi`, `scrambled`, `cc_errors`). */
@@ -2002,6 +2024,8 @@ export interface InputInfo {
   running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
+  /** Stable mode of this input (delay buffer, redundant sources), when it has `stable`. */
+  stable?: StableInfo | null;
   /** T2-MI decapsulation of this input, when it has `t2mi`. */
   t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
@@ -2566,6 +2590,22 @@ export interface MeInfo {
   two_factor_setup_required?: boolean;
   /** User (or API token) name. */
   user?: string | null;
+}
+
+/** One URL (the main URL or a mirror) of an input. */
+export interface MirrorInfo {
+  /** The last request went here. */
+  active: boolean;
+  /** Requests that failed. */
+  failures: number;
+  /** Host and port. */
+  host: string;
+  /** Health score, 0 to 100. */
+  score: number;
+  /** Requests that succeeded. */
+  successes: number;
+  /** Usable (not in its penalty time). */
+  up: boolean;
 }
 
 /** Answer of `GET /monitoring`. */
@@ -4299,6 +4339,62 @@ export interface SoftcamUser {
   /** Stream id. */
   stream: string;
 }
+
+/** The stable mode of an input: its delay buffer and, with redundant sources, the merge. */
+export interface StableInfo {
+  /** Bytes held by the buffer. */
+  buffer_bytes: number;
+  /** Media held ahead of playout, in milliseconds (the current delay). */
+  buffer_ms: number;
+  /** The bit rate is above `max_bitrate_mbps`: the buffer holds less than the delay. */
+  capped: boolean;
+  /** Index into `sources` of the source of the GOP played last. */
+  chosen: number;
+  /** Damaged GOPs played because no source had a clean one. */
+  damaged: number;
+  /** Target delay, in milliseconds. */
+  delay_ms: number;
+  /** GOPs missing on every source. */
+  gaps: number;
+  /** The most the buffer may hold (`max_delay_s` times the bit-rate cap). */
+  max_bytes: number;
+  /** Times the buffer skipped forward to the delay after an outage. */
+  skips: number;
+  /** The sources: the input itself first, then its redundant partners. */
+  sources: StableSourceInfo[];
+  /** Seconds spent holding after underruns. */
+  stall_s: number;
+  /** Hot-standby switches to a source whose timestamps do not line up. */
+  standby_switches: number;
+  /** Playout state. */
+  state: StableState;
+  /** Times the buffer ran dry while playing. */
+  underruns: number;
+  /** Packets timed by the estimated bit rate because the source sent no usable PCR. */
+  untimed_packets: number;
+}
+
+/** One source of a stable input. */
+export interface StableSourceInfo {
+  /** `aligned` (its GOPs line up with the others), `unaligned` (hot standby only) or
+   * `unknown`. */
+  alignment: string;
+  /** Continuity errors on the way in. */
+  cc_errors: number;
+  /** Fetch figures of this source (HLS or HTTP), including its mirrors. */
+  fetch?: FetchInfo | null;
+  /** The source (URL without credentials). */
+  label: string;
+  /** The source delivers. */
+  running: boolean;
+  /** GOPs that arrived. */
+  units: number;
+  /** GOPs that went to the output. */
+  won: number;
+}
+
+/** Playout state of a stable input. */
+export type StableState = "filling" | "playing" | "holding";
 
 /** How many nodes are in one state. */
 export interface StateCount {

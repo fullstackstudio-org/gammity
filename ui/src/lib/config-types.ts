@@ -1310,6 +1310,10 @@ export type Input = {
   socket_buffer_kb?: number | null;
   /** Source address for source-specific multicast (SSM). */
   source?: string | null;
+  /** Stable mode for an unstable source: a delay buffer between the input and the stream,
+   * paced by the source's PCR, and optionally redundant sources merged with this one. See
+   * docs/inputs.md, "Unstable internet sources". */
+  stable?: StableMode | null;
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
   t2mi?: T2mi | null;
@@ -1330,12 +1334,19 @@ export type Input = {
   headers?: Record<string, Secret>;
   /** Input id, unique within the stream. */
   id: string;
+  /** Alternate URLs with the same content (other CDN edges or hosts). A failing request
+   * moves to the next healthy one; the URLs are scored by their recent results. */
+  mirrors?: string[];
   /** Program number to select from a multi-program source. */
   pnr?: number | null;
   /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
   priority?: number | null;
   /** Seconds to wait before reconnecting. */
   reconnect_delay_s?: number;
+  /** Stable mode for an unstable source: a delay buffer between the input and the stream,
+   * paced by the source's PCR, and optionally redundant sources merged with this one. See
+   * docs/inputs.md, "Unstable internet sources". */
+  stable?: StableMode | null;
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
   t2mi?: T2mi | null;
@@ -1349,6 +1360,13 @@ export type Input = {
   /** Value of the `User-Agent` header. */
   user_agent?: string | null;
 } | {
+  /** Adaptive variant choice: when segments download at less than 1.2 times real time for
+   * three segments in a row, play the next lower variant of the master playlist; go back
+   * up after a healthy minute. Off by default (the configured `variant` is kept). */
+  abr?: boolean;
+  /** When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get
+   * past a cache. Never done to a URL that has a query (it may be signed). Off by default. */
+  cache_buster?: boolean;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
@@ -1360,12 +1378,19 @@ export type Input = {
   id: string;
   /** How many segments from the live edge to start at. */
   live_edge_segments?: number;
+  /** Alternate URLs with the same content (other CDN edges or hosts). A failing request
+   * moves to the next healthy one; the URLs are scored by their recent results. */
+  mirrors?: string[];
   /** Program number to select from a multi-program source. */
   pnr?: number | null;
   /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
   priority?: number | null;
   /** Timeout for fetching one segment, in seconds. */
   segment_timeout_s?: number;
+  /** Stable mode for an unstable source: a delay buffer between the input and the stream,
+   * paced by the source's PCR, and optionally redundant sources merged with this one. See
+   * docs/inputs.md, "Unstable internet sources". */
+  stable?: StableMode | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "hls";
@@ -1409,6 +1434,10 @@ export type Input = {
   /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
    * `allow`, `deny` and `backend` apply. */
   publish?: PlayPolicy | null;
+  /** Stable mode for an unstable source: a delay buffer between the input and the stream,
+   * paced by the source's PCR, and optionally redundant sources merged with this one. See
+   * docs/inputs.md, "Unstable internet sources". */
+  stable?: StableMode | null;
   /** Log the libsrt statistics of the connection every this many seconds as one JSON line
    * (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
@@ -3035,6 +3064,34 @@ export type SoftcamType = "newcamd";
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
 
+/** Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,
+ * paced by the source's own PCR, so stalls, slow segments and short outages are absorbed. */
+export interface StableMode {
+  /** How far (seconds) the output runs behind the source: the size of the buffer that
+   * absorbs stalls. */
+  delay_s?: number;
+  /** Seconds without output when the buffer runs dry, before the input counts as failed
+   * and the normal failover takes over. */
+  hold_s?: number;
+  /** Bit-rate cap (Mbit/s) that bounds the memory of the buffer: it never holds more than
+   * `max_delay_s` times this rate; beyond it the oldest data is dropped at a keyframe. */
+  max_bitrate_mbps?: number;
+  /** When the buffer holds more than this (seconds), after an outage, it skips forward to
+   * `delay_s` at a keyframe. Default: twice `delay_s`. */
+  max_delay_s?: number | null;
+  /** Other inputs of this stream (ids) with the same programme, fetched at the same time
+   * and merged with this one per GOP: the first complete, error-free GOP wins, so a loss
+   * on one source does not reach the output. Sources whose timestamps do not line up
+   * (different encoders) are used as a hot standby instead. */
+  redundant?: string[];
+  /** How far the buffer refills after it ran dry before the output continues: `half` (half
+   * the delay, a short pause) or `full` (the whole delay, full protection again). */
+  refill?: StableRefill;
+}
+
+/** Refill level of a stable input after its buffer ran dry. */
+export type StableRefill = "half" | "full";
+
 /** A token of a static access backend. */
 export interface StaticToken {
   /** Expiry as Unix time in seconds; from then on the token is refused. */
@@ -3726,7 +3783,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "input_stalled" | "mirror_down" | "buffer_underrun";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

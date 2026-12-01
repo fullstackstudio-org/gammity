@@ -28,6 +28,7 @@
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import T2miPanel from '../../lib/components/T2miPanel.svelte';
+  import StableLine from '../../lib/components/StableLine.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -198,7 +199,7 @@
             </span>
             <button type="button" class="main" onclick={() => openDrawer(i)} aria-label="Edit input {String(item.id)}">
               <StatusMark status={state.mark} word={false} />
-              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="mono">{describeItem(item)}</span></span>
+              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="mono">{describeItem(item)}</span>{#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} inline />{/if}</span>
               <span class="state t-meta">{state.word}</span>
               <span class="rate num t-meta">{li?.analyzer ? bitrate(li.analyzer.bitrate_bps) : ''}</span>
               {#if problems > 0}<span class="badge bad" role="status">{problems} {problems === 1 ? 'problem' : 'problems'}</span>{/if}
@@ -262,6 +263,7 @@
             {#if detail}
               <InputStatus input={li} automatic={detail.backup.automatic} busy={st.switching !== null} onselect={(i) => st.selectInput(i)} />
             {/if}
+            {#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} />{/if}
             {#if li?.t2mi}<T2miPanel t2mi={li.t2mi} subject="input {li.id}" />{/if}
             {#if li?.descramble}<DescramblePanel input={li.id} d={li.descramble} active={li.active} />{/if}
             {#if current.type === 'rtmp' && current.mode !== 'caller'}

@@ -37,6 +37,7 @@ mod routes;
 pub mod scte35;
 pub mod session_stats;
 pub mod snapshot;
+mod stable_events;
 pub mod stats_hub;
 mod sys;
 pub mod tls;
