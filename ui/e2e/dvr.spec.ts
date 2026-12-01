@@ -18,6 +18,10 @@ async function login(page: Page, user: string) {
 test('the stream table has a DVR column: the archive of a recording stream, muted text for the rest', async ({ page }) => {
   await login(page, 'observer');
   await page.goto('/#/streams');
+  // DVR is one of the optional columns (Columns menu), off by default.
+  await expect(page.getByRole('columnheader', { name: 'DVR' })).toHaveCount(0);
+  await page.getByRole('button', { name: /^Columns/ }).click();
+  await page.getByRole('checkbox', { name: 'DVR' }).check();
   await expect(page.getByRole('columnheader', { name: 'DVR' })).toBeVisible();
   const recording = page.locator('tbody tr.row', { hasText: 'Second channel' });
   await expect(recording.locator('[data-dvr="recording"]')).toBeVisible({ timeout: 30_000 });

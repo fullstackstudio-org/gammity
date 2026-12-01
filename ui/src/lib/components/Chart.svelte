@@ -180,7 +180,8 @@
 </script>
 
 <div class="chart" bind:clientWidth={width}>
-  <ul class="legend">
+  <!-- One series needs no legend: the heading of the block names it. -->
+  <ul class="legend" class:single={series.length === 1}>
     {#each series as s (s.key)}
       <li>
         <svg width="22" height="8" aria-hidden="true">
@@ -224,7 +225,7 @@
       {#each series as s (s.key)}
         {@const p = path(s)}
         {#if p}
-          {#if s.area}<path d={p.area} fill={s.color} opacity="0.1" />{/if}
+          {#if s.area}<path d={p.area} fill={s.color} opacity="0.08" />{/if}
           <path d={p.line} fill="none" stroke={s.color} stroke-width="2" stroke-dasharray={s.dash} stroke-linejoin="round" stroke-linecap="round" />
         {/if}
       {/each}
@@ -258,7 +259,7 @@
     margin: 0 0 6px;
     padding: 0;
     list-style: none;
-    font-size: 13.5px;
+    font-size: var(--t-meta);
   }
   .legend li {
     display: inline-flex;
@@ -268,13 +269,16 @@
   .legend strong {
     font-weight: 600;
   }
+  .legend.single {
+    display: none;
+  }
   svg {
     display: block;
     touch-action: none;
   }
   .tick {
-    font-size: 12px;
-    fill: var(--muted);
+    font-size: var(--t-small);
+    fill: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
   .tick.unit {
@@ -283,10 +287,9 @@
   .empty {
     display: grid;
     place-items: center;
-    border: 1px dashed var(--line);
-    border-radius: 6px;
-    color: var(--muted);
-    font-size: 14px;
+    background: var(--sunk);
+    border-radius: var(--r-panel);
+    color: var(--ink-2);
     text-align: center;
     padding: 0 16px;
   }

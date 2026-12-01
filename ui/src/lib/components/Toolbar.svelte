@@ -130,6 +130,7 @@
   .prim {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--s-2);
   }
   @media (max-width: 640px) {

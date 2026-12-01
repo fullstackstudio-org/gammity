@@ -118,7 +118,7 @@ test('shift-click ticks a range, select-all follows the filter and Escape clears
   await login(page, 'admin');
   await page.goto('/#/streams');
   // Rows that just restarted would move to the top: keep the config order for the range.
-  await page.getByRole('checkbox', { name: 'Errors first' }).uncheck();
+  await page.getByLabel('Sort by').selectOption('config');
   await tick(page, 'Bulk A').click();
   await tick(page, 'Bulk C').click({ modifiers: ['Shift'] });
   await expect(bar(page)).toContainText('3 streams selected');
@@ -127,14 +127,14 @@ test('shift-click ticks a range, select-all follows the filter and Escape clears
   await expect(bar(page)).toHaveCount(0);
 
   // "Select all listed" takes what the search leaves.
-  await page.getByPlaceholder(/Filter by name/).fill('bulk');
+  await page.getByPlaceholder(/Search name/).fill('bulk');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).check();
   await expect(bar(page)).toContainText('3 streams selected');
-  await page.getByPlaceholder(/Filter by name/).fill('bulk-b');
+  await page.getByPlaceholder(/Search name/).fill('bulk-b');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).uncheck();
   await expect(bar(page)).toContainText('2 streams selected');
   await bar(page).getByRole('button', { name: 'Clear selection' }).click();
-  await page.getByPlaceholder(/Filter by name/).fill('');
+  await page.getByPlaceholder(/Search name/).fill('');
 });
 
 test('bulk tags are added in one change', async ({ page }) => {
@@ -331,7 +331,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
 test('bulk delete removes the streams in one reviewed change', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
-  await page.getByPlaceholder(/Filter by name/).fill('bulk');
+  await page.getByPlaceholder(/Search name/).fill('bulk');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).check();
   await expect(bar(page)).toContainText('3 streams selected');
   await bar(page).getByRole('button', { name: 'Delete…' }).click();

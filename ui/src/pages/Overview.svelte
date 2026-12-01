@@ -1,25 +1,137 @@
 <script lang="ts">
-  // Overview: the home page. Fleet tiles, two charts of the last hour and the error heatmap.
-  import { bitrate, bitrateParts, int } from '../lib/format';
+  // Overview: the start page. It answers one question: is anything off air or degraded right now,
+  // and why. The status board counts and shows every stream, Needs attention lists what is broken
+  // (streams, adapters, softcams, multiplexes) with the cause and since when, the heatmap shows
+  // the last hour of errors, and traffic and multiplexes sit below.
+  import { onMount } from 'svelte';
+  import { STATE_META } from '../lib/adapters';
+  import { auth } from '../lib/auth.svelte';
+  import { bitrate, capital, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { prefs } from '../lib/prefs.svelte';
+  import { adapterHref, muxHref, settingsHref, streamHref } from '../lib/router.svelte';
+  import { restartStream } from '../lib/streamactions';
+  import { inputWords } from '../lib/streaminput';
+  import { stateSince, trackStates } from '../lib/statesince';
+  import {
+    ATTENTION_RANK,
+    degradedReasons,
+    markOf,
+    statusOf,
+    type StatusKey,
+  } from '../lib/status';
+  import AttentionList, { type AttentionItem } from '../lib/components/AttentionList.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import Heatmap from '../lib/components/Heatmap.svelte';
   import MuxFill from '../lib/components/MuxFill.svelte';
-  import StatusMark from '../lib/components/StatusMark.svelte';
-  import { muxHref } from '../lib/router.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import Sparkline from '../lib/components/Sparkline.svelte';
+  import StatusBoard from '../lib/components/StatusBoard.svelte';
+  import StatusMark from '../lib/components/StatusMark.svelte';
 
   const sys = $derived(live.system);
-  const total = $derived(sys?.streams_total ?? live.streams.length);
-  const onair = $derived(sys?.streams_onair ?? 0);
-  const errors = $derived(sys?.streams_error ?? 0);
-  const clients = $derived(sys?.sessions ?? 0);
-  const inRate = $derived(bitrateParts(sys?.in_bps ?? 0));
-  const outRate = $derived(bitrateParts(sys?.out_bps ?? 0));
-
   const names = $derived(Object.fromEntries(live.streams.map((s) => [s.id, s.name])) as Record<string, string>);
+
+  // The adapter and softcam lists only flow while a page watches them.
+  onMount(() => {
+    live.watchAdapters();
+    live.watchCas();
+    return () => {
+      live.unwatchAdapters();
+      live.unwatchCas();
+    };
+  });
+
+  $effect.pre(() => trackStates(live.streams, live.now));
+
+  /** Streams that wait for their signal count as a problem after this long. */
+  const WAIT_GRACE_MS = 30_000;
+
+  const items = $derived.by((): AttentionItem[] => {
+    const rows: { rank: number; item: AttentionItem }[] = [];
+    const operate = auth.canOperate;
+
+    for (const s of live.streams) {
+      const key = statusOf(s);
+      if (key !== 'offair' && key !== 'degraded' && !(key === 'waiting' && s.status === 'starting')) continue;
+      const since = stateSince(s.id, key);
+      if (key === 'waiting' && (since === null || live.now - since < WAIT_GRACE_MS)) continue;
+      const input = inputWords(s)?.text;
+      const cause =
+        key === 'offair'
+          ? `${s.issue ? capital(s.issue) : 'No signal'}${input ? ` (${input})` : ''}`
+          : key === 'degraded'
+            ? capital(degradedReasons(s).join(', '))
+            : 'Waiting for the first signal';
+      rows.push({
+        rank: ATTENTION_RANK[key],
+        item: {
+          key: `stream:${s.id}`,
+          state: markOf(s),
+          word: key === 'offair' ? 'Off air' : undefined,
+          kind: 'Stream',
+          name: s.name,
+          cause,
+          sinceMs: since,
+          href: streamHref(s.id),
+          action: 'Open',
+          extra: key === 'offair' && operate && s.enabled ? { label: 'Restart', run: () => void restartStream(s.id, s.name) } : undefined,
+        },
+      });
+    }
+
+    for (const id of live.adapterOrder) {
+      const a = live.adapterRows[id];
+      if (!a || !a.enabled || !STATE_META[a.status.state]?.bad) continue;
+      rows.push({
+        rank: 0.5,
+        item: {
+          key: `adapter:${a.id}`,
+          state: 'error',
+          kind: 'Adapter',
+          name: a.name || a.id,
+          cause: a.status.error ? capital(a.status.error) : STATE_META[a.status.state].label,
+          sinceMs: a.status.since_ms,
+          href: adapterHref(a.id),
+          action: 'Open adapter',
+        },
+      });
+    }
+
+    for (const c of live.softcams) {
+      if (!c.enabled || (c.state !== 'down' && c.state !== 'login_failed')) continue;
+      rows.push({
+        rank: 0.6,
+        item: {
+          key: `softcam:${c.id}`,
+          state: 'error',
+          kind: 'Softcam',
+          name: c.name || c.id,
+          cause: c.last_error ? capital(c.last_error) : c.state === 'login_failed' ? 'Login failed' : 'Not connected',
+          href: settingsHref('dvb'),
+          action: 'Open settings',
+        },
+      });
+    }
+
+    for (const m of live.muxes) {
+      if (!m.enabled || m.status !== 'error') continue;
+      rows.push({
+        rank: 0.7,
+        item: {
+          key: `mux:${m.id}`,
+          state: 'error',
+          kind: 'Multiplex',
+          name: m.name,
+          cause: m.issue ? capital(m.issue) : 'No service on air',
+          href: muxHref(m.id),
+          action: 'Open',
+        },
+      });
+    }
+
+    // Worst first; within a rank the order of the config (stable).
+    return rows.sort((a, b) => a.rank - b.rank).map((r) => r.item);
+  });
 
   const HOUR = 60 * 60_000;
   const domain = $derived<[number, number]>([live.now - HOUR, live.now]);
@@ -27,311 +139,113 @@
   /** Closed minutes plus the live numbers as the last point, so the line reaches "now". */
   const points = $derived.by(() => {
     const times = live.history.map((b) => b.ts_ms + (b.seconds * 1000) / 2);
-    const onairs = live.history.map((b) => b.fleet.onair);
     const viewers = live.history.map((b) => b.fleet.clients);
     const ins = live.history.map((b) => b.fleet.in_bps);
     const outs = live.history.map((b) => b.fleet.out_bps);
     if (sys && times.length > 0) {
       times.push(live.now);
-      onairs.push(onair);
-      viewers.push(clients);
+      viewers.push(sys.sessions);
       ins.push(sys.in_bps);
       outs.push(sys.out_bps);
     }
-    return { times, onairs, viewers, ins, outs };
+    return { times, viewers, ins, outs };
   });
 
-
-  const countSeries = $derived<ChartSeries[]>([
-    {
-      key: 'onair',
-      label: 'Streams online',
-      color: 'var(--accent)',
-      values: points.onairs,
-      area: true,
-      format: (v) => int(v),
-    },
-    {
-      key: 'clients',
-      label: 'Viewers',
-      color: 'var(--series2)',
-      values: points.viewers,
-      axis: 'r',
-      dash: '6 4',
-      format: (v) => int(v),
-    },
-  ]);
-
   const netSeries = $derived<ChartSeries[]>([
-    {
-      key: 'in',
-      label: 'In',
-      color: 'var(--accent)',
-      values: points.ins,
-      area: true,
-      format: (v) => bitrate(v),
-    },
-    {
-      key: 'out',
-      label: 'Out',
-      color: 'var(--series2)',
-      values: points.outs,
-      dash: '6 4',
-      format: (v) => bitrate(v),
-    },
+    { key: 'in', label: 'In', color: 'var(--series-1)', values: points.ins, area: true, format: (v) => bitrate(v) },
+    { key: 'out', label: 'Out', color: 'var(--series-2)', values: points.outs, dash: '6 4', format: (v) => bitrate(v) },
+  ]);
+  const viewerSeries = $derived<ChartSeries[]>([
+    { key: 'clients', label: 'Viewers', color: 'var(--series-1)', values: points.viewers, area: true, format: (v) => int(v) },
   ]);
 
-  const onairSpark = $derived(live.history.map((b) => b.fleet.onair));
-  const clientSpark = $derived(live.history.map((b) => b.fleet.clients));
-
-  function showStreams(filter: 'all' | 'onair' | 'error') {
-    prefs.streamFilter = filter;
+  /** A count on the board opens the stream list on that state. */
+  function showStreams(next: StatusKey | 'all') {
+    prefs.streamFilter = next;
     window.location.hash = '#/streams';
   }
 </script>
 
-<PageHeader title="Overview" context="Fleet health now and over the last hour." />
+<PageHeader title="Overview" />
 
-<div class="page" class:stale={live.stale}>
-  <section class="fleet panel" aria-label="Summary">
-    <div class="stat">
-      <div class="t-label">Streams online</div>
-      <div class="big num">{int(onair)}<span class="of"> of {int(total)}</span></div>
-      <div class="foot">
-        <button type="button" class="link" onclick={() => showStreams('onair')}>Show online streams</button>
-        <Sparkline values={onairSpark} width={86} height={24} label="Streams online, last hour" />
-      </div>
+<div class="pg" class:stale={live.stale}>
+  <StatusBoard rows={live.streams} onfilter={showStreams} />
+
+  <section aria-labelledby="att-h" class="block">
+    <h2 id="att-h">Needs attention{#if items.length > 0}<span class="n num">{int(items.length)}</span>{/if}</h2>
+    <AttentionList {items} now={live.now} limit={12} emptyTitle={live.streams.length > 0 ? `All ${int(live.streams.length)} streams on air.` : 'Nothing needs attention.'} />
+  </section>
+
+  <section class="block" aria-label="Errors, last hour">
+    <Heatmap title="Errors, last hour" buckets={live.history} now={live.now} total={live.streams.length} {names} />
+  </section>
+
+  <section class="traffic">
+    <div class="block">
+      <h2>Traffic, last hour</h2>
+      <Chart
+        times={points.times}
+        series={netSeries}
+        {domain}
+        height={180}
+        left={{ kind: 'rate' }}
+        empty="The first data points arrive within a minute."
+        label="Inbound and outbound bandwidth in the last hour"
+      />
     </div>
-
-    <div class="stat" class:alarm={errors > 0}>
-      <div class="t-label">Streams with errors</div>
-      <div class="big num" class:bad={errors > 0}>
-        {#if errors > 0}
-          <svg width="16" height="16" viewBox="0 0 10 10" aria-hidden="true" class="shape"><rect x="0.75" y="0.75" width="8.5" height="8.5" fill="var(--alarm)" /></svg>
-        {/if}
-        {int(errors)}
-      </div>
-      <div class="foot">
-        {#if errors > 0}
-          <button type="button" class="link bad" onclick={() => showStreams('error')}>Show streams with errors</button>
-        {:else}
-          <span class="ok">
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4.5" fill="var(--onair)" /></svg>
-            All clear
-          </span>
-        {/if}
-      </div>
-    </div>
-
-    <div class="stat">
-      <div class="t-label">Viewers</div>
-      <div class="big num">{int(clients)}</div>
-      <div class="foot">
-        <span class="t-small">Active sessions</span>
-        <Sparkline values={clientSpark} width={86} height={24} label="Viewers, last hour" />
-      </div>
-    </div>
-
-    <div class="stat">
-      <div class="t-label">Bandwidth</div>
-      <div class="bw">
-        <div>
-          <span class="dir">In</span>
-          <span class="mid num">{inRate.value}</span>
-          <span class="unit">{inRate.unit}</span>
-        </div>
-        <div>
-          <span class="dir">Out</span>
-          <span class="mid num">{outRate.value}</span>
-          <span class="unit">{outRate.unit}</span>
-        </div>
-      </div>
+    <div class="block">
+      <h2>Viewers{#if sys}<span class="n num">{int(sys.sessions)}</span>{/if}</h2>
+      <Chart
+        times={points.times}
+        series={viewerSeries}
+        {domain}
+        height={180}
+        left={{ kind: 'count', minTop: 4 }}
+        empty="The first data points arrive within a minute."
+        label="Viewers in the last hour"
+      />
     </div>
   </section>
 
   {#if live.muxes.length > 0}
-    <section class="panel" aria-label="Multiplexes">
-      <div class="panel-head">
-        Multiplexes
-        <a class="t-small sub" href="#/multiplexes">All multiplexes</a>
-      </div>
+    <section class="block" aria-label="Multiplexes">
+      <h2>Multiplexes <a class="all t-small" href="#/multiplexes">All multiplexes</a></h2>
       <ul class="muxes">
         {#each live.muxes as m (m.id)}
-          <li class="st-{m.status}">
-            <a class="mname display" href={muxHref(m.id)}>{m.name}</a>
+          <li>
+            <a class="mname narrow" href={muxHref(m.id)}>{m.name}</a>
             <span class="mstate"><StatusMark status={m.status} /></span>
             <span class="mfill"><MuxFill payload={m.payload_bps} si={m.si_bps} eit={m.eit_bps} nulls={m.null_bps} target={m.target_bitrate_bps} height={8} /></span>
-            <span class="mnum num">{m.status === 'off' ? '-' : bitrate(m.bitrate_bps)} <span class="t-small">of {bitrate(m.target_bitrate_bps)}</span></span>
-            <span class="mnum num">{int(m.services_running)} of {int(m.services_total)} <span class="t-small">services</span></span>
+            <span class="mnum num">{m.status === 'off' ? '-' : bitrate(m.bitrate_bps)} <span class="t-meta">of {bitrate(m.target_bitrate_bps)}</span></span>
+            <span class="mnum num">{int(m.services_running)} of {int(m.services_total)} <span class="t-meta">on air</span></span>
           </li>
         {/each}
       </ul>
     </section>
   {/if}
-
-  <section class="charts">
-    <div class="panel">
-      <div class="panel-head">Streams and viewers, last hour</div>
-      <div class="body">
-        <Chart
-          times={points.times}
-          series={countSeries}
-          {domain}
-          left={{ kind: 'count', minTop: 4 }}
-          right={{ kind: 'count', minTop: 4 }}
-          empty="The first data points arrive within a minute."
-          label="Streams online and viewers in the last hour"
-        />
-      </div>
-    </div>
-    <div class="panel">
-      <div class="panel-head">Network, last hour</div>
-      <div class="body">
-        <Chart
-          times={points.times}
-          series={netSeries}
-          {domain}
-          left={{ kind: 'rate' }}
-          empty="The first data points arrive within a minute."
-          label="Inbound and outbound bandwidth in the last hour"
-        />
-      </div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head">
-      Error heatmap, last hour
-      <span class="t-small sub">One cell per minute. Only channels with errors are listed.</span>
-    </div>
-    <div class="body">
-      <Heatmap buckets={live.history} now={live.now} {total} {names} />
-    </div>
-  </section>
 </div>
 
 <style>
-  .page {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    padding: 20px 28px 0;
+  .pg {
+    padding-bottom: var(--s-6);
   }
-  .page.stale {
-    opacity: 0.8;
-  }
-  .fleet {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .stat {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-height: 118px;
-    padding: 14px 22px 12px;
-  }
-  .stat.alarm {
-    background: color-mix(in srgb, var(--alarm) 7%, var(--surface));
-  }
-  .stat + .stat {
-    border-left: 1px solid var(--line);
-  }
-  .big,
-  .mid {
-    font-family: var(--font-display);
-  }
-  .big {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 2px;
-    font-size: 46px;
-    font-weight: 600;
-    line-height: 1.1;
-    letter-spacing: -0.01em;
-  }
-  .big.bad {
-    color: var(--alarm);
-  }
-  .of {
-    font-size: 16px;
-    font-weight: 500;
-    color: var(--muted);
-    letter-spacing: 0;
-    margin-left: -4px;
-    align-self: flex-end;
-    padding-bottom: 5px;
-  }
-  .foot {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 10px;
-    margin-top: auto;
-    padding-top: 8px;
-    min-height: 32px;
-  }
-  .link {
-    all: unset;
-    cursor: pointer;
-    color: var(--accent);
-    font-size: 13.5px;
-    font-weight: 500;
-  }
-  .link:hover {
-    text-decoration: underline;
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .link.bad {
-    color: var(--alarm);
-  }
-  .ok {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--onair);
-    font-size: 13.5px;
-    font-weight: 500;
-  }
-  .bw {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 8px;
-  }
-  .bw > div {
+  .block h2 {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: var(--s-2);
+    margin-bottom: var(--s-2);
   }
-  .dir {
-    width: 28px;
-    color: var(--muted);
-    font-size: 13.5px;
+  .n {
+    color: var(--ink-2);
     font-weight: 500;
+    font-size: var(--t-body);
   }
-  .mid {
-    font-size: 32px;
-    font-weight: 600;
-    line-height: 1.1;
-  }
-  .unit {
-    color: var(--muted);
-    font-size: 14px;
-  }
-  .charts {
+  .traffic {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: var(--s-6);
   }
-  .body {
-    padding: 14px 16px 12px;
-  }
-  .sub {
+  .all {
     margin-left: auto;
     font-weight: 400;
   }
@@ -342,70 +256,38 @@
   }
   .muxes li {
     display: grid;
-    grid-template-columns: minmax(10rem, 1.2fr) 7rem minmax(8rem, 2fr) minmax(9rem, 1fr) minmax(8rem, 0.8fr);
+    grid-template-columns: minmax(10rem, 1.2fr) 6rem minmax(8rem, 2fr) minmax(9rem, 1fr) minmax(7rem, 0.8fr);
     align-items: center;
-    gap: 6px 16px;
-    padding: 9px 16px;
+    gap: var(--s-1) var(--s-4);
+    min-height: 36px;
     border-top: 1px solid var(--line);
-    box-shadow: inset 3px 0 0 var(--idle);
   }
   .muxes li:first-child {
     border-top: 0;
   }
-  .muxes li.st-onair {
-    box-shadow: inset 3px 0 0 var(--onair);
-  }
-  .muxes li.st-starting {
-    box-shadow: inset 3px 0 0 var(--caution);
-  }
-  .muxes li.st-error {
-    box-shadow: inset 3px 0 0 var(--alarm);
-  }
   .mname {
-    font-size: 17px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--ink);
     text-decoration: none;
   }
   .mname:hover,
   .mname:focus-visible {
-    color: var(--accent);
+    color: var(--navy);
+    text-decoration: underline;
   }
-  .mstate {
-    font-size: 13.5px;
-  }
-  .mnum {
-    font-size: 14px;
+  @media (max-width: 1100px) {
+    .traffic {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--s-5);
+    }
   }
   @media (max-width: 900px) {
     .muxes li {
       grid-template-columns: minmax(0, 1fr) auto;
+      padding: var(--s-2) 0;
     }
     .mfill {
       grid-column: 1 / -1;
-    }
-  }
-  @media (max-width: 1100px) {
-    .fleet {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .stat:nth-child(3) {
-      border-left: 0;
-    }
-    .stat:nth-child(n + 3) {
-      border-top: 1px solid var(--line);
-    }
-    .charts {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  @media (max-width: 560px) {
-    .fleet {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .stat + .stat {
-      border-left: 0;
-      border-top: 1px solid var(--line);
     }
   }
 </style>
