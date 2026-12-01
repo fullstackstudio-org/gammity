@@ -40,6 +40,7 @@ pub mod election;
 #[cfg(test)]
 mod election_sim;
 pub mod jobs;
+pub mod ladder;
 pub mod link_keys;
 #[cfg(test)]
 mod placement_sim;
@@ -103,6 +104,38 @@ const FETCH_LIMIT: usize = 8 * 1024 * 1024;
 /// The prefix of the node-to-node routes.
 pub const PREFIX: &str = "/cluster/v1";
 
+/// Adds what the transcoders hold to the reports of their jobs (task 15.8): the GPU
+/// sessions and CPU cores of the running worker (the scheduler counts those instead of its
+/// estimate), `gpu_degraded`, and `running` for a ladder whose worker delivers (a transcode
+/// job is not "on air" like a stream).
+fn fill_transcode(
+    jobs: &mut [crate::dto::JobReport],
+    held: &std::collections::BTreeMap<String, gammity_transcode::report::JobUse>,
+) {
+    for job in jobs.iter_mut().filter(|j| j.id.starts_with("transcode:")) {
+        let Some(used) = held.get(&job.id) else {
+            continue;
+        };
+        job.gpu = used
+            .gpu
+            .iter()
+            .map(|h| crate::dto::JobGpu {
+                device: h.device.clone(),
+                decode_sessions: h.decode_sessions,
+                encode_sessions: h.encode_sessions,
+                memory_mb: h.memory_mb,
+            })
+            .collect();
+        job.cpu_cores = used
+            .running
+            .then_some((used.cpu_cores * 100.0).round() / 100.0);
+        job.gpu_degraded = used.gpu_degraded;
+        if used.running && job.state == "starting" {
+            "running".clone_into(&mut job.state);
+        }
+    }
+}
+
 /// What this node itself offers its peers.
 #[derive(Debug, Default)]
 struct Local {
@@ -111,6 +144,9 @@ struct Local {
     rows: Vec<crate::dto::StreamRow>,
     catalogue: CatalogueState,
     dvr: Arc<DvrRanges>,
+    /// What the transcoders of this node hold, by job id (`transcode:<id>`): the job report
+    /// carries it (task 15.8).
+    transcode_jobs: std::collections::BTreeMap<String, gammity_transcode::report::JobUse>,
 }
 
 #[derive(Debug)]
@@ -592,6 +628,18 @@ impl ClusterService {
         );
         let archives = local_archives(api, &config);
         let revision = api.config().revision();
+        // What the transcoders can do and take (task 15.8): a node with the role `transcode`
+        // probes ffmpeg at once, so the scheduler knows its capabilities before a ladder is
+        // placed on it.
+        let transcode = api.hub().transcoders().and_then(|m| {
+            if cluster.own().is_some_and(|n| {
+                n.roles
+                    .contains(&gammity_config::model::ClusterRole::Transcode)
+            }) {
+                m.start_probe(config.settings.ffmpeg_path.as_deref());
+            }
+            m.node_report()
+        });
         let mut local = self
             .inner
             .local
@@ -614,8 +662,17 @@ impl ClusterService {
             catalogue_gen,
             dvr_gen,
             revision: revision.short(),
+            transcode: transcode.as_ref(),
         });
         built.dvr_lag_ms = dvr_ranges::worst_lag_ms(&archives);
+        local.transcode_jobs = transcode
+            .map(|r| {
+                r.jobs
+                    .into_iter()
+                    .map(|(id, job)| (format!("transcode:{id}"), job))
+                    .collect()
+            })
+            .unwrap_or_default();
         local.status = Arc::new(built);
         local.rows = rows;
     }
@@ -646,6 +703,8 @@ impl ClusterService {
                 self.inner
                     .placement
                     .report(&self.inner.own_id, &local.rows, clock::now_ms());
+            let mut report = report;
+            fill_transcode(&mut report.jobs, &local.transcode_jobs);
             ((*local.status).clone(), report)
         };
         let mut base = base;
@@ -1629,6 +1688,7 @@ mod tests {
                 handover: true,
                 mbps: Some(12_345.678),
                 reason: None,
+                ..crate::dto::JobReport::default()
             })
             .collect();
         let status = NodeStatus {

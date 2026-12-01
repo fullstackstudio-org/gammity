@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::jobs::Demand;
 use super::view::ClusterView;
-use crate::dto::{JobReport, NodeResources, NodeState, NodeStatus};
+use crate::dto::{GpuReport, JobReport, NodeResources, NodeState, NodeStatus};
 
 /// The resources the scheduler counts, in the order of [`Demand::as_array`].
 pub const RESOURCES: [&str; 4] = ["cpu", "mbps_in", "mbps_out", "dvr_gb"];
@@ -114,6 +114,55 @@ impl Reported {
     }
 }
 
+/// One GPU of a node as the scheduler counts it (task 15.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuFacts {
+    /// `nvidia:<index>` or the render node path.
+    pub id: String,
+    /// `nvidia`, `intel`, `amd` or `other`.
+    pub vendor: String,
+    /// Whether `settings.transcoding.gpus[]` allows it.
+    pub enabled: bool,
+    /// Avoided after a device error.
+    pub degraded: bool,
+    /// Most sessions gammity starts on it.
+    pub max_sessions: u32,
+    /// Sessions reserved on it (by anything on the node).
+    pub sessions: u32,
+    /// Most video memory gammity reserves on it, MiB (`None`: not limited).
+    pub memory_max_mb: Option<u64>,
+    /// Video memory reserved on it, MiB.
+    pub memory_used_mb: u64,
+    /// Encoders that passed their test on it.
+    pub encoders: BTreeSet<String>,
+}
+
+/// What a transcode job holds on a node, as the node reports it (task 15.8). It replaces the
+/// scheduler's estimate once the ladder runs.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct JobUsage {
+    /// `(gpu id, sessions, memory in MiB)` held per GPU.
+    pub gpu: Vec<(String, u32, u64)>,
+    /// CPU cores the worker takes, when it runs.
+    pub cpu_cores: Option<f64>,
+    /// A rendition that wants a GPU runs on the CPU (or waits) because a GPU is degraded.
+    pub gpu_degraded: bool,
+}
+
+/// What a node can transcode with (task 15.8): the capability set of its probe, its GPUs and
+/// what its transcode jobs hold.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct NodeTranscode {
+    /// Video encoders that passed their test on the CPU.
+    pub encoders: BTreeSet<String>,
+    /// The filters ffmpeg lists (of the ones the node reports).
+    pub filters: BTreeSet<String>,
+    /// The GPUs.
+    pub gpus: Vec<GpuFacts>,
+    /// Per transcode job id: what it holds.
+    pub jobs: BTreeMap<String, JobUsage>,
+}
+
 /// Capacity per resource, `None` = unknown (unlimited). Order of [`RESOURCES`].
 pub type Capacity = [Option<f64>; 4];
 
@@ -141,6 +190,10 @@ pub struct NodeFacts {
     pub table: (u64, u64),
     /// The jobs it reports.
     pub jobs: BTreeMap<String, Reported>,
+    /// What it can transcode with; `None` while it has not reported (an older version, or
+    /// its capability probe has not run yet): its capabilities are then not checked.
+    #[serde(default)]
+    pub transcode: Option<NodeTranscode>,
 }
 
 impl NodeFacts {
@@ -157,6 +210,7 @@ impl NodeFacts {
             seen_ms_ago: Some(0),
             table: (0, 0),
             jobs: BTreeMap::new(),
+            transcode: None,
         }
     }
 }
@@ -165,6 +219,56 @@ impl NodeFacts {
 #[must_use]
 pub fn capacity_of(r: &NodeResources) -> Capacity {
     [r.cpu, r.mbps_in, r.mbps_out, r.dvr_gb.filter(|g| *g > 0.0)]
+}
+
+/// The transcoding facts of a status document; `None` while the node has not reported its
+/// capabilities.
+#[must_use]
+pub fn transcode_of(r: &NodeResources, jobs: &[JobReport]) -> Option<NodeTranscode> {
+    let report = r.transcode.as_ref()?;
+    Some(NodeTranscode {
+        encoders: report.encoders.iter().cloned().collect(),
+        filters: report.filters.iter().cloned().collect(),
+        gpus: r.gpus.iter().map(gpu_facts).collect(),
+        jobs: jobs
+            .iter()
+            .filter(|j| j.id.starts_with("transcode:"))
+            .map(|j| {
+                (
+                    j.id.clone(),
+                    JobUsage {
+                        gpu: j
+                            .gpu
+                            .iter()
+                            .map(|g| {
+                                (
+                                    g.device.clone(),
+                                    g.decode_sessions + g.encode_sessions,
+                                    g.memory_mb,
+                                )
+                            })
+                            .collect(),
+                        cpu_cores: j.cpu_cores.filter(|c| c.is_finite() && *c >= 0.0),
+                        gpu_degraded: j.gpu_degraded,
+                    },
+                )
+            })
+            .collect(),
+    })
+}
+
+fn gpu_facts(g: &GpuReport) -> GpuFacts {
+    GpuFacts {
+        id: g.id.clone(),
+        vendor: g.vendor.clone(),
+        enabled: g.enabled,
+        degraded: g.degraded,
+        max_sessions: g.max_sessions,
+        sessions: g.sessions,
+        memory_max_mb: g.memory_max_mb,
+        memory_used_mb: g.memory_used_mb,
+        encoders: g.encoders.iter().cloned().collect(),
+    }
 }
 
 /// The reported jobs of a status document.
@@ -281,6 +385,7 @@ pub fn facts(
                         .as_ref()
                         .map_or((0, 0), |a| (a.term, a.generation)),
                     jobs: reported(&own.jobs),
+                    transcode: transcode_of(&own.capacity, &own.jobs),
                 };
             }
             let peer = view.peer(&node.id);
@@ -302,6 +407,7 @@ pub fn facts(
                     .and_then(|s| s.assignments.as_ref())
                     .map_or((0, 0), |a| (a.term, a.generation)),
                 jobs: status.map(|s| reported(&s.jobs)).unwrap_or_default(),
+                transcode: status.and_then(|s| transcode_of(&s.capacity, &s.jobs)),
             }
         })
         .collect()

@@ -761,9 +761,9 @@ passed); [transcoding.md](transcoding.md#hardware-pipelines-task-135) drops the 
 
 | Family | Last confirmed run |
 | --- | --- |
-| NVENC/CUDA | none |
+| NVENC/CUDA | 2026-12-01, two GeForce GTX 1080 Ti (NVENC session limit patched), driver 580.178.04, ffmpeg 8.0.1 (Ubuntu): `cargo test -p gammity-transcode --test nvenc_real`: the probe finds both GPUs and `h264_nvenc` passes on each, a two-rendition `h264_nvenc` ladder runs on the chosen GPU only (`nvidia-smi` shows its two encoder sessions there and none on the other), and the GPU manager spreads four ladders evenly over the GPUs. Not yet run on real hardware: HEVC ladders, `on_full` plans, CUDA decode of other source codecs. |
 | QSV | none |
-| VAAPI | none (the failure path ran on the test VM's `vmwgfx` render node: `tests/hw_real.rs`) |
+| VAAPI | none (the failure path ran on the test VM's `vmwgfx` render node: `tests/hw_real.rs`, which skips render nodes of other drivers, such as the NVIDIA ones) |
 | AMF | none |
 
 Common preparation on the machine with the GPU (as the user gammity runs as, see the driver setup in
@@ -773,6 +773,7 @@ transcoding.md):
 ffmpeg -hide_banner -hwaccels                      # lists cuda, qsv or vaapi
 ffmpeg -hide_banner -encoders | grep -E 'nvenc|qsv|vaapi|amf'
 cargo test -p gammity-transcode --test hw_real -- --nocapture   # a render node: runs the VAAPI command
+E2E_REQUIRE=nvenc cargo test -p gammity-transcode --test nvenc_real -- --nocapture   # NVIDIA GPUs: probe, a ladder, the spread
 gammity run -c gpu.local.json
 curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/transcoding/capabilities/refresh \
   | jq '{devices: [.devices[] | {id, vendor, name}], tests: [.tests[] | select(.family != "software") | {device, encoder, ok, error}],

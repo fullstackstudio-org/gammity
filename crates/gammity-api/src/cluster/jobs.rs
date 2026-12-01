@@ -16,7 +16,12 @@
 
 use std::collections::BTreeSet;
 
-use gammity_config::model::{Config, Input, OutputStage, Rendition, Stream, Transcoder, Video};
+use gammity_config::model::{
+    Config, DecodeMode, Deinterlace, HwKind, Input, OnFull, OutputStage, Stream, Transcoder, Video,
+    VideoCodec,
+};
+use gammity_transcode::report::{BASE_CORES, rendition_cores};
+use gammity_transcode::{DeviceSelector, ResolvedTranscoder};
 use serde::{Deserialize, Serialize};
 
 /// The bitrate counted for a stream without `placement.bitrate_mbps`, Mbit/s.
@@ -88,6 +93,53 @@ impl Demand {
     }
 }
 
+/// What a transcode job asks of a node besides CPU cores and bandwidth (AD-47, task 15.8):
+/// the encoders, decoders and filters its ladder needs and the GPU sessions and memory it
+/// takes. Derived from the resolved transcoder, so a profile and its overrides count.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscodeDemand {
+    /// The hardware pipeline the ladder asks for (`auto` tries every GPU, then the CPU).
+    pub hw: HwKind,
+    /// The GPU the ladder is pinned to (`nvidia:<index>` or a render node path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Whether the source is decoded on the GPU that runs the ladder (one decode session).
+    pub decode_on_gpu: bool,
+    /// Video memory of that decode session, MiB.
+    pub decode_memory_mb: u64,
+    /// What happens to renditions that do not fit on a GPU.
+    pub on_full: OnFull,
+    /// The ladder.
+    pub renditions: Vec<RenditionDemand>,
+    /// ffmpeg filters the ladder needs (see `gammity_transcode::report::REPORTED_FILTERS`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<String>,
+    /// `placement.cpu`: the cores to count, whatever the plan on a node says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_override: Option<f64>,
+}
+
+impl TranscodeDemand {
+    /// Whether any rendition wants a GPU: a hardware pipeline and a video that is encoded.
+    #[must_use]
+    pub fn wants_gpu(&self) -> bool {
+        self.hw != HwKind::None && self.renditions.iter().any(|r| r.codec.is_some())
+    }
+}
+
+/// One rendition of a ladder as the scheduler counts it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenditionDemand {
+    /// Rendition id.
+    pub id: String,
+    /// The video codec it encodes (`None`: the video is copied).
+    pub codec: Option<VideoCodec>,
+    /// Video memory of its encode session on a GPU, MiB.
+    pub memory_mb: u64,
+    /// CPU cores it takes when the CPU encodes it.
+    pub cores: f64,
+}
+
 /// One job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
@@ -120,6 +172,9 @@ pub struct Job {
     /// scrambles with Simulcrypt (the predicate of `stage::stops_when_fenced`, task 15.7).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slow_stop: bool,
+    /// A transcode job: what its ladder needs of the node's ffmpeg and GPUs (task 15.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcode: Option<TranscodeDemand>,
 }
 
 impl Job {
@@ -181,6 +236,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
             exclusive: exclusive_reasons(stream),
             spread: None,
             slow_stop: super::stage::stops_when_fenced(stream),
+            transcode: None,
         });
         if let Some(dvr) = &p.dvr {
             let gb = archive_gb(stream, bitrate);
@@ -203,6 +259,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
                     exclusive: Vec::new(),
                     spread: Some(format!("dvr:{}", stream.id)),
                     slow_stop: false,
+                    transcode: None,
                 });
             }
         }
@@ -219,11 +276,10 @@ pub fn extract(config: &Config) -> Vec<Job> {
             .and_then(|p| p.bitrate_mbps)
             .filter(|b| b.is_finite() && *b > 0.0)
             .unwrap_or(DEFAULT_BITRATE_MBPS);
-        let renditions = renditions(config, tc);
-        let cpu = p
-            .cpu
-            .filter(|c| c.is_finite() && *c >= 0.0)
-            .unwrap_or_else(|| 0.5 + renditions.iter().map(rendition_cores).sum::<f64>());
+        let ladder = ladder_demand(config, tc, p.cpu);
+        let cpu = ladder
+            .cpu_override
+            .unwrap_or_else(|| BASE_CORES + ladder.renditions.iter().map(|r| r.cores).sum::<f64>());
         jobs.push(Job {
             id: format!("transcode:{}", tc.id),
             kind: JobKind::Transcode,
@@ -248,6 +304,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
                     s.enabled && gammity_config::effective::rendition_of(config, s) == Some(&tc.id)
                 })
                 .any(super::stage::stops_when_fenced),
+            transcode: Some(ladder),
         });
     }
     jobs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -326,31 +383,100 @@ fn archive_gb(stream: &Stream, bitrate: f64) -> f64 {
     }
 }
 
-/// The renditions of `tc`: its own, else those of its profile.
-fn renditions<'c>(config: &'c Config, tc: &'c Transcoder) -> &'c [Rendition] {
-    if !tc.renditions.is_empty() {
-        return &tc.renditions;
+/// What the ladder of `tc` asks of a node (resolved: its profile and the defaults count).
+/// A transcoder that cannot be resolved (a validated config never has one) asks for nothing
+/// special.
+fn ladder_demand(config: &Config, tc: &Transcoder, cpu: Option<f64>) -> TranscodeDemand {
+    let cpu_override = cpu.filter(|c| c.is_finite() && *c >= 0.0);
+    let Ok(r) = gammity_transcode::resolve(config, tc) else {
+        return TranscodeDemand {
+            hw: HwKind::None,
+            device: None,
+            decode_on_gpu: false,
+            decode_memory_mb: 0,
+            on_full: OnFull::Cpu,
+            renditions: Vec::new(),
+            filters: Vec::new(),
+            cpu_override,
+        };
+    };
+    let renditions: Vec<RenditionDemand> = r
+        .renditions
+        .iter()
+        .map(|rendition| match &rendition.video {
+            Video::Copy(_) => RenditionDemand {
+                id: rendition.id.clone(),
+                codec: None,
+                memory_mb: 0,
+                cores: rendition_cores(rendition),
+            },
+            Video::Encode(e) => {
+                let (w, h) = frame_size(e.width, e.height);
+                RenditionDemand {
+                    id: rendition.id.clone(),
+                    codec: Some(e.codec),
+                    memory_mb: gammity_transcode::gpu::estimate_memory_mb(w, h, true),
+                    cores: rendition_cores(rendition),
+                }
+            }
+        })
+        .collect();
+    let (w, h) = frame_size(None, None);
+    TranscodeDemand {
+        hw: r.hw,
+        device: device_of(&r),
+        // Where the source is decoded is the manager's choice at start (the source codec
+        // decides): with a hardware pipeline a decode session is counted, and what the worker
+        // really holds replaces it once it runs.
+        decode_on_gpu: r.hw != HwKind::None && r.decode != DecodeMode::Sw,
+        decode_memory_mb: gammity_transcode::gpu::estimate_memory_mb(w, h, false),
+        on_full: r.on_full,
+        filters: filters_of(&r),
+        renditions,
+        cpu_override,
     }
-    tc.profile
-        .as_deref()
-        .and_then(|id| config.transcode_profile(id))
-        .map_or(&[], |p| p.renditions.as_slice())
 }
 
-/// The CPU cores a software rendition takes, by its height (unknown: like 1080p). The GPU
-/// accounting of hardware transcoding comes with task 15.8; until then `placement.cpu`
-/// overrides this estimate.
-fn rendition_cores(r: &Rendition) -> f64 {
-    match &r.video {
-        Video::Copy(_) => 0.25,
-        Video::Encode(e) => match e.height.or(e.width.map(|w| w * 9 / 16)) {
-            Some(h) if h <= 480 => 1.0,
-            Some(h) if h <= 720 => 1.5,
-            Some(h) if h <= 1080 => 3.0,
-            Some(_) => 6.0,
-            None => 3.0,
-        },
+/// The frame size of a rendition: its own, the other side at 16:9; the source's size is not
+/// known to the controller (1920x1080).
+fn frame_size(w: Option<u32>, h: Option<u32>) -> (u32, u32) {
+    match (w, h) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w * 9 / 16),
+        (None, Some(h)) => (h * 16 / 9, h),
+        (None, None) => (1920, 1080),
     }
+}
+
+/// The GPU a ladder is pinned to, as the probe names it.
+fn device_of(r: &ResolvedTranscoder) -> Option<String> {
+    match &r.device {
+        DeviceSelector::Auto => None,
+        DeviceSelector::Index(i) => Some(format!("nvidia:{i}")),
+        DeviceSelector::RenderNode(node) => Some(node.clone()),
+    }
+}
+
+/// The filters a ladder needs, by name: `scale` for any encoded video, a logo needs
+/// `overlay`, a burn-in `drawtext`, forced deinterlacing `yadif`.
+fn filters_of(r: &ResolvedTranscoder) -> Vec<String> {
+    let mut filters = Vec::new();
+    if r.renditions
+        .iter()
+        .any(|x| matches!(x.video, Video::Encode(_)))
+    {
+        filters.push("scale".to_owned());
+    }
+    if r.logo.is_some() {
+        filters.push("overlay".to_owned());
+    }
+    if !r.burn.is_empty() {
+        filters.push("drawtext".to_owned());
+    }
+    if matches!(r.deinterlace, Deinterlace::On | Deinterlace::Adaptive) {
+        filters.push("yadif".to_owned());
+    }
+    filters
 }
 
 #[cfg(test)]

@@ -212,6 +212,19 @@ pub struct GpuStatus {
     pub faults: u64,
 }
 
+/// What one transcoder holds on one GPU (see [`GpuManager::holds_of`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GpuHold {
+    /// `nvidia:<index>` or the render node path.
+    pub device: String,
+    /// Decode sessions held.
+    pub decode_sessions: u32,
+    /// Encode sessions held.
+    pub encode_sessions: u32,
+    /// Estimated video memory held, MiB.
+    pub memory_mb: u64,
+}
+
 /// One GPU and its accounting.
 #[derive(Debug, Clone)]
 struct Device {
@@ -226,6 +239,8 @@ struct Device {
     memory_reserved_mb: u64,
     /// Reservations per transcoder id (count).
     users: HashMap<String, u32>,
+    /// What each transcoder holds here, summed over its reservations.
+    held: HashMap<String, Demand>,
     usage: Option<(GpuUsage, Instant)>,
     degraded_until: Option<Instant>,
     degraded_reason: Option<String>,
@@ -340,6 +355,10 @@ impl Table {
             d.encode_sessions += demand.encode;
             d.memory_reserved_mb += demand.memory_mb;
             *d.users.entry(transcoder.to_owned()).or_insert(0) += 1;
+            let held = d.held.entry(transcoder.to_owned()).or_default();
+            held.decode += demand.decode;
+            held.encode += demand.encode;
+            held.memory_mb += demand.memory_mb;
         }
         parts.push((device.to_owned(), demand));
     }
@@ -415,6 +434,14 @@ impl Drop for Reservation {
                     *n = n.saturating_sub(1);
                     if *n == 0 {
                         d.users.remove(&self.transcoder);
+                    }
+                }
+                if let Some(h) = d.held.get_mut(&self.transcoder) {
+                    h.decode = h.decode.saturating_sub(demand.decode);
+                    h.encode = h.encode.saturating_sub(demand.encode);
+                    h.memory_mb = h.memory_mb.saturating_sub(demand.memory_mb);
+                    if *h == Demand::default() {
+                        d.held.remove(&self.transcoder);
                     }
                 }
             }
@@ -616,6 +643,7 @@ impl GpuManager {
                     encode_sessions: 0,
                     memory_reserved_mb: 0,
                     users: HashMap::new(),
+                    held: HashMap::new(),
                     usage: None,
                     degraded_until: None,
                     degraded_reason: None,
@@ -1002,6 +1030,34 @@ impl GpuManager {
             .map(|d| d.id.clone())
             .collect();
         (nvidia, nodes)
+    }
+
+    /// What `transcoder` holds on each GPU right now (empty for a software worker or one that
+    /// is not running). The cluster reports it per job, so the scheduler counts what a ladder
+    /// really takes instead of its estimate.
+    #[must_use]
+    pub fn holds_of(&self, transcoder: &str) -> Vec<GpuHold> {
+        let table = self.inner.table();
+        table
+            .devices
+            .iter()
+            .filter_map(|d| {
+                let h = d.held.get(transcoder)?;
+                Some(GpuHold {
+                    device: d.id.clone(),
+                    decode_sessions: h.decode,
+                    encode_sessions: h.encode,
+                    memory_mb: h.memory_mb,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether any GPU is avoided after a device error right now.
+    #[must_use]
+    pub fn any_degraded(&self) -> bool {
+        let now = Instant::now();
+        self.inner.table().devices.iter().any(|d| d.degraded(now))
     }
 
     /// The table, in probe order.

@@ -481,6 +481,26 @@ worker to the other GPU and raises `gpu_degraded`; on the only GPU it restarts o
 worker runs and released after it exits; a full GPU moves renditions to the CPU; `on_full: "fail"` waits until the
 other ladder stops).
 
+### In a cluster (task 15.8)
+
+A node of a [cluster](cluster.md#transcode-ladders) reports its GPUs, its capability set and what each transcoder holds
+in its status, and the controller places a ladder (`transcoders[].placement`) on a node of its group by them: the
+sessions and memory per GPU, `on_full`, the encoders and filters the ladder needs, and the degraded marks. The numbers
+are those of this manager (`max_sessions`, reserved sessions and memory, `degraded`), the capability set is the probe's
+(`tests`, `device_tests`, `filters`); a node that does not run a cluster reports nothing of this. A ladder that runs with
+a degraded GPU (a rendition on the CPU, or waiting for a GPU) is reported `gpu_degraded`, and the controller moves it
+to a node where it fits on GPUs.
+
+The environment variable `GAMMITY_TRANSCODE_BACKEND=fake:<json>` replaces ffmpeg by workers that echo their source and
+the probe by fixed capabilities (`{"gpus": 2, "memory_mb": 11264}`: two NVIDIA GPUs whose NVENC passed). It is for
+tests (`crates/gammity/tests/cluster_transcode.rs`), like `GAMMITY_DVB_BACKEND`.
+
+**The first CUDA filter test is slow once.** The probe gives every test 5 s. The first time a CUDA filter runs on a GPU
+its kernels are compiled for the architecture (`scale_cuda` took about 7 s on a GTX 1080 Ti, then 0.6 s from
+`~/.nv/ComputeCache`), so on a fresh machine a filter test timed out and `hw: "nvenc"` was refused with `the scale_cuda
+test failed: timed out after 5 s`. A timed-out CUDA decode or filter test is now repeated once with six times the
+timeout; the first run fills the cache.
+
 ## Overlays: logo, text, clock and subtitles (task 13.7)
 
 A transcoder can put a logo, a text, a clock and the subtitles of the source into the picture of its renditions.

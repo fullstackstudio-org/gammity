@@ -44,6 +44,29 @@ All notable changes to gammity are documented in this file. The format is based 
   second factor get none.
   Dashboard sessions now also end when the role, `enabled` or `allow` of their user changes, not only the
   password, the second factor or `must_change_password`.
+- Transcode ladders on GPU nodes (task 15.8, AD-48): `transcoders[].placement` now places the ladder by what the
+  nodes of the group really have. Every node reports its GPUs (sessions, memory, `degraded`, the encoders, decoders and
+  filters that passed their test), the encoders and filters that work on its CPU and the cores its transcoders take
+  (`capacity.gpus`, `capacity.transcode`, `usage.transcode`), and per transcode job what its worker holds
+  (`jobs[].gpu`, `cpu_cores`, `gpu_degraded`). The scheduler counts the sessions and memory per GPU like the node's own
+  GPU manager does, treats the encoders and filters a ladder needs as constraints (a ladder with `hevc_nvenc` never
+  lands on a node without it), prefers a node where the whole ladder runs on GPUs and uses the CPU of a node only when
+  no node has a GPU with room, counts what a running ladder holds instead of its estimate, places a ladder of a dead
+  node again at once, and moves a ladder whose node reports a degraded GPU to a node where it fits on GPUs
+  (`gpu_degraded`, not within 10 minutes of its last move, never by rebalancing). A transcode job is now reported
+  `running` while its worker delivers.
+- `GAMMITY_TRANSCODE_BACKEND=fake:<json>` replaces ffmpeg by echoing workers and fixed capabilities (a node with
+  NVIDIA GPUs for the cluster tests).
+- `cargo test -p gammity-transcode --test nvenc_real`: a real NVENC run (probe, a ladder on a chosen GPU, the spread
+  over two GPUs), skipped without NVIDIA GPUs and ffmpeg NVENC unless `E2E_REQUIRE` names `nvenc`.
+
+### Fixed
+
+- The capability probe no longer refuses `hw: "nvenc"` on a machine whose CUDA kernel cache is empty: the first
+  `scale_cuda` test compiles kernels for several seconds and timed out after 5 s; a timed-out CUDA test is repeated once
+  with a longer timeout.
+- `tests/hw_real.rs` picks a render node by its driver instead of the first `renderD*`, which on a host with an NVIDIA
+  GPU is the NVIDIA node, and skips (or fails with `E2E_REQUIRE=vaapi`) when there is none.
 
 ## [0.5.0] - 2026-12-01
 

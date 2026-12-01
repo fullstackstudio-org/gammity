@@ -38,7 +38,8 @@ pub(super) struct EncodePlan {
     pub notes: Vec<super::BuildNote>,
 }
 
-pub(super) fn encoder_name(codec: VideoCodec) -> &'static str {
+/// The software encoder of `codec`.
+pub fn encoder_name(codec: VideoCodec) -> &'static str {
     match codec {
         VideoCodec::H264 => "libx264",
         VideoCodec::Hevc => "libx265",

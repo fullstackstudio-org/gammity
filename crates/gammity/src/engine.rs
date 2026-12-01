@@ -140,6 +140,15 @@ impl Engine {
                 registry.tracker().clone(),
             );
             opts.events = Some(runtime.events().clone());
+            match crate::transcode::fake_backend_from_env() {
+                Ok(Some(fake)) => {
+                    opts.launcher = Arc::new(fake.launcher());
+                    opts.capabilities = Some(Arc::new(fake.capabilities()));
+                    opts.gpu_poll = None;
+                }
+                Ok(None) => {}
+                Err(e) => tracing::error!("{e}; using the real ffmpeg"),
+            }
             gammity_transcode::TranscoderManager::new(opts)
         };
         let rtmp = crate::rtmp::RtmpService::new(rtmp_registry, sessions.access().clone());

@@ -2269,16 +2269,34 @@ export interface GpuDevice {
   vendor: GpuVendor;
 }
 
-/** Sessions and memory of one GPU. */
+/** One GPU of a node: its limits, what is reserved on it and what it can run (task 15.8). */
 export interface GpuReport {
-  /** Index of the GPU on the node. */
+  /** Source codecs it decodes on the device. */
+  decoders?: string[];
+  /** Avoided after a device error: the node places no new ladder on it for a while. */
+  degraded?: boolean;
+  /** Switched on in `settings.transcoding.gpus[]`. */
+  enabled?: boolean;
+  /** Video encoders that passed their test on it (`h264_nvenc`, `hevc_nvenc`, ...). */
+  encoders?: string[];
+  /** Device filters that passed their test on it (`scale_cuda`, ...). */
+  filters?: string[];
+  /** `nvidia:<index>` or the render node path. */
+  id?: string;
+  /** Index of the GPU on the node (NVIDIA; 0 for a render node). */
   index?: number;
-  /** Memory in bytes. */
-  memory_bytes?: number;
+  /** Most encoder and decoder sessions gammity starts on it. */
+  max_sessions?: number;
+  /** Most video memory gammity reserves on it, MiB (absent: not limited). */
+  memory_max_mb?: number | null;
+  /** Video memory reserved by the running workers, MiB. */
+  memory_used_mb?: number;
   /** Model name. */
   name?: string;
-  /** Encoder/decoder sessions. */
+  /** Sessions reserved by the running workers of the node. */
   sessions?: number;
+  /** Vendor (`nvidia`, `intel`, `amd`, `other`). */
+  vendor?: string;
 }
 
 /** One GPU in `GET /transcoding/capabilities` (`gpus`) and the metrics. */
@@ -2482,10 +2500,31 @@ export interface InputRef {
 /** An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family). */
 export type IpRule = string;
 
+/** What a transcode job holds on one GPU (measured: the reservation of its running worker). */
+export interface JobGpu {
+  /** Decode sessions. */
+  decode_sessions?: number;
+  /** The GPU (`nvidia:<index>` or a render node path). */
+  device?: string;
+  /** Encode sessions. */
+  encode_sessions?: number;
+  /** Video memory, MiB. */
+  memory_mb?: number;
+}
+
 /** A job a node runs: one assigned to it by the controller's table (task 15.6). */
 export interface JobReport {
+  /** A transcode job: the CPU cores its worker takes right now. */
+  cpu_cores?: number | null;
   /** Generation of the assignment the node runs. */
   generation?: number;
+  /** A transcode job: what its worker holds on each GPU right now. The scheduler counts
+   * this instead of its estimate once the ladder runs. */
+  gpu?: JobGpu[];
+  /** A transcode job: a rendition that wants a GPU runs on the CPU, or the ladder waits,
+   * because a GPU of the node is degraded. The scheduler places the job on another node
+   * when one has the room. */
+  gpu_degraded?: boolean;
   /** The node runs the job only as the old side of a handover (make-before-break): it
    * stops once the new node is on air. */
   handover?: boolean;
@@ -3522,7 +3561,8 @@ export interface NodeResources {
   /** Archive space, GB (capacity: the declared limit or the free space; usage: the space
    * the archive takes). */
   dvr_gb?: number | null;
-  /** GPUs (filled by the GPU manager where it runs). */
+  /** GPUs, with their limits, what is reserved on them and what they can run (task 15.8).
+   * Only in `capacity`; `usage.gpus` stays empty. */
   gpus?: GpuReport[];
   /** Incoming bandwidth, Mbit/s. */
   mbps_in?: number | null;
@@ -3530,6 +3570,8 @@ export interface NodeResources {
   mbps_out?: number | null;
   /** Viewer sessions. */
   sessions?: number | null;
+  /** What this node's ffmpeg can do and the cores its transcoders take (task 15.8). */
+  transcode?: TranscodeReport | null;
   /** Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
    * enabled streams use). */
   tuners?: string[];
@@ -5568,6 +5610,20 @@ export interface TestResponse {
 export interface TotInfo {
   /** Descriptors (local time offsets). */
   descriptors: DescriptorInfo[];
+}
+
+/** The transcoding part of a node's status (AD-48, task 15.8): the capability set of the
+ * probe, as the scheduler constrains placement with it, and the software cores in use. */
+export interface TranscodeReport {
+  /** In `usage`: the CPU cores the transcoder workers take (software renditions by
+   * resolution, a base per worker). */
+  cores?: number | null;
+  /** Video encoders that passed their test on the CPU (`libx264`, `libx265`, ...). Empty
+   * without a working ffmpeg: no ladder is placed on the node. */
+  encoders?: string[];
+  /** The filters the scheduler cares about (`scale`, `overlay`, `drawtext`, `yadif`, ...)
+   * that ffmpeg lists. */
+  filters?: string[];
 }
 
 /** `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6). */

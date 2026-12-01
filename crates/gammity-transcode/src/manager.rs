@@ -407,6 +407,7 @@ struct Inner {
     gpu_poll: Option<Duration>,
     gpu_sources: Arc<Mutex<UsageSources>>,
     poller_started: AtomicBool,
+    probe_started: AtomicBool,
     entries: Mutex<HashMap<String, Entry>>,
     slots: Arc<Slots>,
     /// Runtime directories already cleaned by this manager.
@@ -477,6 +478,7 @@ impl TranscoderManager {
                     None,
                 )))),
                 poller_started: AtomicBool::new(false),
+                probe_started: AtomicBool::new(false),
                 entries: Mutex::new(HashMap::new()),
                 slots: Arc::new(Slots {
                     state: Mutex::new((0, 8)),
@@ -493,6 +495,79 @@ impl TranscoderManager {
     #[must_use]
     pub fn gpus(&self) -> &GpuManager {
         &self.inner.gpus
+    }
+
+    /// The capabilities the workers of this node use: the fixed ones of the options, else the
+    /// cached probe. Never waits (`None` while the probe runs or before it was started).
+    #[must_use]
+    pub fn capabilities_now(&self) -> Option<Arc<Capabilities>> {
+        match &self.inner.capabilities {
+            Some(caps) => Some(Arc::clone(caps)),
+            None => self.inner.probe_cache().try_cached(),
+        }
+    }
+
+    /// Starts the capability probe in the background when none has run (a node of a cluster
+    /// reports what it can do before any transcoder asks for it). Returns at once.
+    pub fn start_probe(&self, ffmpeg_path: Option<&str>) {
+        if self.inner.capabilities.is_some()
+            || self.inner.probe_started.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let cache = self.inner.probe_cache();
+        let opts = ProbeOptions::detect(ffmpeg_path);
+        self.inner.tracker.spawn(async move {
+            cache.get(opts).await;
+        });
+    }
+
+    /// What this node tells its cluster about transcoding (task 15.8), `None` until the
+    /// capability probe has run. Syncs the GPU table with the probe first, so a node that has
+    /// not started a transcoder yet reports its GPUs too.
+    #[must_use]
+    pub fn node_report(&self) -> Option<crate::report::NodeReport> {
+        let caps = self.capabilities_now()?;
+        self.inner.gpus.sync(&caps);
+        let shared: Vec<Arc<Shared>> = self
+            .inner
+            .entries()
+            .values()
+            .map(|e| Arc::clone(&e.shared))
+            .collect();
+        let jobs: Vec<crate::report::JobInput> = shared
+            .iter()
+            .filter_map(|s| {
+                let desired = s.desired.load_full();
+                let resolved = desired.resolved.as_ref().ok()?;
+                let cell = s.status.lock();
+                let renditions = resolved
+                    .renditions
+                    .iter()
+                    .map(|r| {
+                        let encoder = cell
+                            .rendition_info
+                            .iter()
+                            .find(|(id, ..)| *id == r.id)
+                            .and_then(|(_, e, _)| e.clone());
+                        (r.clone(), encoder)
+                    })
+                    .collect();
+                Some(crate::report::JobInput {
+                    id: s.id.clone(),
+                    state: cell.state,
+                    hw: resolved.hw,
+                    renditions,
+                    holds: self.inner.gpus.holds_of(&s.id),
+                })
+            })
+            .collect();
+        Some(crate::report::build(
+            &caps,
+            &self.inner.gpus.snapshot(),
+            self.inner.gpus.any_degraded(),
+            &jobs,
+        ))
     }
 
     /// Shares the capability probe with the API (`GET /transcoding/capabilities`), so a

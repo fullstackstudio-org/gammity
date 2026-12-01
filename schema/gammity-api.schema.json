@@ -7211,18 +7211,73 @@
       "type": "object"
     },
     "GpuReport": {
-      "description": "Sessions and memory of one GPU.",
+      "description": "One GPU of a node: its limits, what is reserved on it and what it can run (task 15.8).",
       "properties": {
+        "decoders": {
+          "default": [],
+          "description": "Source codecs it decodes on the device.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "degraded": {
+          "default": false,
+          "description": "Avoided after a device error: the node places no new ladder on it for a while.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Switched on in `settings.transcoding.gpus[]`.",
+          "type": "boolean"
+        },
+        "encoders": {
+          "default": [],
+          "description": "Video encoders that passed their test on it (`h264_nvenc`, `hevc_nvenc`, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "default": [],
+          "description": "Device filters that passed their test on it (`scale_cuda`, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "default": "",
+          "description": "`nvidia:<index>` or the render node path.",
+          "type": "string"
+        },
         "index": {
           "default": 0,
-          "description": "Index of the GPU on the node.",
+          "description": "Index of the GPU on the node (NVIDIA; 0 for a render node).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
-        "memory_bytes": {
+        "max_sessions": {
           "default": 0,
-          "description": "Memory in bytes.",
+          "description": "Most encoder and decoder sessions gammity starts on it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_max_mb": {
+          "description": "Most video memory gammity reserves on it, MiB (absent: not limited).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_used_mb": {
+          "default": 0,
+          "description": "Video memory reserved by the running workers, MiB.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -7234,10 +7289,15 @@
         },
         "sessions": {
           "default": 0,
-          "description": "Encoder/decoder sessions.",
+          "description": "Sessions reserved by the running workers of the node.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "vendor": {
+          "default": "",
+          "description": "Vendor (`nvidia`, `intel`, `amd`, `other`).",
+          "type": "string"
         }
       },
       "type": "object"
@@ -7946,15 +8006,66 @@
       ],
       "type": "string"
     },
+    "JobGpu": {
+      "description": "What a transcode job holds on one GPU (measured: the reservation of its running worker).",
+      "properties": {
+        "decode_sessions": {
+          "default": 0,
+          "description": "Decode sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device": {
+          "default": "",
+          "description": "The GPU (`nvidia:<index>` or a render node path).",
+          "type": "string"
+        },
+        "encode_sessions": {
+          "default": 0,
+          "description": "Encode sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_mb": {
+          "default": 0,
+          "description": "Video memory, MiB.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "JobReport": {
       "description": "A job a node runs: one assigned to it by the controller's table (task 15.6).",
       "properties": {
+        "cpu_cores": {
+          "description": "A transcode job: the CPU cores its worker takes right now.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "generation": {
           "default": 0,
           "description": "Generation of the assignment the node runs.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "gpu": {
+          "description": "A transcode job: what its worker holds on each GPU right now. The scheduler counts\nthis instead of its estimate once the ladder runs.",
+          "items": {
+            "$ref": "#/$defs/JobGpu"
+          },
+          "type": "array"
+        },
+        "gpu_degraded": {
+          "description": "A transcode job: a rendition that wants a GPU runs on the CPU, or the ladder waits,\nbecause a GPU of the node is degraded. The scheduler places the job on another node\nwhen one has the room.",
+          "type": "boolean"
         },
         "handover": {
           "description": "The node runs the job only as the old side of a handover (make-before-break): it\nstops once the new node is on air.",
@@ -11074,7 +11185,7 @@
         },
         "gpus": {
           "default": [],
-          "description": "GPUs (filled by the GPU manager where it runs).",
+          "description": "GPUs, with their limits, what is reserved on them and what they can run (task 15.8).\nOnly in `capacity`; `usage.gpus` stays empty.",
           "items": {
             "$ref": "#/$defs/GpuReport"
           },
@@ -11104,6 +11215,17 @@
             "integer",
             "null"
           ]
+        },
+        "transcode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscodeReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node's ffmpeg can do and the cores its transcoders take (task 15.8)."
         },
         "tuners": {
           "default": [],
@@ -17966,6 +18088,36 @@
       "required": [
         "descriptors"
       ],
+      "type": "object"
+    },
+    "TranscodeReport": {
+      "description": "The transcoding part of a node's status (AD-48, task 15.8): the capability set of the\nprobe, as the scheduler constrains placement with it, and the software cores in use.",
+      "properties": {
+        "cores": {
+          "description": "In `usage`: the CPU cores the transcoder workers take (software renditions by\nresolution, a base per worker).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "encoders": {
+          "default": [],
+          "description": "Video encoders that passed their test on the CPU (`libx264`, `libx265`, ...). Empty\nwithout a working ffmpeg: no ladder is placed on the node.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "default": [],
+          "description": "The filters the scheduler cares about (`scale`, `overlay`, `drawtext`, `yadif`, ...)\nthat ffmpeg lists.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "TranscodingCapabilities": {
