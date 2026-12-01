@@ -38,8 +38,14 @@ use crate::peer::{PeerSender, refuse};
 const PEER_BUFFER_KB: u32 = 4096;
 
 /// The feed's view of a peer session.
-struct LinkFeed {
+pub(super) struct LinkFeed {
     session: Arc<PeerSession>,
+}
+
+impl LinkFeed {
+    pub(super) fn new(session: Arc<PeerSession>) -> Self {
+        Self { session }
+    }
 }
 
 impl FeedObserver for LinkFeed {

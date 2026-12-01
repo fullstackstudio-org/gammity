@@ -39,6 +39,12 @@ all()
 - test(=a_wrong_key_is_unauthorized_and_the_stream_falls_back_to_a_backup_input)
 - test(=the_subscriber_fails_over_between_two_upstreams_and_does_not_flap_back)
 - test(=a_subscriber_pulls_a_stream_and_follows_a_change_of_its_descriptor)
+- test(=a_subscriber_pulls_over_srt_and_http_stays_the_default_elsewhere)
+- test(=an_explicit_srt_is_never_silently_http_and_the_listener_follows_the_config)
+- test(=the_subscriber_fails_over_between_two_srt_upstreams_and_does_not_flap_back)
+- test(=a_removed_peer_loses_its_srt_pull_and_is_refused_in_the_handshake)
+- test(=a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms)
+- test(=a_cluster_node_pulls_from_another_node_over_srt)
 - test(=the_real_ffmpeg_keeps_delivering_through_the_loops)
 - test(=hls_output_into_hls_input_gives_a_continuous_ts)
 - test(=fixture_cues_read_back_with_ocr)
@@ -74,10 +80,13 @@ setup = "build-gammity"
 #   loaded machine an election can move to a newer term between two requests of one test, or a partition
 #   is detected too late for the test's wait;
 # - the softcam request tests (gammity-cas ecm_requests) count requests and time key arrival in real time;
+# - the link SRT scenarios (link_srt) run two or three gammity processes with libsrt on loopback and wait on
+#   wall-clock timers (provider failover, the descriptor following a config change); on a fully loaded machine a
+#   handshake or a wait can run late;
 # - the transcoder scenarios (transcode_matrix, fallback_e2e) and LL-HLS blocking reloads run real ffmpeg
 #   workers and wall-clock deadlines; under the full tier on one machine they miss a frame or a deadline.
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
 retries = 2
 
 # ---------------------------------------------------------------------------------------------------------

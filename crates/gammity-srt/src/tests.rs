@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::*;
@@ -239,6 +240,137 @@ async fn listener_refuses_callers_beyond_max_peers() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let third = connect(&remote, &opts(None, 16)).await;
     assert!(third.is_ok(), "{third:?}");
+}
+
+/// A listener whose hook decides by stream id: refuses with a reject code, and sets a
+/// passphrase per caller (the listener itself has none).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handshake_hook_refuses_callers_and_sets_a_passphrase_per_caller() {
+    let hook: HandshakeHook = Arc::new(|info: &HandshakeInfo<'_>| match info.stream_id {
+        Some("alice") => Handshake::Accept {
+            passphrase: Some(SrtPassphrase::new("alice-passphrase-0123").unwrap()),
+        },
+        Some("bob") => Handshake::Accept {
+            passphrase: Some(SrtPassphrase::new("bob-passphrase-456789").unwrap()),
+        },
+        _ => Handshake::Reject(ffi::SRT_REJX_UNAUTHORIZED),
+    });
+    let mut server = SrtServer::bind_with_hook(0, &opts(None, 16), None, Some(hook))
+        .await
+        .unwrap();
+    let remote = format!("127.0.0.1:{}", server.local_addr().port());
+    let caller_with_len = |sid: &str, pass: &str, len: u8| SrtOptions {
+        streamid: Some(sid.to_owned()),
+        ..opts(Some(pass), len)
+    };
+    let caller = |sid: &str, pass: &str| caller_with_len(sid, pass, 32);
+    // Each caller connects with its own passphrase.
+    let mut alice = connect(&remote, &caller("alice", "alice-passphrase-0123"))
+        .await
+        .unwrap();
+    let alice_side = server.next_request().await.unwrap().accept().await.unwrap();
+    let bob = connect(&remote, &caller("bob", "bob-passphrase-456789"))
+        .await
+        .unwrap();
+    let _bob_side = server.next_request().await.unwrap().accept().await.unwrap();
+    alice_side.send(&[7; 1316]).unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(3), alice.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got[0], 7);
+    drop(bob);
+    // Another caller's passphrase does not work.
+    let wrong = connect(&remote, &caller("alice", "bob-passphrase-456789")).await;
+    assert!(
+        matches!(wrong, Err(SrtError::Rejected(RejectKind::BadPassphrase))),
+        "{wrong:?}"
+    );
+    // An unknown stream id is refused with the code of the hook.
+    let refused = connect(&remote, &caller("mallory", "alice-passphrase-0123")).await;
+    assert!(
+        matches!(refused, Err(SrtError::Rejected(RejectKind::Unauthorized))),
+        "{refused:?}"
+    );
+    // A caller with the right stream id and NO passphrase is refused: the hook's passphrase
+    // makes encryption mandatory for that caller.
+    let plain = SrtOptions {
+        streamid: Some("alice".into()),
+        ..opts(None, 16)
+    };
+    let unencrypted = connect(&remote, &plain).await;
+    assert!(
+        matches!(
+            unencrypted,
+            Err(SrtError::Rejected(RejectKind::EncryptionMismatch))
+        ),
+        "{unencrypted:?}"
+    );
+    // The key length is the caller's choice, and the connection says which one it runs with.
+    assert_eq!(alice_side.key_len(), Some(32));
+    let weak = connect(
+        &remote,
+        &caller_with_len("alice", "alice-passphrase-0123", 16),
+    )
+    .await
+    .unwrap();
+    let weak_side = loop {
+        let r = server.next_request().await.unwrap();
+        if r.check().is_ok() {
+            break r.accept().await.unwrap();
+        }
+    };
+    assert_eq!(weak_side.key_len(), Some(16));
+    drop(weak);
+    // No stream id at all is refused too.
+    let none = connect(&remote, &opts(Some("alice-passphrase-0123"), 32)).await;
+    assert!(matches!(none, Err(SrtError::Rejected(_))), "{none:?}");
+}
+
+/// Callers the hook refuses are not reported to the owner, so a flood of them cannot push the
+/// connection of a real caller out of the queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_refused_callers_does_not_hide_a_real_one() {
+    let hook: HandshakeHook = Arc::new(|info: &HandshakeInfo<'_>| match info.stream_id {
+        Some("good") => Handshake::Accept {
+            passphrase: Some(SrtPassphrase::new("good-passphrase-0123").unwrap()),
+        },
+        _ => Handshake::Reject(ffi::SRT_REJX_UNAUTHORIZED),
+    });
+    let mut server = SrtServer::bind_with_hook(0, &opts(None, 16), None, Some(hook))
+        .await
+        .unwrap();
+    let remote = format!("127.0.0.1:{}", server.local_addr().port());
+    // Far more refused callers than the queue holds (64), all while nobody reads it.
+    let mut flood = Vec::new();
+    for i in 0..300 {
+        let remote = remote.clone();
+        flood.push(tokio::spawn(async move {
+            let o = SrtOptions {
+                streamid: Some(format!("bad{i}")),
+                connect_timeout: Duration::from_secs(5),
+                ..opts(None, 16)
+            };
+            connect(&remote, &o).await.is_err()
+        }));
+    }
+    for f in flood {
+        assert!(f.await.unwrap(), "a refused caller got in");
+    }
+    let good = SrtOptions {
+        streamid: Some("good".into()),
+        ..opts(Some("good-passphrase-0123"), 32)
+    };
+    let _caller = connect(&remote, &good).await.unwrap();
+    let request = tokio::time::timeout(Duration::from_secs(3), server.next_request())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        request.check().is_ok(),
+        "the real caller is the first thing reported"
+    );
+    assert_eq!(request.stream_id().as_deref(), Some("good"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

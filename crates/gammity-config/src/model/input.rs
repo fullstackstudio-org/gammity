@@ -1122,12 +1122,14 @@ pub struct GammityInput {
     /// config), or from any node that has it (`any`, the default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
-    /// How the transport stream is pulled. Default: `auto`.
+    /// How the transport stream is pulled: `http` (HTTP-TS), `srt` (the publisher's
+    /// `link.srt_port`), or `auto` (the upstream entry's `transport`, which is HTTP-TS unless
+    /// it says otherwise). Default: `auto`.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<super::link::LinkPull>)]
     pub transport: super::link::LinkPull,
-    /// SRT latency in milliseconds (only for the SRT transport, which comes with a later
-    /// version). Default: what the upstream offers.
+    /// SRT latency in milliseconds (only for the SRT transport); the pull uses the larger
+    /// of this and what the upstream offers. Default: what the upstream offers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 20, max = 10_000))]
     pub latency_ms: Option<u32>,
@@ -1247,6 +1249,7 @@ impl GammityInput {
                     .unwrap_or_else(|| "inline".to_owned()),
             ),
             transport: self.transport,
+            srt_latency_ms: None,
             allow_plaintext: self.allow_plaintext,
             ca: self.ca.clone(),
             enabled: true,

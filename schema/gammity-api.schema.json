@@ -7480,6 +7480,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Link statistics of the running pull, for `srt`."
+        },
         "state": {
           "description": "`idle`, `connecting`, `running` or `failed`.",
           "type": "string"
@@ -7489,7 +7501,7 @@
           "type": "string"
         },
         "transport": {
-          "description": "How it pulls: `http`.",
+          "description": "How it pulls: `http` or `srt`.",
           "type": "string"
         },
         "upstream_stream": {
@@ -7621,6 +7633,18 @@
             "$ref": "#/$defs/LinkSessionView"
           },
           "type": "array"
+        },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The SRT listener of the link (`link.srt_port`); `None` while no port is configured."
         },
         "upstreams": {
           "default": [],
@@ -7870,6 +7894,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "srt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSrtStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Link statistics (SRT only): round-trip time in microseconds, packets lost on the way\nto the peer and packets sent again."
+        },
         "stream": {
           "description": "Stream id.",
           "type": "string"
@@ -7886,6 +7922,79 @@
         "transport",
         "bytes",
         "since_ms"
+      ],
+      "type": "object"
+    },
+    "LinkSrtStats": {
+      "description": "Link statistics of an SRT pull, from the side that shows them.",
+      "properties": {
+        "dropped": {
+          "description": "Receiver: packets given up on because they could not be recovered within the latency.\nSender (publisher's session list): messages dropped because libsrt's send buffer was\nfull, as the session's own `dropped` counter counts them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latency_ms": {
+          "description": "The latency the connection runs with, in milliseconds (receiver only).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lost": {
+          "description": "Packets lost (detected by the receiver; from the sender's side: reported by it).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Packets retransmitted (sender) or recovered by a retransmission (receiver).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Smoothed round-trip time in microseconds (0: not measured yet).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rtt_us",
+        "lost",
+        "retransmitted",
+        "dropped"
+      ],
+      "type": "object"
+    },
+    "LinkSrtView": {
+      "description": "The SRT listener of the link publisher.",
+      "properties": {
+        "error": {
+          "description": "Why it is not up although it should be (the port could not be bound).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listening": {
+          "description": "The listener is up.",
+          "type": "boolean"
+        },
+        "port": {
+          "description": "The configured UDP port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "listening"
       ],
       "type": "object"
     },

@@ -876,6 +876,7 @@ dependencies = [
  "gammity-ocr",
  "gammity-output",
  "gammity-segment",
+ "gammity-srt",
  "gammity-transcode",
  "gammity-ts",
  "gammity-update",

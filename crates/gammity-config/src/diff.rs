@@ -979,6 +979,23 @@ mod tests {
         assert_eq!(changed.sections[0].action, SectionAction::Live);
     }
 
+    #[test]
+    fn the_srt_port_of_the_link_moves_only_the_listener() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let with_port = |port: &str| {
+            format!(
+                r#""link": {{ "srt_port": {port}, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }},"#
+            )
+        };
+        let a = config(&stream("a", OUT_UDP), &with_port("9100"));
+        let b = config(&stream("a", OUT_UDP), &with_port("9200"));
+        let d = diff(&a, &b);
+        assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Link);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+    }
+
     /// A stream with one `gammity` input pulling from upstream `hq`.
     fn pulled(id: &str, mirror: &str) -> String {
         format!(
