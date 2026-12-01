@@ -642,6 +642,8 @@ async fn a_pre_shaped_output_with_a_new_filter_does_not_adopt_the_old_one() {
 }
 
 static GATE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+/// Tests that move `GATE_NOW` or change `settings.udp_flush_ms` run one at a time.
+static GATE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn gate_now() -> u64 {
     GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
@@ -663,6 +665,7 @@ async fn count_for(sock: &UdpSocket, window: Duration) -> usize {
 /// path and on the CBR path (whose pacer keeps sending padding on its own clock).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_gate_sends_nothing_and_a_lapsed_one_stops_by_itself() {
+    let _serial = GATE_TESTS.lock().await;
     for extra in [
         serde_json::json!({}),
         serde_json::json!({ "cbr_kbps": 2000 }),
@@ -847,4 +850,81 @@ async fn source_address_is_the_source_of_the_datagrams() {
         .unwrap();
     assert_eq!(from.ip(), std::net::IpAddr::from([127, 0, 0, 2]));
     sup.shutdown().await;
+}
+
+/// Puts `settings.udp_flush_ms` back when a test ends, also when it fails.
+struct FlushMs;
+
+impl Drop for FlushMs {
+    fn drop(&mut self) {
+        gammity_core::tuning::set_udp_flush_ms(gammity_core::tuning::DEFAULT_UDP_FLUSH_MS);
+    }
+}
+
+/// A fence that lapses while the direct path holds a batch (a burst from a read window):
+/// the held datagrams and the rest of the burst are dropped and counted, none of it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_closing_mid_batch_drops_the_whole_batch() {
+    let _serial = GATE_TESTS.lock().await;
+    let _guard = FlushMs;
+    let (sock, port) = receiver().await;
+    let gates = gammity_core::gate::Gates::new(gate_now);
+    let cell = gates.cell("s1/u1");
+    cell.set_until(gate_now() + 60_000);
+    let cfg = udp_config(port, serde_json::json!({}));
+    let factory = UdpOutputFactory::new(&cfg).unwrap();
+    let stats = factory.stats();
+    let spec_out = OutputSpec {
+        id: OutputId::new("u1"),
+        fingerprint: 1,
+        factory: Arc::new(factory),
+        gate: gates.gate("s1/u1"),
+    };
+    let source = MockSourceFactory::new("mock://udp-gate-batch");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    assert!(wait_until(WAIT, || source.is_running()).await);
+    let data = read_fixture("h264_aac_spts.ts");
+    let chunks: Vec<&[u8]> = data.chunks(7 * TS_PACKET_SIZE).collect();
+    let feed = |c: &[u8]| {
+        source.feed(TsChunk::new_unchecked(
+            bytes::Bytes::copy_from_slice(c),
+            std::time::Instant::now(),
+        ));
+    };
+    // Bring the stream on air, then let it go quiet.
+    for c in &chunks[..20] {
+        feed(c);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(count_for(&sock, Duration::from_millis(300)).await > 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = count_for(&sock, Duration::from_millis(50)).await;
+    gammity_core::tuning::set_udp_flush_ms(300);
+    // The next chunk goes out at once and opens a 300 ms window.
+    feed(chunks[20]);
+    assert_eq!(count_for(&sock, Duration::from_millis(150)).await, 1);
+    let gated_before = stats.gated_datagrams.get();
+    // A burst inside the window is held; the fence lapses before the window ends.
+    for c in &chunks[21..31] {
+        feed(c);
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        count_for(&sock, Duration::from_millis(600)).await,
+        0,
+        "nothing of the held batch may leave"
+    );
+    assert!(
+        // What the window already held is dropped at the flush; what was still on the bus
+        // is dropped by the output context (`gated_chunks`).
+        stats.gated_datagrams.get() - gated_before >= 1,
+        "gated {} sent {}",
+        stats.gated_datagrams.get(),
+        stats.datagrams.get()
+    );
+    sup.shutdown().await;
+    GATE_NOW.store(1_000, std::sync::atomic::Ordering::SeqCst);
 }

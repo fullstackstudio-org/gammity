@@ -626,6 +626,60 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_batch_is_followed_by_would_block() {
+        let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        for i in 0..3u8 {
+            tx.send(&[i; 1316]).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut slab = bytes::BytesMut::with_capacity(64 * 1024);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        let mut got = 0;
+        while got < 3 {
+            // Fewer than the slots on offer: the socket held no more.
+            let n = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap();
+            assert!(n >= 1 && got + n <= 3);
+            got += n;
+        }
+        assert_eq!(slab.len(), 3 * 1316);
+        let e = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut []).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        // Nothing was written for the empty read.
+        assert_eq!(slab.len(), 3 * 1316);
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[test]
+    fn a_truncated_datagram_keeps_its_arrival_time() {
+        let rx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+        rx.bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap().into())
+            .unwrap();
+        enable_rx_timestamps(&rx);
+        let rx: std::net::UdpSocket = rx.into();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        tx.send(&[7u8; 3000]).unwrap();
+        tx.send(&[8u8; 100]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut slab = bytes::BytesMut::with_capacity(64 * 1024);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        let mut stamps = [None; MAX_RECV_BATCH];
+        let n = recv_batch(&rx, &mut slab, 2048, &mut lens, &mut stamps).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(&lens[..2], &[2048, 100], "the long one cut to its slot");
+        assert!(slab[..2048].iter().all(|&b| b == 7));
+        assert!(slab[2048..].iter().all(|&b| b == 8));
+        let (a, b) = (stamps[0].unwrap(), stamps[1].unwrap());
+        assert!(b >= a);
+        let age = std::time::SystemTime::now().duration_since(a).unwrap();
+        assert!(age < std::time::Duration::from_secs(1), "{age:?}");
+    }
+
+    #[test]
     fn interface_by_ip_needs_no_lookup() {
         assert_eq!(
             interface_ipv4("127.0.0.1").unwrap(),

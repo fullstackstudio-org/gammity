@@ -214,11 +214,32 @@ async fn periodic_rejoin_keeps_delivering() {
     assert!(got == want);
 }
 
+/// Tests that change the process-wide `settings.udp_read_ms` run one at a time.
+static TUNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Sets `settings.udp_read_ms` for one test and puts the default back when it ends, also
+/// when it fails.
+struct ReadMs(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
+
+impl ReadMs {
+    async fn set(ms: u32) -> Self {
+        let guard = TUNING.lock().await;
+        gammity_core::tuning::set_udp_read_ms(ms);
+        Self(guard)
+    }
+}
+
+impl Drop for ReadMs {
+    fn drop(&mut self) {
+        gammity_core::tuning::set_udp_read_ms(gammity_core::tuning::DEFAULT_UDP_READ_MS);
+    }
+}
+
 /// The read window (`settings.udp_read_ms`) delays the reads, but every datagram keeps its
 /// kernel arrival time (on 64-bit Linux), and nothing is lost or reordered.
 #[tokio::test(flavor = "multi_thread")]
 async fn read_window_keeps_arrival_times_and_order() {
-    gammity_core::tuning::set_udp_read_ms(60);
+    let _guard = ReadMs::set(60).await;
     let port = free_udp_port();
     let factory = UdpFactory::new(&udp_input(
         serde_json::json!({ "address": "127.0.0.1", "port": port }),
@@ -248,7 +269,6 @@ async fn read_window_keeps_arrival_times_and_order() {
         arrivals.push(chunk.recv());
         got.extend_from_slice(chunk.data());
     }
-    gammity_core::tuning::set_udp_read_ms(gammity_core::tuning::DEFAULT_UDP_READ_MS);
     assert_eq!(got, parts.concat(), "every datagram once, in order");
     if cfg!(all(target_os = "linux", target_pointer_width = "64")) {
         // One chunk per datagram here (7 aligned packets each): its time is the kernel's
@@ -266,5 +286,83 @@ async fn read_window_keeps_arrival_times_and_order() {
                 "datagram {i}: before the send"
             );
         }
+    }
+}
+
+/// `settings.udp_read_ms: 0`: every datagram is read and published as it arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_read_window_every_datagram_goes_on_at_once() {
+    let _guard = ReadMs::set(0).await;
+    let port = free_udp_port();
+    let factory = UdpFactory::new(&udp_input(
+        serde_json::json!({ "address": "127.0.0.1", "port": port }),
+    ))
+    .unwrap();
+    let registry = registry();
+    let mut sub = subscribe(&registry, factory);
+    wait_running(&sub).await;
+    let data = fixture();
+    let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut late = 0;
+    for part in data.chunks(7 * 188).take(20) {
+        let sent = std::time::Instant::now();
+        tx.send_to(part, ("127.0.0.1", port)).unwrap();
+        let mut got = 0;
+        while got < part.len() {
+            let chunk = tokio::time::timeout(TIMEOUT, sub.rx().recv())
+                .await
+                .expect("the datagram in time")
+                .unwrap();
+            got += chunk.len();
+        }
+        if sent.elapsed() > Duration::from_millis(4) {
+            late += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // With a window of 10 ms almost every datagram would wait about 5 ms.
+    assert!(late <= 2, "{late} of 20 datagrams waited");
+}
+
+/// A receive buffer far too small for the window at the stream's rate: the window is
+/// shortened so nothing is lost (and the input says so once).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_receive_buffer_shortens_the_window_without_loss() {
+    let _guard = ReadMs::set(20).await;
+    let port = free_udp_port();
+    let factory = UdpFactory::new(&udp_input(serde_json::json!({
+        "address": "127.0.0.1", "port": port, "socket_buffer_kb": 32,
+    })))
+    .unwrap();
+    let stats = factory.stats();
+    let registry = registry();
+    let mut sub = subscribe(&registry, factory);
+    wait_running(&sub).await;
+    let data = fixture();
+    let parts: Vec<Vec<u8>> = data.chunks(7 * 188).map(<[u8]>::to_vec).collect();
+    let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // About 5 MB/s in bursts of 8 datagrams every 2 ms: a 20 ms window would collect
+    // 100 KB, more than the 32 KiB buffer holds.
+    let rounds = 25;
+    let sender = tokio::spawn(async move {
+        for round in 0..rounds {
+            for (i, part) in parts.iter().enumerate() {
+                tx.send_to(part, ("127.0.0.1", port)).unwrap();
+                if i % 8 == 7 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+            let _ = round;
+        }
+    });
+    let want = data.len() * rounds;
+    let (got, _, _) = collect(&mut sub, want, TIMEOUT).await;
+    sender.await.unwrap();
+    assert_eq!(got.len(), want, "datagrams lost");
+    if cfg!(target_os = "linux") {
+        assert!(
+            stats.read_window_capped.get() > 0,
+            "the window was shortened"
+        );
     }
 }
