@@ -360,8 +360,9 @@ pub struct HttpConfig {
     /// `ui.servers`. Cookie sessions are never accepted from these origins. Default: none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cors_origins: Vec<String>,
-    /// Origins (`https://www.example.net`) whose pages may show the embeddable player
-    /// (`/embed/{stream}`, `/{stream}/embed.html`) in a frame. The player page sends
+    /// Origins (`https://www.example.net`, or `https://*.example.net` for every subdomain) whose
+    /// pages may show the embeddable player (`/embed/{stream}`, `/{stream}/embed.html`) in a
+    /// frame. The player page sends
     /// `Content-Security-Policy: frame-ancestors` with these origins (and its own); without
     /// any, only pages of the same origin can frame it. Default: none.
     #[serde(skip_serializing_if = "Vec::is_empty")]

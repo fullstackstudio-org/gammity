@@ -655,7 +655,8 @@ Keyboard: space or `k` plays and pauses, the arrow keys seek 10 seconds, `m` mut
   `from=` only. Anything else is a 404.
 - **Framing**: only pages of the same origin can put the player in a frame, unless `http.embed_origins` lists the
   origin of the page that does (`"http": { "embed_origins": ["https://www.example.net"] }`, exact
-  `scheme://host[:port]`). The page sends `Content-Security-Policy: frame-ancestors 'self' <origins>`, and
+  `scheme://host[:port]`; `https://*.example.net` allows every subdomain). A value the policy cannot carry is a
+  config error, never silently dropped. The page sends `Content-Security-Policy: frame-ancestors 'self' <origins>`, and
   `X-Frame-Options: SAMEORIGIN` while the list is empty. The same policy keeps the page to its own origin: no
   third-party script, style, image, media or connection, and no inline script or style. A change of the list is a
   change of `http`, which restarts the listeners.
@@ -669,14 +670,18 @@ https://tv.example.net/hls/news/index.m3u8?alang=nld  HLS: the video and the Dut
 https://tv.example.net/embed/news?tracks=a2           the player, with the second audio stream only
 ```
 
-- `tracks` is a list of selectors, a letter and a number counted from 1 in the order of the programme's PMT
+- `tracks` is a list of selectors, a letter and a number counted from 1 in the order of the PMT
   (the Flussonic convention): `v1` the first video stream, `a2` the second audio stream, `t1` the first text
   stream (DVB subtitles and teletext). Separators (`,`, `-`, `_`) are optional: `a2v1` and `v1,a2` are the same.
+  Values are percent-decoded, so `tracks=a2%2Cv1` (what `URLSearchParams` writes for a comma) reads the same.
+- **The index counts over the PMT the output sends**: on an HTTP-TS or HLS output with its own `filter`, `a1` is the
+  first audio stream that is left after that filter (the selection is applied to what the output delivers). The
+  archive's segments count over the PMT they were recorded with (the stream's outgoing TS, no output filter).
 - `alang=nld,eng` selects audio streams by language (ISO 639-2, three letters) and adds them to `tracks`.
 - **Only what is named is delivered**: `tracks=a2` is the second audio stream alone, `tracks=v1` has no audio. The
   PAT and PMT are rewritten to list exactly those streams, every other table (SDT, EIT, NIT, TDT) and CA stream is
-  left out, and nothing else is copied. A selection that names a stream the programme does not have delivers the
-  tables and no stream. The continuity counters of the delivered streams are the input's, so they stay continuous. A
+  left out, and nothing else is copied. A selector that matches nothing (`a9` on a programme with two
+  audio streams) is not an error: the answer is a `200` with the PAT and PMT of an empty programme. The continuity counters of the delivered streams are the input's, so they stay continuous. A
   PCR that sits on a stream that is not selected keeps flowing as packets with a PCR and no payload, so the clock
   survives (an audio-only selection of a stream with the PCR on the video PID shows the video PID with those
   packets only).
@@ -687,10 +692,12 @@ https://tv.example.net/embed/news?tracks=a2           the player, with the secon
   its segment URIs, so the selection travels along, and the segment lengths are the filtered ones), and on the **DVR
   catch-up playlists and segments** (`/dvr/{stream}/...`) under the same rule. Everything that cannot be filtered
   refuses a selection with `400` instead of delivering all streams: HLS with `encryption`, an archive with
-  `encryption`, fMP4 and DASH outputs and the archive's other forms (`timeshift_*.ts`, `archive-*.ts`, MP4, DASH). A selection is part of the URL, so a CDN caches one
+  `encryption`, fMP4 and DASH outputs and the archive's other forms (`timeshift_*.ts`, `archive-*.ts`, MP4, DASH). Catch-up that is relayed from another server (a `dvr.sync` proxy or the cluster fallback) is filtered here as well: a relayed segment is read whole (at most 64 MiB) and filtered before it reaches the viewer. A selection is part of the URL, so a CDN caches one
   copy per selection.
-- RTMP and RTSP play are not covered yet: both serve one conversion that all players share (RTMP carries a single
-  audio and video track); a per-player selection there needs a conversion per selection.
+- **RTMP play refuses a selection**: a player that asks for `tracks` or `alang` (or sends a malformed value) gets
+  an `onStatus` error and no stream, never all the tracks. RTMP carries one video and one audio track from a
+  conversion that every player shares, so a per-player selection would need a conversion per selection (planned
+  with the RTSP play; until then use HTTP-TS or HLS for a selection).
 
 ## "No signal" slate: the `image` input
 

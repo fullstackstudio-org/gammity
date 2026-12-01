@@ -106,6 +106,8 @@ impl FilterRule {
 pub struct ComponentFilter {
     rules: Vec<FilterRule>,
     fingerprint: u64,
+    /// A second filter that reads what this one delivers (see [`ComponentFilter::then`]).
+    next: Option<Arc<ComponentFilter>>,
 }
 
 impl ComponentFilter {
@@ -113,7 +115,11 @@ impl ComponentFilter {
     /// version step of the sections it rewrites.
     #[must_use]
     pub fn new(rules: Vec<FilterRule>, fingerprint: u64) -> Self {
-        Self { rules, fingerprint }
+        Self {
+            rules,
+            fingerprint,
+            next: None,
+        }
     }
 
     /// The filter that lets a component through only when both `self` and `other` do.
@@ -126,10 +132,22 @@ impl ComponentFilter {
         self
     }
 
+    /// The filter that reads what `self` delivers through `next`: selectors of `next` (a stream
+    /// by its index, `audio#1`) count over the programme `self` leaves, not over the input's.
+    /// [`ComponentFilter::and`] is different: both then see the input.
+    #[must_use]
+    pub fn then(mut self, next: Arc<Self>) -> Self {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.fingerprint, next.fingerprint).hash(&mut h);
+        self.fingerprint = h.finish();
+        self.next = Some(next);
+        self
+    }
+
     /// True when the filter changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.next.as_ref().is_none_or(|n| n.is_empty())
     }
 
     /// The fingerprint.
@@ -253,6 +271,8 @@ pub struct FilterState {
     started: Option<Instant>,
     ready: bool,
     out: Vec<u8>,
+    /// The state of [`ComponentFilter::then`]: it reads what this one delivers.
+    next: Option<Box<FilterState>>,
 }
 
 impl std::fmt::Debug for FilterState {
@@ -302,6 +322,11 @@ impl FilterState {
             started: None,
             ready: !needs_pmt,
             out: Vec::new(),
+            next: filter
+                .next
+                .as_ref()
+                .filter(|n| !n.is_empty())
+                .map(|n| Box::new(Self::new(Arc::clone(n)))),
             filter,
         };
         state.rebuild();
@@ -319,12 +344,35 @@ impl FilterState {
         for asm in self.asm.values_mut() {
             asm.reset();
         }
+        if let Some(next) = self.next.as_mut() {
+            next.discontinuity();
+        }
     }
 
     /// Filters `chunk` and hands the result to `emit`, in chunks of at most 7 packets.
     /// Nothing is emitted when every packet was removed; a chunk the filter does not touch is
     /// handed on as it is.
     pub fn apply(&mut self, chunk: TsChunk, mut emit: impl FnMut(TsChunk)) {
+        if self.next.is_none() {
+            return self.apply_stage(chunk, emit);
+        }
+        self.apply_chained(chunk, &mut emit);
+    }
+
+    /// [`FilterState::apply`] with a second stage: what this stage delivers goes through it.
+    fn apply_chained(&mut self, chunk: TsChunk, emit: &mut dyn FnMut(TsChunk)) {
+        let Some(mut next) = self.next.take() else {
+            return self.apply_stage(chunk, emit);
+        };
+        let mut middle = Vec::new();
+        self.apply_stage(chunk, |c| middle.push(c));
+        for c in middle {
+            next.apply(c, &mut *emit);
+        }
+        self.next = Some(next);
+    }
+
+    fn apply_stage(&mut self, chunk: TsChunk, mut emit: impl FnMut(TsChunk)) {
         let recv = chunk.recv();
         let started = *self.started.get_or_insert(recv);
         if !self.ready && recv.saturating_duration_since(started) >= READY_TIMEOUT {

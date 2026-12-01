@@ -46,6 +46,11 @@ cat > "$WORK/config.json" <<EOF
     { "id": "ll",
       "inputs": [{ "type": "file", "id": "main", "path": "${WORK}/multi.ts", "loop": true }],
       "outputs": [{ "type": "hls", "id": "hls", "segment_s": 2, "low_latency": { "part_ms": 500 } }] },
+    { "id": "flt",
+      "inputs": [{ "type": "file", "id": "main", "path": "${WORK}/multi.ts", "loop": true }],
+      "outputs": [{ "type": "http_ts", "id": "ts", "filter": { "drop": ["audio:nld"] } },
+                  { "type": "hls", "id": "hls", "segment_s": 2, "low_latency": { "part_ms": 500 },
+                    "filter": { "drop": ["audio:nld"] } }] },
     { "id": "tsonly",
       "inputs": [{ "type": "file", "id": "main", "path": "${WORK}/multi.ts", "loop": true }],
       "outputs": [{ "type": "http_ts", "id": "ts" }] }
@@ -134,6 +139,36 @@ first_pid="$(python3 -c "import sys; d=open(sys.argv[1],'rb').read(); print(((d[
 [ "$first_pid" != "0" ] || fail "a later part must not start with a PAT"
 cat "$WORK/p0.ts" "$WORK/p1.ts" > "$WORK/p01.ts"
 expect "LL parts tracks=a2v1" "$(streams_of "$WORK/p01.ts")" "audio,eng video,"
+
+echo "== percent-encoded selectors"
+enc="$(curl -sf "$BASE/hls/live/index.m3u8?tracks=a2%2Cv1")"
+eseg="$(echo "$enc" | grep -v '^#' | tail -1)"
+curl -sf "$BASE/hls/live/$eseg" -o "$WORK/enc.ts"
+expect "HLS tracks=a2%2Cv1" "$(streams_of "$WORK/enc.ts")" "audio,eng video,"
+curl -s --max-time 4 "$BASE/play/live?tracks=a2%2Cv1" -o "$WORK/enc-ts.ts" || true
+expect "HTTP-TS tracks=a2%2Cv1" "$(streams_of "$WORK/enc-ts.ts")" "audio,eng video,"
+
+echo "== indexes count over what the output sends (output filter drops the Dutch audio)"
+curl -s --max-time 4 "$BASE/play/flt?tracks=a1" -o "$WORK/flt-ts.ts" || true
+expect "HTTP-TS flt tracks=a1" "$(streams_of "$WORK/flt-ts.ts")" "audio,eng"
+for _ in $(seq 1 40); do
+  flt="$(curl -sf "$BASE/hls/flt/index.m3u8?tracks=a1" || true)"
+  fpart="$(echo "$flt" | grep -o 'URI="[0-9]*\.1\.ts[^"]*"' | head -1 | sed 's/^URI="//;s/"$//')"
+  [ -n "$fpart" ] && break
+  sleep 0.5
+done
+[ -n "$fpart" ] || fail "no low-latency part on the filtered output"
+fseq="${fpart%%.*}"
+curl -sf "$BASE/hls/flt/${fseq}.0.ts?tracks=a1" -o "$WORK/f0.ts"
+curl -sf "$BASE/hls/flt/$fpart" -o "$WORK/f1.ts"
+[ -s "$WORK/f1.ts" ] || fail "the later part of the filtered output is empty"
+cat "$WORK/f0.ts" "$WORK/f1.ts" > "$WORK/f01.ts"
+expect "HLS flt LL parts tracks=a1" "$(streams_of "$WORK/f01.ts")" "audio,eng"
+fseg="$(echo "$flt" | grep -v '^#' | grep '\.ts' | grep -v '\.[0-9]*\.ts' | tail -1)"
+if [ -n "$fseg" ]; then
+  curl -sf "$BASE/hls/flt/$fseg" -o "$WORK/fseg.ts"
+  expect "HLS flt segment tracks=a1" "$(streams_of "$WORK/fseg.ts")" "audio,eng"
+fi
 
 echo "== archive (DVR) segments"
 from=$(( $(date +%s) - 6 ))

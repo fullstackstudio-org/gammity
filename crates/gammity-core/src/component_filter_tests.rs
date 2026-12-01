@@ -686,3 +686,39 @@ async fn a_filtered_receiver_hands_out_filtered_chunks_and_survives_a_lag() {
     assert_eq!(first_pid(rx.recv().await.unwrap()), AUDIO_NLD);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
+
+#[test]
+fn a_second_filter_counts_over_what_the_first_leaves() {
+    use crate::stream::stages::layout::PidRef;
+    // The first filter leaves video and the English audio; the second asks for "the first audio
+    // stream", which is then the English one, while over the input it would be the Dutch one.
+    let first = filter(&[], &["video", "audio:eng"]);
+    let second = Arc::new(ComponentFilter::new(
+        vec![FilterRule {
+            keep: true,
+            streams: vec![PidRef::AudioIndex(0)],
+            tables: Vec::new(),
+        }],
+        9,
+    ));
+    let chained = Arc::new((*first).clone().then(Arc::clone(&second)));
+    let mut s = FilterState::new(chained);
+    let out = settled(&mut s, &pmt(1, AUDIO_ENG));
+    assert_eq!(
+        out.pmt().streams.iter().map(|s| s.pid).collect::<Vec<_>>(),
+        vec![AUDIO_ENG]
+    );
+    // Intersected instead (`and`), both read the input and the Dutch audio is the first one:
+    // nothing is left of the English audio.
+    let mut s = FilterState::new(Arc::new((*first).clone().and(&second)));
+    let out = settled(&mut s, &pmt(1, AUDIO_ENG));
+    assert!(out.pmt().streams.is_empty());
+    // An empty first stage with a second one is not empty.
+    let only_second = ComponentFilter::default().then(second);
+    assert!(!only_second.is_empty());
+    assert!(
+        ComponentFilter::default()
+            .then(Arc::new(ComponentFilter::default()))
+            .is_empty()
+    );
+}

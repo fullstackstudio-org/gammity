@@ -118,17 +118,38 @@ struct Env {
 
 impl Env {
     async fn start() -> Self {
+        Self::start_with(
+            serde_json::json!({ "segment_s": 1, "window": 3 }),
+            serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// `hls` and `web` are extra settings of the HLS and HTTP-TS outputs (a `filter`, say).
+    async fn start_with(hls_extra: serde_json::Value, filter: serde_json::Value) -> Self {
         let sessions = SessionRegistry::new();
         let play = PlayRegistry::new(sessions.clone());
-        let hls: HlsOutput =
-            serde_json::from_value(serde_json::json!({ "id": "hls", "segment_s": 1, "window": 3 }))
-                .unwrap();
-        let ts: HttpTsOutput = serde_json::from_value(serde_json::json!({ "id": "web" })).unwrap();
+        let mut hls_json = serde_json::json!({ "id": "hls" });
+        for (k, v) in hls_extra.as_object().into_iter().flatten() {
+            hls_json[k] = v.clone();
+        }
+        let mut ts_json = serde_json::json!({ "id": "web" });
+        if let Some(f) = filter.as_object().filter(|f| !f.is_empty()) {
+            hls_json["filter"] = serde_json::Value::Object(f.clone());
+            ts_json["filter"] = serde_json::Value::Object(f.clone());
+        }
+        let hls: HlsOutput = serde_json::from_value(hls_json).unwrap();
+        let ts: HttpTsOutput = serde_json::from_value(ts_json).unwrap();
+        // The HLS output reads the stream through its own filter, as `factory_for` arranges.
+        let hls_factory = gammity_core::filtered_output(
+            Arc::new(HlsFactory::new("s1", &hls, play.clone()).unwrap()),
+            gammity_output::filter::component_filter(&hls.filter),
+        );
         let outputs = vec![
             OutputSpec {
                 id: OutputId::new("hls"),
                 fingerprint: 1,
-                factory: Arc::new(HlsFactory::new("s1", &hls, play.clone()).unwrap()),
+                factory: hls_factory,
                 gate: gammity_core::gate::SendGate::open(),
             },
             OutputSpec {
@@ -482,4 +503,70 @@ fn dechunk(raw: &[u8]) -> Vec<u8> {
         at = data + size + 2;
     }
     out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn selections_count_over_what_the_output_sends_and_low_latency_parts_follow() {
+    // The output drops the video: its programme is the audio alone, in HLS and in HTTP-TS.
+    let env = Env::start_with(
+        serde_json::json!({ "segment_s": 2, "window": 4, "low_latency": { "part_ms": 500 } }),
+        serde_json::json!({ "drop": ["video"] }),
+    )
+    .await;
+    let addr = env.addr;
+    // `v1` finds nothing in that programme, `a1` is the audio.
+    let seg = env.last_segment("").await;
+    let r = request(addr, "GET", &format!("{seg}?tracks=v1")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(payload_pids(&r.body), BTreeSet::from([0, PMT_PID]));
+    let r = request(addr, "GET", &format!("{seg}?tracks=a1")).await;
+    let audio = payload_pids(&r.body);
+    assert_eq!(audio.len(), 3, "{audio:?}");
+
+    // A part after the first of a segment may have no PAT or PMT; it is read against the
+    // programme in the header of its own (filtered) segment.
+    let mut got = None;
+    for _ in 0..40 {
+        let playlist = request(addr, "GET", "/hls/s1/index.m3u8?tracks=a1")
+            .await
+            .text();
+        got = playlist
+            .lines()
+            .filter_map(|l| l.split("URI=\"").nth(1))
+            .filter_map(|l| l.split('"').next())
+            .find(|u| u.contains(".1.ts"))
+            .map(str::to_owned);
+        if got.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let part = got.expect("a part with index 1 in the playlist");
+    let r = request(addr, "GET", &format!("/hls/s1/{part}")).await;
+    assert_eq!(r.status, 200);
+    assert!(!r.body.is_empty(), "the part was filtered to nothing");
+    // Whatever of the PSI a part repeats, its streams with data are the audio of the programme
+    // this output sends (the video is gone from it, its PCR stays as packets without payload).
+    let with_data = payload_pids(&r.body);
+    assert!(
+        with_data.iter().all(|p| audio.contains(p)),
+        "{with_data:?} vs {audio:?}"
+    );
+    assert!(with_data.iter().any(|p| *p != 0 && *p != PMT_PID));
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn percent_encoded_selections_read_like_plain_ones() {
+    let env = Env::start().await;
+    let seg = env.last_segment("").await;
+    let plain = request(env.addr, "GET", &format!("{seg}?tracks=v1,a1")).await;
+    let encoded = request(env.addr, "GET", &format!("{seg}?tracks=v1%2Ca1")).await;
+    assert_eq!(plain.status, 200);
+    assert_eq!(encoded.status, 200);
+    assert_eq!(plain.body, encoded.body);
+    assert_eq!(payload_pids(&encoded.body).len(), 4);
+    let list = request(env.addr, "GET", "/hls/s1/index.m3u8?tracks=a1%2Cv1").await;
+    assert_eq!(list.status, 200, "{}", list.text());
+    env.stop().await;
 }

@@ -1529,8 +1529,9 @@ export interface HttpConfig {
    * token (CORS), for example another gammity dashboard that lists this server in
    * `ui.servers`. Cookie sessions are never accepted from these origins. Default: none. */
   cors_origins?: string[];
-  /** Origins (`https://www.example.net`) whose pages may show the embeddable player
-   * (`/embed/{stream}`, `/{stream}/embed.html`) in a frame. The player page sends
+  /** Origins (`https://www.example.net`, or `https://*.example.net` for every subdomain) whose
+   * pages may show the embeddable player (`/embed/{stream}`, `/{stream}/embed.html`) in a
+   * frame. The player page sends
    * `Content-Security-Policy: frame-ancestors` with these origins (and its own); without
    * any, only pages of the same origin can frame it. Default: none. */
   embed_origins?: string[];

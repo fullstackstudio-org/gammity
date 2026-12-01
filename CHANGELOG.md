@@ -17,7 +17,10 @@ All notable changes to gammity are documented in this file. The format is based 
   KiB; hls.js is loaded only where the browser has no native HLS.
 - Per-request track selection: `?tracks=v1a2` (video, audio and text streams counted from 1) and `?alang=nld` deliver
   only the chosen streams, with a rewritten PAT and PMT and the original continuity counters, on HTTP-TS, on
-  HLS with TS segments (the playlist keeps the selection on every segment URI) and on DVR catch-up segments.
+  HLS with TS segments and low-latency parts (the playlist keeps the selection on every segment URI) and on DVR
+  catch-up segments, also when relayed from another server. Indexes count over the programme the output sends.
+  RTMP play refuses a selection with an error instead of sending every track. `http.embed_origins` takes
+  `https://*.example.net` for every subdomain and refuses a value the player policy cannot carry.
 
 ## [0.6.0] - 2026-12-01
 

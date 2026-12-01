@@ -4946,7 +4946,7 @@
           "type": "array"
         },
         "embed_origins": {
-          "description": "Origins (`https://www.example.net`) whose pages may show the embeddable player\n(`/embed/{stream}`, `/{stream}/embed.html`) in a frame. The player page sends\n`Content-Security-Policy: frame-ancestors` with these origins (and its own); without\nany, only pages of the same origin can frame it. Default: none.",
+          "description": "Origins (`https://www.example.net`, or `https://*.example.net` for every subdomain) whose\npages may show the embeddable player (`/embed/{stream}`, `/{stream}/embed.html`) in a\nframe. The player page sends\n`Content-Security-Policy: frame-ancestors` with these origins (and its own); without\nany, only pages of the same origin can frame it. Default: none.",
           "items": {
             "type": "string"
           },

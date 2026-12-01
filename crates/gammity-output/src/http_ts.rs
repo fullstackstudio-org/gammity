@@ -149,8 +149,8 @@ pub struct ClientRequest {
     pub user: Option<String>,
     /// Query parameters, already sanitised (see `gammity_core::session::sanitize_query`).
     pub query: Vec<(String, String)>,
-    /// The tracks this client asked for (`?tracks=`, see [`crate::tracks`]); it combines with
-    /// the output's own filter, so the client gets what both let through.
+    /// The tracks this client asked for (`?tracks=`, see [`crate::tracks`]); applied after the
+    /// output's own filter, so its indexes count over the programme the output sends.
     pub filter: Option<Arc<ComponentFilter>>,
 }
 
@@ -188,7 +188,9 @@ impl PlayEndpoint {
         request: ClientRequest,
     ) -> Result<ClientStream, SessionError> {
         let filter = match (&self.filter, request.filter) {
-            (Some(out), Some(asked)) => Some(Arc::new(ComponentFilter::clone(out).and(&asked))),
+            // The selection reads what the output sends: `a1` is the first audio stream of the
+            // programme after the output's own `filter`, as in the HLS segments of that output.
+            (Some(out), Some(asked)) => Some(Arc::new(ComponentFilter::clone(out).then(asked))),
             (Some(out), None) => Some(Arc::clone(out)),
             (None, asked) => asked,
         };

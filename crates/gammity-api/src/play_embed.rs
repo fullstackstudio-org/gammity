@@ -116,13 +116,17 @@ async fn page(
 
     // The output that serves the player: TS first, fMP4 second (never with a track selection).
     let hls = state.registry.hls();
-    let endpoint = hls.member(stream, HlsContainer::Ts).or_else(|| {
-        if tracks {
-            None
-        } else {
-            hls.member(stream, HlsContainer::Fmp4)
-        }
-    });
+    let endpoint = hls
+        .member(stream, HlsContainer::Ts)
+        .or_else(|| {
+            if tracks {
+                None
+            } else {
+                hls.member(stream, HlsContainer::Fmp4)
+            }
+        })
+        // A selection filters TS packets; an encrypted output cannot be filtered.
+        .filter(|e| !(tracks && e.cipher().is_some()));
     let has_archive = state.dvr.as_ref().is_some_and(|d| d.has_archive(stream));
     let Some((stream_id, output)) = endpoint
         .as_ref()
@@ -227,12 +231,10 @@ fn escape(text: &str) -> String {
 fn csp(origins: &[String]) -> String {
     let mut ancestors = String::from("'self'");
     for origin in origins {
-        // Only plain `scheme://host[:port]` characters: nothing that could end the directive.
-        let plain = (origin.starts_with("http://") || origin.starts_with("https://"))
-            && origin.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '/' | '[' | ']')
-            });
-        if plain {
+        // The form `http.embed_origins` is validated with: a well-formed `scheme://host[:port]`
+        // (a `*.` host is a CSP host-source for every subdomain); nothing that could end the
+        // directive.
+        if gammity_config::validate::is_embed_origin(origin) {
             ancestors.push(' ');
             ancestors.push_str(&origin.to_ascii_lowercase());
         }
@@ -313,9 +315,12 @@ mod tests {
             "http://[::1]:8080".to_owned(),
             "https://x.example; script-src *".to_owned(),
             "ftp://nope".to_owned(),
+            "https://*.Shop.Example.net".to_owned(),
         ]);
         assert!(
-            some.ends_with("frame-ancestors 'self' https://www.example.net http://[::1]:8080"),
+            some.ends_with(
+                "frame-ancestors 'self' https://www.example.net http://[::1]:8080 https://*.shop.example.net"
+            ),
             "{some}"
         );
         assert!(!some.contains("script-src *"));

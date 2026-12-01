@@ -127,6 +127,22 @@ pub(super) async fn serve(
             ),
         ));
     }
+    // An fMP4 output has no TS packets to filter: refuse at the first request (the playlist),
+    // not only at the first segment.
+    if tracks.is_some() && endpoint.cmaf_store().is_some() {
+        return Some(with_cors(
+            state,
+            no_store(
+                StatusCode::BAD_REQUEST,
+                "tracks selection works on TS segments only (not on fMP4 outputs)\n".to_owned(),
+            ),
+        ));
+    }
+    // The segment a low-latency part (not the first) belongs to.
+    let part_of = match &resource {
+        gammity_output::HlsResource::Part(sequence, index) if *index > 0 => Some(*sequence),
+        _ => None,
+    };
     // An on-demand output starts its segmenter now and a playlist request waits for the
     // first segments (after the access check: a refused request starts nothing).
     endpoint.demand(&resource).await;
@@ -154,12 +170,12 @@ pub(super) async fn serve(
         HlsReply::Segment { parts, len } => {
             let (parts, len) = match &tracks {
                 Some(filter) => {
-                    // A low-latency part has no PAT or PMT of its own: the programme comes
-                    // from the stream's snapshot.
-                    let seed = state
-                        .view
-                        .publisher(endpoint.stream())
-                        .map(|info| info.psi.chunks())
+                    // A low-latency part after the first has no PAT or PMT of its own: the
+                    // programme is the one this output sends, read from the header of its
+                    // segment (the output's own `filter` has been applied to it).
+                    let seed = part_of
+                        .and_then(|seq| endpoint.store().part(seq, 0))
+                        .map(|first| gammity_output::tracks::leading_psi(first.parts()))
                         .unwrap_or_default();
                     let parts = gammity_output::tracks::filter_segment(&parts, filter, &seed);
                     let len = gammity_output::tracks::total_len(&parts);

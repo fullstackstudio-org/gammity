@@ -197,8 +197,6 @@ pub fn parse(tracks: Option<&str>, alang: Option<&str>) -> Result<TrackSelection
         if value.len() > MAX_VALUE {
             return Err(TrackError::Syntax("alang is too long"));
         }
-        // A comma may arrive percent-encoded.
-        let value = value.replace("%2C", ",").replace("%2c", ",");
         for code in value.split(',').filter(|c| !c.is_empty()) {
             let bytes: [u8; 3] = code
                 .to_ascii_lowercase()
@@ -221,12 +219,38 @@ pub fn parse(tracks: Option<&str>, alang: Option<&str>) -> Result<TrackSelection
     Ok(selection)
 }
 
-/// The value of the first query parameter `key` (raw, not percent-decoded).
-fn param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    query.split('&').find_map(|pair| {
+/// The percent-decoded value of the first query parameter `key`. Browsers encode a comma as
+/// `%2C` (`URLSearchParams`), so both the plain and the encoded form must read the same. An invalid
+/// escape or bytes that are not UTF-8 give `None`, which [`parse_query`] reports as a syntax error.
+fn param(query: &str, key: &str) -> Option<Result<String, TrackError>> {
+    let raw = query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
         (k == key).then_some(v)
-    })
+    })?;
+    Some(percent_decode(raw))
+}
+
+fn percent_decode(raw: &str) -> Result<String, TrackError> {
+    if raw.len() > MAX_VALUE * 3 {
+        return Err(TrackError::Syntax("the value is too long"));
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let hex = raw
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or(TrackError::Syntax("invalid percent escape"))?;
+            out.push(hex);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| TrackError::Syntax("the value is not text"))
 }
 
 /// Parses the track selection of a raw query string (`token=..&tracks=a2v1`).
@@ -238,7 +262,9 @@ pub fn parse_query(query: Option<&str>) -> Result<TrackSelection, TrackError> {
     let Some(query) = query else {
         return Ok(TrackSelection::default());
     };
-    parse(param(query, "tracks"), param(query, "alang"))
+    let tracks = param(query, "tracks").transpose()?;
+    let alang = param(query, "alang").transpose()?;
+    parse(tracks.as_deref(), alang.as_deref())
 }
 
 /// Applies `filter` to the parts of one TS segment (or of one low-latency part of it): the result
@@ -284,6 +310,40 @@ pub fn filter_segment(
     }
 }
 
+/// The PAT and PMT packets at the start of `parts` (a segment, or its first low-latency part), as
+/// the seed of [`filter_segment`] for a later part of the same segment. At most [`MAX_PSI_PACKETS`]
+/// packets: the PAT on PID 0, then the packets of the one PID that follows it.
+#[must_use]
+pub fn leading_psi(parts: &[Bytes]) -> Vec<TsChunk> {
+    let now = Instant::now();
+    let mut out = Vec::new();
+    let mut pmt_pid: Option<u16> = None;
+    'parts: for part in parts {
+        for packet in part.chunks(TS_PACKET_SIZE) {
+            if out.len() >= MAX_PSI_PACKETS || packet.len() < TS_PACKET_SIZE {
+                break 'parts;
+            }
+            let pid = (u16::from(packet[1] & 0x1F) << 8) | u16::from(packet[2]);
+            let wanted = match (pid, pmt_pid) {
+                (0, _) => true,
+                (_, None) => {
+                    pmt_pid = Some(pid);
+                    true
+                }
+                (_, Some(pmt)) => pid == pmt,
+            };
+            if !wanted {
+                break 'parts;
+            }
+            out.push(TsChunk::new_unchecked(part.slice_ref(packet), now));
+        }
+    }
+    out
+}
+
+/// Most packets [`leading_psi`] takes (a PAT and a long PMT).
+const MAX_PSI_PACKETS: usize = 16;
+
 /// The total length of `parts`.
 #[must_use]
 pub fn total_len(parts: &[Bytes]) -> usize {
@@ -314,7 +374,7 @@ mod tests {
     fn alang_adds_audio_by_language() {
         let s = parse(Some("v1"), Some("NLD,eng")).unwrap();
         assert_eq!(s.canonical(), "v1&alang=nld,eng");
-        let s = parse(None, Some("nld%2Ceng")).unwrap();
+        let s = parse_query(Some("alang=nld%2Ceng")).unwrap();
         assert_eq!(s.canonical(), "alang=nld,eng");
         assert!(s.filter().is_some());
     }
@@ -332,6 +392,18 @@ mod tests {
         let many: String = (1..=MAX_SELECTORS + 1).map(|i| format!("a{i}")).collect();
         assert_eq!(parse(Some(&many), None), Err(TrackError::TooMany));
         assert!(parse(Some(&"a1".repeat(100)), None).is_err());
+    }
+
+    #[test]
+    fn percent_encoded_values_read_like_plain_ones() {
+        // What `URLSearchParams` makes of `tracks=a2,v1&alang=nld,eng`.
+        let s = parse_query(Some("tracks=a2%2Cv1&alang=nld%2ceng")).unwrap();
+        assert_eq!(s.canonical(), "a2v1&alang=nld,eng");
+        assert_eq!(s, parse_query(Some("tracks=a2,v1&alang=nld,eng")).unwrap());
+        assert!(parse_query(Some("tracks=a%")).is_err());
+        assert!(parse_query(Some("tracks=a%zz")).is_err());
+        assert!(parse_query(Some("tracks=a%ff")).is_err());
+        assert!(parse_query(Some(&format!("tracks={}", "a1".repeat(300)))).is_err());
     }
 
     #[test]
