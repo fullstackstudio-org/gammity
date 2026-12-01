@@ -14,3 +14,4 @@
 # DRM player end-to-end test
 /tests/drm-player/node_modules/
 /tests/drm-player/.run/
+__pycache__/
