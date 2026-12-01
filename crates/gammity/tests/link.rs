@@ -579,3 +579,71 @@ async fn an_on_demand_stream_starts_with_the_first_pull_and_stops_after_the_idle
     drop(pull);
     rig.wait_status("od", "idle").await;
 }
+
+type WsClient =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn next_ws(client: &mut WsClient, what: &str, wanted: &str) -> Value {
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let message = tokio::time::timeout_at(deadline, client.next())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+            .expect("closed")
+            .expect("error");
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+            let v: Value = serde_json::from_str(text.as_str()).unwrap();
+            assert!(
+                !text.as_str().contains(EDGE_KEY) && !text.as_str().contains(EDGE_OLD_KEY),
+                "a key travelled over the WebSocket: {text}"
+            );
+            if v["type"] == wanted {
+                return v;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_link_topic_sends_a_snapshot_and_then_updates_without_keys() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let rig = Rig::start("link-ws").await;
+    let mut request = format!("ws://{}/api/v1/ws", rig.server.addr)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", rig.token).parse().unwrap(),
+    );
+    let mut client = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    next_ws(&mut client, "hello", "hello").await;
+    client
+        .send(WsMessage::text(
+            serde_json::json!({ "type": "subscribe", "topics": ["link"] }).to_string(),
+        ))
+        .await
+        .unwrap();
+    let snapshot = next_ws(&mut client, "link.snapshot", "link.snapshot").await;
+    assert_eq!(snapshot["id"], "origin");
+    assert_eq!(snapshot["peers"].as_array().unwrap().len(), 3);
+    assert!(snapshot["sessions"].as_array().unwrap().is_empty());
+
+    // A pull of the peer `edge` shows up as an update with its session.
+    let edge = keys(EDGE_KEY);
+    let mut pull = rig
+        .client()
+        .get_stream(
+            &call(&edge, &rig.base, "/link/v1/streams/ch1/ts"),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("the pull is answered");
+    let _ = pull.next_chunk().await;
+    let update = next_ws(&mut client, "link.update", "link.update").await;
+    assert_eq!(update["sessions"][0]["peer"], "edge");
+    assert_eq!(update["sessions"][0]["stream"], "ch1");
+}

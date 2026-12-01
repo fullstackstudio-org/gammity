@@ -12,6 +12,7 @@ import type {
   ConfigView,
   HistoryBucket,
   HistoryResponse,
+  LinkOverview,
   LogLine,
   MuxRow,
   MuxStatus,
@@ -162,6 +163,8 @@ class LiveState {
   casSystems = $state.raw<CasSystemInfo[]>([]);
   /** True once the first `cas.snapshot` arrived (or the server has no softcam support). */
   softcamsLoaded = $state(false);
+  /** The gammity link (topic `link`, while a page watches it): peers, pulls, upstreams, inputs, mirror rules. Last wins. */
+  link = $state.raw<LinkOverview | null>(null);
 
   /** The DVB adapters in config order (topic `adapters`, while a page watches it). */
   adapterOrder = $state<string[]>([]);
@@ -189,6 +192,8 @@ class LiveState {
   private watchedMux = new Map<string, number>();
   /** Pages that watch the softcams. */
   private casWatchers = 0;
+  /** Pages that watch the link. */
+  private linkWatchers = 0;
   /** Pages that watch the adapter list. */
   private adapterListWatchers = 0;
   /** Adapters with an open detail page, with how many pages watch them. */
@@ -271,6 +276,7 @@ class LiveState {
     this.events = {};
     this.softcams = [];
     this.softcamsLoaded = false;
+    this.link = null;
     this.adapterOrder = [];
     this.adapterRows = {};
     this.adaptersLoaded = false;
@@ -326,6 +332,18 @@ class LiveState {
   unwatchCas() {
     this.casWatchers = Math.max(0, this.casWatchers - 1);
     if (this.casWatchers === 0) this.sendTopics('unsubscribe', ['cas']);
+  }
+
+  /** Starts the link updates (`link`); pair with `unwatchLink`. */
+  watchLink() {
+    this.linkWatchers += 1;
+    if (this.linkWatchers === 1) this.sendTopics('subscribe', ['link']);
+  }
+
+  /** Stops the link updates when no page watches them any more. */
+  unwatchLink() {
+    this.linkWatchers = Math.max(0, this.linkWatchers - 1);
+    if (this.linkWatchers === 0) this.sendTopics('unsubscribe', ['link']);
   }
 
   /** The adapters in config order. */
@@ -505,6 +523,7 @@ class LiveState {
         ...[...this.watchedMux.keys()].map((id) => `multiplex:${id}`),
       ];
       if (this.casWatchers > 0) details.push('cas');
+      if (this.linkWatchers > 0) details.push('link');
       if (this.adapterListWatchers > 0) details.push('adapters');
       for (const id of this.watchedAdapters.keys()) details.push(`adapter:${id}`);
       if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
@@ -680,6 +699,13 @@ class LiveState {
         this.casSystems = m.systems ?? [];
         this.softcamsLoaded = true;
         break;
+      case 'link.snapshot':
+      case 'link.update': {
+        // Latest wins: the message is the whole state, never a delta.
+        const { type: _type, ...overview } = m;
+        this.link = overview as LinkOverview;
+        break;
+      }
       case 'adapters.snapshot': {
         const rows: Record<string, AdapterRow> = {};
         for (const r of m.adapters) rows[r.id] = r;

@@ -20,7 +20,6 @@
   import Overview from './pages/Overview.svelte';
   import Sessions from './pages/Sessions.svelte';
   import StreamDetail from './pages/StreamDetail.svelte';
-  import Cluster from './pages/Cluster.svelte';
   import Streams from './pages/Streams.svelte';
   import SettingsShell from './pages/SettingsShell.svelte';
   import Transcoders from './pages/Transcoders.svelte';

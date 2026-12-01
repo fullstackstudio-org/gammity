@@ -20,6 +20,21 @@ All notable changes to gammity are documented in this file. The format is based 
   configured; AES-256 is mandatory (a caller without the passphrase or with another key length is refused or closed before any data), and the nodes of a cluster pull over the same listener (`link.srt_port` on a node, `transport: "srt"` on a `gammity` input that names nodes). `GET /api/v1/link` shows the listener, and the round-trip time, loss and retransmissions of every
   SRT pull on both sides. See "SRT as a transport" and its threat model in docs/link.md.
 
+
+- The gammity link in the dashboard (task 15L.12): a **Link** view on the Cluster page (tab Link) and in Settings,
+  Link & cluster. Peers (state, streams, what they may read, their pulls with bit rate and **Disconnect**), upstreams
+  (state in words with the reason of a failure, the clock hint, version, what the other server shares, the streams
+  used), mirror rules with the number of streams they derive, the `gammity` inputs with their providers and the
+  archives that come over the link with the mirror state and lag. Adding or changing a peer, upstream or rule opens a
+  drawer with **Save** and **Save & test** and goes through the review dialog with the revision it was opened at (a
+  409 reviews the change again). **Generate key** makes a key in the browser (32 random bytes), shown once and then
+  handed over (peer id, key, address, link id, the entry to paste on the other server); keys stay write-only
+  (the review shows "(new key)", the server only ever sends `***`). A stream's `gammity` input shows its link status,
+  searches the catalogue of its upstreams for the stream and the upstreams for `from`; derived streams and parts are
+  marked **from link**; the archive panel shows the catch-up mode, state and lag. WebSocket topic `link`
+  (`link.snapshot`, `link.update`, latest wins). `GET /api/v1/link` upstream streams carry a `summary` (service,
+  tracks, timing hints, and whether the guide, preview, catch-up and archive copy are shared). Walk-through in
+  [docs/link.md](docs/link.md#the-link-in-the-dashboard).
 - Cluster on the link (task 15.4): inside a cluster every node pulls any stream from the node that runs it over the
   gammity link, with no `link` section. Every other node is an implicit link peer (every stream, every share, keys
   derived from the cluster secret, both secrets during a rotation) answered on `cluster` listeners only, and an

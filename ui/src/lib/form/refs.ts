@@ -29,6 +29,8 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   const p = plain(path);
   const last = p.split('.').pop() ?? '';
   if (list) {
+    // The upstreams of a gammity input or of a mirror rule.
+    if (last === 'from' && (p.includes('inputs') || p.endsWith('mirrors.from'))) return { list: 'link-upstreams', noun: 'upstream', multiple: true };
     if (last === 'cams') return { list: 'softcam-ids', noun: 'softcam', multiple: true };
     if (last === 'streams') return { list: 'stream-ids', noun: 'stream', multiple: true };
     // The streams of a ladder: the renditions of one transcoder.
@@ -84,6 +86,8 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
       return byId(c.multiplexes, (r) => text(r.name));
     case 'dvb-adapters':
       return byId(c.adapters, (r) => [text(r.name), text((r.tune as Row | undefined)?.system)].filter(Boolean).join(' · ') || undefined);
+    case 'link-upstreams':
+      return byId((c.link as Row | undefined)?.upstreams, (r) => text(r.url));
     case 'softcam-ids':
       return byId(c.softcam, (r) => text(r.type) ?? text(r.host));
     case 'cas-ids':

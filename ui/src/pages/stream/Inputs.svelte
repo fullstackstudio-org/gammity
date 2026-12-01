@@ -22,6 +22,7 @@
   import Icon from '../../lib/components/Icon.svelte';
   import InputStatus from '../../lib/components/InputStatus.svelte';
   import ItemEditor from '../../lib/components/ItemEditor.svelte';
+  import LinkInputPanel from '../../lib/components/LinkInputPanel.svelte';
   import KeySettings from '../../lib/components/KeySettings.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import RtmpPanel from '../../lib/components/RtmpPanel.svelte';
@@ -267,6 +268,7 @@
               <InputStatus input={li} automatic={detail.backup.automatic} busy={st.switching !== null} onselect={(i) => st.selectInput(i)} />
             {/if}
             {#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} />{/if}
+            {#if current.type === 'gammity'}<LinkInputPanel stream={st.id} input={String(current.id)} />{/if}
             {#if li?.t2mi}<T2miPanel t2mi={li.t2mi} subject="input {li.id}" />{/if}
             {#if li?.descramble}<DescramblePanel input={li.id} d={li.descramble} active={li.active} />{/if}
             {#if current.type === 'rtmp' && current.mode !== 'caller'}

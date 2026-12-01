@@ -42,7 +42,7 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log. |
-| Cluster | Only when the config has a `cluster` or link peers. |
+| Cluster | Only when the config has a `cluster`, link peers, upstreams or mirror rules. Tabs: Link (peers, upstreams, mirror rules, pulls, archives over the link) and, with a `cluster`, Shared configuration. See [link.md](link.md#the-link-in-the-dashboard). |
 | Servers | Only when `ui.servers` lists other servers; the server switcher is in the page header. |
 | Settings | Sections in a vertical list, see below. |
 
@@ -121,6 +121,11 @@ saves through the review and then shows the test result under the form. Download
 hidden) is at the top of the view. Network settings carry a warning that a wrong change can cut you off. Backup &
 history holds Versions, Audit log, Import and the raw config as JSON, which can also download the text and load a file
 (nothing is saved until you press Save and confirm the review).
+
+**Link & cluster** has the same Link view as the Cluster page above its form (a server that shares nothing yet has no
+Cluster item in the rail, so this is where you start): peers, upstreams and mirror rules with their live state, and a
+form for the link id and the cluster. The full forms of the lists are under Advanced there. See
+[link.md](link.md#the-link-in-the-dashboard).
 
 Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
 to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.

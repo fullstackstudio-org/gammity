@@ -8090,6 +8090,61 @@
       },
       "type": "object"
     },
+    "LinkStreamSummary": {
+      "description": "The facilities and timing facts of one upstream stream, taken from its cached descriptor\n(never the stream's address, key or any file path).",
+      "properties": {
+        "dvr": {
+          "description": "The upstream offers catch-up (archive) of the stream to this server.",
+          "type": "boolean"
+        },
+        "dvr_mirror": {
+          "description": "The upstream lets this server copy the raw archive (`dvr_mirror`).",
+          "type": "boolean"
+        },
+        "epg": {
+          "description": "The upstream shares the guide of the stream with this server.",
+          "type": "boolean"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Timing facts of the upstream (keyframe interval, segment length, start time)."
+        },
+        "on_demand": {
+          "description": "The stream runs at the upstream only while someone pulls it.",
+          "type": "boolean"
+        },
+        "preview": {
+          "description": "The upstream shares the preview picture with this server.",
+          "type": "boolean"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkService"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The service in the transport stream (name, tracks), when the `ts` share covers it."
+        }
+      },
+      "required": [
+        "on_demand",
+        "epg",
+        "preview",
+        "dvr",
+        "dvr_mirror"
+      ],
+      "type": "object"
+    },
     "LinkTrack": {
       "description": "One track of the service.",
       "properties": {
@@ -8236,6 +8291,17 @@
         "state": {
           "description": "`present`, `absent` (the upstream does not have it for this server) or `pending`.",
           "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkStreamSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the cached descriptor says about the stream (the dashboard's \"what the upstream\nshares\"); absent while the state is not `present`."
         },
         "via": {
           "description": "The servers the stream passed through, the upstream's own last.",
@@ -13771,6 +13837,34 @@
           "properties": {
             "type": {
               "const": "cas.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LinkOverview",
+          "description": "The gammity link (what `GET /link` answers); sent after subscribing to `link`.",
+          "properties": {
+            "type": {
+              "const": "link.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LinkOverview",
+          "description": "The gammity link, once per second while something changed (topic `link`); \"latest\nwins\": a dropped message is replaced by the next one.",
+          "properties": {
+            "type": {
+              "const": "link.update",
               "type": "string"
             }
           },

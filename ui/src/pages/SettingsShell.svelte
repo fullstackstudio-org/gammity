@@ -38,6 +38,7 @@
     versions: () => import('./ConfigHistory.svelte'),
     audit: () => import('./AuditLog.svelte'),
     import: () => import('./Import.svelte'),
+    link: () => import('./Link.svelte'),
   };
 </script>
 
@@ -77,6 +78,10 @@
             </section>
           {:else if block === 'host'}
             <System />
+          {:else if block === 'link'}
+            {#await lazy.link() then page}
+              <page.default />
+            {/await}
           {/if}
         {/each}
 

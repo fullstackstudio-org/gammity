@@ -1925,6 +1925,13 @@ pub enum ServerMessage {
     /// All softcams, once per second while something changed (topic `cas`).
     #[serde(rename = "cas.update")]
     CasUpdate(CasSnapshot),
+    /// The gammity link (what `GET /link` answers); sent after subscribing to `link`.
+    #[serde(rename = "link.snapshot")]
+    LinkSnapshot(Box<LinkOverview>),
+    /// The gammity link, once per second while something changed (topic `link`); "latest
+    /// wins": a dropped message is replaced by the next one.
+    #[serde(rename = "link.update")]
+    LinkUpdate(Box<LinkOverview>),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),

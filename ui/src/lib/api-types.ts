@@ -2517,6 +2517,25 @@ export interface LinkStreamMeta {
   tvg_id?: string | null;
 }
 
+/** The facilities and timing facts of one upstream stream, taken from its cached descriptor
+ * (never the stream's address, key or any file path). */
+export interface LinkStreamSummary {
+  /** The upstream offers catch-up (archive) of the stream to this server. */
+  dvr: boolean;
+  /** The upstream lets this server copy the raw archive (`dvr_mirror`). */
+  dvr_mirror: boolean;
+  /** The upstream shares the guide of the stream with this server. */
+  epg: boolean;
+  /** Timing facts of the upstream (keyframe interval, segment length, start time). */
+  hints?: LinkHints | null;
+  /** The stream runs at the upstream only while someone pulls it. */
+  on_demand: boolean;
+  /** The upstream shares the preview picture with this server. */
+  preview: boolean;
+  /** The service in the transport stream (name, tracks), when the `ts` share covers it. */
+  service?: LinkService | null;
+}
+
 /** One track of the service. */
 export interface LinkTrack {
   /** Codec, lower case (`h264`, `hevc`, `aac`, ...). */
@@ -2568,6 +2587,9 @@ export interface LinkUpstreamStream {
   on_air?: boolean | null;
   /** `present`, `absent` (the upstream does not have it for this server) or `pending`. */
   state: string;
+  /** What the cached descriptor says about the stream (the dashboard's "what the upstream
+   * shares"); absent while the state is not `present`. */
+  summary?: LinkStreamSummary | null;
   /** The servers the stream passed through, the upstream's own last. */
   via: string[];
 }
@@ -4186,6 +4208,10 @@ export type ServerMessage = (Hello & {
   type: "cas.snapshot";
 }) | (CasSnapshot & {
   type: "cas.update";
+}) | (LinkOverview & {
+  type: "link.snapshot";
+}) | (LinkOverview & {
+  type: "link.update";
 }) | (AdapterScan & {
   type: "adapter.scan";
 }) | {
