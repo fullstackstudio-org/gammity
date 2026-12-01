@@ -963,13 +963,14 @@ what happens (applied per request, so a change takes effect on a reload):
 
 ## The balancer
 
-A node with the `balancer` role answers every play path under `/lb/` with a redirect to the delivery node chosen for
+A node with the `balancer` role answers every play path under `/lb/` (a node without the role leaves `/lb/` to its own
+outputs; validation warns about an output path below `/lb/` on a balancer node) with a redirect to the delivery node chosen for
 the viewer: `https://tv.example/lb/hls/ch1/index.m3u8?token=abc` is a `302` to
 `<play_url of the node>/hls/ch1/index.m3u8?token=abc`. Only the entry request goes through the balancer (playlists
 use relative URIs, so segments are fetched from the chosen node directly). The balancer does not authenticate: the
 delivery node does, with the same token, so the nodes must agree on the access policy (see
 [Shared configuration](#shared-configuration)). A `POST` (a WHEP offer) gets a `307`, which keeps the method and the
-body; every answer carries `Cache-Control: no-store`, `HEAD` is answered like `GET`, and any other method is a `405`.
+body, and only for WHEP (any other `POST` is a `405`; a `POST` is never served by the balancer node itself); every answer carries `Cache-Control: no-store`, `HEAD` is answered like `GET`, and any other method is a `405`.
 
 ```json
 "cluster": {
@@ -994,13 +995,17 @@ redirect needs one), when no node has the `deliver` role, and when a zone names 
   `/{user}/{pass}/{id}` and `/timeshift/...`, `{base}/{id}/whep`, `/embed/{id}` and `/{id}/embed.html`. A path that is
   none of these (or whose id is not a stream id) is a `404`, never a redirect, so a request cannot make the balancer
   point anywhere but at a configured `play_url`. An Xtream request carries a number the balancer cannot map to a stream:
-  it is balanced over every delivery node. Outputs with a custom `path` are not recognised.
+  it is balanced over every delivery node. Outputs with a custom `path` (`outputs[].path`) are recognised from the
+  effective config of the balancer node, which is tried before the default layouts (an HLS output of `ch1` with path
+  `/hls/sport` resolves to `ch1`). A path with a segment that is `.` or `..` after percent-decoding, a backslash or
+  a hidden `/` (`%2e%2e`, `%5c`, `%2f`) is a `404`.
 - **Candidates.** The nodes with the `deliver` role that are `up`, whose catalogue lists the stream (so a node that
   runs it, or derives it on demand, in a state other than `error`), that have a `play_url` (this node itself needs
   none: it serves the request, `/lb` removed) and are below `max_load`. If none is, the nodes that are `up` but
   over `max_load` serve (reason `overloaded`), and after them nodes that are `draining`. A node that is `down`,
   `suspect`, `unauthorized` or `incompatible` is never chosen. With no candidate at all this node serves the path
   itself when it can, and answers `503` with `Retry-After: 5` when it cannot.
+  A node that is `up` but has sent no status yet is only used when no node with a status can serve.
 - **Choice.** Among the candidates, an archive request (`/dvr/...` with a time in it) keeps the nodes whose DVR range
   table covers the time (the lookup of [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range)),
   then the nodes of the client's zone are kept, and a weighted rendezvous hash picks one: each node scores

@@ -29,13 +29,14 @@
 //! only from a configured `play_url`; the rest of the location is the request's own path (which
 //! must be a known play path) and query, so nothing of the request can name another host.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use gammity_config::model::{BalancerSettings, ClusterRole};
+use gammity_config::Config;
+use gammity_config::model::{BalancerSettings, ClusterRole, Output};
 use serde::Serialize;
 
 use super::{ClusterService, dvr_ranges, resolver};
@@ -153,7 +154,14 @@ fn xtream(family: Family, token: &str) -> Option<Extracted> {
 /// `flussonic` is `settings.dvr.flussonic_urls`; `now_ms` is the Unix time for the relative
 /// archive forms. `None` when the path is no play path.
 #[must_use]
-pub fn extract(path: &str, flussonic: bool, now_ms: i64) -> Option<Extracted> {
+pub fn extract(path: &str, flussonic: bool, now_ms: i64, custom: &Index) -> Option<Extracted> {
+    if unsafe_path(path) {
+        return None;
+    }
+    // Paths of configured outputs first (a custom `path`), then the default layouts.
+    if let Some(found) = custom.lookup(path) {
+        return Some(found);
+    }
     let rest = path.strip_prefix('/')?;
     let segments: Vec<&str> = rest.split('/').collect();
     match segments.as_slice() {
@@ -180,6 +188,116 @@ pub fn extract(path: &str, flussonic: bool, now_ms: i64) -> Option<Extracted> {
     if flussonic {
         dvr(path, true, now_ms)
     } else {
+        None
+    }
+}
+
+/// Decodes the percent escapes of `segment` (invalid ones are kept as they are).
+fn percent_decode(segment: &str) -> Vec<u8> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| char::from(b).to_digit(16);
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(u8::try_from(h * 16 + l).unwrap_or(0));
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whether `path` could walk out of its place on the target node: a backslash, a control
+/// character, or a segment that is `.` or `..` or hides a `/` once percent-decoded
+/// (`%2e%2e`, `.%2e`, `%5c`, `%2f`).
+#[must_use]
+pub fn unsafe_path(path: &str) -> bool {
+    if path.contains('\\') {
+        return true;
+    }
+    path.split('/').any(|segment| {
+        let decoded = percent_decode(segment);
+        decoded == b"."
+            || decoded == b".."
+            || decoded.iter().any(|&b| b < 0x20 || b == b'\\' || b == b'/')
+    })
+}
+
+/// The play paths of the configured outputs (`outputs[].path`, with `{id}` filled in), so a
+/// custom path resolves to its stream. Built once per effective config; a lookup is O(path
+/// segments).
+#[derive(Debug, Default)]
+pub struct Index {
+    map: HashMap<String, (String, Family)>,
+}
+
+impl Index {
+    /// The paths of the enabled outputs of `config` that are served over HTTP.
+    #[must_use]
+    pub fn build(config: &Config) -> Self {
+        let mut map = HashMap::new();
+        for stream in &config.streams {
+            for output in &stream.outputs {
+                let family = match output {
+                    Output::HttpTs(_) => Family::HttpTs,
+                    Output::Hls(_) => Family::Hls,
+                    Output::Dash(_) => Family::Dash,
+                    Output::Icecast(_) => Family::Radio,
+                    _ => continue,
+                };
+                if !output.enabled() {
+                    continue;
+                }
+                if let Some(path) = output.http_path(&stream.id) {
+                    map.entry(path.trim_end_matches('/').to_owned())
+                        .or_insert((stream.id.clone(), family));
+                }
+            }
+        }
+        Self { map }
+    }
+
+    fn found(&self, path: &str, only: &[Family]) -> Option<Extracted> {
+        let (id, family) = self.map.get(path)?;
+        only.contains(family).then(|| Extracted {
+            family: *family,
+            stream: Some(id.clone()),
+            key: id.clone(),
+            window: None,
+        })
+    }
+
+    /// The stream of the output `path` belongs to: an exact path, an HTTP-TS path with `.ts`,
+    /// or a file below the base path of an HLS or DASH output.
+    #[must_use]
+    pub fn lookup(&self, path: &str) -> Option<Extracted> {
+        let path = path.trim_end_matches('/');
+        let all = [Family::HttpTs, Family::Hls, Family::Dash, Family::Radio];
+        if let Some(found) = self.found(path, &all) {
+            return Some(found);
+        }
+        if let Some(found) = path
+            .strip_suffix(".ts")
+            .and_then(|p| self.found(p, &[Family::HttpTs]))
+        {
+            return Some(found);
+        }
+        let mut base = path;
+        while let Some((head, _)) = base.rsplit_once('/') {
+            if head.is_empty() {
+                break;
+            }
+            if let Some(found) = self.found(head, &[Family::Hls, Family::Dash]) {
+                return Some(found);
+            }
+            base = head;
+        }
         None
     }
 }
@@ -220,6 +338,9 @@ pub struct Candidate {
     pub has_stream: Option<bool>,
     /// Whether the node's archive covers the requested time; `None` for a request without one.
     pub holds_range: Option<bool>,
+    /// Whether a status of the node was received: its load and capacity are known. A node
+    /// that is `up` without one is only used when no node with a status can serve.
+    pub status_known: bool,
 }
 
 /// Why a node is not a candidate.
@@ -270,7 +391,8 @@ impl Candidate {
     fn tier(&self, max_load: f64) -> u8 {
         match (self.state, self.load < max_load) {
             (NodeState::Draining, _) => 2,
-            (_, true) => 0,
+            (_, true) if self.status_known => 0,
+            (_, true) => 1,
             (_, false) => 1,
         }
     }
@@ -333,9 +455,11 @@ pub fn client_zone(settings: &BalancerSettings, client: Option<IpAddr>) -> Optio
 /// viewer session capacity when every one has it, else every node counts the same (mixing the
 /// two units would let a node that reports bandwidth outweigh one that reports sessions).
 fn sizes(cands: &[Candidate], eligible: &[usize]) -> Vec<f64> {
+    // A node without a status says nothing about its size: it does not decide the unit.
     let all = |f: fn(&Candidate) -> Option<f64>| {
         eligible
             .iter()
+            .filter(|&&i| cands[i].status_known)
             .all(|&i| f(&cands[i]).is_some_and(|v| v > 0.0))
     };
     let pick: Option<fn(&Candidate) -> Option<f64>> = if all(|c| c.mbps_out) {
@@ -482,6 +606,8 @@ struct Decision {
 #[derive(Debug, Default)]
 pub struct Stats {
     inner: Mutex<StatsInner>,
+    /// The output paths of the effective config last seen, with that config.
+    index: Mutex<Option<(Arc<Config>, Arc<Index>)>>,
 }
 
 #[derive(Debug, Default)]
@@ -494,6 +620,19 @@ struct StatsInner {
 pub const NO_NODE: &str = "none";
 
 impl Stats {
+    /// The [`Index`] of `config`, rebuilt only when the effective config changed.
+    fn index(&self, config: &Arc<Config>) -> Arc<Index> {
+        let mut cached = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((c, index)) = cached.as_ref()
+            && Arc::ptr_eq(c, config)
+        {
+            return Arc::clone(index);
+        }
+        let index = Arc::new(Index::build(config));
+        *cached = Some((Arc::clone(config), Arc::clone(&index)));
+        index
+    }
+
     fn record(&self, decision: Decision) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         *inner
@@ -619,6 +758,7 @@ impl ClusterService {
                         sessions: status.and_then(|s| s.capacity.sessions.map(f64::from)),
                         is_self,
                         has_stream,
+                        status_known: status.is_some(),
                         holds_range: if is_self {
                             own_covers
                         } else {
@@ -744,6 +884,9 @@ pub fn unavailable() -> Response {
 /// query. `None` when the result is not a valid header value.
 #[must_use]
 pub fn location(play_url: &str, rest: &str, query: Option<&str>) -> Option<HeaderValue> {
+    if unsafe_path(rest) {
+        return None;
+    }
     let mut out = String::from(play_url.trim_end_matches('/'));
     out.push_str(rest);
     if let Some(q) = query.filter(|q| !q.is_empty()) {
@@ -759,27 +902,102 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Whether this node answers `/lb/`: it is in a cluster and has the `balancer` role. Any
+/// other node leaves `/lb/...` to the normal play router.
+#[must_use]
+pub fn is_balancer(api: &ApiState) -> bool {
+    api.cluster().is_some_and(|c| {
+        c.current()
+            .own()
+            .is_some_and(|n| n.has_role(ClusterRole::Balancer))
+    })
+}
+
+/// What to do with a request, before it is turned into a response.
+#[derive(Debug)]
+pub enum Route {
+    /// Redirect with `status` to `location`.
+    Redirect {
+        /// `302`, or `307` for a WHEP `POST`.
+        status: StatusCode,
+        /// The target.
+        location: HeaderValue,
+    },
+    /// Serve the play path on this node (see [`Answer::Local`]).
+    Local {
+        /// Whether a `404` of the local play router is a `503`.
+        fallback: bool,
+    },
+    /// Answer with this error.
+    Refuse(StatusCode, &'static str),
+    /// Nothing can serve: `503`.
+    Unavailable,
+}
+
+/// The routing decision for one request (pure, O(nodes)): the route, and the node chosen with
+/// the reason when the request was balanced at all.
+#[must_use]
+pub fn route(
+    cands: &[Candidate],
+    settings: &BalancerSettings,
+    client: Option<IpAddr>,
+    found: &Extracted,
+    method: &Method,
+    rest: &str,
+    query: Option<&str>,
+) -> (Route, Option<(Option<usize>, Reason)>) {
+    // A POST (a WHEP offer) is redirected with a 307, which keeps the method and the body; a
+    // 302 would turn it into a GET. Nothing else is a POST to play, and this node cannot
+    // serve a POST locally without its body.
+    let post = *method == Method::POST;
+    let status = match *method {
+        Method::GET | Method::HEAD => StatusCode::FOUND,
+        Method::POST if found.family == Family::Whep => StatusCode::TEMPORARY_REDIRECT,
+        _ => {
+            return (
+                Route::Refuse(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+                None,
+            );
+        }
+    };
+    let Some(choice) = choose(cands, settings, client, &found.key) else {
+        let route = if post {
+            Route::Unavailable
+        } else {
+            Route::Local { fallback: true }
+        };
+        return (route, Some((None, Reason::NoCandidate)));
+    };
+    let node = &cands[choice.index];
+    let decided = Some((Some(choice.index), choice.reason));
+    if node.is_self && !post {
+        return (Route::Local { fallback: false }, decided);
+    }
+    let target = node
+        .play_url
+        .as_deref()
+        .and_then(|u| location(u, rest, query));
+    match target {
+        Some(location) => (Route::Redirect { status, location }, decided),
+        // A play_url that cannot be a header value (validation refuses these), or a node
+        // that has none: only a config that changed under us.
+        None if post => (Route::Unavailable, decided),
+        None => (Route::Local { fallback: true }, decided),
+    }
+}
+
 /// Answers a request for `/lb/...`: a redirect to the chosen delivery node, a request to serve
 /// here, or an error. `client` is the viewer's address (behind trusted proxies). No I/O.
 #[must_use]
 pub fn answer(api: &ApiState, method: &Method, uri: &Uri, client: Option<IpAddr>) -> Answer {
+    if !is_balancer(api) {
+        return Answer::Respond(text(StatusCode::NOT_FOUND, "this node is no balancer"));
+    }
     let Some(cluster) = api.cluster() else {
         return Answer::Respond(text(StatusCode::NOT_FOUND, "this node is no balancer"));
     };
-    let config = api.config().config();
+    let config = api.config().effective();
     let current = cluster.current();
-    if !current
-        .own()
-        .is_some_and(|n| n.has_role(ClusterRole::Balancer))
-    {
-        return Answer::Respond(text(StatusCode::NOT_FOUND, "this node is no balancer"));
-    }
-    // WHEP is a POST: a 307 keeps the method and the body, a 302 would turn it into a GET.
-    let status = match *method {
-        Method::GET | Method::HEAD => StatusCode::FOUND,
-        Method::POST => StatusCode::TEMPORARY_REDIRECT,
-        _ => return Answer::Respond(text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")),
-    };
     let Some(rest) = uri
         .path()
         .strip_prefix(PREFIX)
@@ -788,56 +1006,52 @@ pub fn answer(api: &ApiState, method: &Method, uri: &Uri, client: Option<IpAddr>
         return Answer::Respond(text(StatusCode::NOT_FOUND, "no such play path"));
     };
     let now = now_ms();
-    let Some(found) = extract(rest, config.settings.dvr.flussonic_urls, now) else {
+    let stats = cluster.balancer_stats();
+    let index = stats.index(&config);
+    let Some(found) = extract(rest, config.settings.dvr.flussonic_urls, now, &index) else {
         return Answer::Respond(text(StatusCode::NOT_FOUND, "no such play path"));
     };
     let cands = cluster.balancer_candidates(found.stream.as_deref(), found.window, now);
-    let choice = choose(&cands, &current.balancer, client, &found.key);
-    let zone = client_zone(&current.balancer, client).map(str::to_owned);
-    let stats = cluster.balancer_stats();
-    let record = |node: Option<&Candidate>, reason: Reason| {
+    let (route, decided) = route(
+        &cands,
+        &current.balancer,
+        client,
+        &found,
+        method,
+        rest,
+        uri.query(),
+    );
+    if let Some((node, reason)) = decided {
         stats.record(Decision {
             at_ms: u64::try_from(now).unwrap_or(0),
             family: found.family,
-            stream: found.stream.clone(),
-            zone: zone.clone(),
-            node: node.map(|c| c.id.clone()),
+            stream: found.stream,
+            zone: client_zone(&current.balancer, client).map(str::to_owned),
+            node: node.map(|i| cands[i].id.clone()),
             reason,
         });
-    };
-    let local = |fallback: bool| {
-        let target = match uri.query() {
-            Some(q) if !q.is_empty() => format!("{rest}?{q}"),
-            _ => rest.to_owned(),
-        };
-        match target.parse::<Uri>() {
-            Ok(uri) => Answer::Local { uri, fallback },
-            Err(_) => Answer::Respond(text(StatusCode::BAD_REQUEST, "bad request target")),
-        }
-    };
-    let Some(choice) = choice else {
-        record(None, Reason::NoCandidate);
-        return local(true);
-    };
-    let node = &cands[choice.index];
-    record(Some(node), choice.reason);
-    if node.is_self {
-        return local(false);
     }
-    let Some(target) = node
-        .play_url
-        .as_deref()
-        .and_then(|u| location(u, rest, uri.query()))
-    else {
-        // A play_url that cannot be a header value: the validation refuses these, so this is
-        // only a config that changed under us.
-        return local(true);
-    };
-    let mut r = status.into_response();
-    let h = r.headers_mut();
-    h.insert(header::LOCATION, target);
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Answer::Respond(r)
+    match route {
+        Route::Redirect { status, location } => {
+            let mut r = status.into_response();
+            let h = r.headers_mut();
+            h.insert(header::LOCATION, location);
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Answer::Respond(r)
+        }
+        Route::Local { fallback } => {
+            let target = match uri.query() {
+                Some(q) if !q.is_empty() => format!("{rest}?{q}"),
+                _ => rest.to_owned(),
+            };
+            match target.parse::<Uri>() {
+                Ok(uri) => Answer::Local { uri, fallback },
+                Err(_) => Answer::Respond(text(StatusCode::BAD_REQUEST, "bad request target")),
+            }
+        }
+        Route::Refuse(status, message) => Answer::Respond(text(status, message)),
+        Route::Unavailable => Answer::Respond(unavailable()),
+    }
 }
 
 #[cfg(test)]
@@ -851,7 +1065,7 @@ mod tests {
     type Seen = (Family, Option<String>, Option<(i64, i64)>);
 
     fn ex(path: &str) -> Option<Seen> {
-        extract(path, true, NOW).map(|e| (e.family, e.stream, e.window))
+        extract(path, true, NOW, &Index::default()).map(|e| (e.family, e.stream, e.window))
     }
 
     #[test]
@@ -884,29 +1098,63 @@ mod tests {
             Some((Family::XtreamTimeshift, None, None))
         );
         assert_eq!(
-            extract("/live/user/pw/7.ts", true, NOW).unwrap().key,
+            extract("/live/user/pw/7.ts", true, NOW, &Index::default())
+                .unwrap()
+                .key,
             "xtream:7"
         );
     }
 
     #[test]
     fn archive_paths_carry_the_time_they_ask_for() {
-        let e = extract("/dvr/ch1/index-1796040000-60.m3u8", true, NOW).unwrap();
+        let e = extract(
+            "/dvr/ch1/index-1796040000-60.m3u8",
+            true,
+            NOW,
+            &Index::default(),
+        )
+        .unwrap();
         assert_eq!(e.family, Family::Dvr);
         assert_eq!(e.stream.as_deref(), Some("ch1"));
         assert_eq!(e.window, Some((1_796_040_000_000, 1_796_040_060_000)));
-        let rel = extract("/dvr/ch1/timeshift_rel-300.m3u8", true, NOW).unwrap();
+        let rel = extract(
+            "/dvr/ch1/timeshift_rel-300.m3u8",
+            true,
+            NOW,
+            &Index::default(),
+        )
+        .unwrap();
         assert_eq!(rel.window, Some((NOW - 300_000, NOW - 299_999)));
         // A file that names no time prefers nothing.
-        let status = extract("/dvr/ch1/recording_status.json", true, NOW).unwrap();
+        let status = extract(
+            "/dvr/ch1/recording_status.json",
+            true,
+            NOW,
+            &Index::default(),
+        )
+        .unwrap();
         assert_eq!(status.window, None);
         // The Flussonic layout, only when it is on.
-        let alias = extract("/ch1/index-1796040000-60.m3u8", true, NOW).unwrap();
+        let alias = extract(
+            "/ch1/index-1796040000-60.m3u8",
+            true,
+            NOW,
+            &Index::default(),
+        )
+        .unwrap();
         assert_eq!(
             (alias.family, alias.stream.as_deref()),
             (Family::Dvr, Some("ch1"))
         );
-        assert!(extract("/ch1/index-1796040000-60.m3u8", false, NOW).is_none());
+        assert!(
+            extract(
+                "/ch1/index-1796040000-60.m3u8",
+                false,
+                NOW,
+                &Index::default()
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -925,8 +1173,21 @@ mod tests {
             "/api/v1/config",
             "/random/thing",
             "/a/b/c",
+            "/hls/ch1/../x",
+            "/hls/ch1/%2e%2e/x",
+            "/hls/ch1/.%2e/x",
+            "/hls/ch1/%2E%2E",
+            "/hls/ch1/./x",
+            "/hls/ch1/a\\b",
+            "/hls/ch1/a%5cb",
+            "/hls/ch1/a%5Cb",
+            "/hls/ch1/a%2fb",
+            "/hls/ch1/a%00b",
         ] {
-            assert!(extract(bad, true, NOW).is_none(), "{bad}");
+            assert!(
+                extract(bad, true, NOW, &Index::default()).is_none(),
+                "{bad}"
+            );
         }
     }
 
@@ -943,6 +1204,7 @@ mod tests {
             is_self: false,
             has_stream: Some(true),
             holds_range: None,
+            status_known: true,
         }
     }
 
@@ -1203,8 +1465,18 @@ mod tests {
             h("https://e1.example", "//evil.example/x", None).as_deref(),
             Some("https://e1.example//evil.example/x")
         );
-        assert!(extract("//evil.example/x", true, NOW).is_none());
+        assert!(extract("//evil.example/x", true, NOW, &Index::default()).is_none());
         assert!(location("https://e1.example", "/play/a\nb", None).is_none());
+        for bad in [
+            "/hls/ch1/../x",
+            "/hls/ch1/%2e%2e/x",
+            "/hls/ch1/.%2e",
+            "/hls/a\\b",
+            "/hls/a%5cb",
+        ] {
+            assert!(location("https://e1.example", bad, None).is_none(), "{bad}");
+        }
+        assert!(location("https://e1.example", "/hls/ch1/a.b%20c/x.ts", None).is_some());
     }
 
     #[test]
@@ -1235,5 +1507,152 @@ mod tests {
         assert!(counters.contains(&("a".to_owned(), "weighted", 20)));
         assert!(counters.contains(&("b".to_owned(), "weighted", 20)));
         assert!(counters.contains(&(NO_NODE.to_owned(), "no_candidate", 1)));
+    }
+
+    fn config(streams: &str) -> Config {
+        serde_json::from_str(&format!(r#"{{ "version": 1, "streams": {streams} }}"#)).unwrap()
+    }
+
+    #[test]
+    fn a_configured_output_path_names_its_stream_before_the_default_layouts() {
+        let config = config(
+            r#"[
+              { "id": "sport", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                "outputs": [ { "type": "http_ts", "id": "t", "path": "/live/sport.ts" } ] },
+              { "id": "ch1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.2" } ],
+                "outputs": [ { "type": "hls", "id": "h", "path": "/hls/sport" },
+                             { "type": "dash", "id": "d", "path": "/d/{id}" },
+                             { "type": "http_ts", "id": "off", "path": "/live/off.ts", "enabled": false } ] }
+            ]"#,
+        );
+        let index = Index::build(&config);
+        let at = |p: &str| {
+            extract(p, true, NOW, &index).map(|e| (e.family, e.stream.unwrap_or_default()))
+        };
+        assert_eq!(at("/live/sport.ts"), Some((Family::HttpTs, "sport".into())));
+        // The HLS output of ch1 owns /hls/sport: the stream is ch1, not "sport".
+        assert_eq!(
+            at("/hls/sport/index.m3u8"),
+            Some((Family::Hls, "ch1".into()))
+        );
+        assert_eq!(at("/hls/sport/17.ts"), Some((Family::Hls, "ch1".into())));
+        assert_eq!(at("/hls/sport"), Some((Family::Hls, "ch1".into())));
+        assert_eq!(
+            at("/d/ch1/manifest.mpd"),
+            Some((Family::Dash, "ch1".into()))
+        );
+        // An HTTP-TS path is exact: nothing below it, and a disabled output is not indexed.
+        assert!(at("/live/sport.ts/x").is_none());
+        assert!(at("/live/off.ts").is_none());
+        // The default layouts still work for outputs that have no custom path.
+        assert_eq!(at("/play/other"), Some((Family::HttpTs, "other".into())));
+        // Walking out of the base path is refused before the index is asked.
+        assert!(at("/hls/sport/%2e%2e/x").is_none());
+    }
+
+    fn found(family: Family, stream: &str) -> Extracted {
+        Extracted {
+            family,
+            stream: Some(stream.to_owned()),
+            key: stream.to_owned(),
+            window: None,
+        }
+    }
+
+    #[test]
+    fn the_route_serves_here_when_this_node_is_chosen_or_no_node_can() {
+        let settings = BalancerSettings::default();
+        let f = found(Family::Hls, "ch1");
+        let go = |cands: &[Candidate], m: &Method| {
+            route(
+                cands,
+                &settings,
+                Some(client(1)),
+                &f,
+                m,
+                "/hls/ch1/index.m3u8",
+                None,
+            )
+        };
+        // This node, a delivery node itself, is the only one: served here, no play_url needed.
+        let mut me = node("me", 0.1);
+        me.is_self = true;
+        me.play_url = None;
+        let (r, decided) = go(&[me], &Method::GET);
+        assert!(matches!(r, Route::Local { fallback: false }), "{r:?}");
+        assert_eq!(decided.map(|d| d.1), Some(Reason::Weighted));
+        // No candidate: served here when it can (the router turns a 404 into a 503).
+        let mut gone = node("a", 0.1);
+        gone.state = NodeState::Down;
+        let (r, decided) = go(&[gone], &Method::GET);
+        assert!(matches!(r, Route::Local { fallback: true }), "{r:?}");
+        assert_eq!(decided, Some((None, Reason::NoCandidate)));
+        // A peer: a redirect to its play_url.
+        let (r, _) = go(&[node("a", 0.1)], &Method::HEAD);
+        match r {
+            Route::Redirect { status, location } => {
+                assert_eq!(status, StatusCode::FOUND);
+                assert_eq!(location, "https://a.example/hls/ch1/index.m3u8");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_whep_post_is_redirected_and_a_post_is_never_served_here() {
+        let settings = BalancerSettings::default();
+        let go = |f: &Extracted, cands: &[Candidate], m: &Method| {
+            route(cands, &settings, Some(client(1)), f, m, "/ch1/whep", None).0
+        };
+        let whep = found(Family::Whep, "ch1");
+        match go(&whep, &[node("a", 0.1)], &Method::POST) {
+            Route::Redirect { status, .. } => assert_eq!(status, StatusCode::TEMPORARY_REDIRECT),
+            other => panic!("{other:?}"),
+        }
+        let hls = found(Family::Hls, "ch1");
+        assert!(matches!(
+            go(&hls, &[node("a", 0.1)], &Method::POST),
+            Route::Refuse(StatusCode::METHOD_NOT_ALLOWED, _)
+        ));
+        assert!(matches!(
+            go(&hls, &[node("a", 0.1)], &Method::DELETE),
+            Route::Refuse(StatusCode::METHOD_NOT_ALLOWED, _)
+        ));
+        // A WHEP POST with nobody to send it to, or only this node: unavailable, not local.
+        assert!(matches!(go(&whep, &[], &Method::POST), Route::Unavailable));
+        let mut me = node("me", 0.1);
+        me.is_self = true;
+        me.play_url = None;
+        assert!(matches!(
+            go(&whep, &[me], &Method::POST),
+            Route::Unavailable
+        ));
+    }
+
+    #[test]
+    fn a_node_without_a_status_is_used_only_when_no_node_with_one_can_serve() {
+        let settings = BalancerSettings::default();
+        let mut cands = vec![node("a", 0.0), node("b", 0.0)];
+        cands[1].status_known = false;
+        cands[1].mbps_out = None;
+        for i in 0..500 {
+            assert_eq!(chosen(&cands, &settings, i).as_deref(), Some("a"));
+        }
+        // It does not flatten the weights of the others to one unit either.
+        cands.push(node("c", 0.5));
+        cands[2].mbps_out = Some(3000.0);
+        let w = weights(&cands, &settings);
+        assert!(
+            (w[2] / w[0] - 3.0 * (0.85 - 0.5) / 0.85).abs() < 1e-9,
+            "{w:?}"
+        );
+        // With nothing else, it serves (as an overloaded node would).
+        cands[0].state = NodeState::Down;
+        cands[2].state = NodeState::Down;
+        let c = choose(&cands, &settings, Some(client(1)), "ch1").unwrap();
+        assert_eq!(
+            (cands[c.index].id.as_str(), c.reason),
+            ("b", Reason::Overloaded)
+        );
     }
 }

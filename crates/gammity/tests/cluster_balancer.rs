@@ -29,10 +29,20 @@ fn looping() -> Value {
     json!({ "type": "file", "id": "main", "path": fixture("h264_aac_spts.ts"), "loop": true })
 }
 
+/// A stream only the balancer node runs, with a configured output path.
+fn local() -> Value {
+    json!({ "streams": [{ "id": "local1", "inputs": [looping()],
+        "outputs": [
+            { "type": "http_ts", "id": "ts" },
+            { "type": "http_ts", "id": "custom", "path": "/live/local1.ts" }
+        ] }] })
+}
+
 fn edge() -> Value {
     json!({ "streams": [{ "id": "cam", "inputs": [looping()],
         "outputs": [
             { "type": "http_ts", "id": "ts" },
+            { "type": "http_ts", "id": "lbts", "path": "/lb/ch1.ts" },
             { "type": "hls", "id": "hls", "segment_s": 1, "window": 6 }
         ] }] })
 }
@@ -112,6 +122,11 @@ fn read_body(addr: SocketAddr, path: &str, want: usize) -> (u16, Vec<u8>) {
     (status, raw[at + 4..].to_vec())
 }
 
+/// `read_body` on the balancer node (n0) for a viewer behind the trusted proxy.
+fn read_body_lb(c: &TestCluster, path: &str, want: usize) -> (u16, Vec<u8>) {
+    read_body(c.nodes[0].api(), path, want)
+}
+
 /// The path and query of a location on a loopback `play_url`.
 fn path_of(location: &str) -> &str {
     let rest = location.strip_prefix("http://").unwrap();
@@ -126,7 +141,7 @@ fn the_balancer_sends_viewers_to_an_edge_and_leaves_an_overloaded_one_alone() {
             (1, json!(["controller", "deliver"])),
             (2, json!(["controller", "deliver"])),
         ],
-        extra: vec![(1, edge()), (2, edge())],
+        extra: vec![(0, local()), (1, edge()), (2, edge())],
         play: vec![0, 1, 2],
         play_urls: true,
         http_extra: vec![(0, json!({ "trusted_proxies": ["127.0.0.0/8"] }))],
@@ -213,6 +228,32 @@ fn the_balancer_sends_viewers_to_an_edge_and_leaves_an_overloaded_one_alone() {
     let none = lb(&c, "GET", "/lb/play/nosuch", &client(1));
     assert_eq!(none.status, 503, "{}", none.body);
     assert!(none.header("retry-after").is_some());
+    // No edge has it but this node does: it serves the play path itself, also by a configured
+    // output path (`/live/local1.ts`), and a POST is not served here.
+    for path in ["/lb/play/local1", "/lb/live/local1.ts"] {
+        let (status, body) = read_body_lb(&c, path, 400);
+        assert_eq!(status, 200, "{path}");
+        let body = &body[body
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .map_or(0, |i| i + 2)..];
+        assert!(
+            body.len() >= 189 && body[0] == 0x47,
+            "{path}: not a transport stream"
+        );
+    }
+    // A node without the balancer role leaves /lb/ to its own outputs.
+    let (status, body) = read_body(c.nodes[1].api(), "/lb/ch1.ts", 400);
+    assert_eq!(status, 200, "an output below /lb/ on an edge");
+    let body = &body[body
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .map_or(0, |i| i + 2)..];
+    assert!(body.len() >= 189 && body[0] == 0x47);
+    assert_eq!(
+        lb(&c, "POST", "/lb/hls/cam/index.m3u8", &client(1)).status,
+        405
+    );
     let junk = lb(&c, "GET", "/lb/api/v1/config", &client(1));
     assert_eq!(junk.status, 404, "{}", junk.body);
     let evil = lb(&c, "GET", "/lb//evil.example/x", &client(1));

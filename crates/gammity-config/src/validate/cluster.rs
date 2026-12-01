@@ -66,7 +66,7 @@ impl Validator {
         self.cluster_transport(c, cluster);
         self.transport_rules(c, cluster);
         self.dvr_fallback(c, cluster);
-        self.balancer(cluster);
+        self.balancer(c, cluster);
         self.range(
             "cluster.dead_after_ms",
             cluster.dead_after_ms.into(),
@@ -764,7 +764,7 @@ impl Validator {
 
     /// `cluster.balancer` (task 15.9, AD-52): the load mark, the client zones, and the nodes the
     /// balancer redirects to (they need a `play_url`; the zones need nodes that carry them).
-    fn balancer(&mut self, cluster: &Cluster) {
+    fn balancer(&mut self, c: &Config, cluster: &Cluster) {
         let settings = &cluster.balancer;
         if !(0.05..=1.0).contains(&settings.max_load) {
             self.error(
@@ -800,6 +800,24 @@ impl Validator {
             .nodes
             .iter()
             .any(|n| n.has_role(ClusterRole::Balancer));
+        // On a balancer node `/lb/` belongs to the balancer: a play path below it is never served.
+        if cluster
+            .own()
+            .is_some_and(|n| n.has_role(ClusterRole::Balancer))
+        {
+            for (i, s) in c.streams.iter().enumerate() {
+                for (j, o) in s.outputs.iter().enumerate() {
+                    if o.http_path(&s.id)
+                        .is_some_and(|p| p == "/lb" || p.starts_with("/lb/"))
+                    {
+                        self.warn(
+                            &format!("streams[{i}].outputs[{j}].path"),
+                            "this node has the balancer role: /lb/ is answered by the balancer, so this output is not reachable on it; use another path",
+                        );
+                    }
+                }
+            }
+        }
         if balancers {
             for (i, n) in cluster.nodes.iter().enumerate() {
                 if n.has_role(ClusterRole::Deliver) && n.play_url.is_none() {
@@ -1142,6 +1160,24 @@ mod tests {
         assert!(w.contains("cluster.nodes[2].play_url"), "{w}");
         assert!(w.contains("zones[1].zone") && w.contains("moon"), "{w}");
         assert!(!w.contains("zones[0]"), "{w}");
+        // On the balancer node itself an output below /lb/ cannot be reached.
+        let with_stream = text.replace(
+            r#""cluster":"#,
+            r#""streams": [ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                  "outputs": [ { "type": "http_ts", "id": "t", "path": "/lb/s1.ts" } ] } ],
+                "cluster":"#,
+        );
+        let config: crate::Config = serde_json::from_str(&with_stream).unwrap();
+        let w = warnings(&crate::validate(&config));
+        assert!(
+            w.contains("streams[0].outputs[0].path") && w.contains("/lb/"),
+            "{w}"
+        );
+        // Not on a node without the balancer role.
+        let other = with_stream.replace(r#""id": "a", "secret""#, r#""id": "b", "secret""#);
+        let config: crate::Config = serde_json::from_str(&other).unwrap();
+        let w = warnings(&crate::validate(&config));
+        assert!(!w.contains("outputs[0].path"), "{w}");
         // A balancer without any delivery node.
         let text = text.replace(r#", "deliver""#, "");
         let config: crate::Config = serde_json::from_str(&text).unwrap();

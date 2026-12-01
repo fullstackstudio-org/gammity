@@ -11,7 +11,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 - The balancer for clusters: a node with the `balancer` role answers any play path under `/lb/`
   (`/lb/hls/ch1/index.m3u8?token=...`, `/lb/play/ch1`, `/lb/dvr/ch1/...`, `/lb/live/u/p/1.ts`, WHEP, embed) with a
-  `302` (`307` for a `POST`) to the same path and query on the `play_url` of a delivery node. It picks among the
+  `302` (`307` for a WHEP `POST`) to the same path and query on the `play_url` of a delivery node. It picks among the
   `deliver` nodes that are up, have the stream and are below `cluster.balancer.max_load` (default 0.85), prefers the
   zone of the client's network (`cluster.balancer.zones`) and, for archive requests, the nodes whose DVR ranges
   cover the time, and chooses by capacity-weighted rendezvous hashing so a viewer keeps landing on the same node. A

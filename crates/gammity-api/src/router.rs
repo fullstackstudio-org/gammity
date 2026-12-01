@@ -1300,6 +1300,7 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     if state.play.is_some()
         && let Some(api) = &state.shared
         && (path == crate::cluster::balancer::PREFIX || path.starts_with("/lb/"))
+        && crate::cluster::balancer::is_balancer(api)
     {
         match crate::cluster::balancer::answer(api, &parts.method, &parts.uri, client) {
             crate::cluster::balancer::Answer::Respond(response) => return response,
