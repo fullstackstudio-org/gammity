@@ -15,6 +15,7 @@ pub mod command;
 pub mod gpu;
 pub mod manager;
 mod mark;
+pub mod normalize;
 pub mod overlay;
 pub mod probe;
 pub mod profile;

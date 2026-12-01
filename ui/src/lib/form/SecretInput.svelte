@@ -67,11 +67,11 @@
   .kept {
     min-height: 32px;
     padding: 2px 8px 2px 10px;
-    background: var(--surface-2);
+    background: var(--sunk);
   }
   .dots {
     letter-spacing: 1px;
-    font-size: 15px;
+    font-size: var(--t-body);
   }
   .kept button {
     margin-left: auto;

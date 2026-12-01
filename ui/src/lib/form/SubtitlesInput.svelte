@@ -144,7 +144,7 @@
     padding: 0;
   }
   .formats legend {
-    font-size: 0.85em;
+    font-size: var(--t-meta);
     padding: 0;
     margin-bottom: 4px;
   }

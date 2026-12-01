@@ -534,13 +534,40 @@ export interface BulkItemResult {
   ok: boolean;
 }
 
+/** What `edit` does for a stream where a targeted operation matches nothing. */
+export type BulkMissing = "skip" | "error";
+
+/** One operation of the `edit` action of `POST /bulk/streams`.
+ * 
+ * Without `target` the operation works on the stream (`path` such as `processing.psi.tot`);
+ * with `target` it works on every input or output that `match` selects (all of them without
+ * `match`), where `path` is relative to the item. String values may hold `{stream.id}`,
+ * `{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved
+ * per stream. */
+export interface BulkOp {
+  /** Selects items of `target`: every key must equal the item's value (`{ "type": "udp" }`,
+   * `{ "id": "mc" }`, `{ "type": "dvb" }`). */
+  match?: Record<string, unknown> | null;
+  /** `set`, `unset`, `add` or `remove`. */
+  op: BulkOpKind;
+  /** Dotted path of the setting (`set`, `unset`). Checked against the config schema. */
+  path?: string | null;
+  /** The list the operation works on; absent: the stream itself. */
+  target?: BulkTarget | null;
+  /** The value (`set`) or the item (`add`, with `type` and `id`). */
+  value?: unknown;
+}
+
+/** What an operation of `edit` does. */
+export type BulkOpKind = "set" | "unset" | "add" | "remove";
+
 /** Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.
  * 
  * The revision the change is based on goes in `If-Match` (or a `"revision"` field), as for
  * every config change; the actions on sessions need none. */
 export interface BulkRequest {
   /** What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-   * `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+   * `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
    * Users: `enable`, `disable`, `delete`. Sessions: `disconnect`. */
   action: string;
   /** The category of `set_category`; absent, `null` or empty clears it. */
@@ -549,6 +576,12 @@ export interface BulkRequest {
    * empty; an id that does not exist refuses the whole change, except for sessions, where
    * every id gets its own result. */
   ids: string[];
+  /** With `edit`: what to do for a stream where a targeted operation finds no input or
+   * output to change (`skip`, the default: reported in the plan; or `error`: refuse the
+   * whole change). */
+  on_missing?: BulkMissing;
+  /** The operations of `edit` (streams), applied to every id in one config change. */
+  operations?: BulkOp[];
   /** The tags of `set_tags`, `add_tags` and `remove_tags`. */
   tags?: string[];
 }
@@ -566,6 +599,19 @@ export interface BulkSessionsResult {
   results: BulkItemResult[];
 }
 
+/** An operation of a bulk `edit` that did nothing for one stream, with the reason. */
+export interface BulkSkip {
+  /** The stream. */
+  id: string;
+  /** Why nothing happened. */
+  message: string;
+  /** Index of the operation in `operations`. */
+  operation: number;
+}
+
+/** Which list of the stream a targeted operation works on. */
+export type BulkTarget = "inputs" | "outputs";
+
 /** Data of a successful bulk change of the config (streams, multiplexes, adapters, users). */
 export interface BulkWrite {
   /** The action that was applied. */
@@ -576,6 +622,8 @@ export interface BulkWrite {
   ids: string[];
   /** The new short revision. */
   revision: string;
+  /** With `edit`: operations that did nothing for a stream (nothing matched). */
+  skipped?: BulkSkip[];
 }
 
 /** Conditional access of a stream at a glance (`ca` in the stream rows). */
@@ -583,6 +631,16 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
+
+/** Since when and why an input is served by a backup softcam instead of its primary. */
+export interface CamFailoverInfo {
+  /** The primary softcam (the first of `cams`). */
+  primary: string;
+  /** Why the primary is not in charge (the kind of answer it gave). */
+  reason: EcmFailureInfo;
+  /** When the input left its primary softcam, Unix milliseconds. */
+  since_ms: number;
+}
 
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
@@ -661,6 +719,8 @@ export interface ChangePlan {
   items: PlanItem[];
   /** The largest severity of the items (`none` without items). */
   severity: PlanSeverity;
+  /** Bulk `edit` only: operations that did nothing for a stream (nothing matched). */
+  skipped?: BulkSkip[];
   /** One plain English sentence for the confirm dialog. */
   summary: string;
   /** Validation of the changed config, like `POST /config/validate`. When it is not valid
@@ -1025,6 +1085,9 @@ export interface DescrambleEcmInfo {
   joined: number;
   /** Response time of the last answer, in ms. */
   last_ms?: number | null;
+  /** `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+   * count against that softcam, not as failed requests). */
+  leg_timeouts?: number;
   /** ECMs without a connected softcam that fits. */
   no_cam: number;
   /** Answers with control words (cache hits included). */
@@ -1036,7 +1099,7 @@ export interface DescrambleEcmInfo {
   /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
    * channel delivered. */
   suppressed: number;
-  /** Requests that timed out. */
+  /** Requests that timed out (in `parallel` mode: neither softcam answered). */
   timeouts: number;
 }
 
@@ -1062,6 +1125,8 @@ export interface DescrambleInfo {
   ecm_pid?: number | null;
   /** ECM sections with new content. */
   ecm_sections: number;
+  /** Set while a backup softcam is in charge: since when, and why the primary is not. */
+  failover?: CamFailoverInfo | null;
   /** Whether the mode was verified against real equipment (BISS mode E is not). */
   hardware_verified: boolean;
   /** The adapter whose default this input uses (`source` is `adapter`). */
@@ -1074,6 +1139,8 @@ export interface DescrambleInfo {
   missing_key_packets: number;
   /** Mode. */
   mode: DescrambleModeInfo;
+  /** The input asks the first two connected softcams at once (`mode: parallel`). */
+  parallel?: boolean;
   /** Key halves used provisionally (from the source of an already verified key). */
   provisional_keys: number;
   /** The outgoing stream still carries scrambled packets. */
@@ -4539,8 +4606,9 @@ export interface StreamDvrInfo {
 /** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
  * events only; control words, ECM content and credentials never appear. */
 export interface StreamEcm {
-  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
-   * `cam_down`, ...), oldest first, at most 50. */
+  /** The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+   * most 50. */
   events: StreamEventInfo[];
   /** The inputs of the stream that descramble, in config order. */
   inputs: StreamEcmInput[];
@@ -4568,8 +4636,8 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-   * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-   * `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+   * `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
    * `rtmp_publish_end`. */

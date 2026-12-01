@@ -8,6 +8,8 @@
 //!   either applied or refused (an unknown id, a reference that would break, the last admin),
 //!   and the answer is the usual `{ ok, data, revision, plan }`. `POST /bulk/{entity}/plan` is
 //!   the dry run: the same change on a copy, answered with its [`crate::dto::ChangePlan`].
+//! - `edit` (streams) applies a list of operations to every id in the same one change, see
+//!   [`super::bulk_edit`].
 //! - Session actions (`disconnect`) are runtime-only: every id gets its own result, so a
 //!   session that has ended meanwhile is one failed item, not a failed request.
 //!
@@ -21,22 +23,24 @@
 )]
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use gammity_config::MutationError;
 use gammity_config::model::Config;
 use gammity_core::session::REASON_ADMIN;
 
+use super::bulk_edit;
 use super::mutate::{self, Mode};
 use super::users::keeps_an_admin;
 use crate::ApiState;
 use crate::auth::Principal;
 use crate::auth::roles::{self, Level};
-use crate::dto::{ApiError, BulkItemResult, BulkRequest, BulkSessionsResult, BulkWrite};
+use crate::dto::{ApiError, BulkItemResult, BulkRequest, BulkSessionsResult, BulkSkip, BulkWrite};
 use crate::router::{fail, ok};
 
 /// What a bulk request is about.
@@ -82,7 +86,7 @@ fn level_of(entity: Entity, action: &str) -> Option<Level> {
         Entity::Streams
             if matches!(
                 action,
-                "delete" | "set_tags" | "add_tags" | "remove_tags" | "set_category"
+                "delete" | "set_tags" | "add_tags" | "remove_tags" | "set_category" | "edit"
             ) =>
         {
             Some(Level::Admin)
@@ -235,6 +239,16 @@ async fn handle(
             &[],
         );
     }
+    let edit = if request.action == "edit" {
+        match bulk_edit::prepare(&request.operations, request.on_missing) {
+            Ok(edit) => Some(edit),
+            Err(r) => return r,
+        }
+    } else if request.operations.is_empty() {
+        None
+    } else {
+        return bad_request("\"operations\" belong to the action edit");
+    };
     let ids = match distinct(request.ids.clone()) {
         Ok(ids) => ids,
         Err(r) => return r,
@@ -269,18 +283,70 @@ async fn handle(
     let action = request.action.clone();
     let reply_ids = ids.clone();
     let count = ids.len();
-    mutate::execute(
+    let skipped: Arc<Mutex<Vec<BulkSkip>>> = Arc::default();
+    let (apply_skipped, reply_skipped) = (Arc::clone(&skipped), Arc::clone(&skipped));
+    let response = mutate::execute(
         api,
         mode,
-        move |config| apply(config, entity, &request, &ids),
+        move |config| {
+            apply(
+                config,
+                entity,
+                &request,
+                &ids,
+                edit.as_ref(),
+                &apply_skipped,
+            )
+        },
         move |revision| BulkWrite {
             action,
             ids: reply_ids,
             count,
             revision: revision.short().to_owned(),
+            skipped: take(&reply_skipped),
         },
     )
-    .await
+    .await;
+    if dry_run {
+        return with_skipped(response, &take(&skipped)).await;
+    }
+    response
+}
+
+fn take(skipped: &Mutex<Vec<BulkSkip>>) -> Vec<BulkSkip> {
+    skipped
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// A plan answer with the operations of an `edit` that did nothing for a stream added to the
+/// plan (`data.skipped`); anything else is returned as it is.
+async fn with_skipped(response: Response, skipped: &[BulkSkip]) -> Response {
+    if skipped.is_empty() || response.status() != StatusCode::OK {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the plan could not be read",
+            &[],
+        );
+    };
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    if let Some(data) = value
+        .get_mut("data")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        data.insert(
+            "skipped".to_owned(),
+            serde_json::to_value(skipped).unwrap_or_default(),
+        );
+    }
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    (parts, axum::Json(value)).into_response()
 }
 
 /// Makes the change of `request` on `config`.
@@ -289,6 +355,8 @@ fn apply(
     entity: Entity,
     request: &BulkRequest,
     ids: &[String],
+    edit: Option<&bulk_edit::Edit>,
+    skipped: &Mutex<Vec<BulkSkip>>,
 ) -> Result<(), MutationError> {
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let action = request.action.as_str();
@@ -296,6 +364,9 @@ fn apply(
     match entity {
         Entity::Streams => {
             all_exist(entity, ids, config.streams.iter().map(|s| s.id.as_str()))?;
+            if let Some(edit) = edit {
+                return bulk_edit::apply(config, ids, edit, skipped);
+            }
             if action == "delete" {
                 config.streams.retain(|s| !wanted.contains(s.id.as_str()));
                 return Ok(());

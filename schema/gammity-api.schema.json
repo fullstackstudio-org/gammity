@@ -1709,12 +1709,98 @@
       ],
       "type": "object"
     },
+    "BulkMissing": {
+      "description": "What `edit` does for a stream where a targeted operation matches nothing.",
+      "oneOf": [
+        {
+          "const": "skip",
+          "description": "Leave that stream as it is for this operation and report it in the plan.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Refuse the whole change, naming the streams.",
+          "type": "string"
+        }
+      ]
+    },
+    "BulkOp": {
+      "additionalProperties": false,
+      "description": "One operation of the `edit` action of `POST /bulk/streams`.\n\nWithout `target` the operation works on the stream (`path` such as `processing.psi.tot`);\nwith `target` it works on every input or output that `match` selects (all of them without\n`match`), where `path` is relative to the item. String values may hold `{stream.id}`,\n`{stream.name}`, `{n}` (0-based position in `ids`) and sums such as `{5000+n}`, resolved\nper stream.",
+      "properties": {
+        "match": {
+          "additionalProperties": true,
+          "default": null,
+          "description": "Selects items of `target`: every key must equal the item's value (`{ \"type\": \"udp\" }`,\n`{ \"id\": \"mc\" }`, `{ \"type\": \"dvb\" }`).",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/BulkOpKind",
+          "description": "`set`, `unset`, `add` or `remove`."
+        },
+        "path": {
+          "default": null,
+          "description": "Dotted path of the setting (`set`, `unset`). Checked against the config schema.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BulkTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The list the operation works on; absent: the stream itself."
+        },
+        "value": {
+          "description": "The value (`set`) or the item (`add`, with `type` and `id`)."
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    "BulkOpKind": {
+      "description": "What an operation of `edit` does.",
+      "oneOf": [
+        {
+          "const": "set",
+          "description": "Sets `path` to `value`.",
+          "type": "string"
+        },
+        {
+          "const": "unset",
+          "description": "Removes the setting at `path` (back to its default).",
+          "type": "string"
+        },
+        {
+          "const": "add",
+          "description": "Appends the item `value` to `target` (needs `target`).",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "Removes the items of `target` that `match` selects (needs `target` and a `match`).",
+          "type": "string"
+        }
+      ]
+    },
     "BulkRequest": {
       "additionalProperties": false,
       "description": "Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.\n\nThe revision the change is based on goes in `If-Match` (or a `\"revision\"` field), as for\nevery config change; the actions on sessions need none.",
       "properties": {
         "action": {
-          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
+          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
           "type": "string"
         },
         "category": {
@@ -1729,6 +1815,19 @@
           "description": "The ids (user names for users; session ids may also be sent as numbers). Must not be\nempty; an id that does not exist refuses the whole change, except for sessions, where\nevery id gets its own result.",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "on_missing": {
+          "$ref": "#/$defs/BulkMissing",
+          "default": "skip",
+          "description": "With `edit`: what to do for a stream where a targeted operation finds no input or\noutput to change (`skip`, the default: reported in the plan; or `error`: refuse the\nwhole change)."
+        },
+        "operations": {
+          "default": [],
+          "description": "The operations of `edit` (streams), applied to every id in one config change.",
+          "items": {
+            "$ref": "#/$defs/BulkOp"
           },
           "type": "array"
         },
@@ -1782,6 +1881,46 @@
       ],
       "type": "object"
     },
+    "BulkSkip": {
+      "description": "An operation of a bulk `edit` that did nothing for one stream, with the reason.",
+      "properties": {
+        "id": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why nothing happened.",
+          "type": "string"
+        },
+        "operation": {
+          "description": "Index of the operation in `operations`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "operation",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BulkTarget": {
+      "description": "Which list of the stream a targeted operation works on.",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`streams[].inputs`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`streams[].outputs`.",
+          "type": "string"
+        }
+      ]
+    },
     "BulkWrite": {
       "description": "Data of a successful bulk change of the config (streams, multiplexes, adapters, users).",
       "properties": {
@@ -1805,6 +1944,13 @@
         "revision": {
           "description": "The new short revision.",
           "type": "string"
+        },
+        "skipped": {
+          "description": "With `edit`: operations that did nothing for a stream (nothing matched).",
+          "items": {
+            "$ref": "#/$defs/BulkSkip"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1874,6 +2020,31 @@
           "type": "string"
         }
       ]
+    },
+    "CamFailoverInfo": {
+      "description": "Since when and why an input is served by a backup softcam instead of its primary.",
+      "properties": {
+        "primary": {
+          "description": "The primary softcam (the first of `cams`).",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/EcmFailureInfo",
+          "description": "Why the primary is not in charge (the kind of answer it gave)."
+        },
+        "since_ms": {
+          "description": "When the input left its primary softcam, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "since_ms",
+        "primary",
+        "reason"
+      ],
+      "type": "object"
     },
     "CasSnapshot": {
       "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
@@ -2094,6 +2265,13 @@
         "severity": {
           "$ref": "#/$defs/PlanSeverity",
           "description": "The largest severity of the items (`none` without items)."
+        },
+        "skipped": {
+          "description": "Bulk `edit` only: operations that did nothing for a stream (nothing matched).",
+          "items": {
+            "$ref": "#/$defs/BulkSkip"
+          },
+          "type": "array"
         },
         "summary": {
           "description": "One plain English sentence for the confirm dialog.",
@@ -3240,6 +3418,13 @@
             "null"
           ]
         },
+        "leg_timeouts": {
+          "default": 0,
+          "description": "`parallel` mode: time-outs of one softcam of the pair while the other answered (they\ncount against that softcam, not as failed requests).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "no_cam": {
           "description": "ECMs without a connected softcam that fits.",
           "format": "uint64",
@@ -3271,7 +3456,7 @@
           "type": "integer"
         },
         "timeouts": {
-          "description": "Requests that timed out.",
+          "description": "Requests that timed out (in `parallel` mode: neither softcam answered).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3372,6 +3557,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CamFailoverInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while a backup softcam is in charge: since when, and why the primary is not."
+        },
         "hardware_verified": {
           "description": "Whether the mode was verified against real equipment (BISS mode E is not).",
           "type": "boolean"
@@ -3405,6 +3601,10 @@
         "mode": {
           "$ref": "#/$defs/DescrambleModeInfo",
           "description": "Mode."
+        },
+        "parallel": {
+          "description": "The input asks the first two connected softcams at once (`mode: parallel`).",
+          "type": "boolean"
         },
         "provisional_keys": {
           "description": "Key halves used provisionally (from the source of an already verified key).",
@@ -14852,7 +15052,7 @@
       "description": "Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and\nevents only; control words, ECM content and credentials never appear.",
       "properties": {
         "events": {
-          "description": "The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,\n`cam_down`, ...), oldest first, at most 50.",
+          "description": "The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at\nmost 50.",
           "items": {
             "$ref": "#/$defs/StreamEventInfo"
           },
@@ -14927,7 +15127,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
         "reason": {
@@ -17291,11 +17491,17 @@
     "audit_records": {
       "$ref": "#/$defs/AuditRecords"
     },
+    "bulk_op": {
+      "$ref": "#/$defs/BulkOp"
+    },
     "bulk_request": {
       "$ref": "#/$defs/BulkRequest"
     },
     "bulk_sessions": {
       "$ref": "#/$defs/BulkSessionsResult"
+    },
+    "bulk_skip": {
+      "$ref": "#/$defs/BulkSkip"
     },
     "bulk_write": {
       "$ref": "#/$defs/BulkWrite"
@@ -17595,6 +17801,8 @@
     "stream_write",
     "bulk_request",
     "bulk_write",
+    "bulk_op",
+    "bulk_skip",
     "bulk_sessions",
     "adapter_row",
     "adapter_detail",

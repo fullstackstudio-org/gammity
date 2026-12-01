@@ -121,9 +121,8 @@
     gap: 6px;
     margin-top: 6px;
     padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface-2);
+    border-radius: var(--r-panel);
+    background: var(--sunk);
   }
   .row {
     display: flex;
@@ -133,7 +132,7 @@
   }
   .note {
     margin: 4px 0 0;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .warn {
     display: flex;
@@ -142,6 +141,6 @@
     gap: 6px 10px;
     margin-top: 6px;
     color: var(--alarm);
-    font-size: 13.5px;
+    font-size: var(--t-body);
   }
 </style>

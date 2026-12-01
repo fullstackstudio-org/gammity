@@ -22,6 +22,8 @@
     saving = false,
     onconfirm,
     note,
+    diff,
+    blocked = false,
     describe,
   }: {
     open: boolean;
@@ -37,6 +39,10 @@
     onconfirm: () => void;
     /** Extra text above the diff (the rename note). */
     note?: Snippet;
+    /** Replaces the single diff (a bulk edit shows one per stream). */
+    diff?: Snippet;
+    /** The change is refused already (the caller says why in `note`): saving is off. */
+    blocked?: boolean;
     /**
      * Names the setting a problem is about and, when the page can, takes the person there: the
      * dialog closes, the right tab opens and the field gets the focus.
@@ -100,11 +106,19 @@
       </ul>
     {/if}
   {/if}
+  {#if plan?.skipped?.length}
+    <div class="panel skipped" role="note">
+      <strong>Nothing to change here</strong>
+      <ul>
+        {#each plan.skipped as s, i (i)}<li><span class="mono">{s.id}</span> operation {s.operation + 1}: {s.message}</li>{/each}
+      </ul>
+    </div>
+  {/if}
   {#if note}{@render note()}{/if}
-  <DiffView {before} {after} label="Changes" />
+  {#if diff}{@render diff()}{:else}<DiffView {before} {after} label="Changes" />{/if}
   {#snippet footer()}
     <button type="button" class="btn" disabled={saving} onclick={() => (open = false)}>Back to editing</button>
-    <button type="button" class="btn primary" class:danger={strong} disabled={saving || loading || invalid} onclick={onconfirm}>
+    <button type="button" class="btn primary" class:danger={strong} disabled={saving || loading || invalid || blocked} onclick={onconfirm}>
       {saving ? 'Saving' : label}
     </button>
   {/snippet}
@@ -127,6 +141,15 @@
   }
   .bad li {
     display: block;
+  }
+  .skipped {
+    padding: 8px 12px;
+    font-size: 13.5px;
+  }
+  .skipped ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    color: var(--muted);
   }
   .where {
     display: block;

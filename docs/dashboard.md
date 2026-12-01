@@ -64,7 +64,26 @@ one dot per input (green is on air, grey standby, red when every input is down, 
 and bit rate, what the stream's processing does, and the outputs with the clients watching and a "More" list of every
 output. The DVR column shows the state of the stream's archive and how far back it reaches ("Archive from ...", or
 "Archive disabled" for a stream without DVR). At the right are restart, preview and the on/off switch. The footer pages the list (25 to 500 per page).
-Ticking rows opens the bulk bar (enable, disable, restart, input, tags, category, export, delete).
+Ticking rows opens the bulk bar (enable, disable, restart, input, edit, tags, category, export, delete).
+
+### Editing many streams at once
+
+**Edit...** in the bulk bar (administrators) opens the bulk editor for the ticked streams, with the sections Outputs,
+Inputs & CAS, Processing, EPG, Access, DVR and Metadata. Every setting shows what the streams hold now: the common
+value ("all 6000"), or "mixed (2 values: default, 5000)", and says how many streams have no such output or input.
+Everything starts at **Leave unchanged**; only the settings you touch (to a value, or back to the default) become
+operations. Descrambling can be set to a softcam, the CI module or no descrambling, and **Follow global setting**
+removes the input's own setting, for all inputs or only the inputs of one type. An output can be added to every
+stream (a UDP output with "each stream gets its own port": the port you give, then one more for every next stream) or
+removed by kind; a component filter can be set on the outputs of a kind. Text values may use `{stream.id}`,
+`{stream.name}` and `{n}` (the position of the stream, from 0).
+
+**Review** shows the server's plan and one collapsed diff per stream with the number of changed lines; operations that
+had nothing to change for a stream (no output of that kind, the output exists already) are listed as "Nothing to change
+here". An edit the server refuses (two outputs to the same UDP destination, a value that is invalid for one stream) is
+shown in the review and cannot be saved; nothing is written before you confirm, and then it is one change with one
+revision. Secrets are never copied between streams: a setting you do not touch keeps its stored value on every stream.
+Streams derived by the gammity link cannot be edited in bulk.
 
 ## The stream page
 

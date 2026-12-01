@@ -86,6 +86,12 @@ pub enum StreamEventKind {
     MirrorDown,
     /// The delay buffer of a stable input ran dry.
     BufferUnderrun,
+    /// A softcam input switched to a backup softcam (`input` is the stream's input, `from` the
+    /// softcam that failed, `reason` names the new softcam and why).
+    SoftcamFailover,
+    /// A softcam input is served by an earlier softcam again (`input` is the stream's input,
+    /// `from` the softcam that was in charge).
+    SoftcamRecovered,
 }
 
 impl StreamEventKind {
@@ -120,6 +126,8 @@ impl StreamEventKind {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::SoftcamFailover => "softcam_failover",
+            Self::SoftcamRecovered => "softcam_recovered",
         }
     }
 

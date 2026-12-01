@@ -46,6 +46,7 @@ export const TYPE_WORD: Record<string, string> = {
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  image: 'Picture',
   dvb: 'DVB',
   gammity: 'Gammity link',
   transcode: 'Transcoder',

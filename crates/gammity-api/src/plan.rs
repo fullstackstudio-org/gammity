@@ -78,6 +78,7 @@ pub fn build(
         items,
         validation,
         cluster: None,
+        skipped: Vec::new(),
     }
 }
 
@@ -91,6 +92,7 @@ pub fn invalid(base: &Revision, validation: ValidationResult) -> ChangePlan {
         items: Vec::new(),
         validation,
         cluster: None,
+        skipped: Vec::new(),
     }
 }
 

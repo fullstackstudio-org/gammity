@@ -869,6 +869,36 @@ async fn the_ecm_view_shows_the_descrambling_of_a_stream() {
     for secret in SECRETS {
         assert!(!e.to_string().contains(secret), "leaked {secret}");
     }
+    // A softcam failover (raised on the stream event bus by the softcam service) is listed
+    // with the descrambling events.
+    rig.server
+        .api
+        .runtime()
+        .events()
+        .send(gammity_core::StreamEvent {
+            stream: gammity_core::StreamId::new("c"),
+            kind: gammity_core::StreamEventKind::SoftcamFailover,
+            input: Some("c".into()),
+            from: Some("cam1".into()),
+            reason: "Softcam cam2 took over: cam1 gave no answer".into(),
+            at_ms: 1,
+            switch: None,
+        });
+    let mut found = false;
+    for _ in 0..100 {
+        let e = data(&rig.get("/streams/c/ecm").await);
+        if e["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["kind"] == "softcam_failover" && ev["from"] == "cam1")
+        {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(found, "the failover is in the ECM events");
 }
 
 #[tokio::test]

@@ -36,6 +36,10 @@ pub struct SourceView {
     /// What is known about the source. `None` while the stream is not on air or has no PMT
     /// yet: the manager does not start a worker then.
     pub facts: Option<SourceFacts>,
+    /// Whether the stream is on its main input (the enabled input with the highest
+    /// priority), or has a single input. The transcoder takes the track layout of its
+    /// renditions from the main (task 13.12): a fallback is mapped onto it.
+    pub primary: bool,
 }
 
 /// Where the manager finds the source streams of the transcoders.

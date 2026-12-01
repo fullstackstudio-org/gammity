@@ -218,7 +218,7 @@ test('settings: change the log level and add an http listener, review the diff a
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect
     .poll(() => (configInFile().http.listeners as { bind: string }[]).map((l) => l.bind))
-    .toEqual(['127.0.0.1:18080', '127.0.0.1:18099']);
+    .toEqual([`127.0.0.1:${process.env.GAMMITY_E2E_PORT ?? 18080}`, '127.0.0.1:18099']);
 });
 
 test('settings: an access backend keeps its secret when another field is edited', async ({ page }) => {
@@ -336,4 +336,156 @@ test('the review dialog names the impact the server plans, and falls back to the
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('1234');
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+});
+
+// ---- P6: Access, alerts, EPG, logs and the sign-in screens ---------------------------------------
+
+const ok = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'r2' }) });
+
+test('access: users show their two-factor state and an admin can reset it', async ({ page }) => {
+  const users = [
+    { name: 'ann', role: 'admin', enabled: true, allow: [], must_change_password: false, two_factor: true },
+    { name: 'bob', role: 'observer', enabled: true, allow: [], must_change_password: false, two_factor: false },
+  ];
+  const reset: string[] = [];
+  await page.route('**/api/v1/users', (route) => (route.request().method() === 'GET' ? route.fulfill(ok(users)) : route.continue()));
+  await page.route('**/api/v1/users/*/2fa/reset', (route) => {
+    reset.push(route.request().url());
+    users[0].two_factor = false;
+    return route.fulfill(ok({ name: 'ann', revision: 'r3' }));
+  });
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  const table = page.getByRole('table').filter({ hasText: 'Two-factor' });
+  await expect(table.getByRole('columnheader', { name: 'Two-factor' })).toBeVisible();
+  await expect(table.getByRole('row').filter({ hasText: 'ann' })).toContainText('On');
+  await expect(table.getByRole('row').filter({ hasText: 'bob' })).toContainText('Off');
+  // Only the user who has it gets the reset.
+  await expect(table.getByRole('row').filter({ hasText: 'bob' }).getByRole('button', { name: 'Reset 2FA' })).toHaveCount(0);
+  const row = table.getByRole('row').filter({ hasText: 'ann' });
+  await row.getByRole('button', { name: 'Reset 2FA' }).click();
+  await row.getByRole('button', { name: 'Yes' }).click();
+  await expect(page.getByText('Two-factor authentication of ann is off.')).toBeVisible();
+  expect(reset).toHaveLength(1);
+  await expect(table.getByRole('row').filter({ hasText: 'ann' })).toContainText('Off');
+});
+
+test('access: the 2FA policy is a plain choice and the API token text names the command, not the config', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  await expect(page.getByRole('heading', { name: 'Two-factor sign-in' })).toBeVisible();
+  const policy = page.getByRole('combobox', { name: 'Require 2fa' });
+  await expect(policy).toHaveValue('off');
+  await policy.selectOption('admins');
+  await expect(page.getByText('You have unsaved changes.')).toBeVisible();
+  await expect(page.getByText('gammity token create')).toBeVisible();
+  await expect(page.getByText('only available in the raw JSON editor')).toHaveCount(0);
+  // Only the section heading names the list: no second "API tokens" label and hint under it.
+  await expect(page.getByText('API tokens', { exact: true })).toHaveCount(1);
+});
+
+test('alerts: every exporter has a test, its answer shows under the row', async ({ page }) => {
+  const posted: unknown[] = [];
+  await page.route('**/api/v1/monitoring', (route) =>
+    route.fulfill(
+      ok({
+        exporters: [
+          { id: 'hook', type: 'webhook', enabled: true, running: true, delivery: { sent: 3, failed: 0, dropped: 0, suppressed: 0 } },
+          { id: 'influx', type: 'influxdb', enabled: true, running: true },
+        ],
+      }),
+    ),
+  );
+  await page.route('**/api/v1/monitoring/test', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 405, headers: { allow: 'POST' }, body: '' });
+    posted.push(route.request().postDataJSON());
+    return route.fulfill(ok({ ok: true, summary: 'Connected', details: [{ label: 'Address', value: 'influx.invalid:8086' }], latency_ms: 12 }));
+  });
+  await page.route('**/api/v1/config', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.config.monitoring = { exporters: [{ id: 'hook', type: 'webhook', url: 'https://hook.invalid/x' }, { id: 'influx', type: 'influxdb', url: 'http://influx.invalid:8086' }] };
+    return route.fulfill({ response, json });
+  });
+  await login(page, 'admin');
+  await page.goto('/#/settings/alerts');
+  const status = page.getByRole('region', { name: 'Exporter status' });
+  await expect(status.getByRole('button', { name: 'Send test through hook' })).toHaveText('Send test');
+  await expect(status.getByRole('button', { name: 'Send test through influx' })).toHaveText('Test connection');
+  await status.getByRole('button', { name: 'Send test through influx' }).click();
+  await expect(status).toContainText('Exporter influx: test passed');
+  await expect(status).toContainText('influx.invalid:8086');
+  await expect(status).toContainText('12 ms');
+  expect((posted[0] as { id: string }).id).toBe('influx');
+});
+
+test('epg: with no source the page teaches the next step; with sources it shows the health and maps a channel', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/epg');
+  await expect(page.getByText('No EPG source.')).toBeVisible();
+  await page.getByRole('link', { name: 'Add EPG source' }).click();
+  await expect(page).toHaveURL(/#\/settings\/epg$/);
+  await expect(page.getByRole('navigation', { name: 'Settings sections' })).toBeVisible();
+
+  // Two sources, one failing: the health line says so; an unmapped channel offers "Map to stream".
+  const source = (id: string, state: string) => ({
+    id,
+    kind: 'xmltv',
+    location: `/tmp/${id}.xml`,
+    state,
+    refreshing: false,
+    last_success: null,
+    last_error: state === 'error' ? 'download failed' : null,
+    last_error_at: state === 'error' ? new Date().toISOString() : null,
+    warnings: [],
+    channels: 1,
+    events: 2,
+  });
+  await page.route('**/api/v1/epg/sources', (route) => route.fulfill(ok([source('good', 'ok'), source('bad', 'error')])));
+  await page.route('**/api/v1/epg/exports', (route) => route.fulfill(ok([])));
+  await page.route('**/api/v1/epg/channels**', (route) => route.fulfill(ok([{ id: 'news', source: 'good', names: [{ text: 'News' }], events: 2, now: null, next: null }])));
+  await page.goto('/#/epg');
+  await expect(page.getByRole('status', { name: 'Guide health' })).toContainText('2 sources: 1 failing');
+  await expect(page.getByRole('link', { name: 'Manage sources' })).toBeVisible();
+  await page.getByRole('button', { name: 'Map to stream' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Map News to a stream');
+});
+
+test('logs: a level control, a stream filter and a download', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/logs');
+  const level = page.getByRole('group', { name: /^Level/ });
+  await expect(level.getByRole('button', { name: 'Info', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await level.getByRole('button', { name: 'Error', exact: true }).click();
+  await expect(level.getByRole('button', { name: 'Error', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Stream or adapter')).toBeVisible();
+  await level.getByRole('button', { name: 'Debug', exact: true }).click();
+  await expect(page.getByRole('log', { name: 'Log lines' })).toContainText('starting');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download' }).click();
+  expect((await download).suggestedFilename()).toBe('gammity-log.txt');
+});
+
+test('sign in: a second step for the code', async ({ page }) => {
+  await page.route('**/api/v1/auth/login', (route) =>
+    route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'two_factor_required', message: 'Enter the code.' } }) }),
+  );
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await page.getByLabel('User name').fill('ann');
+  await page.getByLabel('Password').fill('whatever-password-1');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter your code' })).toBeVisible();
+  await expect(page.getByLabel('Code from the authenticator app')).toBeVisible();
+  // The name and password fields are gone while the code is asked; "Use another account" returns.
+  await expect(page.getByLabel('User name')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Use another account' }).click();
+  await expect(page.getByLabel('User name')).toBeVisible();
+});
+
+test('the strings of the UI contain no config paths (unit test over the source)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const run = spawnSync('node', ['--test', 'test/copy.test.ts'], { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' });
+  expect(run.status, run.stdout + run.stderr).toBe(0);
 });
