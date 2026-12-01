@@ -2446,7 +2446,7 @@ export interface LinkInputView {
   reason?: string | null;
   /** Times the pull ended and was started again (at the same or the next provider). */
   reconnects: number;
-  /** Link statistics of the running pull, for `srt`. */
+  /** Link statistics of the running pull, for `srt` (round-trip time, loss, retransmits). */
   srt?: LinkSrtStats | null;
   /** `idle`, `connecting`, `running` or `failed`. */
   state: string;
@@ -2454,6 +2454,10 @@ export interface LinkInputView {
   stream: string;
   /** How it pulls: `http` or `srt`. */
   transport: string;
+  /** What decided the transport: `input` (the input's own `transport`), `upstream` (the
+   * entry's), or in a cluster the config path of the rule for the hop
+   * (`cluster.transport_rules[1]`, `cluster.transport`). None for the plain default. */
+  transport_rule?: string | null;
   /** The id of the stream at the upstream. */
   upstream_stream: string;
   /** The servers the stream passed through, the provider's own last. */

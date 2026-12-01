@@ -661,6 +661,19 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
             field(o.nodes != n.nodes, "nodes", false);
             field(o.groups != n.groups, "groups", false);
             field(o.scheduler != n.scheduler, "scheduler", false);
+            // Read at the next check of every running pull (task 15.13): a pull whose
+            // transport changed restarts, the others go on.
+            field(o.transport != n.transport, "transport", false);
+            field(
+                o.srt_latency_ms != n.srt_latency_ms,
+                "srt_latency_ms",
+                false,
+            );
+            field(
+                o.transport_rules != n.transport_rules,
+                "transport_rules",
+                false,
+            );
             (process, live)
         }
         _ => (vec!["cluster".to_owned()], Vec::new()),
@@ -997,6 +1010,27 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Link);
         assert_eq!(d.sections[0].action, SectionAction::Live);
+    }
+
+    #[test]
+    fn cluster_transport_rules_are_live_and_touch_no_stream() {
+        let with_rule = |transport: &str| {
+            format!(
+                r#""http": {{ "listeners": [ {{ "bind": "127.0.0.1:18000" }}, {{ "bind": "127.0.0.1:18001", "roles": ["cluster"] }} ] }},
+                   "link": {{ "srt_port": 9100 }},
+                   "cluster": {{ "id": "a", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+                    "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:1" }}, {{ "id": "b", "url": "http://127.0.0.1:2" }} ],
+                    "transport_rules": [ {{ "a": ["a"], "b": ["b"], "transport": "{transport}" }}] }},"#
+            )
+        };
+        let a = config(&stream("s", OUT_UDP), &with_rule("srt"));
+        let b = config(&stream("s", OUT_UDP), &with_rule("http"));
+        let d = diff(&a, &b);
+        assert_eq!(changes(&d), vec![("s", StreamChange::Unchanged)]);
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Cluster);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+        assert_eq!(d.sections[0].fields, vec!["cluster.transport_rules"]);
     }
 
     /// A stream with one `gammity` input pulling from upstream `hq`.

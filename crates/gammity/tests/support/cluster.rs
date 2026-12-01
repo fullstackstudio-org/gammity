@@ -489,6 +489,16 @@ impl TestCluster {
         std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
     }
 
+    /// Makes node `i` read its (possibly edited) config file again without restarting it
+    /// (SIGHUP), as [`TestCluster::edit_cluster`] changes it.
+    pub fn reload(&self, i: usize) {
+        if let Some(child) = &self.nodes[i].child {
+            let _ = Command::new("kill")
+                .args(["-HUP", &child.id().to_string()])
+                .status();
+        }
+    }
+
     /// Restarts node `i` with its (possibly edited) config and waits until its API answers.
     pub fn restart(&mut self, i: usize) {
         self.stop(i);

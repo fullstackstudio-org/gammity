@@ -57,6 +57,9 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `nodes[]` | required | Every node, this one included, at most 64. |
 | `groups[]` | none | Named sets of nodes that share work for some roles. |
 | `scheduler` | `{ "rebalance": "manual" }` | `rebalance`: `manual` (only on request) or `auto` (guarded, see [Placement and the scheduler](#placement-and-the-scheduler)). |
+| `transport` | `http` | How a node pulls a stream from another node: `http` (HTTP-TS) or `srt`. The default of every hop; see [Transport per hop](#transport-per-hop-srt-between-sites). |
+| `srt_latency_ms` | what the providing node offers | SRT latency (20 to 10000) for hops over SRT that have none of their own. |
+| `transport_rules[]` | none | Transport per pair of nodes, groups or zones: `{ "a", "b", "transport", "latency_ms" }`, at most 64. |
 
 A node (`nodes[]`):
 
@@ -76,7 +79,7 @@ Validation also requires 1, 3 or 5 nodes with the `controller` role (2 or 4 cann
 partition; none is a warning, since placement and shared configuration need a controller), at least one listener
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
-Changes of `nodes`, `groups`, `scheduler`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts. The
+Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
 node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
 effect after a restart (gammity logs a warning until then).
 
@@ -665,10 +668,60 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   any link upstream (the EPG source `_link_<node>`, a preview output with `source: "link"`, `dvr.sync` in `proxy`
   mode), without configuration.
 - **Hops.** Each `gammity` input in `GET /api/v1/link` shows its provider, bitrate (`bitrate_bps`), reconnects, bytes
-  and `cluster_hop: true` when the provider is a node: the data of the topology view. The descriptor of a node's
-  stream says the stage it runs as (`state.stage`).
+  and `cluster_hop: true` when the provider is a node, plus its `transport` (`http` or `srt`), what decided it
+  (`transport_rule`) and, over SRT, the round-trip time, loss and retransmissions (`srt`): the data of the topology
+  view. The descriptor of a node's stream says the stage it runs as (`state.stage`).
 - **Picking a source.** `GET /api/v1/sources?kind=gammity&q=` merges the catalogues of the other nodes and the link
   upstreams into one searchable list (name, provider, its health, codecs, stage); the new-stream wizard uses it.
+
+### Transport per hop: SRT between sites
+
+A hop is one node pulling a stream from another. By default every hop is HTTP-TS on the cluster link: the cluster is
+usually one LAN or data centre, and HTTP reuses the listener, TLS and signing. Between sites a lossy path makes TCP
+stall, so a hop can run over SRT instead (the link's SRT transport, [link.md](link.md#srt-as-a-transport): signed
+stream id, AES-256 passphrase derived from the cluster secret; nothing about it is new here). `cluster.transport` is
+the default of every hop and `cluster.transport_rules` override it per pair:
+
+```json
+"cluster": {
+  "transport": "http",
+  "srt_latency_ms": 200,
+  "groups": [ { "id": "site-a", "nodes": ["a1", "a2"] }, { "id": "site-b", "nodes": ["b1", "b2"] } ],
+  "transport_rules": [
+    { "a": ["site-a"], "b": ["site-b"], "transport": "srt", "latency_ms": 300 },
+    { "a": ["a1"], "b": ["b1"], "transport": "http" }
+  ]
+}
+```
+
+- **Selectors.** Each side of a rule lists node ids, group ids and `zone:<name>` (the nodes whose `zone` is `<name>`).
+  A rule covers a hop when one end is on side `a` and the other on side `b`, in either direction (the path is the
+  same both ways), so one rule per pair of sites is enough.
+- **Precedence.** When several rules cover a hop the most specific wins: per side a node id counts 3, a group 2 and a
+  zone 1 (the best selector that matches), and the rule with the highest sum wins; equal sums go to the first rule.
+  A hop no rule covers takes `cluster.transport`. In the example the pair `a1` and `b1` stays on HTTP while every
+  other hop between the sites runs over SRT.
+- **Who decides.** The consuming node: its `ClusterResolver` hands the transport and latency of the hop between this
+  node and the chosen provider to the `gammity` input together with the provider, so the choice follows the provider
+  when the input fails over. A `gammity` input with its own `transport` other than `auto` wins over the rules (it
+  shows `transport_rule: "input"`). Derived streams (mirror rules) follow the rules like any other input. HTTP-only
+  traffic (guide, preview picture, catch-up, `dvr.sync`) is not affected.
+- **Latency.** The rule's `latency_ms`, else `cluster.srt_latency_ms`, else what the providing node offers; the pull
+  uses the larger of this and the input's own `latency_ms` and what the provider offers. 20 to 10000 ms.
+- **Both ends need the listener.** A node with a hop over SRT must have `link.srt_port` (a `link` section with only
+  the port is enough): validation refuses the rule on a node that lacks it (error at the rule, or at
+  `cluster.transport`). It can only check its own config: the other nodes of the rule need their own `link.srt_port`
+  and the same rules (or none: a pull is decided by the consuming node alone). A hop the rules send over SRT to a node
+  without the listener fails, shows the reason in `GET /api/v1/link` and in the log, and is never silently HTTP;
+  the next provider or a backup input takes over.
+- **Changing rules.** The rules are read when a pull starts and again every second. A change restarts only the pulls
+  whose transport (or SRT latency) it changed, over the new transport; every other pull keeps running untouched.
+  The rules are not part of the shared configuration (`cluster.sync` never carries `cluster`); put the same rules on
+  every node that pulls over those hops.
+- **Status per hop.** Each input of `GET /api/v1/link` has `transport`, `transport_rule` (the config path that
+  decided: `cluster.transport_rules[1]`, `cluster.transport`, `input`) and, over SRT, `srt`: `rtt_us`, `lost`,
+  `retransmitted`, `dropped` and the running `latency_ms`. The serving node lists the same pull as a session with its
+  transport.
 
 ### Mirror rules in a cluster
 

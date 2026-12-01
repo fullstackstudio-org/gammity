@@ -648,7 +648,9 @@ signs the stream id with the link keys of the cluster secret (the same ones as i
 pulls from, and gets every stream, unfiltered, as over HTTP. Node ids and `link.peers` ids stay strictly apart, as at
 the HTTP guard: a node id is never taken for a peer and the other way round. The descriptor of a node offers `srt` when
 `link.srt_port` is set there and the stream's `link` output (if it has one) allows it; the pull then goes to the host
-of the node's cluster URL and the UDP port of the descriptor.
+of the node's cluster URL and the UDP port of the descriptor. Instead of naming `transport: "srt"` on every input,
+`cluster.transport` and `cluster.transport_rules` choose the transport per hop between nodes, by pair of nodes, groups
+or zones ([cluster.md](cluster.md#transport-per-hop-srt-between-sites)); the input's own `transport` still wins.
 
 ## The effective config: derived streams and parts
 

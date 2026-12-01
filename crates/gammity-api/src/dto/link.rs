@@ -238,7 +238,12 @@ pub struct LinkInputView {
     pub provider: Option<String>,
     /// How it pulls: `http` or `srt`.
     pub transport: String,
-    /// Link statistics of the running pull, for `srt`.
+    /// What decided the transport: `input` (the input's own `transport`), `upstream` (the
+    /// entry's), or in a cluster the config path of the rule for the hop
+    /// (`cluster.transport_rules[1]`, `cluster.transport`). None for the plain default.
+    #[serde(default)]
+    pub transport_rule: Option<String>,
+    /// Link statistics of the running pull, for `srt` (round-trip time, loss, retransmits).
     #[serde(default)]
     pub srt: Option<LinkSrtStats>,
     /// The generation of the descriptor of the stream at the provider when the pull started.

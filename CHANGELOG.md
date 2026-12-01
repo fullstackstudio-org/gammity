@@ -18,6 +18,17 @@ All notable changes to gammity are documented in this file. The format is based 
   code is 2 when a critical item fails. On other platforms every check is skipped. The guide to the checks, with the
   measurements of task 17.1, is "Tuning guide" in docs/perf.md. The same report over the API and in the dashboard
   (`GET /system/net`) is not part of this change.
+
+- SRT between cluster nodes, by rule (task 15.13). `cluster.transport` (`http`, the default, or `srt`) and
+  `cluster.transport_rules[]` choose the transport of every hop between two nodes: a rule names two sides of node ids,
+  group ids or `zone:<name>` and covers the hops between them in both directions, with an optional `latency_ms` (and
+  `cluster.srt_latency_ms` as the default). The most specific rule wins (node over group over zone, then the first),
+  so lossy hops between sites run over SRT while hops inside a site stay on HTTP-TS. The cluster resolver hands the
+  transport to the `gammity` input with the provider, an input's own `transport` still wins, a rule changed in the
+  config restarts only the pulls whose transport it changed, and a node with SRT hops must have `link.srt_port`
+  (validation). `GET /api/v1/link` shows per hop the transport, what decided it (`transport_rule`) and the
+  round-trip time, loss and retransmissions. The SRT security properties of the link are unchanged (signed stream id,
+  per-peer AES-256 passphrase from the cluster secret). See "Transport per hop" in docs/cluster.md.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups

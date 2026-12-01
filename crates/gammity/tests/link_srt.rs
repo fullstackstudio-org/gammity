@@ -444,3 +444,233 @@ fn a_cluster_node_pulls_from_another_node_over_srt() {
     assert_eq!(row(1)["cc_errors"], joined, "{}", row(1));
     assert_eq!(row(1)["status"], "onair");
 }
+
+/// Three cluster nodes on two "sites" (groups `site-a`: n0 and n1, `site-b`: n2). n0 ingests
+/// `ch1`; n1 and n2 pull it from n0. Every node has an SRT listener, because the rule sends the
+/// cross-site hops over SRT; `rules` is `cluster.transport_rules` of every node. With
+/// `origin_offers_srt` false n0 has neither the listener nor the rule: a node whose config
+/// disagrees with the others.
+fn two_sites(tag: &str, rules: &Value, origin_offers_srt: bool) -> TestCluster {
+    let looping = json!({ "type": "file", "id": "main", "path": support::link::fixture("h264_aac_spts.ts"), "loop": true });
+    let pulling = || {
+        json!({
+            "link": { "srt_port": free_port() },
+            "streams": [{ "id": "ch1", "inputs": [
+                { "type": "gammity", "id": "main", "from": ["n0"], "timeout_s": 3 }
+            ] }]
+        })
+    };
+    let groups = json!([
+        { "id": "site-a", "nodes": ["n0", "n1"] },
+        { "id": "site-b", "nodes": ["n2"] }
+    ]);
+    let cluster = |rules: &Value| json!({ "groups": groups, "transport_rules": rules });
+    let origin = if origin_offers_srt {
+        json!({
+            "link": { "srt_port": free_port() },
+            "streams": [{ "id": "ch1", "name": "Channel One", "inputs": [looping] }]
+        })
+    } else {
+        json!({ "streams": [{ "id": "ch1", "name": "Channel One", "inputs": [looping] }] })
+    };
+    let no_rules = json!([]);
+    let options = Options {
+        extra: vec![(0, origin), (1, pulling()), (2, pulling())],
+        cluster_extra: vec![
+            (
+                0,
+                cluster(if origin_offers_srt { rules } else { &no_rules }),
+            ),
+            (1, cluster(rules)),
+            (2, cluster(rules)),
+        ],
+        ..Options::default()
+    };
+    TestCluster::start(tag, 3, &options)
+}
+
+fn cluster_data(c: &TestCluster, i: usize, path: &str) -> Value {
+    get(
+        c.nodes[i].api(),
+        path,
+        &[("authorization", support::test_auth::BEARER)],
+    )
+    .map(|r| r.json()["data"].clone())
+    .unwrap_or(Value::Null)
+}
+
+/// The `ch1` input of node `i` in `GET /api/v1/link`.
+fn cluster_input(c: &TestCluster, i: usize) -> Value {
+    cluster_data(c, i, "/api/v1/link")["inputs"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["stream"] == "ch1").cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// The row of `ch1` of node `i` in `GET /api/v1/streams`.
+fn cluster_row(c: &TestCluster, i: usize) -> Value {
+    cluster_data(c, i, "/api/v1/streams")
+        .as_array()
+        .and_then(|r| r.iter().find(|x| x["id"] == "ch1").cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// Rewrites the `cluster.transport_rules` of the nodes `nodes` and makes them reload.
+fn set_rules(c: &TestCluster, nodes: &[usize], rules: &Value) {
+    for &i in nodes {
+        c.edit_cluster(i, &json!({ "transport_rules": rules }), &[]);
+        c.reload(i);
+    }
+}
+
+/// The transport rules on the cluster link (task 15.13): the hop between the two sites runs over
+/// SRT, the hop inside a site stays on HTTP-TS, each hop says which rule decided and shows its
+/// SRT statistics, and a change of the rules applies live: the pull the change concerns is
+/// restarted over the other transport and the pull it does not concern is not touched.
+#[test]
+fn cluster_transport_rules_send_cross_site_hops_over_srt_and_keep_the_local_hop_on_http() {
+    let srt_rule =
+        json!([{ "a": ["site-a"], "b": ["site-b"], "transport": "srt", "latency_ms": 250 }]);
+    let c = two_sites("srt-rules", &srt_rule, true);
+    wait_until("the nodes see each other", Duration::from_secs(30), || {
+        c.all_see("up")
+    });
+    wait_until("both nodes pull", Duration::from_secs(40), || {
+        cluster_input(&c, 1)["state"] == "running" && cluster_input(&c, 2)["state"] == "running"
+    });
+    let local = cluster_input(&c, 1);
+    let far = cluster_input(&c, 2);
+    assert_eq!(local["provider"], "n0", "{local}");
+    assert_eq!(local["transport"], "http", "same site: HTTP {local}");
+    assert_eq!(local["transport_rule"], "cluster.transport", "{local}");
+    assert_eq!(local["cluster_hop"], true, "{local}");
+    assert_eq!(far["provider"], "n0", "{far}");
+    assert_eq!(far["transport"], "srt", "other site: SRT {far}");
+    assert_eq!(far["transport_rule"], "cluster.transport_rules[0]", "{far}");
+    assert_eq!(far["srt"]["latency_ms"], 250, "{far}");
+    // n0 shows both pulls as sessions, one per transport.
+    let link = cluster_data(&c, 0, "/api/v1/link");
+    let transport_of = |peer: &str| {
+        link["sessions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["peer"] == peer))
+            .map_or(Value::Null, |s| s["transport"].clone())
+    };
+    assert_eq!(transport_of("n1"), "http", "{link}");
+    assert_eq!(transport_of("n2"), "srt", "{link}");
+    // The per-hop numbers of the SRT hop are measured; an HTTP hop has none.
+    wait_until("the SRT hop is measured", Duration::from_secs(15), || {
+        cluster_input(&c, 2)["srt"]["rtt_us"].as_u64().unwrap_or(0) > 0
+    });
+    assert_eq!(
+        cluster_input(&c, 1)["srt"],
+        Value::Null,
+        "an HTTP hop has no SRT numbers"
+    );
+    let local_reconnects = local["reconnects"].clone();
+    let local_bytes = cluster_input(&c, 1)["bytes"].as_u64().unwrap();
+
+    // Switch the cross-site hops to HTTP: n2's pull restarts over HTTP, n1's (same site, not
+    // covered by the rule) is not touched.
+    let http_rule = json!([{ "a": ["site-a"], "b": ["site-b"], "transport": "http" }]);
+    set_rules(&c, &[1, 2], &http_rule);
+    wait_until("n2 pulls over HTTP", Duration::from_secs(20), || {
+        let i = cluster_input(&c, 2);
+        i["state"] == "running" && i["transport"] == "http"
+    });
+    let far = cluster_input(&c, 2);
+    assert_eq!(far["transport_rule"], "cluster.transport_rules[0]", "{far}");
+    assert_eq!(far["reconnects"], 1, "restarted once: {far}");
+    let local = cluster_input(&c, 1);
+    assert_eq!(local["reconnects"], local_reconnects, "untouched: {local}");
+    assert_eq!(local["transport"], "http", "{local}");
+    assert!(local["bytes"].as_u64().unwrap() > local_bytes, "{local}");
+
+    // And back to SRT with another latency: only the cross-site hop is restarted again.
+    let back = json!([{ "a": ["site-a"], "b": ["site-b"], "transport": "srt", "latency_ms": 400 }]);
+    set_rules(&c, &[1, 2], &back);
+    wait_until("n2 pulls over SRT again", Duration::from_secs(20), || {
+        let i = cluster_input(&c, 2);
+        i["state"] == "running" && i["transport"] == "srt" && i["srt"]["latency_ms"] == 400
+    });
+    assert_eq!(cluster_input(&c, 2)["reconnects"], 2);
+    assert_eq!(cluster_input(&c, 1)["reconnects"], local_reconnects);
+    // Both nodes are on air with the stream.
+    wait_until("both nodes on air", SECS_20, || {
+        cluster_row(&c, 1)["status"] == "onair" && cluster_row(&c, 2)["status"] == "onair"
+    });
+}
+
+/// A hop that the rules send over SRT to a node without the listener fails with the reason (it
+/// is never silently HTTP, and the same-site hop is not affected); the input's own `transport`
+/// wins over the rules and gets the stream through.
+#[test]
+fn a_rule_never_silently_becomes_http_and_an_inputs_own_transport_wins() {
+    let srt_rule = json!([{ "a": ["site-a"], "b": ["site-b"], "transport": "srt" }]);
+    let c = two_sites("srt-rules-input", &srt_rule, false);
+    wait_until("the nodes see each other", Duration::from_secs(30), || {
+        c.all_see("up")
+    });
+    // The reason text alternates between the failure and "waiting before trying again", so the
+    // test looks at what the hop is asked to be and at the fact that nothing ever arrived.
+    wait_until(
+        "n2's SRT pull keeps failing",
+        Duration::from_secs(40),
+        || {
+            let i = cluster_input(&c, 2);
+            i["state"] == "failed" && i["reconnects"].as_u64().unwrap_or(0) >= 1
+        },
+    );
+    let failing = cluster_input(&c, 2);
+    assert_eq!(failing["transport"], "srt", "{failing}");
+    assert_eq!(
+        failing["transport_rule"], "cluster.transport_rules[0]",
+        "{failing}"
+    );
+    assert_eq!(failing["bytes"], 0, "no byte over HTTP either: {failing}");
+    wait_until("the local hop pulls", SECS_20, || {
+        cluster_input(&c, 1)["state"] == "running"
+    });
+    let local = cluster_input(&c, 1);
+    assert_eq!(local["transport"], "http", "{local}");
+    // n2's input asks for HTTP itself: the rule does not matter any more.
+    let path = c.nodes[2].config_path();
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["streams"][0]["inputs"][0]["transport"] = json!("http");
+    std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    c.reload(2);
+    wait_until("n2 pulls over HTTP by its own say", SECS_20, || {
+        let i = cluster_input(&c, 2);
+        i["state"] == "running" && i["transport"] == "http"
+    });
+    assert_eq!(cluster_input(&c, 2)["transport_rule"], "input");
+}
+
+/// The acceptance run on a Linux machine (see `a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms`
+/// for the setup): 2 % loss on loopback, `GAMMITY_TEST_NETEM=1`. The cross-site hop runs over SRT
+/// at 200 ms and recovers every packet (no continuity errors after the join, retransmissions as
+/// the proof); the same-site hop stays on HTTP-TS. Skipped without the variable.
+#[test]
+fn a_lossy_cross_site_hop_is_clean_over_srt_at_200_ms_while_the_local_hop_stays_http() {
+    if std::env::var_os("GAMMITY_TEST_NETEM").is_none() {
+        eprintln!("skipped: needs GAMMITY_TEST_NETEM=1 and a lossy loopback (see the test)");
+        return;
+    }
+    let rule = json!([{ "a": ["site-a"], "b": ["site-b"], "transport": "srt", "latency_ms": 200 }]);
+    let c = two_sites("srt-rules-netem", &rule, true);
+    wait_until("both nodes pull", Duration::from_secs(60), || {
+        let (local, far) = (cluster_input(&c, 1), cluster_input(&c, 2));
+        local["state"] == "running" && far["transport"] == "srt" && far["state"] == "running"
+    });
+    let cc = |i: usize| cluster_row(&c, i)["cc_errors"].as_u64().unwrap_or(u64::MAX);
+    std::thread::sleep(Duration::from_secs(3));
+    let joined = cc(2);
+    std::thread::sleep(Duration::from_secs(40));
+    assert_eq!(cc(2), joined, "no continuity errors over the lossy SRT hop");
+    let far = cluster_input(&c, 2);
+    assert_eq!(far["state"], "running", "{far}");
+    assert_eq!(far["reconnects"], 0, "{far}");
+    assert!(far["srt"]["retransmitted"].as_u64().unwrap() > 0, "{far}");
+    assert_eq!(far["srt"]["dropped"], 0, "{far}");
+    assert_eq!(cluster_input(&c, 1)["transport"], "http");
+}
