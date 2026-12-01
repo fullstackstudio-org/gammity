@@ -69,6 +69,9 @@ pub(crate) async fn get_stream(State(api): State<ApiState>, Path(id): Path<Strin
     let info = info.map(|mut info| {
         if let Some(dvr) = stream.and_then(|s| s.dvr.as_ref()) {
             crate::dvr::add_remote(&mut info, dvr, &api.link().dvr_proxy().remote(&id));
+            if dvr.mirrors() {
+                crate::dvr::add_mirror(&mut info, api.link().dvr_mirrors().status(&id).as_ref());
+            }
         }
         info
     });

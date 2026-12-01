@@ -19,7 +19,7 @@
   import { clone, mergeDeep, stableJson } from '../lib/streamedit';
   import { FormContext } from '../lib/form/context.svelte';
   import FormScope from '../lib/form/FormScope.svelte';
-  import { pendingRenames, rememberIds, type IdRename } from '../lib/form/renames';
+  import { pendingRenames, rememberIds, restoreIds, type IdRename } from '../lib/form/renames';
   import Field from '../lib/form/Field.svelte';
   import AdvancedSection from '../lib/components/AdvancedSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
@@ -276,18 +276,13 @@
   const renameNote = (r: IdRename[]) =>
     r.map((x) => `${x.kind.replace('_', ' ')} ${x.old} to ${x.new}`).join(', ');
 
-  async function freshRevision(): Promise<string> {
-    return (await api.read<ConfigView>('/config')).data.status.revision;
-  }
-
-  async function save(overwrite = false) {
+  async function save() {
     if (!model || !editable) return;
     saving = true;
     general = null;
     serverIssues = [];
     try {
-      const rev = overwrite ? await freshRevision() : revision;
-      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', rev, reviewBody());
+      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', revision, reviewBody());
       const note = reply.data.plan?.summary ?? reply.data.summary;
       toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
       await load();
@@ -329,16 +324,25 @@
     void startReview();
   }
 
-  /** Loads the latest config and puts the edits of this category on top of it. */
-  async function reapply() {
-    if (!model) return;
+  /**
+   * Loads the latest config and puts the edits of this category on top of it: the body is the latest
+   * config plus this category's own changed keys, never the stale whole config. Returns whether it worked.
+   */
+  async function reapply(): Promise<boolean> {
+    if (!model) return false;
     try {
       const reply = await api.read<ConfigView>('/config');
       const latest = (reply.data.config ?? {}) as Obj;
       const theirs = pruned(latest);
       const merged = mergeDeep(baseObj, mine, theirs);
+      // The ids edited in this form stay renames of the entries they were: remembered again on the merged draft.
+      const pending = renames;
       config = latest;
       draft = clone(merged.value);
+      originals = new WeakMap();
+      restoreIds(draft, originals, pending);
+      rewritten = null;
+      rewrittenRefs = [];
       baseObj = theirs;
       revision = reply.data.status.revision;
       restart = reply.data.restart_required ?? [];
@@ -350,12 +354,19 @@
       if (merged.clashes.length > 0) parts.push(`both changed ${merged.clashes.join(', ')}: yours were kept`);
       toasts.show(
         merged.clashes.length > 0 ? 'warn' : 'ok',
-        `Reloaded revision ${shortRevision(revision)}${parts.length > 0 ? `. ${parts.join('; ')}` : ''}. Check the form and review again.`,
+        `Reloaded revision ${shortRevision(revision)}${parts.length > 0 ? `. ${parts.join('; ')}` : ''}. Review the change against it.`,
         10000,
       );
+      return true;
     } catch (e) {
       toasts.show('bad', `Could not reload: ${errorText(e)}`);
+      return false;
     }
+  }
+
+  /** Reloads the latest config, puts this category's edits on it and opens the review against it. */
+  async function reloadAndReview() {
+    if (await reapply()) await startReview();
   }
 
   function revert() {
@@ -405,12 +416,11 @@
           Nothing was saved.
         </p>
         <div class="acts">
-          <button type="button" class="btn primary" onclick={reapply}>Reload and re-apply</button>
-          <ConfirmButton label="Overwrite anyway" confirmText="Replace the latest version with yours?" danger busy={saving} onconfirm={() => save(true)} />
+          <button type="button" class="btn primary" onclick={reloadAndReview}>Reload and re-apply</button>
           <button type="button" class="btn" onclick={() => (conflict = null)}>Keep editing</button>
         </div>
         <p class="t-small">
-          Reload and re-apply loads the latest version and keeps the settings you changed. Overwrite anyway saves your form as it is.
+          Reload and re-apply loads the latest version, keeps the settings you changed and shows the review against it. Other sections stay as they are now.
         </p>
       </div>
     {/if}

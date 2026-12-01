@@ -42,6 +42,7 @@ pub mod reader;
 pub mod recorder;
 pub mod recover;
 pub mod retention;
+pub mod sync;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 pub mod timeshift;
@@ -54,7 +55,8 @@ mod bench;
 pub use extent::{ExtentWriter, RollPolicy};
 pub use index::{ExtentInfo, SegmentData};
 pub use manager::{
-    ArchiveHandle, ArchiveState, ArchiveStats, DvrConfig, DvrManager, OnFull, PushOutcome,
+    ArchiveHandle, ArchiveState, ArchiveStats, DvrConfig, DvrManager, MirrorArchive, OnFull,
+    PushOutcome,
 };
 pub use reader::{ArchiveReader, RangeReader, SegmentMeta, TimeRange};
 pub use recorder::{

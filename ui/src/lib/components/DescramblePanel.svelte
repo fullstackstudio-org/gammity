@@ -2,7 +2,7 @@
   // The descrambling of one input: mode, state, trust in the key, the packet counters and, for
   // a softcam input, the ECM numbers. Only counters and states reach the browser; keys never do.
   import type { DescrambleInfo, DescrambleStateInfo, EcmFailureInfo, KeyStateInfo } from '../api-types';
-  import { duration, hex, int } from '../format';
+  import { clockShort, duration, hex, int } from '../format';
   import { live } from '../live.svelte';
   import { adapterHref } from '../router.svelte';
   import Icon from './Icon.svelte';
@@ -38,6 +38,14 @@
     rejected: 'the ECM could not be sent to the softcam',
     no_softcam: 'no softcam is connected for this CAID',
   };
+  // Why the primary softcam is not in charge, in a few words (the kind of answer it gave).
+  const awayText: Record<EcmFailureInfo, string> = {
+    not_found: 'empty answers',
+    timeout: 'no answer',
+    connection_lost: 'connection lost',
+    rejected: 'ECM refused',
+    no_softcam: 'not connected',
+  };
   const advice = $derived.by(() => {
     const failure = d.mode === 'cam' ? d.ecm?.failure : undefined;
     if (failure && d.state !== 'descrambling') {
@@ -64,6 +72,25 @@
   const tone = $derived(
     d.state === 'descrambling' ? 'ok' : d.state === 'bad_key' || d.state === 'ci_limit' ? 'bad' : d.state === 'off' ? 'muted' : 'warn',
   );
+  // The softcam in charge and how many of the other softcams are connected (from the live `cas`
+  // topic, watched while this panel shows a softcam input).
+  const isCam = $derived(d.mode === 'cam');
+  $effect(() => {
+    if (!isCam) return;
+    live.watchCas();
+    return () => live.unwatchCas();
+  });
+  const cams = $derived(d.cams ?? []);
+  const inCharge = $derived(d.active_cam ?? cams[0]);
+  const others = $derived(cams.filter((c) => c !== inCharge));
+  const connected = $derived(
+    live.softcamsLoaded ? others.filter((c) => live.softcams.find((s) => s.id === c)?.state === 'connected').length : null,
+  );
+  const othersText = $derived(
+    connected === null
+      ? `${others.length} other${others.length === 1 ? '' : 's'} configured`
+      : `${connected} of ${others.length} other${others.length === 1 ? '' : 's'} connected`,
+  );
   const missingShare = $derived(
     d.scrambled_packets > 0 ? Math.round((d.missing_key_packets / d.scrambled_packets) * 1000) / 10 : 0,
   );
@@ -86,6 +113,22 @@
       <p class="t-small">Inherited from adapter <a class="mono" href={adapterHref(d.inherited_from)}>{d.inherited_from}</a>: this input has no descrambling of its own.</p>
     {:else if d.source === 'global'}
       <p class="t-small">Inherited from the <a href="#/settings/dvb">global default descrambling</a>: this input has no descrambling of its own.</p>
+    {/if}
+    {#if d.mode === 'cam' && d.failover}
+      <p class="away" role="status">
+        Using backup <strong class="mono">{d.active_cam ?? 'none'}</strong> since {clockShort(d.failover.since_ms)}
+        &mdash; primary <span class="mono">{d.failover.primary}</span>: {awayText[d.failover.reason]}
+      </p>
+    {:else if d.mode === 'cam' && cams.length > 1}
+      <p class="t-small">
+        {#if d.parallel}
+          Asking two softcams at once, the first answer wins: <span class="mono">{inCharge}</span> first, {othersText}.
+        {:else if inCharge === cams[0]}
+          Primary softcam <span class="mono">{inCharge}</span> is in charge; {othersText}.
+        {:else}
+          Softcam <span class="mono">{inCharge}</span> is in charge (primary <span class="mono">{cams[0]}</span>); {othersText}.
+        {/if}
+      </p>
     {/if}
     {#if advice}<p class="advice">{advice}</p>{/if}
 
@@ -197,6 +240,11 @@
   .advice {
     margin: 8px 0 0;
     font-size: 13px;
+  }
+  .away {
+    margin: 8px 0 0;
+    font-size: 13px;
+    color: var(--caution);
   }
   .facts {
     display: grid;

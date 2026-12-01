@@ -247,7 +247,7 @@ fn a_signed_stream_id_of_a_peer_inside_its_grant_is_let_through() {
     let text = id(KEY, "pub", "ch1", "edge", NOW, 1);
     let (passed, _) = link.srt_admit(&info(Some(&text), ADDRESS), NOW).unwrap();
     assert_eq!(
-        passed.passphrase,
+        passed.passphrase.as_str(),
         keys(KEY).srt_passphrase(KeySlot::Current),
         "the passphrase of the verified peer's key"
     );
@@ -266,7 +266,7 @@ fn the_previous_key_still_works_during_a_rotation_with_its_own_passphrase() {
     let text = id(PREVIOUS, "pub", "ch1", "edge", NOW, 2);
     let (passed, _) = link.srt_admit(&info(Some(&text), ADDRESS), NOW).unwrap();
     assert_eq!(
-        passed.passphrase,
+        passed.passphrase.as_str(),
         keys(PREVIOUS).srt_passphrase(KeySlot::Current),
         "the caller that signs with the old key has the old key's passphrase"
     );
@@ -544,6 +544,35 @@ async fn the_handshake_authorises_with_the_link_key_and_refuses_before_any_data(
         rejected(gammity_srt::connect(&remote, &pull(KEY, text)).await),
         RejectKind::Unauthorized
     );
+    // The key property: a valid signed stream id WITHOUT the passphrase gets no connection
+    // (the signature alone is not enough, and a stream id recorded on the path is not either).
+    let no_pass = SrtOptions {
+        passphrase: None,
+        ..pull(KEY, id(KEY, "pub", "ch1", "edge", now, 66))
+    };
+    assert_eq!(
+        rejected(gammity_srt::connect(&remote, &no_pass).await),
+        RejectKind::EncryptionMismatch
+    );
+    // AES-128 passes libsrt (a listener takes the caller's key length) but is not served:
+    // the loop closes it before a byte is sent.
+    let weak = SrtOptions {
+        pbkeylen: 16,
+        ..pull(KEY, id(KEY, "pub", "ch1", "edge", now, 67))
+    };
+    let weak_caller = gammity_srt::connect(&remote, &weak).await.unwrap();
+    // The listener loop sees the failed handshakes of before first, then the connection.
+    loop {
+        let request = server.next_request().await.unwrap();
+        let connected = request.check().is_ok();
+        link.srt_connected(request).await;
+        if connected {
+            break;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(3), weak_caller.closed())
+        .await
+        .expect("a caller that is not on AES-256 is closed");
     // No stream id; an expired one.
     let anonymous = SrtOptions {
         streamid: None,

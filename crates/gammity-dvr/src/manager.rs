@@ -406,6 +406,44 @@ impl DvrManager {
         })
     }
 
+    /// Attaches the mirror of archive `name` instead of a recorder (`dvr.sync.mode: "mirror"`,
+    /// task 15L.9), loading (and recovering) the archive first. While the returned handle
+    /// lives no recorder can attach, and the archive counts as recording. Blocking.
+    pub fn open_mirror(
+        &self,
+        name: &str,
+        retention: RetentionConfig,
+    ) -> Result<MirrorArchive, DvrError> {
+        if self.inner.closing.load(Ordering::Acquire) {
+            return Err(DvrError::ShuttingDown);
+        }
+        let a = self.load(name, Some(retention))?;
+        {
+            let mut st = lock(&a.status);
+            if st.attached {
+                return Err(DvrError::AlreadyRecording(name.to_owned()));
+            }
+            st.attached = true;
+        }
+        Ok(MirrorArchive {
+            archive: a,
+            inner: Arc::clone(&self.inner),
+        })
+    }
+
+    /// [`DvrManager::open_mirror`] on the blocking pool.
+    pub async fn open_mirror_async(
+        self: &Arc<Self>,
+        name: &str,
+        retention: RetentionConfig,
+    ) -> Result<MirrorArchive, DvrError> {
+        let m = Arc::clone(self);
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || m.open_mirror(&name, retention))
+            .await
+            .map_err(|e| DvrError::Io(io::Error::other(e.to_string())))?
+    }
+
     /// [`DvrManager::open_archive`] on the blocking pool.
     pub async fn open_archive_async(
         self: &Arc<Self>,
@@ -487,6 +525,13 @@ impl DvrManager {
     /// (extents, bytes). Blocking.
     pub fn delete_before(&self, name: &str, before_ms: i64) -> Result<(usize, u64), DvrError> {
         let a = self.get(name)?;
+        // A mirrored archive must not copy the deleted range back in: the mirror keeps the
+        // time as a floor it never copies below.
+        let dir = read(&a.shared.dir);
+        if dir.join(crate::sync::mirror::PART_DIR).is_dir() {
+            crate::sync::mirror::store_floor(&dir, before_ms)?;
+        }
+        drop(dir);
         Ok(crate::retention::delete_before(&a.shared, before_ms))
     }
 
@@ -546,6 +591,7 @@ impl DvrManager {
         }
         *write(&a.shared.index) = ArchiveIndex::default();
         lock(&a.shared.cache).clear();
+        lock(&a.shared.digests).clear();
         info!(archive = name, "DVR archive removed");
         Ok(())
     }
@@ -753,6 +799,81 @@ impl Drop for ArchiveHandle {
     fn drop(&mut self) {
         lock(&self.archive.status).attached = false;
         enqueue(&self.inner, &self.archive, Item::Close(None));
+    }
+}
+
+/// The mirror's hold on an archive ([`DvrManager::open_mirror`]): the mirror writes the
+/// archive itself (see [`crate::sync::mirror`]). Dropping it lets a recorder attach again.
+pub struct MirrorArchive {
+    archive: Arc<Archive>,
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for MirrorArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MirrorArchive")
+            .field("archive", &self.archive.shared.name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl MirrorArchive {
+    /// The archive name.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.archive.shared.name()
+    }
+
+    /// A reader of the archive.
+    #[must_use]
+    pub fn reader(&self) -> ArchiveReader {
+        ArchiveReader::new(
+            Arc::clone(&self.archive.shared),
+            self.inner.cfg.writer.gap_tolerance_ms,
+        )
+    }
+
+    /// The writer settings of the manager (sync interval, roll rule).
+    pub(crate) fn writer_config(&self) -> WriterConfig {
+        self.inner.cfg.writer
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<ArchiveShared> {
+        &self.archive.shared
+    }
+
+    /// The archive was removed, or the manager is shutting down: stop writing.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.inner.closing.load(Ordering::Acquire) || lock(&self.archive.status).removed
+    }
+
+    /// Whether the mirror may write now: what stops a recorder stops it too (removed,
+    /// shutting down, disabled, paused by the operator, disk pressure, also with
+    /// `on_full: pause`).
+    #[must_use]
+    pub fn may_write(&self) -> bool {
+        if self.inner.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        let st = lock(&self.archive.status);
+        !st.removed && st.enabled && !st.user_paused && !st.pressure
+    }
+
+    /// Counts `n` segments written.
+    pub(crate) fn count_written(&self, n: u64) {
+        self.archive.written.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Records a write error (shown as the archive's last error) or clears it.
+    pub(crate) fn set_error(&self, error: Option<String>) {
+        lock(&self.archive.status).last_error = error;
+    }
+}
+
+impl Drop for MirrorArchive {
+    fn drop(&mut self) {
+        lock(&self.archive.status).attached = false;
     }
 }
 

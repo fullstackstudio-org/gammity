@@ -22,9 +22,14 @@ fn state_name(state: StreamState) -> &'static str {
     }
 }
 
-/// The catalogue entries of `rows` .
+/// The catalogue entries of `rows`; `link_generation` and `codecs` tell the descriptor
+/// generation and the codecs of a stream.
 #[must_use]
-pub fn entries(rows: &[StreamRow], link_generation: impl Fn(&str) -> u64) -> Vec<CatalogueEntry> {
+pub fn entries(
+    rows: &[StreamRow],
+    link_generation: impl Fn(&str) -> u64,
+    codecs: impl Fn(&str) -> Vec<String>,
+) -> Vec<CatalogueEntry> {
     rows.iter()
         .filter(|r| r.enabled)
         .map(|r| CatalogueEntry {
@@ -37,6 +42,7 @@ pub fn entries(rows: &[StreamRow], link_generation: impl Fn(&str) -> u64) -> Vec
             bitrate_bps: r.bitrate_bps,
             has_dvr: false,
             link_generation: link_generation(&r.id),
+            codecs: codecs(&r.id),
         })
         .collect()
 }
@@ -52,6 +58,7 @@ fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
         e.on_air.hash(&mut h);
         e.has_dvr.hash(&mut h);
         e.link_generation.hash(&mut h);
+        e.codecs.hash(&mut h);
     }
     h.finish()
 }

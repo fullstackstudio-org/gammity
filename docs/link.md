@@ -394,6 +394,7 @@ changed entry restarts the task of that upstream and the streams that pull from 
 | `from` | | The upstream ids that provide the stream, best first. Exactly one of `from` and the inline `url`. |
 | `url`, `peer`, `key`, `previous_key`, `publisher`, `allow_plaintext`, `ca` | | The **inline form**: the one upstream written in the input (an anonymous upstream `@<stream>/<input>`), for a link that only one stream uses. Same meaning as in the table above; `publisher` defaults to `inline`. |
 | `stream` | the stream's own id | The id of the stream at the upstream. |
+| `stage` | `any` | Inside a cluster, when `from` names nodes or groups: pull only from a node that runs this stage of the stream (`ingest`, `transcode`, `local`). Ignored (with a warning) otherwise. |
 | `timeout_s` | what the upstream suggests, else 10 | Seconds without data before the provider counts as failed. A hint from an upstream (`hints.timeout_s`) is never applied below `hints.start_s` + 5, which gives an on-demand stream time to start. |
 | `transport` | `auto` | `http`, `srt`, or `auto`, which is the upstream entry's `transport` (HTTP-TS unless that says `srt`). `auto` never picks SRT by itself. |
 | `latency_ms` | none | SRT latency (only for SRT): the pull uses the largest of this, the upstream entry's `srt_latency_ms` and the publisher's offer (200 ms when none says), within 20 to 10000. |
@@ -453,6 +454,25 @@ cached for 5 s: the data behind a stream picker.
 
 Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew_seconds{upstream}` and
 `gammity_link_upstream_descriptor_fetches_total{upstream}`.
+
+### Inside a cluster
+
+In a cluster every other node is an implicit peer and upstream, with keys from the cluster secret, answered on the
+`cluster` listeners only; `from` may name nodes and groups, and the cluster view ranks them. No `link` section is
+needed. See [Streams between nodes](cluster.md#streams-between-nodes-the-cluster-on-the-link).
+
+A request the publisher answers with a signed `429` (rate limited) or a signed `503 busy` is asked again behind a
+growing pause (1 s, 2 s, ... six times) instead of ending the connection, so a busy publisher slows the subscriber
+down without making it read everything again.
+
+### Picking a stream
+
+`GET /api/v1/sources?kind=gammity&q=` (every dashboard role) is one searchable list of the streams of the other
+cluster nodes and of every enabled link upstream: per stream `stream`, `name`, `category`, `provider` (what `from`
+names), `provider_kind` (`node` or `upstream`), `provider_state`, `on_air`, `state` and `stage` (nodes), `codecs`
+and `transports` (`cluster` inside the cluster, `http` from an upstream), plus every provider with its health and,
+when its streams are missing, why. The catalogue entries of the link carry `codecs` (with the `ts` share) for it.
+No URL, address or key is part of the answer.
 
 ### Limits of this version
 
@@ -525,7 +545,10 @@ transmits a byte, and a caller that fails it gets an SRT reject code and nothing
    `gammity_link_refusals_total{reason}` and reported like those of the HTTP link (one log line and one
    `link_peer_refused` event per peer and minute); a stream outside the grant is not an authentication failure and is
    only logged at debug level.
-4. The connection is **encrypted with AES-256**, with a passphrase of its own: the 64 hex characters of
+4. The connection is **encrypted with AES-256**, and nothing else is served: the passphrase is mandatory (a caller
+   with a valid signed stream id but no passphrase is refused in the handshake with an encryption mismatch), and a
+   caller that announces another key length (libsrt lets the caller choose) is closed before a byte is sent. The
+   passphrase is its own: the 64 hex characters of
    `HKDF-SHA256(peer key, "gammity/link/v1/srt")` of the key that verified the signature, set on the connection from
    the verified peer id before libsrt reads the caller's key material. The passphrase is derived, not the key, and is
    never written to a log, an error, the status or the API. A caller that signs with a key it does not hold cannot
@@ -540,6 +563,7 @@ transmits a byte, and a caller that fails it gets an SRT reject code and nothing
 | An observer on the path | Record a stream id and replay it | The nonce is remembered for the time window (30 s each way) and a replay is refused. The observer also lacks the key for the passphrase, so a replay could not complete the handshake anyway. A recorded stream id can only make the one genuine handshake that has not completed yet fail once (it burns the nonce); the subscriber then retries with a new one. |
 | An observer on the path | Read the stream | It is AES-256 encrypted with a passphrase derived from the link key. |
 | A peer | Read a stream outside its grant, one whose `ts` share it was not given, or more pulls than `max_streams` | Checked in the handshake against the same grants as HTTP (`visible`, the `ts` share, the stream's `link` output and `peers`). A peer that is removed or disabled, or whose grant is narrowed, loses its running pulls within a second (the same session registry as HTTP). |
+| A peer that reconnects in a loop | Burn CPU or nonces | Handshakes of a peer share the token bucket of its small routes (40 burst, 20 per second); refused callers are not queued anywhere, so a flood of them cannot hide a real caller's connection. Cluster nodes are not limited. |
 | A peer with a skewed clock | Be refused | The window is 30 s; `hello` over HTTP shows the clock skew. |
 
 What SRT does **not** protect: the stream id is sent in the clear (it holds no secret: peer id, stream id, time, nonce
@@ -548,6 +572,16 @@ any encrypted UDP. The key of a peer is both the HTTP signing key and the source
 exposes both; rotate it as described in [Rotating a peer's key](#rotating-a-peers-key) (during a rotation the publisher
 accepts the previous key's signature and passphrase, and the subscriber signs with the key it was configured with).
 The clocks must agree within 30 s on both sides, as for HTTP.
+
+### SRT inside a cluster
+
+The same listener serves the other nodes of a cluster. Set `link.srt_port` on a node (a `link` section with only the
+port; no `link.peers` is needed) and `transport: "srt"` on a `gammity` input whose `from` names nodes or groups. A node
+signs the stream id with the link keys of the cluster secret (the same ones as its HTTP pulls) to the id of the node it
+pulls from, and gets every stream, unfiltered, as over HTTP. Node ids and `link.peers` ids stay strictly apart, as at
+the HTTP guard: a node id is never taken for a peer and the other way round. The descriptor of a node offers `srt` when
+`link.srt_port` is set there and the stream's `link` output (if it has one) allows it; the pull then goes to the host
+of the node's cluster URL and the UDP port of the descriptor.
 
 ## The effective config: derived streams and parts
 
@@ -724,7 +758,7 @@ most every 10 s).
 | Field | Default | Meaning |
 |---|---|---|
 | `sync.from` | `"input"` | `"input"`: the upstreams of the stream's `gammity` inputs (the one each pulls from now first, then the others in order); or a list of upstream ids (`link.upstreams`). Only upstreams whose descriptor has a `dvr` block are asked; when one cannot be reached the next one is. |
-| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror` and `repair` are refused as "not available yet". |
+| `sync.mode` | | `proxy`: relay catch-up from the upstream. `mirror`: keep a byte-identical copy of the upstream's archive here (below). `repair` is refused as "not available yet". |
 
 For every stream with a `gammity` input whose `mirror.dvr` is `proxy` (the default), whose upstream descriptor has a
 `dvr` block and that has **no `dvr` section of its own**, the effective config gets exactly the section above
@@ -772,8 +806,99 @@ this server's own descriptor (a stream that relays is offered again to the next 
 with the upstreams'.
 
 **Encryption needs the data here.** `dvr.encryption` together with `sync.mode: "proxy"` is a validation error (use
-`mirror` when it is available); a relayed request never answers clear content for a stream whose config demands
-encryption.
+`mirror`); a relayed request never answers clear content for a stream whose config demands encryption.
+
+### Mirror: a copy of the upstream's archive
+
+With `sync.mode: "mirror"` your server keeps a **byte-identical copy** of the upstream's archive in its own DVR and
+serves catch-up from it like from a recorded archive: encryption (`dvr.encryption`), thumbnails, the programme list
+and every catch-up URL work locally, and keep working when the upstream is gone. Your server does not record the
+stream itself (no recorder output); the mirror writes the archive.
+
+```json
+"dvr": { "retention_h": 168, "sync": { "from": "input", "mode": "mirror" } }
+```
+
+- `enabled` must stay `true` (a mirror keeps an archive) and, as for any archive, `retention_h` or `max_size_gb` is
+  needed; retention is local (the copy is trimmed by your retention, not the upstream's).
+- The upstream must share the **raw archive**: the peer entry there needs `dvr_mirror` in its `share` (never part of
+  the default), and so must the stream's `link` output when it narrows the share. Without it the mirror copies
+  nothing, its state is `not_shared`, and catch-up is **not** relayed instead.
+- `mirror: { "dvr": "mirror" }` on a `gammity` input (or a mirror rule) derives the section for a stream that has no
+  `dvr` of its own: `{ "enabled": true, "retention_h": <the upstream's>, "sync": { "from": "input", "mode": "mirror" } }`
+  (a week when the upstream names no retention).
+
+**What is copied.** The publisher offers `GET /link/v1/streams/{id}/dvr/extents?from=&to=` (Unix seconds, optional):
+every extent with its start and end, first and last sequence, whether it is sealed, the committed length of its data
+and its index, its record count and, for a sealed extent, the SHA-256 of its data. Then ranged reads of one file,
+`GET /link/v1/streams/{id}/dvr/extents/{YYYY-MM-DD}/{HHMMSS}.idx` or `.ts` (`day` and `name` are parsed as digits
+only, nothing else can name a file): only committed bytes (of the extent being written, up to its last complete
+record and the data that record names), at most 8 MiB per request, `206` with `Content-Range` (the total is `*` while
+the extent grows), `416` past the end; `?wait=1` on an index read waits up to 2 s for bytes beyond the range start.
+Reads never go through the recorder, so a mirror cannot slow a recording; every answer is signed like a stream. A
+stream that only relays catch-up has no raw archive (`no_dvr`). A peer gets at most 4 lists or reads and 4 index
+long polls at a time; one more is answered `429 busy` with `Retry-After: 1` (the mirror waits a second and asks
+again, without ending its session). The checksums of the list come from a cache filled once per sealed extent. A
+list names at most 4096 extents, the newest; `"truncated": true` says older ones exist (ask again with `to` set to
+the start of the first one).
+
+**How it is copied.** One worker per mirrored stream, with at most two transfers against one upstream at a time:
+
+- the **live tail** follows the upstream's open extent: it long-polls the index and copies the data of every new
+  record, data first, then a sync of the data, then the record (the recorder's order, so a crash of your server
+  leaves exactly the state a crash of a recorder leaves; recovery at the next start cuts and seals it as usual). When
+  the upstream rolls to a new extent the tail takes it over.
+- the **backfill** downloads the sealed extents that are missing, oldest first, within your retention (with a
+  minute of margin, and under `max_size_gb` only what fits in 90 % of it). Downloads go to resumable part files in
+  `<archive>/.mirror/`, are verified (header, every record's CRC and offset, the seal, the lengths, the SHA-256) and
+  are then moved into place: data, checksum, index last. A crash before the index is in place leaves nothing that
+  recovery keeps; a part file is continued at the next start.
+- Names, times and sequence numbers are the upstream's. A sealed local extent is never rewritten or deleted by the
+  mirror (retention deletes as usual). When your server restarts in the middle of an extent, its recovery seals what
+  it has; the rest of that extent arrives as a *continuation*, a new local extent named after its first record. So
+  every extent is byte-identical to the upstream's except the one that was open at a crash, which is split in two
+  (together the same records). A copy never overlaps local data of another archive: such ranges are skipped.
+- When the upstream itself crashed and sealed its extent shorter than what was already copied, the copy keeps its
+  records (it is never shortened).
+
+`settings.dvr.sync_mbps` caps the bandwidth of all mirrors together (Mbit/s, default: no cap; takes effect at once).
+The cap and the two transfer slots per upstream count data reads (whole extents and the tail's segments); the
+tail's index long polls carry a few bytes and are not counted.
+
+**When things go wrong.**
+
+- A session that ends while the tail is open (the upstream was busy, restarted, a read timed out, the share was
+  withdrawn for a while) leaves the tail as it is: the next session resumes it in the same local extent when the
+  upstream still has that extent, else seals it first. Only a write problem here seals it at once.
+- A download that is refused (its checksum, its index or its place) or that vanished upstream is not repeated at
+  once: that extent waits 1 minute, doubling with every further refusal up to 1 hour (the reason shows in
+  `sync.error`). Data or a checksum file without an index under the extent's name (a placement that crashed before
+  its index was in place) is removed before the next placement; any other file under the name is left alone.
+- An archive that takes no writes (paused, disk pressure, also with `on_full: "pause"`, disabled) stops the mirror
+  like a recorder: the tail is sealed, the state is `paused`, and the copy goes on when it takes writes again. A
+  removed archive is never created again by the mirror, and a renamed one is followed (the extent of the tail is
+  sealed in its new place and the tail continues in a new extent).
+- `DELETE /api/v1/streams/{id}/dvr?before=` on a mirror stores the time as a floor (`<archive>/.mirror/floor`): the
+  mirror never copies anything that ends before it again, also after a restart.
+- After an identical tail extent is sealed, its checksum is compared with the upstream's; a difference is logged and
+  counted in `sync.diverged` (the copy is kept; it should never happen).
+
+**Providers.** `sync.from` names them as for `proxy` (`"input"`: the stream's `gammity` inputs, the one each pulls
+from now first). Every one that offers the raw archive is asked for its list; the one copied from so far stays
+first while it holds the copy's newest sequence, then the one with the newest data and the most complete range
+within your retention, and on a failure the next one. Only an upstream with the same archive (a chain of mirrors of
+one recording: the same names and sequences), or one whose newer data all have higher sequences, can continue a copy.
+An upstream that records the same source independently starts its sequences elsewhere: when it is the only one left,
+nothing is copied from it and the state is `provider_incompatible` (with its name in `sync.error`) until a usable
+upstream is back; data of another archive over the same time are never mixed in.
+
+**Status.** `GET /api/v1/streams/{id}/dvr` has `sync { mode: "mirror", provider, state, lag_s, bytes_behind, error }`;
+`state` is `starting`, `syncing` (copying missing extents, or the tail is behind), `live` (complete within the
+retention and level with the upstream's open extent), `not_shared`, `unavailable` (no upstream reachable),
+`provider_incompatible`, `paused` or `error` (writing the copy failed; retried). `diverged` counts sealed copies
+whose checksum differs from the upstream's. `lag_s` is how far the copy's newest data are behind the upstream's.
+Metrics: `gammity_dvr_sync_lag_seconds{stream}` and `gammity_dvr_sync_bytes_total{stream}`. A copy more than 60 s
+behind sends the event `dvr_sync_lag` (at most once a minute per stream).
 
 ## Mirror rules: whole servers without per-stream config
 

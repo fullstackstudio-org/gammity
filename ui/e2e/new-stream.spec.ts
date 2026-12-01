@@ -62,6 +62,63 @@ test('the wizard creates a file stream with HTTP-TS and HLS, and the review dial
   expect((made?.outputs ?? []).map((o) => o.type).sort()).toEqual(['hls', 'http_ts']);
 });
 
+test('a stream of another gammity server is picked from the merged catalogue', async ({ page }) => {
+  // The catalogue of the other servers: one cluster node, one link upstream that is down.
+  const asked: string[] = [];
+  await page.route('**/api/v1/sources?*', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q') ?? '';
+    asked.push(q);
+    const all = [
+      { stream: 'ch1', name: 'Channel One', category: null, provider: 'n0', provider_kind: 'node', provider_state: 'up', on_air: true, state: 'onair', stage: 'local', codecs: ['h264', 'aac'], transports: ['cluster'] },
+      { stream: 'news', name: 'World News', category: null, provider: 'hq', provider_kind: 'upstream', provider_state: 'up', on_air: true, state: null, stage: null, codecs: ['hevc'], transports: ['http'] },
+    ];
+    const sources = all.filter((e) => q === '' || `${e.stream} ${e.name} ${e.provider} ${e.codecs.join(' ')}`.toLowerCase().includes(q.toLowerCase()));
+    await route.fulfill({
+      json: {
+        ok: true,
+        revision: '',
+        data: {
+          kind: 'gammity',
+          sources,
+          providers: [
+            { id: 'n0', kind: 'node', state: 'up', streams: 1, error: null },
+            { id: 'hq', kind: 'upstream', state: 'up', streams: 1, error: null },
+            { id: 'n2', kind: 'node', state: 'down', streams: 0, error: 'its catalogue was not read yet' },
+          ],
+          truncated: false,
+        },
+      },
+    });
+  });
+  await login(page, 'admin');
+  await page.goto('/#/streams/+new');
+  await step(page).getByRole('tab', { name: 'Other gammity servers' }).click();
+  const list = step(page).getByRole('group', { name: 'Streams of other gammity servers' });
+  await expect(list.getByRole('button')).toHaveCount(2);
+  // Each stream says where it comes from and what it carries; a provider that is down is told.
+  await expect(list.getByRole('button', { name: /Channel One/ })).toContainText('Node n0');
+  await expect(list.getByRole('button', { name: /Channel One/ })).toContainText('h264, aac');
+  await expect(step(page).getByText('Node n2 is down')).toBeVisible();
+  // The search goes to the server.
+  await step(page).getByLabel('Search streams').fill('hevc');
+  await expect(list.getByRole('button')).toHaveCount(1);
+  expect(asked).toContain('hevc');
+  // A link upstream: the stream comes over HTTP-TS.
+  await list.getByRole('button', { name: /World News/ }).click();
+  await expect(step(page).getByText('Transport: HTTP-TS over the link.')).toBeVisible();
+  await expect(wizard(page).getByRole('button', { name: 'Next' })).toBeEnabled();
+  // A cluster node: the transport is automatic.
+  await step(page).getByLabel('Search streams').fill('');
+  await list.getByRole('button', { name: /Channel One/ }).click();
+  await expect(step(page).getByText('Inside the cluster the transport is chosen automatically.')).toBeVisible();
+  await wizard(page).getByRole('button', { name: 'Next' }).click();
+  await wizard(page).getByRole('button', { name: 'Next' }).click();
+  await step(page).getByLabel('Name', { exact: true }).fill('From the cluster');
+  await wizard(page).getByRole('button', { name: 'Next' }).click();
+  // The summary names the node and the stream there.
+  await expect(wizard(page)).toContainText('n0 / ch1');
+});
+
 test('an id that is in use is refused on the Name step, and Back keeps what was chosen', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/+new');

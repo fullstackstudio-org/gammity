@@ -96,13 +96,7 @@ fn spec(input: &str) -> CamInputSpec {
 }
 
 fn spec_cams(input: &str, cams: &[&str]) -> CamInputSpec {
-    CamInputSpec {
-        stream: "s1".into(),
-        input: input.into(),
-        cams: cams.iter().map(|c| (*c).to_owned()).collect(),
-        skip_ecm: 0,
-        emm: false,
-    }
+    CamInputSpec::new("s1", input, cams.iter().map(|c| (*c).to_owned()).collect())
 }
 
 async fn wait_connected(svc: &CamService) {

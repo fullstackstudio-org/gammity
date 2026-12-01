@@ -31,8 +31,7 @@
 {#if s.conflict}
   <div class="note warn" role="alert">
     <span>The config changed while you were editing (revision {s.conflict.revision ?? 'unknown'}).</span>
-    <button type="button" class="btn small" onclick={() => s.reapply()}>Reload and keep my edits</button>
-    <button type="button" class="btn small danger" onclick={() => s.save(true)}>Overwrite</button>
+    <button type="button" class="btn small" onclick={() => s.reapplyAndReview()}>Reload and review my edits</button>
   </div>
 {:else if s.changedElsewhere && !s.dirty}
   <div class="note" role="status">

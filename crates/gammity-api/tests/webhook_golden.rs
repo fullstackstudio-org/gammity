@@ -59,6 +59,12 @@ fn sample(kind: WebhookEvent) -> Event {
         K::TranscoderDown | K::TranscoderUp | K::TranscoderSlow | K::GpuDegraded => {}
         K::LinkPeerRefused | K::ClusterControllerChanged | K::ClusterConfigOutOfSync => {}
         K::InputStalled | K::MirrorDown | K::BufferUnderrun => {}
+        K::SoftcamFailover | K::SoftcamRecovered => {
+            e.input = Some("main".into());
+            e.from = Some("oscam-a".into());
+            e.reason = Some("softcam oscam-b took over: oscam-a gave no answer".into());
+        }
+        K::DvrSyncLag => {}
     }
     e
 }
@@ -165,6 +171,9 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::InputStalled
                 | WebhookEvent::MirrorDown
                 | WebhookEvent::BufferUnderrun
+                | WebhookEvent::SoftcamFailover
+                | WebhookEvent::SoftcamRecovered
+                | WebhookEvent::DvrSyncLag
         ) {
             continue;
         }

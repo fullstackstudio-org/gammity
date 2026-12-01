@@ -71,8 +71,9 @@ pub struct StreamEcm {
     pub inputs: Vec<StreamEcmInput>,
     /// The softcams those inputs name, with their connection state and ECM numbers.
     pub softcams: Vec<super::SoftcamInfo>,
-    /// The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
-    /// `cam_down`, ...), oldest first, at most 50.
+    /// The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,
+    /// `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+    /// most 50.
     pub events: Vec<StreamEventInfo>,
 }
 

@@ -11,6 +11,8 @@
 //!   preview output (task 15L.7); [`preview_relay`] is the subscriber's side of it.
 //! - [`serve_dvr`]: `GET /link/v1/streams/{id}/dvr/<file>`, catch-up through the playback
 //!   code in its peer mode (task 15L.8); [`dvr_proxy`] is the subscriber's side of it.
+//! - [`serve_extents`]: `GET /link/v1/streams/{id}/dvr/extents...`, the raw archive for the
+//!   `dvr_mirror` share (task 15L.9); [`dvr_mirror`] is the subscriber's side of it.
 //! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
 //!   rule of the HTTP-TS output, counted as demand for on-demand streams.
 //! - [`serve_srt`]: the same stream over SRT (task 15L.11), on its own UDP listener: every
@@ -27,11 +29,18 @@
 //!
 //! Keys are resolved when the config changes and never leave this module: not in answers,
 //! logs, errors or the audit log.
+//!
+//! **Inside a cluster** (task 15.4) every other node is a peer that may read everything,
+//! with link keys derived from the cluster secret ([`crate::cluster::link_keys`]). Those
+//! requests are answered on listeners with the `cluster` role only, by an endpoint of their
+//! own whose audience is this node's id; a `link.peers` id is refused there, and a node id
+//! is refused on a listener with only the `link` role.
 
 pub mod catalogue;
 pub mod client;
 pub mod derive;
 pub mod descriptor;
+pub mod dvr_mirror;
 pub mod dvr_proxy;
 pub mod facts;
 pub mod generation;
@@ -42,6 +51,7 @@ pub mod preview_relay;
 pub mod resolver;
 pub mod serve_dvr;
 pub mod serve_epg;
+pub mod serve_extents;
 pub mod serve_preview;
 pub mod serve_srt;
 pub mod serve_ts;
@@ -93,6 +103,7 @@ pub const FEATURES: &[&str] = &[
     "epg",
     "preview",
     "dvr",
+    "dvr_extents",
 ];
 
 /// Reason of a session closed by an operator.
@@ -185,6 +196,36 @@ impl InstanceCell {
     }
 }
 
+/// The cluster side of `/link/v1/` (task 15.4): the membership and the endpoint that
+/// verifies the link signatures of the other nodes.
+#[derive(Debug)]
+pub(crate) struct ClusterLink {
+    pub(crate) ring: Arc<crate::cluster::link_keys::NodeRing>,
+    pub(crate) endpoint: Arc<PeerEndpoint>,
+}
+
+/// The roles of the listener a `/link/v1/` request came in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkListener {
+    /// The listener has the `link` role: `link.peers` are answered.
+    pub link: bool,
+    /// The listener has the `cluster` role: the other cluster nodes are answered.
+    pub cluster: bool,
+}
+
+impl LinkListener {
+    /// A listener with only the `link` role.
+    pub const LINK: Self = Self {
+        link: true,
+        cluster: false,
+    };
+    /// A listener with only the `cluster` role.
+    pub const CLUSTER: Self = Self {
+        link: false,
+        cluster: true,
+    };
+}
+
 /// The endpoint for one link id.
 #[derive(Debug)]
 struct Published {
@@ -217,8 +258,14 @@ struct Inner {
     preview_relay: Arc<preview_relay::PreviewRelay>,
     /// The catch-up relay of streams with `dvr.sync.mode: "proxy"` (task 15L.8).
     dvr_proxy: Arc<dvr_proxy::DvrProxy>,
+    /// The archive copies of streams with `dvr.sync.mode: "mirror"` (task 15L.9).
+    dvr_mirrors: dvr_mirror::DvrMirrors,
+    /// The per-peer limits of the raw archive routes.
+    extent_slots: serve_extents::ExtentSlots,
     /// The play routes, whose archive code answers the peers' catch-up requests.
     play: OnceLock<crate::PlayState>,
+    /// The cluster this node is a member of, with the endpoint that answers the other nodes.
+    cluster: OnceLock<ClusterLink>,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
     events: guard::EventLimiter,
@@ -341,14 +388,22 @@ impl LinkPublisher {
         let instance = Arc::new(InstanceCell::new(store.clone()));
         let state = state::LinkState::new(store.clone(), Arc::clone(&instance));
         let timings = mirror_epg::GuideTimings::from_env();
+        let dvr_proxy = Arc::new(dvr_proxy::DvrProxy::new(state.clone(), store.clone()));
         Self {
             inner: Arc::new(Inner {
                 preview_relay: Arc::new(preview_relay::PreviewRelay::new(
                     state.clone(),
                     store.clone(),
                 )),
-                dvr_proxy: Arc::new(dvr_proxy::DvrProxy::new(state.clone(), store.clone())),
+                dvr_mirrors: dvr_mirror::DvrMirrors::new(
+                    state.clone(),
+                    store.clone(),
+                    Arc::clone(&dvr_proxy),
+                ),
+                dvr_proxy,
+                extent_slots: serve_extents::ExtentSlots::default(),
                 play: OnceLock::new(),
+                cluster: OnceLock::new(),
                 state: state.clone(),
                 deriver: derive::Deriver::new(store.clone(), state),
                 instance,
@@ -392,6 +447,25 @@ impl LinkPublisher {
         Arc::clone(&self.inner.dvr_proxy)
     }
 
+    /// The per-peer limits of the raw archive routes.
+    pub(crate) fn extent_slots(&self) -> &serve_extents::ExtentSlots {
+        &self.inner.extent_slots
+    }
+
+    /// The archive copies of the streams whose `dvr.sync.mode` is `mirror`.
+    #[must_use]
+    pub fn dvr_mirrors(&self) -> &dvr_mirror::DvrMirrors {
+        &self.inner.dvr_mirrors
+    }
+
+    /// Runs the archive copies of the mirrored streams until `cancel`, writing through the
+    /// DVR manager behind `dvr`.
+    pub fn spawn_dvr_mirrors(&self, dvr: gammity_dvr::DvrHandle, cancel: CancellationToken) {
+        self.inner
+            .dvr_mirrors
+            .spawn(dvr, self.inner.runtime.clone(), cancel);
+    }
+
     /// The play routes whose archive code answers catch-up requests of peers. Without it
     /// `/link/v1/streams/{id}/dvr/...` answers 503. Only the first call counts.
     pub fn set_play(&self, play: crate::PlayState) {
@@ -401,6 +475,32 @@ impl LinkPublisher {
     /// The play routes, when set.
     pub(crate) fn play(&self) -> Option<&crate::PlayState> {
         self.inner.play.get()
+    }
+
+    /// Makes this node's cluster use the link (task 15.4): the other nodes may read every
+    /// stream on the `cluster` listeners, and every other node becomes an upstream of the
+    /// subscriber side. Only the first call has an effect.
+    pub fn set_cluster(&self, service: &crate::cluster::ClusterService) {
+        let ring = service.link_ring();
+        let endpoint = Arc::new(PeerEndpoint::new(
+            PREFIX,
+            Verifier::new(LINK, service.id()),
+            Arc::clone(&ring) as Arc<dyn KeyRing>,
+            route_policy,
+        ));
+        if self
+            .inner
+            .cluster
+            .set(ClusterLink { ring, endpoint })
+            .is_ok()
+        {
+            self.inner.state.set_cluster(service);
+        }
+    }
+
+    /// The cluster side, once this node joined its cluster.
+    pub(crate) fn cluster_link(&self) -> Option<&ClusterLink> {
+        self.inner.cluster.get()
     }
 
     /// The peer sessions.
@@ -500,7 +600,10 @@ impl LinkPublisher {
                 });
             }
         }
-        let peers: HashSet<&str> = config.link.peers.iter().map(|p| p.id.as_str()).collect();
+        let mut peers: HashSet<&str> = config.link.peers.iter().map(|p| p.id.as_str()).collect();
+        if let Some(cluster) = &config.cluster {
+            peers.extend(cluster.nodes.iter().map(|n| n.id.as_str()));
+        }
         self.inner.sessions.retain_totals(&peers);
         self.inner.limiter.retain(&peers);
         *seen = Some(Arc::clone(config));
@@ -512,9 +615,10 @@ impl LinkPublisher {
         self.refresh(config);
         let closed = self.inner.sessions.close_where(
             |s| {
-                let Some(peer) = config.link.peer(s.peer()) else {
+                let Some(peer) = grants::peer(config, s.peer()) else {
                     return true;
                 };
+                let peer = &*peer;
                 let Some(stream) = config.stream(s.stream()) else {
                     return true;
                 };
@@ -527,11 +631,11 @@ impl LinkPublisher {
         let refiltered = self.inner.sessions.close_where(
             |s| {
                 let (Some(peer), Some(stream)) =
-                    (config.link.peer(s.peer()), config.stream(s.stream()))
+                    (grants::peer(config, s.peer()), config.stream(s.stream()))
                 else {
                     return false;
                 };
-                serve_ts::effective_filter(peer, stream).map_or(0, |f| f.fingerprint())
+                serve_ts::effective_filter(&peer, stream).map_or(0, |f| f.fingerprint())
                     != s.filter()
             },
             REASON_FILTER_CHANGED,
@@ -551,10 +655,12 @@ impl LinkPublisher {
         // Catch-up streams of peers whose grant went the same way.
         if let Some(play) = self.play() {
             let ended = play.close_dvr_peer_streams(|peer, stream| {
-                let (Some(peer), Some(stream)) = (config.link.peer(peer), config.stream(stream))
+                let (Some(peer), Some(stream)) =
+                    (grants::peer(config, peer), config.stream(stream))
                 else {
                     return true;
                 };
+                let peer = &*peer;
                 !peer.enabled
                     || !grants::share(peer, stream, grants::facilities(stream))
                         .contains(gammity_config::model::LinkShare::Dvr)
@@ -720,6 +826,12 @@ impl LinkPublisher {
 /// The router of the `link` role: everything under [`PREFIX`], behind [`guard::guard`].
 /// Without `link.peers` every path answers 404 before any signature work.
 pub fn peer_router(api: ApiState) -> Router {
+    peer_router_for(api, LinkListener::LINK)
+}
+
+/// The router of `/link/v1/` for a listener with the roles `listener` (the `link` role, the
+/// `cluster` role, or both): which senders it answers is decided by [`guard::guard`].
+pub fn peer_router_for(api: ApiState, listener: LinkListener) -> Router {
     let routes: Router<ApiState> = Router::new()
         .route("/hello", get(hello))
         .route("/streams/{id}/ts", get(serve_ts::serve))
@@ -731,7 +843,8 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/epg.xml.gz", get(serve_epg::serve))
         .fallback(|| async { not_found() })
         .layer(middleware::from_fn_with_state(api.clone(), guard::limit))
-        .layer(middleware::from_fn_with_state(api.clone(), guard::guard));
+        .layer(middleware::from_fn_with_state(api.clone(), guard::guard))
+        .layer(Extension(listener));
     Router::new().nest(PREFIX, routes.with_state(api))
 }
 
@@ -743,14 +856,23 @@ pub(crate) fn not_found() -> Response {
 /// `GET /link/v1/hello`: protocol, version, the ids, the time and the peer's own share.
 async fn hello(State(api): State<ApiState>, Extension(sender): Extension<PeerSender>) -> Response {
     let config = api.config().config();
-    let Some(peer) = config.link.peer(&sender.0) else {
+    let Some(peer) = grants::peer(&config, &sender.0) else {
         return not_found();
     };
     let link = api.link();
+    // A node is answered with the id it signs to: this node's id.
+    let id = if peer.cluster_node {
+        config
+            .cluster
+            .as_ref()
+            .map_or_else(|| link.link_id(&config), |c| c.id.clone())
+    } else {
+        link.link_id(&config)
+    };
     Json(json!({
         "protocol": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
-        "id": link.link_id(&config),
+        "id": id,
         "instance": link.instance(&config),
         "time_ms": now_ms(),
         "features": FEATURES,
@@ -769,6 +891,17 @@ impl LinkPublisher {
     #[must_use]
     pub fn generations(&self) -> &generation::Generations {
         &self.inner.generations
+    }
+
+    /// The codecs of stream `id` as the last tick saw them (empty while unknown), for the
+    /// cluster catalogue.
+    #[must_use]
+    pub fn codecs_of(&self, id: &str) -> Vec<String> {
+        self.inner
+            .generations
+            .snapshot(id)
+            .map(|s| descriptor::codecs(&s.facts))
+            .unwrap_or_default()
     }
 
     /// The generation of the descriptor of stream `id` (0 while unknown), for the cluster

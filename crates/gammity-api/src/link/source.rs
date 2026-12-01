@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -82,6 +83,65 @@ pub struct GammityStats {
     /// TS alignment counters.
     pub align: AlignStats,
     info: Mutex<GammityInfo>,
+    /// The bitrate of the pull, measured without a lock on the packet path.
+    rate: RateMeter,
+}
+
+/// A bitrate over windows of about a second, with atomics only.
+#[derive(Debug)]
+struct RateMeter {
+    base: std::time::Instant,
+    /// Milliseconds after `base` when the current window started.
+    window_ms: AtomicU64,
+    /// Bytes of the current window.
+    bytes: AtomicU64,
+    /// The bitrate of the last finished window, bit/s.
+    last_bps: AtomicU64,
+}
+
+impl RateMeter {
+    fn new() -> Self {
+        Self {
+            base: std::time::Instant::now(),
+            window_ms: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            last_bps: AtomicU64::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.base.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn add(&self, n: u64) {
+        self.bytes.fetch_add(n, Ordering::Relaxed);
+        let now = self.now_ms();
+        let start = self.window_ms.load(Ordering::Relaxed);
+        let elapsed = now.saturating_sub(start);
+        // One caller closes the window; the others go on counting into the next one.
+        if elapsed >= 1000
+            && self
+                .window_ms
+                .compare_exchange(start, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let bytes = self.bytes.swap(0, Ordering::Relaxed);
+            self.last_bps
+                .store(bytes.saturating_mul(8000) / elapsed, Ordering::Relaxed);
+        }
+    }
+
+    fn bps(&self) -> u64 {
+        if self
+            .now_ms()
+            .saturating_sub(self.window_ms.load(Ordering::Relaxed))
+            > 3000
+        {
+            0
+        } else {
+            self.last_bps.load(Ordering::Relaxed)
+        }
+    }
 }
 
 impl Default for GammityStats {
@@ -90,6 +150,7 @@ impl Default for GammityStats {
             bytes: Counter::default(),
             reconnects: Counter::default(),
             align: AlignStats::default(),
+            rate: RateMeter::new(),
             info: Mutex::new(GammityInfo {
                 state: "idle",
                 reason: None,
@@ -112,6 +173,18 @@ impl GammityStats {
     #[must_use]
     pub fn info(&self) -> GammityInfo {
         self.guard().clone()
+    }
+
+    /// Counts `n` bytes received for the bitrate.
+    fn count(&self, n: usize) {
+        self.bytes.add(n as u64);
+        self.rate.add(n as u64);
+    }
+
+    /// The bitrate over the last measuring window, bit/s; 0 when nothing arrived for 3 s.
+    #[must_use]
+    pub fn bitrate_bps(&self) -> u64 {
+        self.rate.bps()
     }
 
     fn set_state(&self, state: &'static str, reason: Option<String>) {
@@ -231,6 +304,7 @@ impl GammityFactory {
         input.timeout_s.hash(&mut hasher);
         input.transport.as_str().hash(&mut hasher);
         input.latency_ms.hash(&mut hasher);
+        input.stage.hash(&mut hasher);
         // Two inputs with different filters are different sources.
         let filter = gammity_output::filter::component_filter(&input.filter);
         filter.as_ref().map(|f| f.fingerprint()).hash(&mut hasher);
@@ -243,7 +317,29 @@ impl GammityFactory {
             shown.join(","),
             hasher.finish()
         ));
-        let stats = state.input_stats(own_stream, &input.id, &stream, &providers);
+        let config = state.config();
+        // The input shows its providers with the cluster groups replaced by their nodes.
+        let shown_providers = input.providers_in(own_stream, &config);
+        // A `from` that names cluster nodes or groups is ranked from the cluster view (task
+        // 15.4); everything else by the standalone resolver.
+        let resolver: Arc<dyn ProviderResolver> = match state.cluster() {
+            Some(cluster) if input.names_cluster(&config) => {
+                Arc::new(crate::cluster::resolver::ClusterResolver::new(
+                    cluster.clone(),
+                    state.clone(),
+                    input.stage.clone(),
+                ))
+            }
+            _ => Arc::new(StandaloneResolver::new(state.clone())),
+        };
+        let stats = state.input_stats(
+            own_stream,
+            &input.id,
+            &stream,
+            &shown_providers,
+            &providers,
+            Some(Arc::downgrade(&resolver)),
+        );
         Self {
             stream,
             providers,
@@ -252,7 +348,7 @@ impl GammityFactory {
             latency_ms: input.latency_ms,
             key,
             state: state.clone(),
-            resolver: Arc::new(StandaloneResolver::new(state.clone())),
+            resolver,
             stats,
             filter,
         }
@@ -445,6 +541,12 @@ impl GammitySource {
         let Some(current) = ranked.iter().find(|c| c.provider == provider) else {
             return true;
         };
+        if self
+            .resolver
+            .should_move(&self.stream, &self.providers, provider)
+        {
+            return true;
+        }
         match current.state {
             ProviderState::Missing | ProviderState::Loop => true,
             ProviderState::Standby => {
@@ -545,9 +647,12 @@ impl GammitySource {
                 }
                 next = feed.next_chunk() => match next {
                     Ok(Some(bytes)) => {
+                        if !got_data {
+                            self.resolver.pulled(&self.stream, provider);
+                        }
                         got_data = true;
                         deadline = Instant::now() + idle;
-                        self.stats.bytes.add(bytes.len() as u64);
+                        self.stats.count(bytes.len());
                         self.reader.feed(&bytes, ctx, &self.stats.align);
                     }
                     Ok(None) => {

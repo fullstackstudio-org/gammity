@@ -47,15 +47,17 @@ use axum::body::Bytes;
 use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
 use gammity_core::{ComponentFilter, StreamId};
 use gammity_srt::{
-    Handshake, HandshakeHook, HandshakeInfo, MAX_PAYLOAD, Sent, SrtConnection, SrtOptions,
-    SrtRequest, SrtServer,
+    DroppedHook, Handshake, HandshakeHook, HandshakeInfo, MAX_PAYLOAD, Sent, SrtConnection,
+    SrtOptions, SrtPassphrase, SrtRequest, SrtServer,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::sessions::{NewPeerSession, SessionTicket};
 use super::{LinkPublisher, grants, serve_ts};
-use crate::peer::auth::{NONCES_PER_SENDER, NonceCache, SigningKeys, WINDOW, now_ms, parse_nonce};
+use crate::peer::auth::{
+    KeyRing, NONCES_PER_SENDER, NonceCache, SigningKeys, WINDOW, now_ms, parse_nonce,
+};
 
 /// The first line of the canonical string a stream id signs.
 pub const LABEL: &str = "gammity-link-v1-srt";
@@ -86,6 +88,8 @@ const PURGE_EVERY: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(1);
 /// Wait before the listener is bound again after it failed.
 const BIND_RETRY: Duration = Duration::from_secs(10);
+/// The AES key length (bytes) every link connection must run with.
+const REQUIRED_KEY_LEN: u8 = 32;
 /// The listener's own latency floor: the caller (the receiver) decides.
 const LISTENER_LATENCY: Duration = Duration::from_millis(20);
 
@@ -283,13 +287,24 @@ impl fmt::Debug for SrtShared {
 
 impl Default for SrtShared {
     fn default() -> Self {
-        let mut secret = [0u8; 32];
-        let _ = getrandom::fill(&mut secret);
+        // Three random secrets in the three slots, so that refusing an unknown peer costs the
+        // HMAC work of a known peer in the middle of a key rotation.
+        let mut secrets = [[0u8; 32]; 3];
+        for secret in &mut secrets {
+            let _ = getrandom::fill(secret);
+        }
         Self {
             nonces: Mutex::new(NonceCache::new(NONCES_PER_SENDER)),
             pending: Mutex::new(HashMap::new()),
             status: Mutex::new(SrtStatus::default()),
-            dummy: SigningKeys::single(crate::peer::auth::LINK, &secret),
+            dummy: SigningKeys::derive(
+                crate::peer::auth::LINK,
+                crate::peer::auth::Secrets {
+                    current: &secrets[0],
+                    previous: Some(&secrets[1]),
+                    next: Some(&secrets[2]),
+                },
+            ),
         }
     }
 }
@@ -313,6 +328,11 @@ impl SrtShared {
         lock(&self.pending).remove(stream_id)
     }
 
+    /// Forgets every admission (the listener stopped; their sessions go with them).
+    fn purge_all(&self) {
+        lock(&self.pending).clear();
+    }
+
     /// Forgets the admissions whose handshake never completed (their sessions go with them).
     fn purge(&self) {
         let now = Instant::now();
@@ -329,10 +349,16 @@ struct Refuse {
     claimed: String,
 }
 
-/// What the hook let through: the passphrase of the connection.
-#[derive(Debug)]
+/// What the hook let through: the passphrase of the connection (wiped when dropped, never
+/// shown in `Debug`).
 struct Passed {
-    passphrase: String,
+    passphrase: zeroize::Zeroizing<String>,
+}
+
+impl fmt::Debug for Passed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Passed(***)")
+    }
 }
 
 impl LinkPublisher {
@@ -360,38 +386,64 @@ impl LinkPublisher {
             return Err(refuse(Some("stale"), REJECT_UNAUTHORIZED, claimed));
         }
         let config = self.inner.store.config();
-        if !config.link.publishes() {
-            return Err(refuse(Some("unknown_peer"), REJECT_UNAUTHORIZED, claimed));
-        }
-        self.refresh(&config);
-        let ring = self.inner.ring.state.load();
-        let peer = config.link.peer(claimed).filter(|p| p.enabled);
-        let keys = peer.and_then(|p| ring.keys.get(&p.id));
-        let canonical = SrtStreamId::canonical(
-            &self.link_id(&config),
-            &id.stream,
-            &id.peer,
-            id.ts_ms,
-            &id.nonce,
-        );
-        // The same HMAC work for an unknown peer as for a known one.
         let shared = &self.inner.srt;
+        // Who the caller claims to be: another node of this cluster (the keys of the cluster
+        // secret, signed to this node's id) or one of `link.peers` (signed to the link id).
+        // The two id sets are strictly apart, as at the guard of the HTTP link: a node id is
+        // never a peer, and no peer is ever taken for a node.
+        let is_node_id = config
+            .cluster
+            .as_ref()
+            .is_some_and(|c| crate::cluster::link_keys::is_other_node(c, claimed));
+        let (peer, keys, audience) = if is_node_id {
+            let cluster = self.cluster_link();
+            let keys = cluster.and_then(|c| c.ring.keys(claimed));
+            let audience = config.cluster.as_ref().map(|c| c.id.clone());
+            (
+                keys.as_ref().and_then(|_| grants::peer(&config, claimed)),
+                keys,
+                audience.unwrap_or_default(),
+            )
+        } else if config.link.publishes() {
+            self.refresh(&config);
+            let ring = self.inner.ring.state.load();
+            let peer = config
+                .link
+                .peer(claimed)
+                .filter(|p| p.enabled)
+                .map(std::borrow::Cow::Borrowed);
+            let keys = peer.as_ref().and_then(|p| ring.keys.get(&p.id).cloned());
+            (peer, keys, self.link_id(&config))
+        } else {
+            (None, None, String::new())
+        };
+        let canonical =
+            SrtStreamId::canonical(&audience, &id.stream, &id.peer, id.ts_ms, &id.nonce);
+        // The same HMAC work for an unknown peer as for a known one.
         let slot = keys
-            .map_or(&shared.dummy, |k| k.as_ref())
+            .as_deref()
+            .unwrap_or(&shared.dummy)
             .verify_message(&canonical, &id.signature);
+        let known = keys.is_some();
         let (Some(peer), Some(keys), Some(slot)) = (peer, keys, slot) else {
-            let reason = if keys.is_none() {
+            let reason = if !known {
                 "unknown_peer"
             } else {
                 "bad_signature"
             };
             return Err(refuse(Some(reason), REJECT_UNAUTHORIZED, claimed));
         };
+        let peer = &*peer;
         let ip: Option<IpAddr> = info.peer.map(|a| a.ip().to_canonical());
         let allowed =
             peer.allow.is_empty() || ip.is_some_and(|ip| peer.allow.iter().any(|c| c.contains(ip)));
         if !allowed {
             return Err(refuse(Some("address"), REJECT_UNAUTHORIZED, claimed));
+        }
+        // A peer that reconnects in a loop is slowed down (the bucket of its small routes);
+        // the other nodes of the cluster are not limited.
+        if !peer.cluster_node && !self.inner.limiter.take(&peer.id, Instant::now()) {
+            return Err(refuse(Some("rate_limited"), REJECT_OVERLOAD, claimed));
         }
         // From here on the caller holds the key: a replay is the only thing left to refuse
         // as unauthorised.
@@ -431,7 +483,7 @@ impl LinkPublisher {
         ) else {
             return Err(refuse(Some("max_streams"), REJECT_OVERLOAD, claimed));
         };
-        let passphrase = keys.srt_passphrase(slot).to_owned();
+        let passphrase = zeroize::Zeroizing::new(keys.srt_passphrase(slot).to_owned());
         {
             let mut pending = lock(&shared.pending);
             let now_i = Instant::now();
@@ -457,8 +509,12 @@ impl LinkPublisher {
         let this = self.clone();
         Arc::new(
             move |info: &HandshakeInfo<'_>| match this.srt_admit(info, now_ms()) {
-                Ok((passed, _)) => Handshake::Accept {
-                    passphrase: Some(passed.passphrase),
+                Ok((passed, _)) => match SrtPassphrase::new(passed.passphrase.as_str()) {
+                    Ok(passphrase) => Handshake::Accept {
+                        passphrase: Some(passphrase),
+                    },
+                    // Cannot happen (64 hex characters); never let a caller in unencrypted.
+                    Err(_) => Handshake::Reject(REJECT_UNAUTHORIZED),
                 },
                 Err(refused) => {
                     if let Some(reason) = refused.reason {
@@ -493,9 +549,8 @@ impl LinkPublisher {
         let mut retry: Option<tokio::time::Instant> = None;
         loop {
             let config = self.inner.store.config();
-            let want = config
-                .link
-                .publishes()
+            // Peers and the other nodes of a cluster are served by the same listener.
+            let want = (config.link.publishes() || config.cluster.is_some())
                 .then_some(config.link.srt_port)
                 .flatten();
             if running.as_ref().map(|r| r.0) != want {
@@ -503,6 +558,7 @@ impl LinkPublisher {
                     stop.cancel();
                     let _ = task.await;
                 }
+                self.inner.srt.purge_all();
                 self.inner.srt.set_status(None, None);
                 retry = None;
                 if let Some(port) = want {
@@ -541,6 +597,7 @@ impl LinkPublisher {
             stop.cancel();
             let _ = task.await;
         }
+        self.inner.srt.purge_all();
         self.inner.srt.set_status(None, None);
     }
 
@@ -549,7 +606,15 @@ impl LinkPublisher {
             latency: LISTENER_LATENCY,
             ..SrtOptions::default()
         };
-        SrtServer::bind_with_hook(port, &opts, None, Some(self.srt_hook()))
+        // A caller that passed the hook but whose connection never reaches the loop (a full
+        // queue, a handshake that failed afterwards) releases its session.
+        let this = self.clone();
+        let dropped: DroppedHook = Arc::new(move |stream_id: Option<&str>| {
+            if let Some(id) = stream_id {
+                drop(this.inner.srt.take(id));
+            }
+        });
+        SrtServer::bind_with_hooks(port, &opts, None, Some(self.srt_hook()), Some(dropped))
             .await
             .map_err(|e| e.to_string())
     }
@@ -587,6 +652,16 @@ impl LinkPublisher {
         };
         match request.accept().await {
             Ok(conn) => {
+                // The caller picks the AES key length and the listener takes it: only
+                // AES-256 is served, and nothing has been sent yet.
+                if conn.key_len() != Some(REQUIRED_KEY_LEN) {
+                    tracing::warn!(
+                        peer = %admitted.ticket.session().peer(),
+                        "a link SRT caller does not use AES-256 (set pbkeylen 32): closed"
+                    );
+                    conn.close().await;
+                    return;
+                }
                 tokio::spawn(connection(self.clone(), admitted, conn));
             }
             Err(e) => tracing::debug!("a link SRT caller was lost before it was accepted: {e}"),

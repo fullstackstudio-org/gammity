@@ -137,13 +137,30 @@ pub struct StreamDvrInfo {
 }
 
 /// Catch-up of a stream from link upstreams (`streams[].dvr.sync`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DvrSyncInfo {
     /// `proxy`, `mirror` or `repair`.
     pub mode: String,
     /// The upstream catch-up comes from now, when one offers it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
+    /// For `mirror`: what the copy does (`starting`, `syncing`, `live`, `not_shared`,
+    /// `unavailable` or `error`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub state: Option<String>,
+    /// For `mirror`: how far the copy is behind the upstream's newest data, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub lag_s: Option<f64>,
+    /// For `mirror`: bytes still to copy.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bytes_behind: Option<u64>,
+    /// For `mirror`: the last problem of the copy.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// For `mirror`: sealed byte-identical copies whose checksum differs from the
+    /// upstream's (kept, never rewritten; should stay 0).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub diverged: Option<u64>,
 }
 
 /// One archive in `GET /dvr`.

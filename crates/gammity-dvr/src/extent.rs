@@ -97,6 +97,8 @@ pub struct ExtentWriter {
     synced: (u64, u64),
     /// A write failed half-way: the files may hold bytes past the committed lengths.
     poisoned: bool,
+    /// `fdatasync` the data file before every record is written (the mirror's order).
+    data_first: bool,
 }
 
 impl ExtentWriter {
@@ -135,7 +137,15 @@ impl ExtentWriter {
             hasher: Sha256::new(),
             synced: (0, 0),
             poisoned: false,
+            data_first: false,
         })
+    }
+
+    /// Makes every append `fdatasync` the segment's data before its record is written, so the
+    /// index never names data that a power loss could take back (the mirror copies at the
+    /// pace of the source, so one sync per segment is cheap there).
+    pub fn set_data_first(&mut self, on: bool) {
+        self.data_first = on;
     }
 
     /// The extent name (Unix seconds).
@@ -225,6 +235,9 @@ impl ExtentWriter {
         };
         self.poisoned = true;
         write_parts_at(&self.ts, parts, self.data_len, scratch)?;
+        if self.data_first {
+            sync_file(&self.ts, false)?;
+        }
         self.idx.write_all_at(&rec.encode(), self.idx_len())?;
         self.poisoned = false;
         for p in parts {

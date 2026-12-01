@@ -254,14 +254,13 @@ export class TranscodeEdit {
     this.reviewing = true;
   }
 
-  async save(overwrite = false) {
+  async save() {
     if (!this.model || !this.editable) return;
     this.saving = true;
     this.general = null;
     this.serverIssues = [];
     try {
-      const rev = overwrite ? (await api.read<ConfigView>('/config')).data.status.revision : this.revision;
-      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', rev, this.planBody());
+      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', this.revision, this.planBody());
       const note = reply.data.plan?.summary ?? reply.data.summary;
       toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
       this.reviewing = false;
@@ -281,9 +280,12 @@ export class TranscodeEdit {
     }
   }
 
-  /** Loads the latest config and puts the edits on top of it. */
-  async reapply() {
-    if (!this.model) return;
+  /**
+   * Loads the latest config and puts the edits on top of it (the stream changes are replayed on the
+   * latest streams). Returns whether it worked.
+   */
+  async reapply(): Promise<boolean> {
+    if (!this.model) return false;
     try {
       const reply = await api.read<ConfigView>('/config');
       const latest = (reply.data.config ?? {}) as Obj;
@@ -304,11 +306,18 @@ export class TranscodeEdit {
       this.conflict = null;
       toasts.show(
         merged.clashes.length > 0 ? 'warn' : 'ok',
-        `Reloaded revision ${shortRevision(this.revision)}.${merged.clashes.length > 0 ? ` Both changed ${merged.clashes.join(', ')}: yours were kept.` : ''} Check the settings and review again.`,
+        `Reloaded revision ${shortRevision(this.revision)}.${merged.clashes.length > 0 ? ` Both changed ${merged.clashes.join(', ')}: yours were kept.` : ''} Review the change against it.`,
         10000,
       );
+      return true;
     } catch (e) {
       toasts.show('bad', `Could not reload: ${errorText(e)}`);
+      return false;
     }
+  }
+
+  /** Reloads the latest config, re-applies the edits and opens the review against it. */
+  async reapplyAndReview() {
+    if (await this.reapply()) this.review();
   }
 }

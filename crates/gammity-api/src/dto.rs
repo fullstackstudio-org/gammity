@@ -1099,8 +1099,8 @@ pub struct StreamEventInfo {
     /// Stream id.
     pub stream: String,
     /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-    /// `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-    /// `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+    /// `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+    /// `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
     /// `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
     /// `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
     /// `rtmp_publish_end`.
@@ -3547,6 +3547,7 @@ struct ApiTypes {
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,
     link_upstream_catalogue: LinkUpstreamCatalogue,
+    source_catalogue: SourceCatalogue,
 }
 
 /// `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6).

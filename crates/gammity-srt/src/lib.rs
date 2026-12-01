@@ -52,7 +52,7 @@ use tokio::sync::mpsc;
 mod rt;
 
 use rt::{ConnectError, Incoming, LastError, Sock};
-pub use rt::{Handshake, HandshakeHook, HandshakeInfo};
+pub use rt::{DroppedHook, Handshake, HandshakeHook, HandshakeInfo};
 
 /// Largest payload of one SRT data packet in live mode (7 TS packets).
 pub const MAX_PAYLOAD: usize = 1316;
@@ -503,11 +503,25 @@ impl SrtServer {
         max_peers: Option<usize>,
         hook: Option<HandshakeHook>,
     ) -> Result<Self, SrtError> {
+        Self::bind_with_hooks(port, opts, max_peers, hook, None).await
+    }
+
+    /// Like [`SrtServer::bind_with_hook`], with a [`DroppedHook`] that hears of the stream id
+    /// of a caller the hook let through but whose connection never reached
+    /// [`SrtServer::next_request`] (a full queue, or a handshake that failed afterwards). A
+    /// hook that books something per caller releases it there.
+    pub async fn bind_with_hooks(
+        port: u16,
+        opts: &SrtOptions,
+        max_peers: Option<usize>,
+        hook: Option<HandshakeHook>,
+        dropped: Option<DroppedHook>,
+    ) -> Result<Self, SrtError> {
         opts.validate()?;
         let addr = opts.local(port, false);
         let sock = opts.socket(false)?;
         let (listener, incoming) =
-            rt::Listener::bind(sock, addr, max_peers, hook).map_err(SrtError::Io)?;
+            rt::Listener::bind(sock, addr, max_peers, hook, dropped).map_err(SrtError::Io)?;
         let local = listener.local_addr().unwrap_or(addr);
         Ok(Self {
             _listener: listener,
@@ -836,6 +850,13 @@ impl SrtConnection {
     /// Same as [`SrtConnection::stats`]; kept for senders written against the old API.
     pub fn poll_stats(&mut self) -> Option<SrtLinkStats> {
         self.stats()
+    }
+
+    /// The AES key length in bytes that this connection runs with (16, 24 or 32), `None`
+    /// when it is not encrypted or libsrt does not say.
+    pub fn key_len(&self) -> Option<u8> {
+        let len = self.conn.sock().get_int(ffi::SRTO_PBKEYLEN)?;
+        u8::try_from(len).ok().filter(|l| *l > 0)
     }
 
     /// Whether the connection is broken (peer gone, idle timeout).

@@ -4,8 +4,8 @@
   // over the link. It returns the config of one input. The new stream wizard uses it for its first
   // step and for a backup source; the Inputs tab uses it for "Add input". It reads nothing it
   // does not show and writes nothing: the caller puts the input in its draft.
-  import { onMount } from 'svelte';
-  import type { AdapterRow, AdapterServicesInfo, LinkUpstreamCatalogue } from '../api-types';
+  import { onMount, untrack } from 'svelte';
+  import type { AdapterRow, AdapterServicesInfo, SourceCatalogue, SourceEntry } from '../api-types';
   import { serviceTypeLabel } from '../adapters';
   import { api, errorText } from '../api';
   import type { InputConfig } from '../prefill';
@@ -172,40 +172,43 @@
   });
 
   // ---- other gammity servers ----------------------------------------------------------------
+  // One searchable catalogue of the other nodes of the cluster and the link upstreams
+  // (`GET /sources`), with the health of each provider. Inside the cluster the transport is
+  // chosen automatically; from a link upstream the stream comes over HTTP-TS (the only
+  // transport of the link so far; SRT follows, and with it a choice here).
 
-  const upstreams = $derived(
-    (((live.configRaw as { link?: { upstreams?: { id: string; url?: string }[] } } | null)?.link?.upstreams ?? []) as { id: string; url?: string }[]).map((u) => ({
-      value: u.id,
-      detail: u.url,
-    })),
-  );
-  let upstream = $state<string | undefined>(undefined);
-  let catalogue = $state<LinkUpstreamCatalogue | null>(null);
-  let catalogueError = $state<string | null>(null);
   let gQuery = $state('');
+  let sources = $state<SourceCatalogue | null>(null);
+  let sourcesError = $state<string | null>(null);
   $effect(() => {
+    const q = gQuery.trim();
     if (tab !== 'gammity') return;
-    if (upstream === undefined && upstreams.length > 0) upstream = upstreams[0].value;
-  });
-  $effect(() => {
-    const id = upstream;
-    if (tab !== 'gammity' || !id) return;
     let alive = true;
-    catalogue = null;
-    catalogueError = null;
-    api
-      .get<LinkUpstreamCatalogue>(`/link/upstreams/${encodeURIComponent(id)}/catalogue`)
-      .then((c) => alive && (catalogue = c))
-      .catch((e: unknown) => alive && (catalogueError = errorText(e)));
+    sourcesError = null;
+    // A short pause, so typing does not send a request per key.
+    const timer = setTimeout(() => {
+      api
+        .get<SourceCatalogue>(`/sources?kind=gammity&q=${encodeURIComponent(q)}`)
+        .then((c) => alive && (sources = c))
+        .catch((e: unknown) => alive && (sourcesError = errorText(e)));
+    }, untrack(() => sources) ? 250 : 0);
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   });
-  const entries = $derived.by(() => {
-    const q = gQuery.trim().toLowerCase();
-    return (catalogue?.streams ?? []).filter((e) => q === '' || (e.id ?? '').toLowerCase().includes(q) || (e.name ?? '').toLowerCase().includes(q));
-  });
-  const isEntry = (id: string) => value?.type === 'gammity' && (value as Obj).stream === id && (value as Obj).from === upstream;
+  const entryKey = (e: SourceEntry) => `${e.provider}/${e.stream}`;
+  const fromOf = (v: InputConfig | null) => {
+    const from = (v as Obj | null)?.from;
+    return Array.isArray(from) ? String(from[0] ?? '') : String(from ?? '');
+  };
+  const isEntry = (e: SourceEntry) => value?.type === 'gammity' && (value as Obj).stream === e.stream && fromOf(value) === e.provider;
+  let chosenEntry = $state<SourceEntry | null>(null);
+  const choose = (e: SourceEntry) => {
+    chosenEntry = e;
+    value = { type: 'gammity', id: freeId('gammity'), from: [e.provider], stream: e.stream } as InputConfig;
+  };
+  const failing = $derived((sources?.providers ?? []).filter((p) => p.error || p.state !== 'up'));
 
   // ---- probe (when the server has the endpoint) ----------------------------------------------
 
@@ -319,34 +322,39 @@
     </div>
     <p class="t-meta pad">A transport stream file on the server, played at its own pace.</p>
   {:else}
-    {#if upstreams.length === 0}
-      <EmptyState title="No link upstreams yet." text="A gammity server you pull streams from is added under Settings, Link & cluster.">
+    {#if sources && sources.providers.length === 0}
+      <EmptyState title="No other gammity servers yet." text="Add a link upstream, or make this server a node of a cluster, under Settings, Link & cluster.">
         <a class="btn" href="#/settings/link">Open Link settings</a>
       </EmptyState>
     {:else}
       <div class="tools">
-        <input class="field compact grow" type="search" placeholder="Search stream name or id" aria-label="Search streams" bind:value={gQuery} />
-        {#if upstreams.length > 1}
-          <div class="sel"><SearchableSelect id="{uid}-up" label="Upstream" options={upstreams} bind:value={upstream} mono /></div>
+        <input class="field compact grow" type="search" placeholder="Search name, id, server or codec" aria-label="Search streams" bind:value={gQuery} />
+        {#if chosenEntry?.provider_kind === 'upstream'}
+          <span class="t-meta">Transport: HTTP-TS over the link.</span>
+        {:else if chosenEntry?.provider_kind === 'node'}
+          <span class="t-meta">Inside the cluster the transport is chosen automatically.</span>
         {/if}
       </div>
-      {#if catalogueError}
-        <p class="t-meta pad err">Could not read the catalogue of {upstream}: {catalogueError}</p>
-      {:else if !catalogue}
-        <p class="t-meta pad" aria-busy="true">Reading the catalogue.</p>
+      {#if sourcesError}
+        <p class="t-meta pad err">Could not read the streams of the other servers: {sourcesError}</p>
+      {:else if !sources}
+        <p class="t-meta pad" aria-busy="true">Reading the streams of the other servers.</p>
       {:else}
-        <div class="list" role="group" aria-label="Streams of {upstream}">
-          {#each entries.slice(0, LIMIT) as e (e.id)}
-            <button type="button" class="row g" class:on={isEntry(e.id ?? '')} aria-pressed={isEntry(e.id ?? '')} onclick={() => (value = { type: 'gammity', id: freeId('gammity'), from: upstream, stream: e.id } as InputConfig)}>
-              <span class="name"><StatusMark status={e.on_air ? 'onair' : 'off'} word={false} /> {e.name ?? e.id}</span>
-              <span class="meta mono">{e.id}</span>
-              <span class="used t-meta">{upstream}{e.on_air ? '' : ' · not on air'}</span>
+        <div class="list" role="group" aria-label="Streams of other gammity servers">
+          {#each sources.sources.slice(0, LIMIT) as e (entryKey(e))}
+            <button type="button" class="row g" class:on={isEntry(e)} aria-pressed={isEntry(e)} onclick={() => choose(e)}>
+              <span class="name"><StatusMark status={e.on_air ? 'onair' : 'off'} word={false} /> {e.name ?? e.stream}</span>
+              <span class="meta mono">{e.stream}{e.codecs.length > 0 ? ` · ${e.codecs.join(', ')}` : ''}</span>
+              <span class="used t-meta">{e.provider_kind === 'node' ? 'Node' : 'Upstream'} {e.provider}{e.provider_state === 'up' ? '' : ` · ${e.provider_state}`}{e.on_air ? '' : ' · not on air'}</span>
             </button>
           {:else}
             <p class="t-meta pad">No stream matches.</p>
           {/each}
-          {#if catalogue.truncated}<p class="t-meta pad">The upstream has more streams than listed. Search to narrow it down.</p>{/if}
+          {#if sources.truncated || sources.sources.length > LIMIT}<p class="t-meta pad">More streams match than are listed. Search to narrow it down.</p>{/if}
         </div>
+        {#each failing as p (p.id)}
+          <p class="t-meta pad">{p.kind === 'node' ? 'Node' : 'Upstream'} {p.id} is {p.state}{p.error ? `: ${p.error}` : ''}.</p>
+        {/each}
       {/if}
     {/if}
   {/if}

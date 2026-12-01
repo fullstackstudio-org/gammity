@@ -70,7 +70,11 @@ pub(crate) fn effective_filter(
     peer: &gammity_config::model::LinkPeer,
     stream: &gammity_config::model::Stream,
 ) -> Option<Arc<gammity_core::ComponentFilter>> {
-    let output = grants::link_output(stream).map(|o| &o.filter);
+    // The filter of the `link` output is for outside peers: another node of the cluster gets
+    // the stream as it is (task 15.4).
+    let output = grants::link_output(stream)
+        .filter(|_| !peer.cluster_node)
+        .map(|o| &o.filter);
     gammity_output::filter::combined(output.into_iter().chain([&peer.filter]))
 }
 
@@ -91,9 +95,10 @@ pub(crate) async fn serve(
     let link = api.link().clone();
     let config = api.config().config();
     // A peer that is gone or a stream outside its grant: the same 404 as an unknown stream.
-    let (Some(peer), Some(stream)) = (config.link.peer(&sender.0), config.stream(&id)) else {
+    let (Some(peer), Some(stream)) = (grants::peer(&config, &sender.0), config.stream(&id)) else {
         return not_found();
     };
+    let peer = &*peer;
     if !grants::visible(peer, stream) {
         return not_found();
     }

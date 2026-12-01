@@ -275,6 +275,18 @@ pub enum WebhookEvent {
     /// The delay buffer of a stable input ran dry; the output holds until it refills.
     /// `input` names the input.
     BufferUnderrun,
+    /// A softcam input switched to a backup softcam because the softcam in charge failed
+    /// (time-outs, empty answers or a lost connection). `input` names the stream's input,
+    /// `from` the softcam that failed, `reason` the new softcam and why.
+    SoftcamFailover,
+    /// A softcam input is served by an earlier (preferred) softcam again after the softcam in
+    /// charge had failed. `input` names the stream's input, `from` the softcam that was in
+    /// charge, `reason` the softcam that took over again.
+    SoftcamRecovered,
+    /// The mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind
+    /// its upstream; at most once per minute and stream. `input` names the upstream, `reason`
+    /// the lag.
+    DvrSyncLag,
 }
 
 impl WebhookEvent {
@@ -313,6 +325,9 @@ impl WebhookEvent {
             Self::InputStalled => "input_stalled",
             Self::MirrorDown => "mirror_down",
             Self::BufferUnderrun => "buffer_underrun",
+            Self::SoftcamFailover => "softcam_failover",
+            Self::SoftcamRecovered => "softcam_recovered",
+            Self::DvrSyncLag => "dvr_sync_lag",
         }
     }
 
@@ -333,7 +348,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 34] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -365,6 +380,9 @@ impl WebhookEvent {
         Self::InputStalled,
         Self::MirrorDown,
         Self::BufferUnderrun,
+        Self::SoftcamFailover,
+        Self::SoftcamRecovered,
+        Self::DvrSyncLag,
     ];
 }
 

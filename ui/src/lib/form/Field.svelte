@@ -7,6 +7,7 @@
   import SecretInput from './SecretInput.svelte';
   import SearchableSelect, { type Choice } from './SearchableSelect.svelte';
   import SecretList from './SecretList.svelte';
+  import SoftcamList from './SoftcamList.svelte';
   import EpgSourceField from './EpgSourceField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
@@ -640,6 +641,12 @@
   <div class="f wide">
     {@render caption()}
     <SecretList bind:items={value} id={uid} label={text} {invalid} {describedby} disabled={off} />
+    {@render message()}
+  </div>
+{:else if shape.kind === 'array' && itemShape?.kind === 'string' && ref?.list === 'softcam-ids'}
+  <!-- The softcams of a descrambling: a primary and ordered backups. -->
+  <div class="f wide">
+    <SoftcamList bind:items={value} id={uid} options={refChoices} {invalid} {describedby} disabled={off} />
     {@render message()}
   </div>
 {:else if shape.kind === 'array' && itemShape && (itemShape.kind === 'string' || itemShape.kind === 'pid')}

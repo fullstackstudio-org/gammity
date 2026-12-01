@@ -291,7 +291,10 @@ impl Engine {
             None if !config.softcam.is_empty() => {
                 let cam = gammity_cas::CamService::start(
                     &config.softcam,
-                    gammity_cas::CamOptions::default(),
+                    gammity_cas::CamOptions {
+                        events: Some(self.runtime.events().clone()),
+                        ..gammity_cas::CamOptions::default()
+                    },
                 );
                 self.cas.set_service(Some(cam.clone()));
                 self.cam = Some(cam);

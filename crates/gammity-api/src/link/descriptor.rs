@@ -162,6 +162,25 @@ pub struct FixedFacts {
     pub dvr: Option<FixedDvr>,
     /// Segment target of the first enabled HLS output.
     pub hls_segment_s: Option<u32>,
+    /// Inside a cluster: the stage this node runs the stream as (`local` for a stream of its
+    /// own config, the job's stage once the scheduler assigns stages); `None` outside one.
+    pub stage: Option<String>,
+}
+
+/// The codecs of the video and audio tracks the analyzer saw, each once, in track order (for
+/// the stream pickers; task 15.4).
+#[must_use]
+pub fn codecs(facts: &StreamFacts) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(service) = &facts.dynamic.service {
+        for t in &service.tracks {
+            if matches!(t.kind, "video" | "audio") && !t.codec.is_empty() && !out.contains(&t.codec)
+            {
+                out.push(t.codec.clone());
+            }
+        }
+    }
+    out
 }
 
 impl FixedFacts {
@@ -172,7 +191,9 @@ impl FixedFacts {
         let offered = |t: LinkTransport| link.is_none_or(|o| o.transports.contains(&t));
         // The SRT listener runs while there are peers and a port (task 15L.11); a descriptor
         // must not offer what does not exist.
-        let srt_port = if config.link.publishes() && offered(LinkTransport::Srt) {
+        let srt_port = if (config.link.publishes() || config.cluster.is_some())
+            && offered(LinkTransport::Srt)
+        {
             config.link.srt_port
         } else {
             None
@@ -211,6 +232,10 @@ impl FixedFacts {
                 Output::Hls(h) if h.enabled => Some(h.segment_s),
                 _ => None,
             }),
+            stage: config
+                .cluster
+                .as_ref()
+                .map(|_| crate::cluster::catalogue::LOCAL_STAGE.to_owned()),
         }
     }
 }
@@ -500,7 +525,7 @@ pub fn build(
             on_demand: f.on_demand,
             since: d.since_s,
             bitrate_kbps: d.bitrate_kbps,
-            stage: None,
+            stage: f.stage.clone(),
         },
         service,
         hints,

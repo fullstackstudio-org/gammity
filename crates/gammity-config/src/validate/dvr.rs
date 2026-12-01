@@ -74,6 +74,9 @@ impl Validator {
             self.min("settings.dvr.max_size_gb", n, 1);
         }
         self.range("settings.dvr.max_exports", s.max_exports.into(), 1, 64);
+        if let Some(n) = s.sync_mbps {
+            self.range("settings.dvr.sync_mbps", n.into(), 1, 100_000);
+        }
 
         for (i, stream) in c.streams.iter().enumerate() {
             let Some(dvr) = &stream.dvr else { continue };
@@ -116,7 +119,7 @@ impl Validator {
                      without a limit only stops growing when the disk is full",
                 );
             }
-            if stream.on_demand.is_some() {
+            if stream.on_demand.is_some() && !dvr.mirrors() {
                 self.warn(
                     &base,
                     "the stream only runs while someone watches it, so the archive only has the \
@@ -128,19 +131,26 @@ impl Validator {
 }
 
 impl Validator {
-    /// `streams[].dvr.sync` (AD-72 point 7): only `proxy` exists yet; it needs an upstream to
-    /// relay from and cannot serve encrypted catch-up.
+    /// `streams[].dvr.sync` (AD-72 point 7): `proxy` and `mirror` exist (`repair` not yet);
+    /// both need an upstream; a proxy cannot serve encrypted catch-up; a mirror keeps an
+    /// archive, so it must be enabled.
     fn dvr_sync(&mut self, base: &str, stream: &Stream, dvr: &StreamDvr) {
         let Some(sync) = &dvr.sync else { return };
         let path = format!("{base}.sync");
         match sync.mode {
             DvrSyncMode::Proxy => {}
-            DvrSyncMode::Mirror | DvrSyncMode::Repair => self.error(
+            DvrSyncMode::Mirror => {
+                if !dvr.enabled {
+                    self.error(
+                        &format!("{base}.enabled"),
+                        "a mirror keeps a copy of the upstream's archive on this server: set \
+                         enabled to true (or use sync.mode \"proxy\" to keep no archive)",
+                    );
+                }
+            }
+            DvrSyncMode::Repair => self.error(
                 &format!("{path}.mode"),
-                format!(
-                    "\"{}\" is not available yet: use \"proxy\"",
-                    sync.mode.as_str()
-                ),
+                "\"repair\" is not available yet: use \"proxy\" or \"mirror\"",
             ),
         }
         if sync.mode == DvrSyncMode::Proxy && dvr.encryption.is_some() {

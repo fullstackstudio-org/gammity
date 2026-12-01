@@ -2,10 +2,17 @@
   // Cluster: the shared configuration (task 15.3). Per scope (the whole cluster and every group) a
   // checklist of sections with "shared / local", the parts every node gets, and per stream where its
   // config comes from on this node. Saving changes `cluster.sync` / `cluster.groups[].sync` through
-  // the usual review (`PUT /config`); only the controller accepts it.
-  import { api, ApiFailure, errorText } from '../lib/api';
-  import type { ChangePlan, SharedSync } from '../lib/api-types';
+  // the usual review dialog (the diff of `cluster` and the server's plan, then `PUT /config` with the
+  // revision the edits started from); only the controller accepts it. While edits are open the
+  // config and its revision are frozen: the 5 s refresh only updates the live view.
+  import { api, ApiFailure, errorText, type ControllerRef } from '../lib/api';
+  import type { ConfigView, SharedSync } from '../lib/api-types';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+  import { live } from '../lib/live.svelte';
+  import { shortRevision } from '../lib/format';
+  import { stableJson } from '../lib/streamedit';
   import { toasts } from '../lib/toast.svelte';
 
   const REFRESH_MS = 5_000;
@@ -73,15 +80,23 @@
   let failure = $state<string | null>(null);
   /** Edited share lists per scope (`*` or a group id); absent: unchanged. */
   let edits = $state<Record<string, string[]>>({});
-  let preview = $state<ChangePlan | null>(null);
   let busy = $state(false);
+  let reviewing = $state(false);
+  let conflict = $state<{ revision: string | null } | null>(null);
+  /** The controller a node names when it refuses a change of shared config. */
+  let notController = $state<ControllerRef | null>(null);
+  const editable = $derived(live.canEditConfig);
+  const editing = $derived(Object.keys(edits).length > 0);
 
   async function refresh() {
     try {
       view = await api.get<SharedView>('/cluster/shared');
-      const reply = await api.read<{ config: ConfigShape }>('/config');
-      config = reply.data.config;
-      revision = reply.revision;
+      const reply = await api.read<ConfigView>('/config');
+      // The config and its revision the edits started from stay as they are while edits are open.
+      if (!editing) {
+        config = reply.data.config as ConfigShape;
+        revision = reply.data.status.revision;
+      }
       failure = null;
     } catch (e) {
       failure = errorText(e);
@@ -119,7 +134,8 @@
     let list = [...shareOf(scope, base)].filter((s) => s !== section && s !== `${section}:none`);
     if (shared) list = [...list.filter((s) => !s.startsWith(`${section}.`) && !s.startsWith(`${section}:`)), section];
     edits = { ...edits, [scope]: list };
-    preview = null;
+    conflict = null;
+    notController = null;
   }
 
   /** The config with the edited sync lists. */
@@ -141,18 +157,9 @@
     return next;
   }
 
-  async function plan() {
-    const next = edited();
-    if (!next) return;
-    busy = true;
-    try {
-      preview = await api.post<ChangePlan>('/config/plan', { ...next, revision });
-    } catch (e) {
-      toasts.show('bad', errorText(e));
-    } finally {
-      busy = false;
-    }
-  }
+  /** The `cluster` section as stored and as the edits would write it: the review diff. */
+  const before = $derived(stableJson(config?.cluster ?? {}, 2));
+  const after = $derived(stableJson(edited()?.cluster ?? {}, 2));
 
   async function save() {
     const next = edited();
@@ -162,17 +169,43 @@
       await api.change('PUT', '/config', revision, next);
       toasts.show('ok', 'Shared configuration saved.');
       edits = {};
-      preview = null;
+      conflict = null;
+      notController = null;
+      reviewing = false;
       await refresh();
     } catch (e) {
-      if (e instanceof ApiFailure && e.code === 'not_controller' && e.controller?.api_url) {
-        toasts.show('bad', `Only the controller (${e.controller.id ?? '?'}) changes shared config: ${e.controller.api_url}`);
+      reviewing = false;
+      if (e instanceof ApiFailure && e.status === 409 && e.code === 'revision_conflict') {
+        conflict = { revision: e.revision };
+      } else if (e instanceof ApiFailure && e.code === 'not_controller') {
+        notController = e.controller ?? {};
       } else {
         toasts.show('bad', errorText(e));
       }
     } finally {
       busy = false;
     }
+  }
+
+  /** Loads the latest config and keeps the edited share lists on top of it, then reviews again. */
+  async function reapply() {
+    try {
+      const reply = await api.read<ConfigView>('/config');
+      config = reply.data.config as ConfigShape;
+      revision = reply.data.status.revision;
+      conflict = null;
+      toasts.show('ok', `Reloaded revision ${shortRevision(revision)}. Review the change against it.`);
+      reviewing = true;
+    } catch (e) {
+      toasts.show('bad', `Could not reload: ${errorText(e)}`);
+    }
+  }
+
+  function discard() {
+    edits = {};
+    conflict = null;
+    notController = null;
+    void refresh();
   }
 
   const ownParts = $derived(view?.nodes.find((n) => n.id === config?.cluster?.id)?.parts ?? []);
@@ -206,6 +239,7 @@
 <PageHeader title="Cluster" context="Shared configuration: what the nodes take from the controller, and what stays local." />
 
 <div class="pg">
+  <ReadOnlyNote />
   {#if failure}<p class="bad">{failure}</p>{/if}
   {#if view}
     <p class="sum" role="status">
@@ -232,7 +266,7 @@
         {#each SECTIONS as section}
           {@const st = stateOf(list, section)}
           <label class="item">
-            <input type="checkbox" checked={st === 'shared'} onchange={(e) => toggle(scope.id, scope.share, section, e.currentTarget.checked)} />
+            <input type="checkbox" checked={st === 'shared'} disabled={!editable || busy} onchange={(e) => toggle(scope.id, scope.share, section, e.currentTarget.checked)} />
             <span>{section}</span>
             <span class="tag">{st === 'shared' ? 'shared' : st === 'part' ? 'in part' : st === 'none' ? 'local (forced)' : 'local'}</span>
           </label>
@@ -244,31 +278,42 @@
     </section>
   {/each}
 
-  {#if Object.keys(edits).length}
-    <div class="actions">
-      <button type="button" class="btn" disabled={busy} onclick={() => void plan()}>Preview</button>
-      <button type="button" class="btn primary" disabled={busy} onclick={() => void save()}>Save</button>
-      <button type="button" class="btn" disabled={busy} onclick={() => { edits = {}; preview = null; }}>Discard</button>
+  {#if conflict}
+    <div class="panel warn" role="alert">
+      <strong>The configuration changed since you started editing</strong>
+      <p>
+        Someone else saved a change{conflict.revision ? ` (revision ${shortRevision(conflict.revision)})` : ''}, or the file was edited on disk.
+        Nothing was saved.
+      </p>
+      <div class="actions">
+        <button type="button" class="btn primary" onclick={() => void reapply()}>Reload and re-apply</button>
+        <button type="button" class="btn" onclick={() => (conflict = null)}>Keep editing</button>
+      </div>
     </div>
   {/if}
-  {#if preview}
-    <section class="panel">
-      <h2>Preview</h2>
-      <p>{preview.summary}</p>
-      {#if preview.cluster}
-        <p>
-          {preview.cluster.not_controller
-            ? `Refused here: shared config is changed on the controller (${preview.cluster.controller ?? 'none'}).`
-            : preview.cluster.scope === 'cluster'
-              ? 'The controller distributes this to every node.'
-              : 'This changes this node only.'}
-        </p>
-      {/if}
-      {#if !preview.validation.valid}
-        <ul class="bad">{#each preview.validation.problems as p}<li>{p.path}: {p.message}</li>{/each}</ul>
-      {/if}
-    </section>
+  {#if notController}
+    <div class="panel warn" role="alert">
+      <strong>Only the controller changes shared config.</strong>
+      This node refused the change{notController.id ? `; the controller is ${notController.id}` : ''}.
+      {#if notController.api_url}<a href={notController.api_url} target="_blank" rel="noopener">Open the controller's dashboard</a>.{/if}
+    </div>
   {/if}
+  {#if editable && editing}
+    <div class="actions">
+      <button type="button" class="btn primary" disabled={busy} onclick={() => (reviewing = true)}>Review and save</button>
+      <button type="button" class="btn" disabled={busy} onclick={discard}>Discard</button>
+    </div>
+  {/if}
+  <ReviewDialog
+    bind:open={reviewing}
+    title="Review the shared configuration"
+    {before}
+    {after}
+    planPath="/config/plan"
+    planBody={edited}
+    saving={busy}
+    onconfirm={() => void save()}
+  />
 
   {#if view}
     <section class="panel">

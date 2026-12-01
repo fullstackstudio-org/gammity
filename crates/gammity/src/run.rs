@@ -188,6 +188,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // A moved guide at an upstream refreshes the derived source that mirrors it.
     api.link()
         .spawn_guide_sync(epg.clone(), cancel.child_token());
+    // Streams with `dvr.sync.mode: "mirror"` copy the archive of their upstream.
+    api.link()
+        .spawn_dvr_mirrors(engine.dvr().clone(), cancel.child_token());
     crate::update_check::spawn(
         &tracker,
         api.hub().clone(),
@@ -303,6 +306,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     epg.shutdown();
     eit.shutdown();
     monitoring.shutdown();
+    // The archive mirrors seal their tails before the DVR manager stops.
+    api.link()
+        .dvr_mirrors()
+        .wait_stopped(Duration::from_secs(10))
+        .await;
     tokio::join!(engine.shutdown(), listeners.shutdown());
     // Sessions whose task has not noticed the shutdown yet are written as ended by it, then
     // the record files are flushed and closed.

@@ -79,8 +79,8 @@ pub struct Link {
     /// addresses). Set it to offer the SRT transport: peers pull a stream over SRT when
     /// their `transport` says `srt`. Every caller is authorised during the SRT handshake
     /// with its link key (a signed stream id, and a passphrase derived from the key); a
-    /// caller without a valid signature never receives a byte. Needs `peers`; without them
-    /// no listener is started. Default: none (HTTP-TS only).
+    /// caller without a valid signature never receives a byte. Needs `peers` or a `cluster`;
+    /// without either no listener is started. The other nodes of a cluster pull over it too. Default: none (HTTP-TS only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srt_port: Option<u16>,
     /// Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams
@@ -159,9 +159,34 @@ pub struct LinkPeer {
     /// it through).
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// Set only on the implicit peer entry of another node of this server's cluster (task
+    /// 15.4), never from a config file: such a peer sees every stream with every share, and
+    /// the `link` output of a stream (meant for outside peers) does not narrow it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub cluster_node: bool,
 }
 
 impl LinkPeer {
+    /// The implicit peer entry of the cluster node `id` (task 15.4): every stream, every
+    /// share including `dvr_mirror`, no address list, no filter and no limit on concurrent
+    /// pulls. Its key is never used: the keys of cluster nodes come from the cluster secret.
+    #[must_use]
+    pub fn cluster_node(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            key: Secret::new(""),
+            previous_key: None,
+            streams: LinkStreams::Keyword(LinkStreamsKeyword::All),
+            share: LinkShare::ALL.to_vec(),
+            allow: Vec::new(),
+            max_streams: u32::MAX,
+            enabled: true,
+            filter: super::ComponentFilter::default(),
+            cluster_node: true,
+        }
+    }
+
     /// Whether the peer's own share names `share`.
     #[must_use]
     pub fn shares(&self, share: LinkShare) -> bool {

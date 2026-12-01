@@ -11,7 +11,7 @@ mod support;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::cluster::free_port;
+use support::cluster::{Options, TestCluster, free_port, get};
 use support::link::{
     KEY_A, KEY_C, LinkNode, LinkRig, Ports, file_input, peer, upstream, wait_until,
 };
@@ -368,4 +368,79 @@ fn a_lossy_link_gives_a_clean_stream_over_srt_at_200_ms() {
     assert_eq!(input["srt"]["dropped"], 0, "{input}");
     assert_eq!(b.input("ch2", "main")["transport"], "http");
     drop(a);
+}
+
+/// The same on the cluster link: two nodes, no `link.peers` and no `link.upstreams`, only
+/// `link.srt_port` on the origin. The other node pulls over SRT, authorised in the handshake
+/// with the link keys of the cluster secret and signed to the origin's node id.
+#[test]
+fn a_cluster_node_pulls_from_another_node_over_srt() {
+    let tag = "srt-cluster";
+    let srt = free_port();
+    let looping = |id: &str| json!({ "type": "file", "id": id, "path": support::link::fixture("h264_aac_spts.ts"), "loop": true });
+    let options = Options {
+        extra: vec![
+            (
+                0,
+                json!({
+                    "link": { "srt_port": srt },
+                    "streams": [{ "id": "ch1", "name": "Channel One", "inputs": [looping("main")] }]
+                }),
+            ),
+            (
+                1,
+                json!({
+                    "streams": [{ "id": "ch1", "inputs": [
+                        { "type": "gammity", "id": "main", "from": ["n0"], "transport": "srt", "timeout_s": 3 }
+                    ] }]
+                }),
+            ),
+        ],
+        ..Options::default()
+    };
+    let c = TestCluster::start(tag, 2, &options);
+    let data = |i: usize, path: &str| {
+        get(
+            c.nodes[i].api(),
+            path,
+            &[("authorization", support::test_auth::BEARER)],
+        )
+        .map(|r| r.json()["data"].clone())
+        .unwrap_or(Value::Null)
+    };
+    let input = || {
+        data(1, "/api/v1/link")["inputs"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["stream"] == "ch1").cloned())
+            .unwrap_or(Value::Null)
+    };
+    wait_until("the nodes see each other", Duration::from_secs(30), || {
+        c.all_see("up")
+    });
+    wait_until("n1 pulls over SRT", Duration::from_secs(40), || {
+        let i = input();
+        i["state"] == "running" && i["provider"] == "n0" && i["transport"] == "srt"
+    });
+    // n0 shows the pull as a session of the node n1, over SRT.
+    let link = data(0, "/api/v1/link");
+    let session = link["sessions"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["peer"] == "n1"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no session of n1: {link}"));
+    assert_eq!(session["transport"], "srt", "{session}");
+    assert_eq!(link["srt"]["listening"], true, "{link}");
+    // The analyzer is clean after the join.
+    std::thread::sleep(Duration::from_secs(2));
+    let row = |i: usize| {
+        data(i, "/api/v1/streams")
+            .as_array()
+            .and_then(|r| r.iter().find(|x| x["id"] == "ch1").cloned())
+            .unwrap_or(Value::Null)
+    };
+    let joined = row(1)["cc_errors"].as_u64().unwrap();
+    assert!(joined <= 4, "{}", row(1));
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(row(1)["cc_errors"], joined, "{}", row(1));
+    assert_eq!(row(1)["status"], "onair");
 }

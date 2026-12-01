@@ -267,12 +267,37 @@ fn sync_parses_with_defaults_that_stay_out_of_the_file() {
 }
 
 #[test]
-fn mirror_and_repair_are_not_available_yet() {
-    for mode in ["mirror", "repair"] {
-        let mut c = pulled();
-        c["streams"][0]["dvr"] = json!({ "enabled": false, "sync": { "mode": mode } });
-        assert_error(&c, "streams[0].dvr.sync.mode", "not available yet");
-    }
+fn repair_is_not_available_yet() {
+    let mut c = pulled();
+    c["streams"][0]["dvr"] = json!({ "retention_h": 24, "sync": { "mode": "repair" } });
+    assert_error(&c, "streams[0].dvr.sync.mode", "not available yet");
+}
+
+#[test]
+fn a_mirror_keeps_an_archive_and_may_encrypt_it() {
+    let mut c = pulled();
+    c["streams"][0]["dvr"] = json!({ "retention_h": 24, "sync": { "mode": "mirror" },
+        "encryption": { "method": "aes-128" } });
+    let config = load_str(&c.to_string()).unwrap().config;
+    let dvr = config.streams[0].dvr.as_ref().unwrap();
+    assert!(dvr.mirrors() && !dvr.records() && !dvr.proxies());
+    // Without an archive there is nothing to mirror into.
+    c["streams"][0]["dvr"] = json!({ "enabled": false, "retention_h": 24,
+        "sync": { "mode": "mirror" } });
+    assert_error(&c, "streams[0].dvr.enabled", "enabled to true");
+    // Like a recorded archive it needs a limit.
+    c["streams"][0]["dvr"] = json!({ "sync": { "mode": "mirror" } });
+    assert_error(&c, "streams[0].dvr", "retention_h");
+}
+
+#[test]
+fn the_sync_bandwidth_cap_is_bounded() {
+    let mut c = pulled();
+    c["settings"] = json!({ "dvr": { "sync_mbps": 0 } });
+    assert_error(&c, "settings.dvr.sync_mbps", "");
+    c["settings"] = json!({ "dvr": { "sync_mbps": 200 } });
+    let config = load_str(&c.to_string()).unwrap().config;
+    assert_eq!(config.settings.dvr.sync_mbps, Some(200));
 }
 
 #[test]

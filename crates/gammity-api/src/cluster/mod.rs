@@ -9,6 +9,10 @@
 //! - [`catalogue`]: this node's stream catalogue and its generation.
 //! - [`election`], [`term`] and [`controller`]: the controller election by lease (task 15.2,
 //!   AD-44): the pure state machine, the persisted term and the fence, and the driver.
+//! - [`link_keys`] and [`resolver`]: the cluster on the gammity link (task 15.4): every node
+//!   is a link peer and upstream of every other one, with keys from the cluster secret, and
+//!   a `gammity` input whose `from` names nodes or groups pulls from the node the
+//!   [`view::ClusterView`] ranks best.
 //!
 //! [`ClusterService`] ties them together: once a second it polls `GET /cluster/v1/status` of
 //! every other node and records the answers in the view; a second loop fetches the catalogue
@@ -27,6 +31,8 @@ pub mod controller;
 pub mod election;
 #[cfg(test)]
 mod election_sim;
+pub mod link_keys;
+pub mod resolver;
 pub mod shared_config;
 #[cfg(test)]
 mod shared_sim;
@@ -104,6 +110,13 @@ struct Inner {
     started_ms: u64,
     controller: controller::Controller,
     shared: shared_config::SharedConfig,
+    /// The link keys of the cluster (task 15.4), and the ring that answers for the nodes.
+    link_keys: Arc<SigningKeys>,
+    link_ring: Arc<link_keys::NodeRing>,
+    /// Moves when a node changed state or its catalogue changed (not on load changes).
+    changes: tokio::sync::watch::Sender<u64>,
+    /// The assignment generation of the scheduler.
+    assignments: tokio::sync::watch::Sender<u64>,
 }
 
 /// The cluster membership of this node. Cheap to clone; clones share state.
@@ -191,6 +204,12 @@ impl ClusterService {
             next: next.as_ref().map(|n| n.as_bytes()),
         };
         let keys = Arc::new(SigningKeys::derive(CLUSTER, secrets));
+        let link_keys = Arc::new(link_keys::derive(secrets));
+        let link_ring = Arc::new(link_keys::NodeRing::new(
+            Arc::clone(&link_keys),
+            store.clone(),
+            cluster.clone(),
+        ));
         let sealer = Sealer::new(CLUSTER, secrets).map_err(|e| e.to_string())?;
         let tls = match &cluster.tls {
             Some(t) => Some(
@@ -238,8 +257,35 @@ impl ClusterService {
                 started_ms: now_ms(),
                 controller,
                 shared,
+                link_keys,
+                link_ring,
+                changes: tokio::sync::watch::channel(0).0,
+                assignments: tokio::sync::watch::channel(0).0,
             }),
         })
+    }
+
+    /// The link signing keys of this cluster (task 15.4): what nodes sign their link requests
+    /// to each other with.
+    #[must_use]
+    pub fn link_keys(&self) -> Arc<SigningKeys> {
+        Arc::clone(&self.inner.link_keys)
+    }
+
+    /// The ring that finds the link keys of a node (every other node of the running cluster).
+    #[must_use]
+    pub fn link_ring(&self) -> Arc<link_keys::NodeRing> {
+        Arc::clone(&self.inner.link_ring)
+    }
+
+    /// A counter that moves when a node changed state or its catalogue changed.
+    #[must_use]
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.changes.subscribe()
+    }
+
+    fn notify(&self) {
+        self.inner.changes.send_modify(|n| *n += 1);
     }
 
     /// This node's id.
@@ -344,6 +390,37 @@ impl ClusterService {
         }
     }
 
+    /// Runs `f` on the view without copying it.
+    pub fn with_view<T>(&self, f: impl FnOnce(&ClusterView) -> T) -> T {
+        f(&self
+            .inner
+            .view
+            .read()
+            .unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The assignment generation of the scheduler (task 15.6/15.7): moves when the stages
+    /// of streams move between nodes, and every `gammity` input that pulls from nodes ranks
+    /// its providers again at once.
+    #[must_use]
+    pub fn assignment_generation(&self) -> u64 {
+        *self.inner.assignments.borrow()
+    }
+
+    /// Notified with the assignment generation whenever it moves.
+    #[must_use]
+    pub fn assignment_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.assignments.subscribe()
+    }
+
+    /// Sets the assignment generation (the scheduler's hook); a new value wakes the
+    /// resolvers.
+    pub fn set_assignment_generation(&self, generation: u64) {
+        self.inner
+            .assignments
+            .send_if_modified(|g| std::mem::replace(g, generation) != generation);
+    }
+
     /// A copy of the view (for the API; the copy is cheap: documents are shared).
     #[must_use]
     pub fn view(&self) -> ClusterView {
@@ -417,7 +494,11 @@ impl ClusterService {
         let rows = api.hub().rows();
         let sessions = api.hub().sessions_snapshot().sessions;
         let system = api.hub().system_stats();
-        let entries = catalogue::entries(&rows, |id| api.link().generation_of(id));
+        let entries = catalogue::entries(
+            &rows,
+            |id| api.link().generation_of(id),
+            |id| api.link().codecs_of(id),
+        );
         let revision = api.config().revision();
         let mut local = self
             .inner
@@ -493,6 +574,7 @@ impl ClusterService {
         let results = join_all(polls).await;
         let dead_after = Duration::from_millis(u64::from(cluster.dead_after_ms));
         let now = Instant::now();
+        let mut transitions = 0usize;
         let mut view = self
             .inner
             .view
@@ -516,7 +598,12 @@ impl ClusterService {
                 && before != Some(peer.state)
             {
                 log_transition(&id, before, peer.state, peer.error.as_deref());
+                transitions += 1;
             }
+        }
+        drop(view);
+        if transitions > 0 {
+            self.notify();
         }
     }
 
@@ -591,9 +678,13 @@ impl ClusterService {
             .view
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        let mut moved = false;
         for (id, r) in cats {
             match r {
-                Ok((c, _)) => view.record_catalogue(&id, c),
+                Ok((c, _)) => {
+                    view.record_catalogue(&id, c);
+                    moved = true;
+                }
                 Err(e) => tracing::debug!(node = %id, "catalogue fetch failed: {e:?}"),
             }
         }
@@ -602,6 +693,10 @@ impl ClusterService {
                 Ok((d, _)) => view.record_dvr(&id, d),
                 Err(e) => tracing::debug!(node = %id, "DVR range fetch failed: {e:?}"),
             }
+        }
+        drop(view);
+        if moved {
+            self.notify();
         }
     }
 
