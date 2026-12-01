@@ -84,8 +84,33 @@ pub struct UpstreamSnapshot {
 pub struct LinkSnapshot {
     /// The upstreams, by id.
     pub upstreams: BTreeMap<String, UpstreamSnapshot>,
+    /// Inside a cluster: the member nodes of every group (without this node), so a `from`
+    /// that names a group finds the descriptors of its nodes (task 15.4).
+    pub groups: BTreeMap<String, Vec<String>>,
     /// When the first stream that left a catalogue reaches the end of its grace period.
     pub next_expiry: Option<Duration>,
+}
+
+/// The providers of `g` for the stream `own`, with groups replaced by their member nodes.
+fn providers_of(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in g.providers(own) {
+        match link.groups.get(&p) {
+            Some(nodes) => {
+                for n in nodes {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+            }
+            None => {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
 }
 
 impl LinkSnapshot {
@@ -249,6 +274,7 @@ fn derived_stream(
         timeout_s: None,
         from: providers,
         stream: None,
+        stage: None,
         transport: gammity_config::model::LinkPull::Auto,
         latency_ms: None,
         mirror: rule.mirror,
@@ -299,7 +325,7 @@ fn meta_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
         }) else {
             continue;
         };
-        let providers = g.providers(&stream.id);
+        let providers = providers_of(g, &stream.id, link);
         let at = g.upstream_stream(&stream.id);
         let Some((provider, d)) = providers.iter().find_map(|p| {
             link.upstreams
@@ -384,7 +410,7 @@ fn mirrored_epg(
         return None;
     }
     let at = g.upstream_stream(own);
-    let (upstream, descriptor, block) = g.providers(own).into_iter().find_map(|p| {
+    let (upstream, descriptor, block) = providers_of(g, own, link).into_iter().find_map(|p| {
         let descriptor = link.upstreams.get(&p)?.descriptors.get(at)?;
         let block = descriptor.epg.as_ref().filter(|b| !b.channel.is_empty())?;
         Some((p, descriptor, block))
@@ -502,7 +528,7 @@ fn mirrored_preview(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<
         return None;
     }
     let at = g.upstream_stream(own);
-    g.providers(own).into_iter().find(|p| {
+    providers_of(g, own, link).into_iter().find(|p| {
         link.upstreams
             .get(p)
             .and_then(|u| u.descriptors.get(at))
@@ -603,7 +629,7 @@ fn mirrored_dvr(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<Stri
         return None;
     }
     let at = g.upstream_stream(own);
-    g.providers(own).into_iter().find(|p| {
+    providers_of(g, own, link).into_iter().find(|p| {
         link.upstreams
             .get(p)
             .and_then(|u| u.descriptors.get(at))

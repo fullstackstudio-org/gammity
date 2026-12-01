@@ -155,9 +155,34 @@ pub struct LinkPeer {
     /// it through).
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// Set only on the implicit peer entry of another node of this server's cluster (task
+    /// 15.4), never from a config file: such a peer sees every stream with every share, and
+    /// the `link` output of a stream (meant for outside peers) does not narrow it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub cluster_node: bool,
 }
 
 impl LinkPeer {
+    /// The implicit peer entry of the cluster node `id` (task 15.4): every stream, every
+    /// share including `dvr_mirror`, no address list, no filter and no limit on concurrent
+    /// pulls. Its key is never used: the keys of cluster nodes come from the cluster secret.
+    #[must_use]
+    pub fn cluster_node(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            key: Secret::new(""),
+            previous_key: None,
+            streams: LinkStreams::Keyword(LinkStreamsKeyword::All),
+            share: LinkShare::ALL.to_vec(),
+            allow: Vec::new(),
+            max_streams: u32::MAX,
+            enabled: true,
+            filter: super::ComponentFilter::default(),
+            cluster_node: true,
+        }
+    }
+
     /// Whether the peer's own share names `share`.
     #[must_use]
     pub fn shares(&self, share: LinkShare) -> bool {

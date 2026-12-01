@@ -9,6 +9,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Cluster on the link (task 15.4): inside a cluster every node pulls any stream from the node that runs it over the
+  gammity link, with no `link` section. Every other node is an implicit link peer (every stream, every share, keys
+  derived from the cluster secret, both secrets during a rotation) answered on `cluster` listeners only, and an
+  implicit upstream (`cluster.nodes[].url`, the cluster's TLS) whose descriptors are fetched when their generation in
+  the node's catalogue moved (no watch loop between nodes). A `gammity` input may name nodes and groups in `from` and a
+  `stage`; the cluster resolver ranks the nodes that are up and have the stream (stage filter, overloaded nodes last,
+  sticky, least loaded first). Guide, preview and catch-up of the node follow through the existing derivation. The
+  descriptor fills `state.stage`; `GET /api/v1/link` shows node upstreams (`cluster_node`) and per input
+  `bitrate_bps` and `cluster_hop`. Validation refuses a name that is both an upstream and a node or group, this node
+  in `from`, a `link.peers` entry with a node id and a cluster group with the id of a node. Nodes are not rate
+  limited, share one grant, and follow a moved assignment generation of the cluster. A subscriber pauses and repeats
+  a request the publisher refused as rate limited (signed `429` or `503 busy`) instead of reconnecting.
+- `GET /api/v1/sources?kind=gammity&q=`: one searchable catalogue of the streams of the other cluster nodes and the
+  link upstreams, with provider health, codecs and stage, without URLs or keys. The "Other gammity servers" tab of
+  the new-stream wizard uses it (search, node or upstream, status, codecs; the transport of an upstream can be set to
+  HTTP-TS, inside the cluster it is automatic). Cluster and link catalogue entries carry `codecs`.
+
 - Fallback picture and video through the transcoder (task 13.12). A slate (`image` input) or a looping `file` as the
   last input of a transcoder's source stream now goes through the transcoder without changing the renditions: the
   feeder maps whatever the source carries onto a fixed track layout (the main input's PAT/PMT) by role (video by

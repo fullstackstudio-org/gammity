@@ -11,9 +11,18 @@
 //!
 //! [`limit`] runs behind it, for verified requests: a token bucket per peer on every route
 //! except the TS (whose concurrency `max_streams` bounds), answered with a signed `429`.
+//! Other cluster nodes are not limited (they hold the cluster secret, and a node pulls the
+//! descriptors of every stream it relays at once).
 //!
 //! Nothing else is accepted here: no session cookie, no API token, no play token, no cluster
 //! signature; and a link signature means nothing on any other route.
+//!
+//! **Cluster nodes** (task 15.4) sign with the link keys of the cluster secret and are
+//! answered by the cluster endpoint of [`LinkPublisher`], on listeners with the `cluster`
+//! role only: on a listener with only the `cluster` role every sender goes there (a
+//! `link.peers` id is unknown to it), on one with both roles a node id goes there and every
+//! other id to the link endpoint, and on a listener with only the `link` role a node id is
+//! refused like an unknown peer. A node gets nothing extra on a public `link` listener.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -27,7 +36,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use gammity_core::{StreamEvent, StreamEventKind, StreamId};
 
-use super::{LinkPublisher, not_found};
+use super::{LinkListener, LinkPublisher, grants, not_found};
 use crate::ApiState;
 use crate::peer::auth::{NODE_HEADER, Refusal, now_ms};
 use crate::peer::{PeerSender, refuse};
@@ -140,11 +149,8 @@ impl LinkPublisher {
             return;
         }
         let config = self.inner.store.config();
-        let peer = config
-            .link
-            .peer(claimed)
-            .map_or("unknown", |p| p.id.as_str())
-            .to_owned();
+        let peer =
+            grants::peer(&config, claimed).map_or_else(|| "unknown".to_owned(), |p| p.id.clone());
         if !self.inner.events.should_report(&peer, Instant::now()) {
             return;
         }
@@ -165,18 +171,64 @@ impl LinkPublisher {
 /// The middleware of `/link/v1/` (see the module documentation).
 pub(crate) async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Response {
     let link = api.link().clone();
-    let Some((config, endpoint)) = link.endpoint() else {
-        return not_found();
-    };
-    let ip = client_ip(&request, &config.http.trusted_proxies);
+    let listener = request
+        .extensions()
+        .get::<LinkListener>()
+        .copied()
+        .unwrap_or(LinkListener::LINK);
     let claimed = request
         .headers()
         .get(NODE_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    // The other nodes of the cluster, on a listener with the `cluster` role.
+    if listener.cluster
+        && let Some(cluster) = link.cluster_link()
+        && (!listener.link || cluster.ring.is_node(&claimed))
+    {
+        let trusted = api.config().config().http.trusted_proxies.clone();
+        let ip = client_ip(&request, &trusted);
+        let admitted = AtomicU8::new(ADMIT_OK);
+        let admit = |sender: &str| {
+            let ok = cluster.ring.is_node(sender);
+            if !ok {
+                admitted.store(ADMIT_UNKNOWN, Ordering::Relaxed);
+            }
+            ok
+        };
+        let on_refusal = |_claimed: &str, refusal: Refusal| {
+            link.refused(
+                &claimed,
+                reason_of(refusal, admitted.load(Ordering::Relaxed)),
+                ip,
+            );
+        };
+        return cluster
+            .endpoint
+            .guard_with(request, next, &admit, &on_refusal)
+            .await;
+    }
+    if !listener.link {
+        // A `cluster` listener of a server outside a cluster: nothing to answer.
+        return not_found();
+    }
+    let Some((config, endpoint)) = link.endpoint() else {
+        return not_found();
+    };
+    let ip = client_ip(&request, &config.http.trusted_proxies);
     let admitted = AtomicU8::new(ADMIT_OK);
     let admit = |sender: &str| {
+        // A cluster node is never a peer of a `link` listener (validation keeps the ids
+        // apart; this holds whatever the config says).
+        if config
+            .cluster
+            .as_ref()
+            .is_some_and(|c| crate::cluster::link_keys::is_other_node(c, sender))
+        {
+            admitted.store(ADMIT_UNKNOWN, Ordering::Relaxed);
+            return false;
+        }
         let Some(peer) = config.link.peer(sender).filter(|p| p.enabled) else {
             admitted.store(ADMIT_UNKNOWN, Ordering::Relaxed);
             return false;
@@ -210,7 +262,12 @@ pub(crate) async fn limit(State(api): State<ApiState>, request: Request, next: N
     let is_ts = path.ends_with("/ts") || (path.contains("/streams/") && path.contains("/dvr/"));
     if !is_ts && let Some(PeerSender(peer)) = request.extensions().get::<PeerSender>().cloned() {
         let link = api.link();
-        if !link.inner.limiter.take(&peer, Instant::now()) {
+        let node = request
+            .extensions()
+            .get::<LinkListener>()
+            .is_some_and(|l| l.cluster)
+            && link.cluster_link().is_some_and(|c| c.ring.is_node(&peer));
+        if !node && !link.inner.limiter.take(&peer, Instant::now()) {
             link.refused(&peer, "rate_limited", None);
             let mut r = refuse(
                 StatusCode::TOO_MANY_REQUESTS,

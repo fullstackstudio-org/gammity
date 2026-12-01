@@ -50,9 +50,10 @@ fn hops_of(request: &Request) -> u32 {
 
 /// The checks of the module documentation, for `peer` asking for stream `id`.
 pub(crate) fn admit(config: &Config, peer: &str, id: &str, hops: u32) -> Admission {
-    let (Some(peer), Some(stream)) = (config.link.peer(peer), config.stream(id)) else {
+    let (Some(peer), Some(stream)) = (grants::peer(config, peer), config.stream(id)) else {
         return Admission::Refuse(not_found());
     };
+    let peer = &*peer;
     if !peer.enabled || !grants::visible(peer, stream) {
         return Admission::Refuse(not_found());
     }
@@ -93,7 +94,7 @@ pub(crate) async fn serve(
         Admission::Serve { hops } => hops,
         Admission::Refuse(r) => return r,
     };
-    let max_streams = config.link.peer(&sender.0).map_or(0, |p| p.max_streams);
+    let max_streams = grants::peer(&config, &sender.0).map_or(0, |p| p.max_streams);
     let Some(play) = api.link().play() else {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,

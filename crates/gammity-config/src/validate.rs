@@ -172,6 +172,23 @@ struct Validator {
     transcoders: Vec<(String, Vec<String>, bool)>,
     /// `(id, enabled)` of `link.upstreams`, for the `from` of `gammity` inputs.
     link_upstreams: Vec<(String, bool)>,
+    /// The cluster names a `gammity` input may pull from (task 15.4): this node's id, the
+    /// other nodes and the groups. Empty without a `cluster` section.
+    cluster_names: ClusterNames,
+}
+
+/// The names of the cluster, for the `from` of `gammity` inputs.
+#[derive(Default)]
+struct ClusterNames {
+    own: Option<String>,
+    nodes: Vec<String>,
+    groups: Vec<String>,
+}
+
+impl ClusterNames {
+    fn is_node_or_group(&self, id: &str) -> bool {
+        self.nodes.iter().any(|n| n == id) || self.groups.iter().any(|g| g == id)
+    }
 }
 
 impl Validator {

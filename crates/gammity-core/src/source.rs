@@ -372,6 +372,17 @@ pub trait ProviderResolver: Send + Sync + fmt::Debug + 'static {
 
     /// A counter that moves whenever a ranking may have changed.
     fn changes(&self) -> watch::Receiver<u64>;
+
+    /// Whether the source should leave `current`, a provider that works, for a better one:
+    /// the cluster resolver says so once after the scheduler moved its assignments and
+    /// `current` is no longer the best choice. Default: never (a working provider is kept).
+    fn should_move(&self, _stream: &str, _from: &[String], _current: &str) -> bool {
+        false
+    }
+
+    /// The source receives data from `provider` (the cluster resolver prefers it from now
+    /// on). Default: nothing.
+    fn pulled(&self, _stream: &str, _provider: &str) {}
 }
 
 #[cfg(test)]

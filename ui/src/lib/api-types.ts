@@ -2127,6 +2127,8 @@ export type KeyStateInfo = "missing" | "unverified" | "provisional" | "verified"
 export interface LinkCatalogueEntry {
   /** Category (with the `meta` share). */
   category?: string | null;
+  /** Codecs of the video and audio tracks (with the `ts` share; for stream pickers). */
+  codecs?: string[];
   /** The peer may read the archive. */
   dvr?: boolean;
   /** The peer may read the guide of the stream. */
@@ -2277,8 +2279,12 @@ export interface LinkHints {
 
 /** One `gammity` input of a stream. */
 export interface LinkInputView {
+  /** The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing). */
+  bitrate_bps?: number;
   /** Bytes received. */
   bytes: number;
+  /** The provider is another node of this server's cluster (a stage hop; task 15.4). */
+  cluster_hop?: boolean;
   /** The generation of the descriptor of the stream at the provider when the pull started. */
   generation?: number | null;
   /** The input id. */
@@ -2525,6 +2531,9 @@ export interface LinkUpstreamStream {
 export interface LinkUpstreamView {
   /** The upstream's clock minus this server's, in milliseconds (from `hello`). */
   clock_skew_ms?: number | null;
+  /** The upstream is another node of this server's cluster (implicit, keys from the
+   * cluster secret; task 15.4). */
+  cluster_node?: boolean;
   /** Descriptor requests since the start. */
   descriptor_fetches: number;
   /** The last error, when the state is not `up`. */
@@ -4405,6 +4414,61 @@ export interface SoftcamUser {
   rank: number;
   /** Stream id. */
   stream: string;
+}
+
+/** `GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity
+ * servers, the other nodes of its cluster and its link upstreams together (task 15.4), for
+ * the new-stream wizard. Names streams and providers only: no URL, address or key. */
+export interface SourceCatalogue {
+  /** The kind of source (`gammity`). */
+  kind: string;
+  /** Every provider with its health, whatever the search. */
+  providers: SourceProvider[];
+  /** The streams that match the search, by name. */
+  sources: SourceEntry[];
+  /** More streams matched than are listed. */
+  truncated: boolean;
+}
+
+/** One stream of another gammity server. */
+export interface SourceEntry {
+  /** Category, when the provider shares it. */
+  category?: string | null;
+  /** Codecs of the video and audio tracks. */
+  codecs: string[];
+  /** Display name, when the provider shares it. */
+  name?: string | null;
+  /** On air at a provider that is up. */
+  on_air: boolean;
+  /** The cluster node or link upstream that offers it (what `from` names). */
+  provider: string;
+  /** `node` (another node of this cluster) or `upstream` (a link upstream). */
+  provider_kind: string;
+  /** The health of the provider (`up`, `down`, `suspect`, `connecting`, ...). */
+  provider_state: string;
+  /** The stage a cluster node runs it as (`local`, `ingest`, `transcode`). */
+  stage?: string | null;
+  /** The stream's state at a cluster node (`onair`, `idle`, `error`, ...). */
+  state?: string | null;
+  /** The id of the stream at the provider (what a `gammity` input names as `stream`). */
+  stream: string;
+  /** How it can be pulled: `cluster` (chosen automatically inside the cluster) or `http`
+   * (HTTP-TS over the link). */
+  transports: string[];
+}
+
+/** One provider of [`SourceCatalogue`]. */
+export interface SourceProvider {
+  /** Why its streams are not listed (without addresses). */
+  error?: string | null;
+  /** Node or upstream id. */
+  id: string;
+  /** `node` or `upstream`. */
+  kind: string;
+  /** Its health. */
+  state: string;
+  /** Streams it offers this server. */
+  streams: number;
 }
 
 /** The stable mode of an input: its delay buffer and, with redundant sources, the merge. */
