@@ -51,9 +51,13 @@ pub const WITNESS_EVERY: Duration = Duration::from_millis(500);
 pub const WITNESS_TIMEOUT: Duration = Duration::from_millis(400);
 /// Largest heartbeat answer accepted.
 const ANSWER_LIMIT: usize = 16 * 1024;
-/// How long a demoted node waits before it answers: the flushes that were under way when
-/// the gate closed are done by then, so the switch never has two senders.
-const DEMOTE_SETTLE: Duration = Duration::from_millis(50);
+/// How long a node that stopped being active needs before the other may send: its gated
+/// connection-based outputs (SRT caller, RTMP and HTTP push, modulator) end their session
+/// after [`gammity_core::gate::SESSION_STOP`] of a closed gate, plus a margin for the
+/// flushes under way. A demoted node answers the switch only after it, and reports itself
+/// unsettled for it (so a preempt hand-over waits as well).
+pub const SETTLE: Duration =
+    Duration::from_millis(gammity_core::gate::SESSION_STOP.as_millis() as u64 + 150);
 
 /// The witness results.
 #[derive(Debug, Default)]
@@ -86,7 +90,10 @@ struct Inner {
     witness: Mutex<WitnessState>,
     gates: Arc<Gates>,
     active: watch::Sender<bool>,
+    hold: gammity_core::gate::StandbyHold,
     transitions: AtomicU64,
+    /// Why the last heartbeat to the peer failed (`None` after a good one).
+    peer_error: Mutex<Option<String>>,
     /// Unix milliseconds minus the machine's clock, for status times.
     unix_offset: i128,
 }
@@ -103,6 +110,8 @@ fn params(own: &str, sb: &ClusterStandby) -> Params {
         priority: sb.priority,
         preempt: sb.preempt,
         dead_after_ms: u64::from(sb.dead_after_ms),
+        preempt_delay_ms: u64::from(sb.preempt_delay_ms),
+        settle_ms: u64::try_from(SETTLE.as_millis()).unwrap_or(400),
     }
 }
 
@@ -128,6 +137,7 @@ impl Standby {
         let sb = cluster.standby.as_ref()?;
         let now = clock::now_ms();
         let unix_offset = i128::from(crate::peer::auth::now_ms()) - i128::from(now);
+        let active = watch::channel(false).0;
         Some(Self {
             inner: Arc::new(Inner {
                 own: cluster.id.clone(),
@@ -143,8 +153,10 @@ impl Standby {
                     rounds: [None, None],
                 }),
                 gates: Arc::new(Gates::new(clock::now_ms)),
-                active: watch::channel(false).0,
+                hold: gammity_core::gate::StandbyHold::new(active.subscribe()),
+                active,
                 transitions: AtomicU64::new(0),
+                peer_error: Mutex::new(None),
                 unix_offset,
             }),
         })
@@ -161,6 +173,12 @@ impl Standby {
     #[must_use]
     pub fn gates(&self) -> Arc<Gates> {
         Arc::clone(&self.inner.gates)
+    }
+
+    /// The Simulcrypt-scrambled streams this node refuses to pull clients while passive.
+    #[must_use]
+    pub fn hold(&self) -> gammity_core::gate::StandbyHold {
+        self.inner.hold.clone()
     }
 
     /// `true` while this node is active (for the Simulcrypt channels).
@@ -275,18 +293,24 @@ impl Standby {
     }
 
     async fn demote_local(&self, from: Option<Report>, api: Option<&ApiState>) -> Report {
-        {
+        let was_active = {
             let mut machine = self.machine();
             let now = clock::now_ms();
             if let Some(r) = from {
                 machine.observe(r, now);
             }
+            let was_active = machine.role() == Role::Active;
             if let Some(c) = machine.demote(now) {
-                drop(machine);
+                // Under the lock, so no step slips in between the role and the gates.
                 self.apply(c, api);
             }
+            was_active
+        };
+        if was_active {
+            // The session outputs end their sessions before the other node may send.
+            tokio::time::sleep(SETTLE).await;
         }
-        tokio::time::sleep(DEMOTE_SETTLE).await;
+        self.step_with(api, |_, _| None);
         self.machine().report()
     }
 
@@ -300,11 +324,30 @@ impl Standby {
         let now = clock::now_ms();
         machine.observe(from, now);
         if let Some(c) = machine.promote(now) {
-            drop(machine);
+            // Under the lock, so no step slips in between the role and the gates.
             self.apply(c, api);
-            return Ok(self.machine().report());
         }
         Ok(machine.report())
+    }
+
+    /// Records the outcome of a heartbeat to the peer (logged when it changes).
+    fn note_peer_error(&self, error: Option<String>) {
+        let mut slot = self
+            .inner
+            .peer_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *slot != error {
+            match &error {
+                Some(e) => {
+                    tracing::warn!(peer = %self.inner.peer, "standby: heartbeat to the peer failed: {e}")
+                }
+                None => {
+                    tracing::info!(peer = %self.inner.peer, "standby: the peer answers its heartbeat again")
+                }
+            }
+            *slot = error;
+        }
     }
 
     /// `GET /api/v1/cluster/standby`.
@@ -337,7 +380,14 @@ impl Standby {
                 role: peer.map(|p| dto_role(p.role)),
                 priority: peer.map(|p| p.priority),
                 heard_ms_ago: machine.last_heard_ms().map(|t| now.saturating_sub(t)),
+                error: self
+                    .inner
+                    .peer_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
             },
+            forced: machine.forced(),
             witnesses: self
                 .inner
                 .witnesses
@@ -388,7 +438,7 @@ impl Standby {
                 _ = tick.tick() => {}
             }
             let report = self.machine().report();
-            if let Ok(answer) = call_peer::<Report>(
+            match call_peer::<Report>(
                 svc,
                 &self.inner.peer,
                 "heartbeat",
@@ -397,10 +447,14 @@ impl Standby {
             )
             .await
             {
-                self.step_with(Some(api), |m, now| {
-                    m.observe(answer, now);
-                    None
-                });
+                Ok(answer) => {
+                    self.note_peer_error(None);
+                    self.step_with(Some(api), |m, now| {
+                        m.observe(answer, now);
+                        None
+                    });
+                }
+                Err(e) => self.note_peer_error(Some(e)),
             }
         }
     }
@@ -413,7 +467,11 @@ impl Standby {
                 () = cancel.cancelled() => return,
                 _ = tick.tick() => {}
             }
-            self.step_with(Some(api), |_, _| None);
+            let ready = gated_streams_on_air(api);
+            self.step_with(Some(api), |m, _| {
+                m.set_ready(ready);
+                None
+            });
         }
     }
 
@@ -462,6 +520,21 @@ impl Standby {
     }
 }
 
+/// Whether every enabled stream with an output that sends only on the active node is on
+/// air here (a returning node with `preempt` asks for the role only then).
+fn gated_streams_on_air(api: &ApiState) -> bool {
+    let config = api.config().config();
+    let rows = api.hub().rows();
+    config
+        .streams
+        .iter()
+        .filter(|s| s.enabled && s.outputs.iter().any(|o| o.enabled() && o.active_only()))
+        .all(|s| {
+            rows.iter()
+                .any(|r| r.id == s.id && r.status == crate::dto::StreamState::Onair)
+        })
+}
+
 /// Probes one witness within [`WITNESS_TIMEOUT`].
 async fn probe(target: Option<&WitnessTarget>, http: Option<&reqwest::Client>) -> bool {
     match target {
@@ -503,7 +576,37 @@ async fn call_peer<T: serde::de::DeserializeOwned>(
         .post_json::<_, T>(&call, body)
         .await
         .map(|(t, _)| t)
-        .map_err(|e| format!("{e:?}"))
+        .map_err(|e| match e.signed_status() {
+            Some(404) => "the peer answers but is not in standby mode (no cluster.standby there, or another peer)".to_owned(),
+            _ => format!("{e:?}"),
+        })
+}
+
+/// What a switch does, from what this node knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchPlan {
+    /// Refuse: the peer does not answer.
+    PeerDown,
+    /// Refuse: this node is active and the peer does not answer.
+    NoActive,
+    /// Promote this node with `force` (the peer does not answer).
+    ForcePromote,
+    /// Demote this node, then promote the peer.
+    DemoteHere,
+    /// Demote the peer (whatever this node believes its role is), then promote this node.
+    DemotePeer,
+}
+
+/// The plan of a switch. A non-active node always asks the peer to step down first: its
+/// copy of the peer's role may be a heartbeat old.
+fn switch_plan(me: Role, peer_alive: bool, force: bool) -> SwitchPlan {
+    match (peer_alive, me) {
+        (false, _) if !force => SwitchPlan::PeerDown,
+        (false, Role::Active) => SwitchPlan::NoActive,
+        (false, _) => SwitchPlan::ForcePromote,
+        (true, Role::Active) => SwitchPlan::DemoteHere,
+        (true, _) => SwitchPlan::DemotePeer,
+    }
 }
 
 /// Why a switch was refused.
@@ -537,22 +640,23 @@ pub async fn switch(
     api: &ApiState,
     force: bool,
 ) -> Result<StandbyView, SwitchError> {
-    let (me, peer_alive, peer_role) = {
+    let (me, peer_alive) = {
         let m = sb.machine();
         let now = clock::now_ms();
-        (m.role(), m.peer_alive(now), m.peer().map(|p| p.role))
+        (m.role(), m.peer_alive(now))
     };
-    if !peer_alive {
-        if !force {
-            return Err(SwitchError::PeerDown);
-        }
-        if me == Role::Active {
+    match switch_plan(me, peer_alive, force) {
+        SwitchPlan::PeerDown => return Err(SwitchError::PeerDown),
+        SwitchPlan::NoActive => {
             return Err(SwitchError::NoActive(
                 "this node is active and the peer does not answer: demoting it would leave no active node".to_owned(),
             ));
         }
-        sb.step_with(Some(api), |m, now| m.promote(now));
-        return Ok(sb.view());
+        SwitchPlan::ForcePromote => {
+            sb.step_with(Some(api), |m, now| m.force_promote(now));
+            return Ok(sb.view());
+        }
+        SwitchPlan::DemoteHere | SwitchPlan::DemotePeer => {}
     }
     if me == Role::Active {
         let mine = sb.demote_local(None, Some(api)).await;
@@ -577,34 +681,53 @@ pub async fn switch(
         }
         return Ok(sb.view());
     }
-    if peer_role == Some(Role::Active) {
-        let mine = sb.machine().report();
-        let answer = call_peer::<Report>(
-            svc,
-            &sb.inner.peer,
-            "demote",
-            &HandBody { from: mine },
-            HEARTBEAT * 3,
-        )
-        .await
-        .map_err(|e| SwitchError::Peer(format!("the peer did not step down: {e}")))?;
-        if answer.role == Role::Active {
-            return Err(SwitchError::Peer("the peer is still active".to_owned()));
-        }
-        sb.step_with(Some(api), |m, now| {
-            m.observe(answer, now);
-            m.promote(now)
-        });
-        return Ok(sb.view());
+    // Always ask the peer to step down first (harmless when it is passive): this node's
+    // copy of its role may be stale. It answers once its session outputs have settled.
+    let mine = sb.machine().report();
+    let answer = call_peer::<Report>(
+        svc,
+        &sb.inner.peer,
+        "demote",
+        &HandBody { from: mine },
+        HEARTBEAT * 3 + SETTLE,
+    )
+    .await
+    .map_err(|e| SwitchError::Peer(format!("the peer did not step down: {e}")))?;
+    if answer.role == Role::Active {
+        return Err(SwitchError::Peer("the peer is still active".to_owned()));
     }
-    // Neither is active (both deciding or passive): this node takes the role.
-    sb.step_with(Some(api), |m, now| m.promote(now));
+    sb.step_with(Some(api), |m, now| {
+        m.observe(answer, now);
+        m.promote(now)
+    });
     Ok(sb.view())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_on_a_non_active_node_always_demotes_the_peer_first() {
+        // Whatever this node believes about the peer (a stale passive, say), it asks the
+        // peer to step down before it promotes itself.
+        for me in [Role::Init, Role::Passive] {
+            assert_eq!(switch_plan(me, true, false), SwitchPlan::DemotePeer);
+            assert_eq!(switch_plan(me, true, true), SwitchPlan::DemotePeer);
+            assert_eq!(switch_plan(me, false, true), SwitchPlan::ForcePromote);
+            assert_eq!(switch_plan(me, false, false), SwitchPlan::PeerDown);
+        }
+        assert_eq!(
+            switch_plan(Role::Active, true, false),
+            SwitchPlan::DemoteHere
+        );
+        assert_eq!(switch_plan(Role::Active, false, true), SwitchPlan::NoActive);
+        assert_eq!(
+            switch_plan(Role::Active, false, false),
+            SwitchPlan::PeerDown
+        );
+        assert!(SETTLE > gammity_core::gate::SESSION_STOP);
+    }
 
     #[test]
     fn witness_judgement_has_hysteresis() {
@@ -649,6 +772,7 @@ mod tests {
                 wants_preempt: false,
                 incarnation: 1,
                 seq: 0,
+                settled: true,
             },
             None,
         );
@@ -669,6 +793,7 @@ mod tests {
                 wants_preempt: false,
                 incarnation: 1,
                 seq: 0,
+                settled: true,
             },
             None,
         );
@@ -682,6 +807,7 @@ mod tests {
             wants_preempt: false,
             incarnation: 1,
             seq: 0,
+            settled: true,
         };
         assert!(a.on_promote(still, None).is_err());
         let v = a.view();
@@ -703,6 +829,7 @@ mod tests {
             wants_preempt: false,
             incarnation: 1,
             seq: 0,
+            settled: true,
         };
         b.on_heartbeat(passive.clone(), None);
         assert!(gate.is_open());

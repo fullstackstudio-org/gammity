@@ -519,4 +519,35 @@ mod tests {
         assert!(run.output_problems.is_empty());
         assert_eq!(run.name, "Mux");
     }
+
+    /// Task 15.12: on a node of a hot-standby pair the push outputs of a multiplex send
+    /// through the pair's active gate; the HTTP-TS output does not.
+    #[test]
+    fn push_outputs_of_a_multiplex_follow_the_active_gate() {
+        fn now() -> u64 {
+            0
+        }
+        let c = config(CONFIG);
+        let play = PlayRegistry::new(gammity_core::SessionRegistry::new());
+        let gates = gammity_core::gate::Gates::new(now);
+        let run = build_mux(&c.multiplexes[0], &c, &play, Some(&gates), |_| None);
+        let gate = |id: &str| {
+            run.outputs
+                .iter()
+                .find(|o| o.id.as_str() == id)
+                .unwrap()
+                .gate
+                .clone()
+        };
+        assert!(gate("udp").is_gated());
+        assert!(!gate("udp").is_open(), "passive: closed");
+        assert!(!gate("http").is_gated());
+        gates.set_all(gammity_core::gate::OPEN);
+        assert!(gate("udp").is_open());
+        let ungated = build_mux(&c.multiplexes[0], &c, &play, None, |_| None);
+        assert_ne!(
+            ungated.outputs[0].fingerprint, run.outputs[0].fingerprint,
+            "a gated output restarts once with its gate"
+        );
+    }
 }

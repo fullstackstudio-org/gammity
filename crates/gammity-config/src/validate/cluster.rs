@@ -9,8 +9,8 @@ use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
     Cluster, ClusterRole, ClusterTransport, Config, DvrFallback, ListenerRole, MAX_CLUSTER_NODES,
     MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS,
-    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    MIN_STANDBY_DEAD_AFTER_MS, WitnessTarget, ZONE_SELECTOR,
+    MAX_STANDBY_PREEMPT_DELAY_MS, MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES,
+    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, MIN_STANDBY_DEAD_AFTER_MS, WitnessTarget, ZONE_SELECTOR,
 };
 use crate::secret::Secret;
 
@@ -438,6 +438,12 @@ impl Validator {
             MIN_STANDBY_DEAD_AFTER_MS.into(),
             MAX_STANDBY_DEAD_AFTER_MS.into(),
         );
+        self.range(
+            &format!("{base}.preempt_delay_ms"),
+            sb.preempt_delay_ms.into(),
+            0,
+            MAX_STANDBY_PREEMPT_DELAY_MS.into(),
+        );
         if sb.witness.len() > MAX_STANDBY_WITNESSES {
             self.error(
                 &format!("{base}.witness"),
@@ -468,17 +474,36 @@ impl Validator {
         }
     }
 
-    /// `outputs[].standby` has no effect without `cluster.standby`.
+    /// `outputs[].standby` has no effect without `cluster.standby`; a `udp` output with both
+    /// `interface` and `source_address` gets a hint.
     fn output_standby(&mut self, c: &Config) {
-        if c.cluster.as_ref().is_some_and(Cluster::is_standby) {
-            return;
-        }
-        for (i, stream) in c.streams.iter().enumerate() {
-            for (k, o) in stream.outputs.iter().enumerate() {
-                if o.standby_setting().is_some() {
+        let pair = c.cluster.as_ref().is_some_and(Cluster::is_standby);
+        let lists = c
+            .streams
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("streams[{i}]"), &s.outputs))
+            .chain(
+                c.multiplexes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (format!("multiplexes[{i}]"), &m.outputs)),
+            );
+        for (base, outputs) in lists {
+            for (k, o) in outputs.iter().enumerate() {
+                if !pair && o.standby_setting().is_some() {
                     self.warn(
-                        &format!("streams[{i}].outputs[{k}].standby"),
+                        &format!("{base}.outputs[{k}].standby"),
                         "has no effect without cluster.standby (a hot-standby pair)",
+                    );
+                }
+                if let crate::model::Output::Udp(u) = o
+                    && u.interface.is_some()
+                    && u.source_address.is_some()
+                {
+                    self.warn(
+                        &format!("{base}.outputs[{k}].source_address"),
+                        "together with interface: the source address must be on that interface (or allowed by net.ipv4.ip_nonlocal_bind), and for multicast the interface decides where the packets leave",
                     );
                 }
             }
@@ -1416,7 +1441,7 @@ mod tests {
             "{ok:?}"
         );
         let bad = errors(&pair(
-            r#"{ "peer": "a", "dead_after_ms": 100, "priority": 2000, "witness": ["ftp://x", "tcp://h:0"] }"#,
+            r#"{ "peer": "a", "dead_after_ms": 900, "priority": 2000, "preempt_delay_ms": 4000000, "witness": ["ftp://x", "tcp://h:0"] }"#,
             r#"["controller"]"#,
             r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
                   "placement": { "ingest": "g" } } ]"#,
@@ -1427,6 +1452,7 @@ mod tests {
             "streams[0].placement",
             "cluster.standby.dead_after_ms",
             "cluster.standby.priority",
+            "cluster.standby.preempt_delay_ms",
             "cluster.standby.witness[0]",
             "cluster.standby.witness[1]",
         ] {

@@ -9,6 +9,14 @@
 //!   up and connected, exactly one is active; a node alone without its peer and the witness
 //!   is passive (when witnesses are configured); a node that reaches the witness while its
 //!   peer is down or cut off is active.
+//!
+//! Limits of the model: a heartbeat and its answer are delivered at once (no message is
+//! delayed or in flight across a partition change; the stale-report rule of the machine is
+//! tested on its own), and reachability is transitive. The one case the pair cannot handle,
+//! `a` and `b` cut off from each other while both still reach the witness, gives two actives
+//! until the link heals and is not generated here (documented in docs/cluster.md). A preempt
+//! hand-over leaves no active for `settle_ms` plus a heartbeat by design; the convergence
+//! window covers the longest `preempt_delay_ms` drawn and that gap.
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,8 +25,12 @@ use super::standby_machine::{Machine, Params, Role, Witness};
 const DEAD: u64 = 1500;
 const HEARTBEAT: u64 = 300;
 const STEP: u64 = 50;
+/// `settle_ms` of the machines.
+const SETTLE_MS: u64 = 400;
+/// Longest `preempt_delay_ms` drawn.
+const MAX_PREEMPT_DELAY: u64 = 2000;
 /// How long a partition must be stable before the convergence checks apply.
-const SETTLE: u64 = DEAD + 2 * HEARTBEAT + 4 * STEP;
+const SETTLE: u64 = DEAD + 2 * HEARTBEAT + 4 * STEP + MAX_PREEMPT_DELAY + SETTLE_MS + 2 * HEARTBEAT;
 /// How long two connected actives may last after a change.
 const RESOLVE: u64 = 2 * HEARTBEAT + 2 * STEP;
 
@@ -80,6 +92,8 @@ fn run(seed: u64) {
         priority,
         preempt: rng.chance(50),
         dead_after_ms: DEAD,
+        preempt_delay_ms: rng.below(3) * (MAX_PREEMPT_DELAY / 2),
+        settle_ms: SETTLE_MS,
     };
     let mut nodes = [
         Node {
@@ -121,7 +135,9 @@ fn run(seed: u64) {
                 }
             }
             if !n.up() && t >= n.down_until {
-                n.machine = Some(Machine::new(n.params.clone(), t));
+                let mut m = Machine::new(n.params.clone(), t);
+                m.set_ready(true);
+                n.machine = Some(m);
                 changed_at = changed_at.max(t);
             }
         }

@@ -4954,6 +4954,9 @@ export type StableState = "filling" | "playing" | "holding";
 
 /** The peer of a hot-standby pair as this node last heard it. */
 export interface StandbyPeerView {
+  /** Why the last heartbeat to it failed (absent after a good one), for example "the peer
+   * answers but is not in standby mode". */
+  error?: string | null;
   /** Milliseconds since its last heartbeat. */
   heard_ms_ago?: number | null;
   /** The peer's node id. */
@@ -4973,6 +4976,9 @@ export type StandbyRole = "init" | "active" | "passive";
 export interface StandbyView {
   /** `cluster.standby.dead_after_ms`. */
   dead_after_ms: number;
+  /** This node was promoted with `force` while the peer did not answer: the witnesses do
+   * not demote it until the peer is heard again. */
+  forced: boolean;
   /** This node's id. */
   node: string;
   /** The peer. */

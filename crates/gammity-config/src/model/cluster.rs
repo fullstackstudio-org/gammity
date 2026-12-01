@@ -35,6 +35,7 @@ default_value!(dead_after_ms: u32 = 4000);
 default_value!(lease_ms: u32 = 3000);
 default_value!(standby_dead_after_ms: u32 = 1500);
 default_value!(standby_priority: u32 = 100);
+default_value!(standby_preempt_delay_ms: u32 = 30_000);
 
 /// Shortest allowed `cluster.lease_ms`.
 pub const MIN_LEASE_MS: u32 = 1000;
@@ -149,7 +150,10 @@ pub struct Cluster {
 pub const MAX_STANDBY_WITNESSES: usize = 8;
 
 /// Shortest allowed `cluster.standby.dead_after_ms`.
-pub const MIN_STANDBY_DEAD_AFTER_MS: u32 = 600;
+pub const MIN_STANDBY_DEAD_AFTER_MS: u32 = 1000;
+
+/// Longest allowed `cluster.standby.preempt_delay_ms`.
+pub const MAX_STANDBY_PREEMPT_DELAY_MS: u32 = 3_600_000;
 
 /// Longest allowed `cluster.standby.dead_after_ms`.
 pub const MAX_STANDBY_DEAD_AFTER_MS: u32 = 60_000;
@@ -181,14 +185,24 @@ pub struct ClusterStandby {
     /// node stays passive).
     #[serde(default, skip_serializing_if = "is_false")]
     pub preempt: bool,
+    /// With `preempt`: how long a returning node runs, and its streams with outputs that
+    /// send only on the active node must be on air, before it asks for the role, in
+    /// milliseconds (0 to 3600000). Default: 30000.
+    #[serde(
+        default = "standby_preempt_delay_ms::get",
+        skip_serializing_if = "standby_preempt_delay_ms::is"
+    )]
+    #[schemars(transform = standby_preempt_delay_ms::schema)]
+    #[schemars(range(max = 3_600_000))]
+    pub preempt_delay_ms: u32,
     /// The peer is down when its heartbeat has not been answered for this long, in
-    /// milliseconds (600 to 60000). Default: 1500.
+    /// milliseconds (1000 to 60000). Default: 1500.
     #[serde(
         default = "standby_dead_after_ms::get",
         skip_serializing_if = "standby_dead_after_ms::is"
     )]
     #[schemars(transform = standby_dead_after_ms::schema)]
-    #[schemars(range(min = 600, max = 60_000))]
+    #[schemars(range(min = 1000, max = 60_000))]
     pub dead_after_ms: u32,
     /// Things a node must reach before it takes the active role from a peer it cannot hear
     /// (at most 8): `tcp://host:port` (a TCP connect) or an `http://` / `https://` URL (a GET

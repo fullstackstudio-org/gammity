@@ -206,7 +206,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         // A hot-standby pair (task 15.12): the outputs that send only on the active node
         // and the Simulcrypt channels follow the pair's active gate.
         if let Some(sb) = c.standby() {
-            engine.set_standby(sb.gates(), sb.active());
+            engine.set_standby(sb.gates(), sb.active(), sb.hold());
+            play.set_standby_hold(sb.hold());
         }
     }
     let mut monitoring =

@@ -31,10 +31,12 @@ All notable changes to gammity are documented in this file. The format is based 
   for its peer, both starting together elect by `priority` then node id, a node that cannot hear its peer becomes
   active only while a majority of its `witness` targets (`tcp://host:port` or an HTTP URL) answers (an isolated
   active node steps down), two actives after a partition resolve to the higher rank, and a returning node stays
-  passive unless `preempt` (then the active node hands over first). `outputs[].standby` (`active_only`/`always`)
+  passive unless `preempt` (after `preempt_delay_ms`, default 30 s, with its gated streams on air; the active node
+  hands over first and the other waits until its session outputs have stopped). `outputs[].standby` (`active_only`/`always`)
   overrides the default per output. Simulcrypt ECMG channels connect only on the active node (the ECMG link shows
-  `standby` on the passive one). `POST /api/v1/cluster/standby/switch` moves the role by hand (demote, then promote;
-  refused while the peer is down unless `force`), `GET /api/v1/cluster/standby` and `standby` in
+  `standby` on the passive one); in a pair `cas[].fail: "open"` is not honoured (never clear on the passive node), and
+  HTTP-TS and link pulls of Simulcrypt-scrambled streams answer `503 standby_passive` with `Retry-After` there. `POST /api/v1/cluster/standby/switch` moves the role by hand (demote, then promote;
+  refused while the peer is down unless `force`, which then holds against down witnesses until the peer is heard), `GET /api/v1/cluster/standby` and `standby` in
   `GET /api/v1/cluster` show the pair, the alert events `standby_active` and `standby_passive` and the metrics
   `gammity_cluster_standby_active`, `_state`, `_peer_up` and `_transitions_total` report it.
   `gammity cluster status --exit-code` exits 0/3/4 for active/passive/undecided for a keepalived `vrrp_script`

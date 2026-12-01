@@ -8,11 +8,15 @@
 #   - interface and virtual_ipaddress (the same virtual address on both nodes);
 #   - unicast_src_ip / unicast_peer (this node and the other node), or remove both blocks to
 #     use multicast VRRP adverts;
-#   - the token file (an API token of gammity, any dashboard role):
+#   - the URL: the loopback address and port of gammity's api listener on this node (the
+#     script never reads gammity's config file, so keepalived needs no access to it);
+#   - the token file: a read-only API token for the script:
 #       gammity token create --name keepalived --role observer
-#     prints the token once and the `api_tokens` entry to add to gammity.json on this node;
-#     write the token alone into /etc/gammity/keepalived.token, readable by the script user
-#     only (chmod 0600, chown keepalived_script).
+#     prints the token once and the `api_tokens` entry to add to gammity.json on this node
+#     (role `observer`: it can read the status and change nothing). Write the token alone
+#     into /etc/keepalived/gammity.token, owned by the script user and readable by it only:
+#       install -m 0600 -o keepalived_script -g keepalived_script /dev/null /etc/keepalived/gammity.token
+#     and then put the token into that file with an editor.
 #
 # How it works: both nodes have the same priority (100). The script exits 0 on the active
 # gammity node, 3 on the passive one, 4 while gammity decides and 1 when gammity does not
@@ -31,7 +35,8 @@ global_defs {
 }
 
 vrrp_script gammity_active {
-    script "/usr/local/bin/gammity cluster status --exit-code -c /etc/gammity/gammity.json --token-file /etc/gammity/keepalived.token"
+    # --url: gammity's api listener on this node; the script never reads gammity's config.
+    script "/usr/local/bin/gammity cluster status --exit-code --url http://127.0.0.1:8000 --token-file /etc/keepalived/gammity.token"
     interval 1      # seconds between checks
     timeout 2       # a check that hangs counts as failed
     rise 1          # one success is enough: gammity already decided

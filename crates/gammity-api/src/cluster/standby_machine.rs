@@ -19,8 +19,15 @@
 //! - **Both passive** while they hear each other: the one that did not hand the role over by
 //!   hand (`yielded`) becomes active; when neither did, the higher rank.
 //! - **Preempt**: a returning node with `preempt` that outranks the active peer reports
-//!   `wants_preempt`; the active peer hands over (becomes passive), and the returning node,
-//!   seeing a passive peer that ranks lower, becomes active. There are never two actives.
+//!   `wants_preempt` once it has run for `preempt_delay_ms` and its gated streams are on air
+//!   ([`Machine::set_ready`]); the active peer hands over (becomes passive), and the
+//!   returning node, seeing a passive peer that ranks lower, becomes active. There are never
+//!   two actives.
+//! - **Settling**: a node that stops being active reports `settled: false` for `settle_ms`
+//!   (the time its session outputs need to end their sessions); a peer never takes the role
+//!   from a passive node that has not settled, so a destination never sees two publishers.
+//! - **Forced**: a promotion with `force` ([`Machine::force_promote`]) is not undone by the
+//!   witnesses while the peer stays unheard; once the peer is heard the normal rules apply.
 //! - **By hand** ([`Machine::demote`], [`Machine::promote`]): the switch demotes the active
 //!   node first (it marks itself `yielded`, so it does not take the role back by rank) and
 //!   then promotes the other. A yielded node forgets it once the peer is active or gone.
@@ -80,6 +87,14 @@ pub struct Report {
     /// is not taken for its current state.
     #[serde(default)]
     pub seq: u64,
+    /// `false` for `settle_ms` after the node stopped being active: its session outputs
+    /// may still be ending their sessions.
+    #[serde(default = "settled_default")]
+    pub settled: bool,
+}
+
+fn settled_default() -> bool {
+    true
 }
 
 /// The witness check as the driver judges it.
@@ -174,6 +189,10 @@ pub struct Params {
     pub preempt: bool,
     /// `dead_after_ms`.
     pub dead_after_ms: u64,
+    /// `preempt_delay_ms`: how long a returning node runs before it asks for the role.
+    pub preempt_delay_ms: u64,
+    /// How long a node that stopped being active reports itself unsettled.
+    pub settle_ms: u64,
 }
 
 /// Whether `(pa, ia)` ranks above `(pb, ib)`: higher priority, then the lower id.
@@ -197,6 +216,13 @@ pub struct Machine {
     /// Started while the peer was active (a returning node): may preempt.
     returning: bool,
     wants_preempt: bool,
+    /// Promoted with `force`: the witnesses do not demote it while the peer is unheard.
+    forced: bool,
+    /// Until when the node reports itself unsettled.
+    settle_until: u64,
+    settled: bool,
+    /// The streams that send only on the active node are on air (for preempt).
+    ready: bool,
     last: Option<Change>,
 }
 
@@ -216,8 +242,24 @@ impl Machine {
             seq: 0,
             returning: false,
             wants_preempt: false,
+            forced: false,
+            settle_until: 0,
+            settled: true,
+            ready: false,
             last: None,
         }
+    }
+
+    /// Whether this node's gated streams are on air (a returning node asks for the role
+    /// only then).
+    pub fn set_ready(&mut self, ready: bool) {
+        self.ready = ready;
+    }
+
+    /// Whether the node was promoted with `force` and the peer has not been heard since.
+    #[must_use]
+    pub fn forced(&self) -> bool {
+        self.forced
     }
 
     /// Takes new settings (priority, preempt and `dead_after_ms` apply live).
@@ -285,6 +327,7 @@ impl Machine {
             wants_preempt: self.wants_preempt,
             incarnation: self.incarnation,
             seq: self.seq,
+            settled: self.settled,
         }
     }
 
@@ -315,9 +358,23 @@ impl Machine {
         )
     }
 
+    /// Whether a returning node asks for the role now.
+    fn may_preempt(&self, peer: &Report, now_ms: u64) -> bool {
+        self.returning
+            && self.params.preempt
+            && self.outranks_peer(peer)
+            && self.ready
+            && now_ms.saturating_sub(self.started_ms) >= self.params.preempt_delay_ms
+    }
+
     fn set(&mut self, to: Role, reason: Reason, now_ms: u64) -> Option<Change> {
         if to == self.role {
             return None;
+        }
+        if self.role == Role::Active {
+            self.forced = false;
+            self.settle_until = now_ms.saturating_add(self.params.settle_ms);
+            self.settled = self.params.settle_ms == 0;
         }
         let change = Change {
             from: self.role,
@@ -339,14 +396,22 @@ impl Machine {
     /// Applies the rules at `now_ms` with the witness check `witness`; the change, if any.
     pub fn step(&mut self, now_ms: u64, witness: Witness) -> Option<Change> {
         let alive = self.peer_alive(now_ms);
+        if now_ms >= self.settle_until {
+            self.settled = true;
+        }
+        if alive {
+            self.forced = false;
+        }
         let peer = if alive { self.peer.clone() } else { None };
         match (self.role, peer) {
             (Role::Init, Some(p)) => match p.role {
                 Role::Active => {
                     self.returning = true;
-                    self.wants_preempt = self.params.preempt && self.outranks_peer(&p);
+                    self.wants_preempt = self.may_preempt(&p, now_ms);
                     self.set(Role::Passive, Reason::PeerActive, now_ms)
                 }
+                // A peer that just stopped being active: wait until it settled.
+                Role::Passive if !p.settled => None,
                 Role::Passive => self.set(Role::Active, Reason::PeerPassive, now_ms),
                 Role::Init => {
                     if self.outranks_peer(&p) {
@@ -376,7 +441,7 @@ impl Machine {
                 _ => None,
             },
             (Role::Active, None) => {
-                if witness == Witness::Down {
+                if witness == Witness::Down && !self.forced {
                     self.set(Role::Passive, Reason::Isolated, now_ms)
                 } else {
                     None
@@ -385,12 +450,11 @@ impl Machine {
             (Role::Passive, Some(p)) => match p.role {
                 Role::Active => {
                     self.yielded = false;
-                    self.wants_preempt =
-                        self.returning && self.params.preempt && self.outranks_peer(&p);
+                    self.wants_preempt = self.may_preempt(&p, now_ms);
                     None
                 }
                 Role::Passive => {
-                    if self.yielded {
+                    if self.yielded || !p.settled {
                         None
                     } else if p.yielded {
                         self.set(Role::Active, Reason::PeerYielded, now_ms)
@@ -438,6 +502,14 @@ impl Machine {
     pub fn promote(&mut self, now_ms: u64) -> Option<Change> {
         self.set(Role::Active, Reason::ManualPromote, now_ms)
     }
+
+    /// Promotes this node by hand with `force` while the peer does not answer: the
+    /// witnesses do not demote it until the peer is heard again.
+    pub fn force_promote(&mut self, now_ms: u64) -> Option<Change> {
+        let change = self.set(Role::Active, Reason::ManualPromote, now_ms);
+        self.forced = true;
+        change
+    }
 }
 
 #[cfg(test)]
@@ -453,9 +525,16 @@ mod tests {
                 priority,
                 preempt,
                 dead_after_ms: DEAD,
+                preempt_delay_ms: 0,
+                settle_ms: 0,
             },
             0,
         )
+    }
+
+    fn ready(mut m: Machine) -> Machine {
+        m.set_ready(true);
+        m
     }
 
     fn report(id: &str, role: Role, priority: u32) -> Report {
@@ -467,12 +546,115 @@ mod tests {
             wants_preempt: false,
             incarnation: 0,
             seq: 0,
+            settled: true,
         }
     }
 
     fn heard(m: &mut Machine, r: Report, now: u64) -> Option<Change> {
         m.observe(r, now);
         m.step(now, Witness::Up)
+    }
+
+    #[test]
+    fn a_forced_promotion_holds_against_down_witnesses_until_the_peer_is_heard() {
+        for witness in [Witness::Down, Witness::Unknown] {
+            let mut m = machine("a", 100, false);
+            m.step(DEAD, Witness::Down);
+            assert_eq!(m.role(), Role::Passive);
+            let c = m.force_promote(DEAD + 100).unwrap();
+            assert_eq!(c.to, Role::Active);
+            assert!(m.forced());
+            for t in (DEAD + 200..DEAD + 10_000).step_by(100) {
+                assert_eq!(m.step(t, witness), None, "{witness:?} at {t}");
+            }
+            // The peer is heard: normal rules again (it is active and ranks higher).
+            let c = heard(&mut m, report("b", Role::Active, 500), DEAD + 10_000).unwrap();
+            assert_eq!(c.reason, Reason::DualActive);
+            assert!(!m.forced());
+        }
+        // Without force the isolated active node steps down.
+        let mut m = machine("a", 100, false);
+        m.step(DEAD, Witness::Down);
+        m.promote(DEAD + 100);
+        assert_eq!(
+            m.step(DEAD + 200, Witness::Down).unwrap().reason,
+            Reason::Isolated
+        );
+    }
+
+    #[test]
+    fn preempt_waits_for_the_delay_and_the_streams() {
+        let params = Params {
+            id: "a".into(),
+            priority: 500,
+            preempt: true,
+            dead_after_ms: DEAD,
+            preempt_delay_ms: 30_000,
+            settle_ms: 0,
+        };
+        let mut a = Machine::new(params, 0);
+        let b = report("b", Role::Active, 100);
+        heard(&mut a, b.clone(), 100);
+        assert_eq!(a.role(), Role::Passive);
+        assert!(!a.report().wants_preempt, "not before the delay");
+        heard(&mut a, b.clone(), 30_000);
+        assert!(
+            !a.report().wants_preempt,
+            "not before the streams are on air"
+        );
+        a.set_ready(true);
+        heard(&mut a, b.clone(), 29_000);
+        assert!(!a.report().wants_preempt, "still inside the delay");
+        heard(&mut a, b, 30_100);
+        assert!(a.report().wants_preempt);
+    }
+
+    #[test]
+    fn a_hand_over_waits_until_the_old_active_settled() {
+        let settle = |id: &str, priority: u32, preempt: bool| {
+            let mut m = Machine::new(
+                Params {
+                    id: id.into(),
+                    priority,
+                    preempt,
+                    dead_after_ms: DEAD,
+                    preempt_delay_ms: 0,
+                    settle_ms: 400,
+                },
+                0,
+            );
+            m.set_ready(true);
+            m
+        };
+        let mut a = settle("a", 500, true);
+        let mut b = settle("b", 100, false);
+        b.step(DEAD, Witness::Up);
+        heard(&mut a, b.report(), 2000);
+        assert!(a.report().wants_preempt);
+        assert_eq!(
+            heard(&mut b, a.report(), 2000).unwrap().reason,
+            Reason::Preempted
+        );
+        assert!(!b.report().settled);
+        // Not yet: the old active may still hold its sessions.
+        assert_eq!(heard(&mut a, b.report(), 2100), None);
+        assert_eq!(a.role(), Role::Passive);
+        b.step(2400, Witness::Up);
+        assert!(b.report().settled);
+        let c = heard(&mut a, b.report(), 2400).unwrap();
+        assert_eq!((c.to, c.reason), (Role::Active, Reason::Preempt));
+        // A yielded node is waited for the same way.
+        let mut x = settle("x", 500, false);
+        let mut y = settle("y", 100, false);
+        heard(&mut x, y.report(), 10);
+        heard(&mut y, x.report(), 10);
+        x.demote(1000);
+        assert_eq!(heard(&mut y, x.report(), 1100), None);
+        x.step(1400, Witness::Up);
+        assert_eq!(
+            heard(&mut y, x.report(), 1400).unwrap().reason,
+            Reason::PeerYielded
+        );
     }
 
     #[test]
@@ -599,7 +781,7 @@ mod tests {
 
     #[test]
     fn preempt_hands_over_without_two_actives() {
-        let mut a = machine("a", 500, true);
+        let mut a = ready(machine("a", 500, true));
         let mut b = machine("b", 100, false);
         b.step(DEAD, Witness::Up);
         assert_eq!(b.role(), Role::Active);
@@ -616,7 +798,7 @@ mod tests {
         assert!(!a.report().wants_preempt);
         assert_eq!(heard(&mut b, a.report(), 2300), None);
         // A lower-ranked returning node with preempt does not ask.
-        let mut low = machine("c", 50, true);
+        let mut low = ready(machine("c", 50, true));
         heard(&mut low, report("d", Role::Active, 100), 100);
         assert!(!low.report().wants_preempt);
         // A passive peer that asks but ranks lower is ignored.

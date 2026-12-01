@@ -328,6 +328,7 @@ impl SimulcryptService {
         taken: &[u16],
         stats: Arc<ScrambleStats>,
     ) -> Scrambling {
+        let pair = self.active().is_some();
         let entries = self.lock();
         let mut warnings = Vec::new();
         let mut used: Vec<u16> = taken.to_vec();
@@ -387,7 +388,9 @@ impl SimulcryptService {
                         .map(|(pid, private, _)| (*pid, private.clone())),
                 },
                 access_criteria: hex_bytes(&sc.access_criteria).filter(|a| !a.is_empty()),
-                fail_open: e.config.fail == CasFail::Open,
+                // In a hot-standby pair never clear: the ECMG is connected on the active
+                // node only, so `fail: "open"` would send clear on the passive one.
+                fail_open: e.config.fail == CasFail::Open && !pair,
                 emm: emm.map(|(_, _, kbps)| (e.emm_tx.clone(), kbps)),
             });
         }
@@ -420,6 +423,7 @@ impl SimulcryptService {
         taken: &[u16],
         emm_stats: Arc<ScrambleStats>,
     ) -> MuxScrambling {
+        let pair = self.active().is_some();
         let entries = self.lock();
         let mut used: Vec<u16> = taken.to_vec();
         let mut emm_ids: Vec<&str> = Vec::new();
@@ -503,7 +507,7 @@ impl SimulcryptService {
                         emm: None,
                     },
                     access_criteria: hex_bytes(&sc.access_criteria).filter(|a| !a.is_empty()),
-                    fail_open: e.config.fail == CasFail::Open,
+                    fail_open: e.config.fail == CasFail::Open && !pair,
                     emm: None,
                 });
             }

@@ -1737,10 +1737,10 @@
       "properties": {
         "dead_after_ms": {
           "default": 1500,
-          "description": "The peer is down when its heartbeat has not been answered for this long, in\nmilliseconds (600 to 60000). Default: 1500.",
+          "description": "The peer is down when its heartbeat has not been answered for this long, in\nmilliseconds (1000 to 60000). Default: 1500.",
           "format": "uint32",
           "maximum": 60000,
-          "minimum": 600,
+          "minimum": 1000,
           "type": "integer"
         },
         "peer": {
@@ -1750,6 +1750,14 @@
         "preempt": {
           "description": "A node that comes back takes the active role from a peer that ranks lower (the peer\nhands it over first, so there are never two actives). Default: false (a returning\nnode stays passive).",
           "type": "boolean"
+        },
+        "preempt_delay_ms": {
+          "default": 30000,
+          "description": "With `preempt`: how long a returning node runs, and its streams with outputs that\nsend only on the active node must be on air, before it asks for the role, in\nmilliseconds (0 to 3600000). Default: 30000.",
+          "format": "uint32",
+          "maximum": 3600000,
+          "minimum": 0,
+          "type": "integer"
         },
         "priority": {
           "default": 100,

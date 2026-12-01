@@ -109,6 +109,24 @@ pub(crate) async fn serve(
             "the transport stream of this stream is not shared with you",
         );
     }
+    // A passive node of a hot-standby pair does not serve Simulcrypt-scrambled streams: its
+    // ECMs come from the active node only (task 15.12).
+    if api
+        .cluster()
+        .and_then(|c| c.standby())
+        .is_some_and(|sb| sb.hold().holds(&stream.id))
+    {
+        let mut r = refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "standby_passive",
+            "this node is the passive node of a hot-standby pair; pull from the active node",
+        );
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(gammity_core::gate::STANDBY_RETRY_AFTER_S),
+        );
+        return r;
+    }
     let address = client_ip(&request, &config.http.trusted_proxies);
     let max = usize::try_from(peer.max_streams).unwrap_or(usize::MAX);
     // What the peer gets: the filter of the stream's `link` output and the peer's own.

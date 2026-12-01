@@ -825,3 +825,26 @@ async fn a_passive_standby_output_sends_nothing_and_resumes_at_once() {
     feeder.abort();
     sup.shutdown().await;
 }
+
+/// `source_address` (task 15.12): the datagrams leave with it. Linux only: there the whole
+/// of 127.0.0.0/8 is local, so 127.0.0.2 can be bound without configuring anything.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_address_is_the_source_of_the_datagrams() {
+    let (sock, port) = receiver().await;
+    let cfg = udp_config(port, serde_json::json!({ "source_address": "127.0.0.2" }));
+    let (spec_out, _stats) = udp_spec(&cfg);
+    let source = MockSourceFactory::new("mock://udp-source-address");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    let data = read_fixture("h264_aac_spts.ts");
+    feed_once(&source, &data).await;
+    let mut buf = vec![0u8; 65536];
+    let (_, from) = tokio::time::timeout(WAIT, sock.recv_from(&mut buf))
+        .await
+        .expect("a datagram")
+        .unwrap();
+    assert_eq!(from.ip(), std::net::IpAddr::from([127, 0, 0, 2]));
+    sup.shutdown().await;
+}

@@ -452,6 +452,10 @@ pub struct StandbyPeerView {
     /// Milliseconds since its last heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard_ms_ago: Option<u64>,
+    /// Why the last heartbeat to it failed (absent after a good one), for example "the peer
+    /// answers but is not in standby mode".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One witness of a hot-standby pair.
@@ -484,6 +488,9 @@ pub struct StandbyView {
     pub dead_after_ms: u64,
     /// This node handed the role over by hand and does not take it back by rank.
     pub yielded: bool,
+    /// This node was promoted with `force` while the peer did not answer: the witnesses do
+    /// not demote it until the peer is heard again.
+    pub forced: bool,
     /// The peer.
     pub peer: StandbyPeerView,
     /// The witnesses (empty when none are configured).

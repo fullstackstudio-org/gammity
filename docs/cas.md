@@ -534,3 +534,14 @@ CA data of its input.
 DVB-CSA (CSA1) and BISS with a fixed key are cryptographically weak. Treat BISS as protection against casual
 reception, not as secure encryption. newcamd and the EMMG protocol have no real authentication; run them on trusted
 networks.
+
+## Simulcrypt in a hot-standby pair
+
+On the two nodes of a hot-standby pair (`cluster.standby`, see
+[cluster.md](cluster.md#simulcrypt-in-a-pair)) only the active node connects to the ECMG, so an ECMG channel never has
+two SCS sessions. Both nodes run the scrambled streams; the passive one scrambles with control words no ECM carries.
+`cas[].fail: "open"` is not honoured in a pair (every Simulcrypt stream is fail-closed until its ECMs arrive), so the
+passive node never sends a scrambled stream in clear, and pull requests for it (HTTP-TS, gammity link) answer
+`503 standby_passive` with `Retry-After` there. After a switch the new active node connects to the ECMG; the stream
+carries ECMs again from the next crypto period on (keep `ecmg.cp_s` short where switches must be quick). The DVR of the
+passive node records the stream without ECMs: that part of its archive cannot be descrambled.

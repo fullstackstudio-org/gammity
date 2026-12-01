@@ -1348,6 +1348,13 @@ async fn standby_demote(
     let Ok(hand) = serde_json::from_slice::<standby::HandBody>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid demote");
     };
+    if hand.from.id != sender {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "the report names another node",
+        );
+    }
     json_answer(&sb.on_demote(hand.from, Some(&api)).await)
 }
 
@@ -1365,6 +1372,13 @@ async fn standby_promote(
     let Ok(hand) = serde_json::from_slice::<standby::HandBody>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid promote");
     };
+    if hand.from.id != sender {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "the report names another node",
+        );
+    }
     match sb.on_promote(hand.from, Some(&api)) {
         Ok(report) => json_answer(&report),
         Err(e) => refuse(StatusCode::CONFLICT, "peer_active", &e),

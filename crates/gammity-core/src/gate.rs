@@ -137,6 +137,57 @@ impl SendGate {
     }
 }
 
+/// The streams a passive node of a hot-standby pair does not serve to pull clients (task
+/// 15.12): the Simulcrypt-scrambled ones. Their ECMG channel is connected on the active node
+/// only, so on the passive node they are scrambled with control words no ECM carries; play
+/// and link requests for them answer `503 standby_passive` there, so clients and balancers
+/// go to the active node. Cheap to clone; clones share state. [`StandbyHold::none`] (every
+/// node outside a pair) holds nothing.
+#[derive(Debug, Clone, Default)]
+pub struct StandbyHold(Option<Arc<HoldInner>>);
+
+#[derive(Debug)]
+struct HoldInner {
+    active: tokio::sync::watch::Receiver<bool>,
+    streams: arc_swap::ArcSwap<std::collections::HashSet<String>>,
+}
+
+impl StandbyHold {
+    /// Holds nothing.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// Holds the streams of [`StandbyHold::set_streams`] while `active` is `false`.
+    #[must_use]
+    pub fn new(active: tokio::sync::watch::Receiver<bool>) -> Self {
+        Self(Some(Arc::new(HoldInner {
+            active,
+            streams: arc_swap::ArcSwap::from_pointee(std::collections::HashSet::new()),
+        })))
+    }
+
+    /// The streams (and multiplexes) that are held while passive: the Simulcrypt-scrambled
+    /// ones of the applied config.
+    pub fn set_streams(&self, streams: impl IntoIterator<Item = String>) {
+        if let Some(inner) = &self.0 {
+            inner.streams.store(Arc::new(streams.into_iter().collect()));
+        }
+    }
+
+    /// Whether a pull request for `stream` must be refused now.
+    #[must_use]
+    pub fn holds(&self, stream: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|i| !*i.active.borrow() && i.streams.load().contains(stream))
+    }
+}
+
+/// The `Retry-After` of a `503 standby_passive`, in seconds.
+pub const STANDBY_RETRY_AFTER_S: u32 = 2;
+
 /// How often [`SendGate::opened`] and [`SendGate::closed_for`] look at the deadline.
 pub const POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -264,6 +315,21 @@ mod tests {
         gates.update(|_| None);
         assert!(!g.is_open());
         assert_eq!(gates.snapshot(), [("tv/mc".to_owned(), CLOSED)]);
+    }
+
+    #[test]
+    fn a_standby_hold_refuses_its_streams_only_while_passive() {
+        assert!(!StandbyHold::none().holds("tv"));
+        let (active, rx) = tokio::sync::watch::channel(false);
+        let hold = StandbyHold::new(rx);
+        let copy = hold.clone();
+        assert!(!hold.holds("tv"), "nothing held yet");
+        hold.set_streams(["tv".to_owned()]);
+        assert!(hold.holds("tv") && !hold.holds("radio"));
+        active.send_replace(true);
+        assert!(!hold.holds("tv"), "the active node serves");
+        active.send_replace(false);
+        assert!(copy.holds("tv"), "clones share state");
     }
 
     #[test]

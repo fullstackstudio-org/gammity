@@ -529,7 +529,7 @@ export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origi
  * after a partition heals: the one that ranks lower becomes passive at once. */
 export interface ClusterStandby {
   /** The peer is down when its heartbeat has not been answered for this long, in
-   * milliseconds (600 to 60000). Default: 1500. */
+   * milliseconds (1000 to 60000). Default: 1500. */
   dead_after_ms?: number;
   /** The other node of the pair (an id of `cluster.nodes`). */
   peer: string;
@@ -537,6 +537,10 @@ export interface ClusterStandby {
    * hands it over first, so there are never two actives). Default: false (a returning
    * node stays passive). */
   preempt?: boolean;
+  /** With `preempt`: how long a returning node runs, and its streams with outputs that
+   * send only on the active node must be on air, before it asks for the role, in
+   * milliseconds (0 to 3600000). Default: 30000. */
+  preempt_delay_ms?: number;
   /** The rank of this node when both decide at once (0 to 1000, higher wins; equal: the
    * lower node id). Default: 100. */
   priority?: number;

@@ -1130,7 +1130,17 @@ fn open_socket(p: &UdpParams) -> io::Result<std::net::UdpSocket> {
         // of a hot-standby pair binds the virtual address, task 15.12).
         bind_ip = source;
     }
-    socket.bind(&SocketAddr::new(bind_ip, 0).into())?;
+    socket
+        .bind(&SocketAddr::new(bind_ip, 0).into())
+        .map_err(|e| match p.source {
+            Some(source) if e.kind() == io::ErrorKind::AddrNotAvailable => io::Error::new(
+                e.kind(),
+                format!(
+                    "source_address {source} is not on this host ({e}); for a virtual address that moves between nodes set net.ipv4.ip_nonlocal_bind = 1 (net.ipv6.ip_nonlocal_bind for IPv6)"
+                ),
+            ),
+            _ => e,
+        })?;
     socket.connect(&p.dest.into())?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())

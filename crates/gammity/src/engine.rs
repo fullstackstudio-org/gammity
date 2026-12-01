@@ -92,6 +92,8 @@ pub struct Engine {
         Arc<gammity_core::gate::Gates>,
         tokio::sync::watch::Receiver<bool>,
     )>,
+    /// The Simulcrypt-scrambled streams a passive node of the pair does not serve.
+    standby_hold: gammity_core::gate::StandbyHold,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -183,6 +185,7 @@ impl Engine {
             link: None,
             gates: None,
             standby: None,
+            standby_hold: gammity_core::gate::StandbyHold::none(),
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -278,8 +281,10 @@ impl Engine {
         &mut self,
         gates: Arc<gammity_core::gate::Gates>,
         active: tokio::sync::watch::Receiver<bool>,
+        hold: gammity_core::gate::StandbyHold,
     ) {
         self.standby = Some((gates, active));
+        self.standby_hold = hold;
     }
 
     /// The active gate of the hot-standby pair, if any.
@@ -415,6 +420,21 @@ impl Engine {
         self.dvb.apply_before_streams(&diff, &config).await;
         self.apply_cam(&config);
         self.apply_simulcrypt(&config).await;
+        // A passive node of a standby pair refuses pulls of Simulcrypt-scrambled streams.
+        self.standby_hold.set_streams(
+            config
+                .streams
+                .iter()
+                .filter(|s| s.scramble.is_some())
+                .map(|s| s.id.clone())
+                .chain(
+                    config
+                        .multiplexes
+                        .iter()
+                        .filter(|m| m.services.iter().any(|s| s.scramble.is_some()))
+                        .map(|m| m.id.clone()),
+                ),
+        );
         // The DVR manager builds (and recovers the archives) in the background; recorders
         // pick it up when it is ready.
         self.dvr.apply(&config);
