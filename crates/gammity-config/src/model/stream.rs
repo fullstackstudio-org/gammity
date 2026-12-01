@@ -192,6 +192,7 @@ pub enum FailOn {
 pub struct Backup {
     /// How the active input is chosen. Default: `active`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "active"))]
     pub mode: Option<BackupMode>,
     /// Seconds the active input must be unavailable without a break before the stream fails
     /// over.
@@ -458,6 +459,7 @@ pub struct StreamTot {
     /// `country_region_id` (0..=63). Default: 0.
     #[serde(default, skip_serializing_if = "d::is_zero_u8")]
     #[schemars(range(min = 0, max = 63))]
+    #[schemars(extend("default" = 0))]
     pub region_id: u8,
     /// `auto` derives the current offset, the next daylight saving change and the offset after
     /// it from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without
@@ -539,6 +541,7 @@ pub struct Psi {
     /// EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is
     /// generated from the EPG and replaces the input EIT; this setting is then ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "pass"))]
     pub eit: Option<PassDrop>,
     /// CAT handling. Default: `drop`.
     #[serde(skip_serializing_if = "is_nit_default")]

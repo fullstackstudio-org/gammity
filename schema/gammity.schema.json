@@ -237,6 +237,7 @@
               "type": "null"
             }
           ],
+          "default": "ci",
           "description": "`ci` adapters: the device node the transport stream is written to and read back from,\n`/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed\non the card (see docs/cas.md). Default: `ci`."
         }
       },
@@ -386,6 +387,7 @@
       "description": "EBU R128 loudness normalisation (single pass).",
       "properties": {
         "range_lu": {
+          "default": 7,
           "description": "Target loudness range in LU. Default: 7.",
           "format": "double",
           "maximum": 20.0,
@@ -396,6 +398,7 @@
           ]
         },
         "target_lufs": {
+          "default": -23,
           "description": "Target integrated loudness in LUFS. Default: -23.",
           "format": "double",
           "maximum": -5.0,
@@ -406,6 +409,7 @@
           ]
         },
         "true_peak_db": {
+          "default": -1,
           "description": "True-peak ceiling in dBTP. Default: -1.",
           "format": "double",
           "maximum": 0.0,
@@ -451,6 +455,7 @@
               "type": "null"
             }
           ],
+          "default": "aac",
           "description": "Output codec. Default: `aac`."
         },
         "encoder_options": {
@@ -490,6 +495,7 @@
           "description": "Loudness normalisation."
         },
         "sample_rate": {
+          "default": 48000,
           "description": "Sample rate in Hz: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000 or 96000.\nDefault: 48000.",
           "format": "uint32",
           "minimum": 0,
@@ -891,6 +897,7 @@
               "type": "null"
             }
           ],
+          "default": "active",
           "description": "How the active input is chosen. Default: `active`."
         },
         "no_data_after_ms": {
@@ -1099,6 +1106,7 @@
           "description": "A box behind the text."
         },
         "color": {
+          "default": "#ffffff",
           "description": "Text colour as `#rrggbb`. Default: `#ffffff`.",
           "type": [
             "string",
@@ -1113,6 +1121,7 @@
           ]
         },
         "format": {
+          "default": "%H:%M:%S",
           "description": "Clock format with `%H %M %S %Y %m %d %y %e %j %a %A %b %B %p %I %Z %z %%` (`type: \"time\"`).\nDefault: `%H:%M:%S`.",
           "type": [
             "string",
@@ -1146,9 +1155,11 @@
               "type": "null"
             }
           ],
+          "default": "bottom",
           "description": "Where the text sits. Default: `bottom`."
         },
         "size": {
+          "default": 36,
           "description": "Text height in pixels of a 1080-line picture (scaled for other sizes). Default: 36.",
           "format": "uint32",
           "maximum": 400,
@@ -1166,6 +1177,7 @@
           ]
         },
         "timezone": {
+          "default": "local",
           "description": "Time zone of the clock: `utc`, `local` or an IANA name such as `Europe/Amsterdam`\n(`type: \"time\"`). Default: `local`.",
           "type": [
             "string",
@@ -1173,6 +1185,7 @@
           ]
         },
         "track": {
+          "default": "auto",
           "description": "Which subtitles to show (`type: \"subtitles\"`): `auto` (the first track) or a language code\nof three lowercase letters. Default: `auto`.",
           "type": [
             "string",
@@ -1194,6 +1207,7 @@
       "description": "A box drawn behind a burned-in text.",
       "properties": {
         "color": {
+          "default": "#000000",
           "description": "Colour as `#rrggbb`. Default: `#000000`.",
           "type": [
             "string",
@@ -1201,6 +1215,7 @@
           ]
         },
         "opacity": {
+          "default": 0.5,
           "description": "Opacity from 0 to 1. Default: 0.5.",
           "format": "double",
           "maximum": 1.0,
@@ -1211,6 +1226,7 @@
           ]
         },
         "padding": {
+          "default": 4,
           "description": "Space between the text and the edge of the box, in pixels. Default: 4.",
           "format": "uint32",
           "maximum": 200,
@@ -1800,6 +1816,7 @@
           "type": "string"
         },
         "preempt": {
+          "default": false,
           "description": "A node that comes back takes the active role from a peer that ranks lower (the peer\nhands it over first, so there are never two actives). Default: false (a returning\nnode stays passive).",
           "type": "boolean"
         },
@@ -2440,6 +2457,7 @@
               ]
             },
             "failover_after": {
+              "default": 3,
               "description": "Failures in a row (time-outs or empty answers) after which the next softcam takes over.\nA lost connection switches at once. Default: 3.",
               "format": "uint32",
               "maximum": 100,
@@ -2460,6 +2478,7 @@
               "description": "What to do with packets that cannot be descrambled. Default: `drop`."
             },
             "return_after_s": {
+              "default": 30,
               "description": "Seconds an earlier softcam must be connected and healthy before it takes over again\n(also how long a failing softcam is left out). Default: 30; at least 10, so a softcam\nthat keeps failing cannot flap the input back and forth.",
               "format": "uint32",
               "maximum": 3600,
@@ -3312,9 +3331,11 @@
               "type": "null"
             }
           ],
+          "default": "utf8",
           "description": "Text encoding. Built-in default: `utf8`."
         },
         "language": {
+          "default": "eng",
           "description": "Language of the event texts (ISO 639-2). Built-in default: `eng`.",
           "type": [
             "string",
@@ -3322,6 +3343,7 @@
           ]
         },
         "max_bitrate_kbps": {
+          "default": 100,
           "description": "Upper bound of the EIT bitrate in kbit/s. Built-in default: 100.",
           "format": "uint32",
           "minimum": 1,
@@ -3331,6 +3353,7 @@
           ]
         },
         "present_following": {
+          "default": true,
           "description": "Generate EIT present/following. Built-in default: true.",
           "type": [
             "boolean",
@@ -3338,6 +3361,7 @@
           ]
         },
         "schedule": {
+          "default": true,
           "description": "Generate EIT schedule. Built-in default: true.",
           "type": [
             "boolean",
@@ -3345,6 +3369,7 @@
           ]
         },
         "schedule_days": {
+          "default": 3,
           "description": "Number of days of schedule. Built-in default: 3.",
           "format": "uint32",
           "maximum": 14,
@@ -3458,6 +3483,7 @@
           ]
         },
         "days": {
+          "default": 7,
           "description": "`eit` only: number of days ahead to keep (default 7).",
           "format": "uint32",
           "maximum": 14,
@@ -3507,6 +3533,7 @@
           "type": "integer"
         },
         "schedule": {
+          "default": true,
           "description": "`eit` only: also collect the schedule tables (default true).",
           "type": [
             "boolean",
@@ -3540,6 +3567,7 @@
               "type": "null"
             }
           ],
+          "default": "both",
           "description": "`eit` only: which tables to collect (default `both`)."
         },
         "timeout_s": {
@@ -3723,6 +3751,7 @@
           "description": "JSON events posted to a URL.",
           "properties": {
             "content_type": {
+              "default": "application/json",
               "description": "`Content-Type` of the request body. Default: `application/json`.",
               "type": [
                 "string",
@@ -4061,6 +4090,7 @@
               "type": "integer"
             },
             "subject": {
+              "default": "[gammity] {{event}}: {{stream}}",
               "description": "Template of the subject, with `{{field}}` placeholders; the first event of a message\ndecides it. Default: `[gammity] {{event}}: {{stream}}`.",
               "type": [
                 "string",
@@ -4908,6 +4938,7 @@
           "type": "array"
         },
         "metrics_public": {
+          "default": false,
           "description": "Serve `/metrics` (Prometheus) on listeners with the `play` role without any\nauthentication. Off by default: `/metrics` is then only served on listeners with the\n`api` role, to API tokens and users of any dashboard role (and to localhost while no\nusers are configured).",
           "type": "boolean"
         },
@@ -5166,6 +5197,7 @@
               "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -5284,6 +5316,7 @@
               "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -5325,10 +5358,12 @@
           "description": "HLS playlist.",
           "properties": {
             "abr": {
+              "default": false,
               "description": "Adaptive variant choice: when segments download at less than 1.2 times real time for\nthree segments in a row, play the next lower variant of the master playlist; go back\nup after a healthy minute. Off by default (the configured `variant` is kept).",
               "type": "boolean"
             },
             "cache_buster": {
+              "default": false,
               "description": "When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get\npast a cache. Never done to a URL that has a query (it may be signed). Off by default.",
               "type": "boolean"
             },
@@ -5411,6 +5446,7 @@
               "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -5607,6 +5643,7 @@
               "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -5701,6 +5738,7 @@
               "type": "integer"
             },
             "timeout_s": {
+              "default": 10,
               "description": "Seconds without data before the input counts as failed, and the RTSP response\ntimeout. Default: 10.",
               "format": "uint32",
               "minimum": 1,
@@ -5812,6 +5850,7 @@
               "description": "Access policy for publishers of this input; replaces `auth.publish`. Only `allow`,\n`deny` and `backend` apply; `token`, `user` and `password` of the stream key's query\nreach the backend."
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -5908,6 +5947,7 @@
               "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -5976,6 +6016,7 @@
               ]
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed.",
               "format": "uint32",
               "minimum": 1,
@@ -6019,6 +6060,7 @@
               ]
             },
             "device": {
+              "default": "auto",
               "description": "GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.",
               "type": [
                 "string",
@@ -6046,6 +6088,7 @@
               ]
             },
             "gop_s": {
+              "default": 2,
               "description": "Keyframe interval in seconds. Default: 2.",
               "format": "double",
               "maximum": 20.0,
@@ -6074,6 +6117,7 @@
                   "type": "null"
                 }
               ],
+              "default": "auto",
               "description": "Hardware pipeline for the encode. Default: `auto`."
             },
             "id": {
@@ -6097,6 +6141,7 @@
               ]
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -6205,6 +6250,7 @@
               ]
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -6295,6 +6341,7 @@
               "type": "string"
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed.",
               "format": "uint32",
               "minimum": 1,
@@ -6352,6 +6399,7 @@
               "type": "string"
             },
             "timeout_s": {
+              "default": 5,
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
               "minimum": 1,
@@ -6476,6 +6524,7 @@
               ]
             },
             "publisher": {
+              "default": "inline",
               "description": "Inline form: the link id of the other server. Default: `inline`.",
               "type": [
                 "string",
@@ -7358,6 +7407,7 @@
           "description": "Distance from the edge. Default: 0, 0."
         },
         "opacity": {
+          "default": 1,
           "description": "Opacity from 0 (invisible) to 1 (the PNG as it is). Default: 1.",
           "format": "double",
           "maximum": 1.0,
@@ -7376,6 +7426,7 @@
               "type": "null"
             }
           ],
+          "default": "top_right",
           "description": "Where the logo sits. Default: `top_right`."
         },
         "when": {
@@ -7387,6 +7438,7 @@
               "type": "null"
             }
           ],
+          "default": "after_resize",
           "description": "Before or after scaling. Default: `after_resize`."
         }
       },
@@ -7970,6 +8022,7 @@
           "type": "string"
         },
         "region_id": {
+          "default": 0,
           "description": "`country_region_id` (0..=63). Default: 0.",
           "format": "uint8",
           "maximum": 63,
@@ -8182,6 +8235,7 @@
               "type": "string"
             },
             "cbr_buffer_ms": {
+              "default": 200,
               "description": "With `cbr_kbps`: how long packets may wait when the stream is above the target\nbitrate before they are dropped, in milliseconds. Default: 200.",
               "format": "uint32",
               "maximum": 5000,
@@ -8506,6 +8560,7 @@
               "description": "Low-latency HLS (partial segments): present enables it, with TS and fMP4 segments;\ncannot be combined with `encryption`. Default: off."
             },
             "on_demand": {
+              "default": false,
               "description": "Run the segmenter only while someone watches: it starts at the first request for the\nplaylist or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",
               "type": "boolean"
             },
@@ -8562,6 +8617,7 @@
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
+              "default": "auto",
               "description": "Subtitle renditions (WebVTT). Default: `\"auto\"`."
             },
             "type": {
@@ -8630,6 +8686,7 @@
               "type": "integer"
             },
             "on_demand": {
+              "default": false,
               "description": "Run the segmenter only while someone watches: it starts at the first request for the\nmanifest or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",
               "type": "boolean"
             },
@@ -8686,6 +8743,7 @@
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
+              "default": "auto",
               "description": "Subtitle adaptation sets (WebVTT in fMP4). Default: `\"auto\"`."
             },
             "type": {
@@ -9237,6 +9295,7 @@
               "description": "The modulator driver."
             },
             "bandwidth_mhz": {
+              "default": 8,
               "description": "DVB-T channel bandwidth in MHz (6, 7 or 8). Default 8.",
               "format": "uint8",
               "maximum": 255,
@@ -9322,6 +9381,7 @@
               "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "symbol_rate_kbd": {
+              "default": 6900,
               "description": "DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the\nfirst generation only support 6900.",
               "format": "uint32",
               "maximum": 7100,
@@ -9515,6 +9575,7 @@
           "type": "string"
         },
         "rotate_s": {
+          "default": 0,
           "description": "A new key every `rotate_s` seconds of media (needs a provider with more than one\nkey); 0 keeps one key. Default: 0.",
           "format": "uint32",
           "minimum": 0,
@@ -9526,6 +9587,9 @@
           "description": "The protection scheme. Default: `cenc`."
         },
         "systems": {
+          "default": [
+            "clearkey"
+          ],
           "description": "The DRM systems signalled in the manifest or playlists. Default: `[\"clearkey\"]`.",
           "items": {
             "$ref": "#/$defs/DrmSystem"
@@ -9814,6 +9878,7 @@
           "description": "Which output entries point to when the request has no `?type=hls|ts`. A stream without\nthat output uses the other one."
         },
         "enabled": {
+          "default": false,
           "description": "Serve `/playlist.m3u8` and `/playlist.m3u`. Off by default: the playlist lists stream\nnames to everybody the access policy admits.",
           "type": "boolean"
         },
@@ -10156,6 +10221,7 @@
               "type": "null"
             }
           ],
+          "default": "pass",
           "description": "EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is\ngenerated from the EPG and replaces the input EIT; this setting is then ignored."
         },
         "mode": {
@@ -10383,6 +10449,7 @@
           "description": "Black picture detection."
         },
         "enabled": {
+          "default": false,
           "description": "Monitor every stream (a stream's `quality.enabled` overrides it). Default: off.",
           "type": "boolean"
         },
@@ -11109,6 +11176,7 @@
           "type": "boolean"
         },
         "data_dir": {
+          "default": "data",
           "description": "Directory for files gammity keeps itself, such as uploaded stream pictures\n(`images/`). A relative path is resolved against the directory of the config file.\nDefault: `data` next to the config file.",
           "type": [
             "string",
@@ -11126,6 +11194,7 @@
           "description": "Failover defaults for every stream; `streams[].backup` overrides them per stream.\nChanges apply to running streams without a restart."
         },
         "ffmpeg_path": {
+          "default": "ffmpeg",
           "description": "Path of the ffmpeg binary used for previews and quality monitoring. Default: `ffmpeg` from `PATH`.",
           "type": [
             "string",
@@ -11141,6 +11210,7 @@
           "type": "integer"
         },
         "manual_ad_breaks": {
+          "default": false,
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
           "type": "boolean"
         },
@@ -11874,9 +11944,11 @@
               "type": "null"
             }
           ],
+          "default": "utf8",
           "description": "Text encoding."
         },
         "language": {
+          "default": "eng",
           "description": "Language of the event texts (ISO 639-2).",
           "type": [
             "string",
@@ -11884,6 +11956,7 @@
           ]
         },
         "max_bitrate_kbps": {
+          "default": 100,
           "description": "Upper bound of the EIT bitrate in kbit/s.",
           "format": "uint32",
           "minimum": 1,
@@ -11893,6 +11966,7 @@
           ]
         },
         "present_following": {
+          "default": true,
           "description": "Generate EIT present/following.",
           "type": [
             "boolean",
@@ -11900,6 +11974,7 @@
           ]
         },
         "schedule": {
+          "default": true,
           "description": "Generate EIT schedule.",
           "type": [
             "boolean",
@@ -11907,6 +11982,7 @@
           ]
         },
         "schedule_days": {
+          "default": 3,
           "description": "Number of days of schedule.",
           "format": "uint32",
           "maximum": 14,
@@ -11939,6 +12015,7 @@
       "description": "Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
       "properties": {
         "bitrate_mbps": {
+          "default": 8,
           "description": "The bitrate the scheduler counts for the stream until its job reports a measured one,\nMbit/s. Default: 8.",
           "format": "double",
           "maximum": 10000.0,
@@ -11971,6 +12048,7 @@
           "type": "string"
         },
         "priority": {
+          "default": 0,
           "description": "Higher is placed first when capacity is short (0 to 1000). Default: 0.",
           "format": "uint32",
           "maximum": 1000,
@@ -12094,6 +12172,7 @@
           "type": "string"
         },
         "region_id": {
+          "default": 0,
           "description": "`country_region_id` (0..=63). Default: 0.",
           "format": "uint8",
           "maximum": 63,
@@ -12185,6 +12264,7 @@
               ]
             },
             "page": {
+              "default": 888,
               "description": "Teletext page, 100 to 899. Default: 888.",
               "format": "uint16",
               "maximum": 65535,
@@ -12266,6 +12346,7 @@
       "description": "`settings.subtitles`.",
       "properties": {
         "ocr": {
+          "default": false,
           "description": "With `subtitles: \"auto\"`, also offer the DVB bitmap subtitles of a stream as text\ntracks, read with OCR. Off by default: OCR costs CPU. Needs the OCR models in\n`<data_dir>/models` (`gammity models fetch`). Tracks listed with `\"source\": \"dvb\"`\nuse OCR whatever this setting says.",
           "type": "boolean"
         },
@@ -12561,6 +12642,7 @@
           "type": "integer"
         },
         "plp": {
+          "default": 0,
           "description": "PLP to extract (0 to 255). Default: 0.",
           "format": "uint8",
           "maximum": 255,
@@ -12721,6 +12803,7 @@
               "type": "null"
             }
           ],
+          "default": "copy",
           "description": "Data tracks such as SCTE-35. Default: `copy`."
         },
         "decode": {
@@ -12732,6 +12815,7 @@
               "type": "null"
             }
           ],
+          "default": "auto",
           "description": "Where the source is decoded. Default: `auto`."
         },
         "deinterlace": {
@@ -12743,6 +12827,7 @@
               "type": "null"
             }
           ],
+          "default": "auto",
           "description": "Deinterlacing. Default: `auto`."
         },
         "deinterlace_rate": {
@@ -12754,6 +12839,7 @@
               "type": "null"
             }
           ],
+          "default": "frame",
           "description": "Output rate of the deinterlacer. Default: `frame`."
         },
         "description": {
@@ -12764,6 +12850,7 @@
           ]
         },
         "device": {
+          "default": "auto",
           "description": "GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.",
           "type": [
             "string",
@@ -12792,6 +12879,7 @@
           ]
         },
         "gop_s": {
+          "default": 2,
           "description": "Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.\nDefault: 2.",
           "format": "double",
           "maximum": 20.0,
@@ -12810,6 +12898,7 @@
               "type": "null"
             }
           ],
+          "default": "auto",
           "description": "Hardware pipeline. Default: `auto`."
         },
         "id": {
@@ -12836,6 +12925,7 @@
               "type": "null"
             }
           ],
+          "default": "cpu",
           "description": "What to do with renditions that do not fit on the GPUs. Default: `cpu`."
         },
         "open_gop": {
@@ -12861,6 +12951,7 @@
               "type": "null"
             }
           ],
+          "default": "copy",
           "description": "Teletext and DVB subtitle tracks. Default: `copy`."
         }
       },
@@ -12918,6 +13009,7 @@
               "type": "null"
             }
           ],
+          "default": "copy",
           "description": "Data tracks such as SCTE-35. Default: `copy`."
         },
         "decode": {
@@ -12929,6 +13021,7 @@
               "type": "null"
             }
           ],
+          "default": "auto",
           "description": "Where the source is decoded. Default: `auto`."
         },
         "deinterlace": {
@@ -12940,6 +13033,7 @@
               "type": "null"
             }
           ],
+          "default": "auto",
           "description": "Deinterlacing. Default: `auto`."
         },
         "deinterlace_rate": {
@@ -12951,9 +13045,11 @@
               "type": "null"
             }
           ],
+          "default": "frame",
           "description": "Output rate of the deinterlacer. Default: `frame`."
         },
         "device": {
+          "default": "auto",
           "description": "GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.",
           "type": [
             "string",
@@ -12987,6 +13083,7 @@
           ]
         },
         "gop_s": {
+          "default": 2,
           "description": "Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.\nDefault: 2.",
           "format": "double",
           "maximum": 20.0,
@@ -13005,6 +13102,7 @@
               "type": "null"
             }
           ],
+          "default": "auto",
           "description": "Hardware pipeline. Default: `auto`."
         },
         "id": {
@@ -13031,6 +13129,7 @@
               "type": "null"
             }
           ],
+          "default": "cpu",
           "description": "What to do with renditions that do not fit on the GPUs. Default: `cpu`."
         },
         "open_gop": {
@@ -13078,6 +13177,7 @@
               "type": "null"
             }
           ],
+          "default": "copy",
           "description": "Teletext and DVB subtitle tracks. Default: `copy`."
         }
       },
@@ -13106,6 +13206,7 @@
           "type": "string"
         },
         "priority": {
+          "default": 0,
           "description": "Higher is placed first when capacity is short (0 to 1000). Default: 0.",
           "format": "uint32",
           "maximum": 1000,
@@ -13824,6 +13925,7 @@
           ]
         },
         "background": {
+          "default": "#000000",
           "description": "Fill colour of `resize: \"fit\"` as `#rrggbb`. Default: `#000000`.",
           "type": [
             "string",
@@ -13841,6 +13943,7 @@
           ]
         },
         "buffer_ms": {
+          "default": 2000,
           "description": "Size of the rate-control buffer in milliseconds of `max_bitrate_kbps` (or\n`bitrate_kbps`). Default: 2000.",
           "format": "uint32",
           "maximum": 30000,
@@ -13859,6 +13962,7 @@
         },
         "codec": {
           "$ref": "#/$defs/VideoCodec",
+          "default": "aac",
           "description": "Output codec."
         },
         "crf": {
@@ -13961,6 +14065,7 @@
               "type": "null"
             }
           ],
+          "default": "yuv420p",
           "description": "Pixel format; a 10-bit format makes 10-bit output. Default: `yuv420p`."
         },
         "preset": {
@@ -14007,9 +14112,11 @@
               "type": "null"
             }
           ],
+          "default": "fit",
           "description": "How the picture is fitted when both `width` and `height` are set. Default: `fit`."
         },
         "sar": {
+          "default": "1:1",
           "description": "Sample aspect ratio `N:D` of the output. Default: `1:1` (square pixels).",
           "type": [
             "string",

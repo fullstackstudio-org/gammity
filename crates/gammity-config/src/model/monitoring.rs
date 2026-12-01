@@ -456,6 +456,7 @@ pub struct WebhookExporter {
     pub template: Option<String>,
     /// `Content-Type` of the request body. Default: `application/json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "application/json"))]
     pub content_type: Option<String>,
     /// Timeout of one request, in seconds. Default: 5.
     #[serde(
@@ -719,6 +720,7 @@ pub struct EmailExporter {
     /// Template of the subject, with `{{field}}` placeholders; the first event of a message
     /// decides it. Default: `[gammity] {{event}}: {{stream}}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "[gammity] {{event}}: {{stream}}"))]
     pub subject: Option<String>,
     /// Events to send; same rules as the webhook exporter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

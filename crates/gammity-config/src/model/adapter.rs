@@ -185,6 +185,7 @@ pub struct AdapterCi {
     /// `/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed
     /// on the card (see docs/cas.md). Default: `ci`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "ci"))]
     pub ts_node: Option<CiTsNode>,
 }
 

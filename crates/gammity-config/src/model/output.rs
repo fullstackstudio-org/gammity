@@ -337,6 +337,7 @@ pub struct UdpOutput {
     /// bitrate before they are dropped, in milliseconds. Default: 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 10, max = 5000))]
+    #[schemars(extend("default" = 200))]
     pub cbr_buffer_ms: Option<u32>,
     /// Socket send buffer in KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -677,6 +678,7 @@ pub enum SubtitleInsert {
             default = "default_insert_page",
             skip_serializing_if = "is_default_insert_page"
         )]
+        #[schemars(extend("default" = 888))]
         page: u16,
         /// The track to read the text from (teletext, CEA-608, or DVB subtitles with OCR).
         from: SubtitleTrack,
@@ -860,6 +862,7 @@ pub struct HlsOutput {
     pub container: HlsContainer,
     /// Subtitle renditions (WebVTT). Default: `"auto"`.
     #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(extend("default" = "auto"))]
     pub subtitles: Subtitles,
     /// SCTE-35 ad markers in the media playlists. Default: `none`.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -875,6 +878,7 @@ pub struct HlsOutput {
     /// segment, after `idle_s` seconds without a request. For outputs that are played only
     /// now and then. Default: off (the segmenter always runs).
     #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
     pub on_demand: bool,
     /// With `on_demand`: seconds without a request after which the segmenter stops.
     /// Default: 120.
@@ -1077,6 +1081,7 @@ pub struct DashOutput {
     pub window: u32,
     /// Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`.
     #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(extend("default" = "auto"))]
     pub subtitles: Subtitles,
     /// SCTE-35 ad cues in the manifest. Default: `none`.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -1091,6 +1096,7 @@ pub struct DashOutput {
     /// segment, after `idle_s` seconds without a request. For outputs that are played only
     /// now and then. Default: off (the segmenter always runs).
     #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
     pub on_demand: bool,
     /// With `on_demand`: seconds without a request after which the segmenter stops.
     /// Default: 120.
@@ -1527,9 +1533,11 @@ pub struct ModulatorOutput {
     /// first generation only support 6900.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1000, max = 7100))]
+    #[schemars(extend("default" = 6900))]
     pub symbol_rate_kbd: Option<u32>,
     /// DVB-T channel bandwidth in MHz (6, 7 or 8). Default 8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = 8))]
     pub bandwidth_mhz: Option<u8>,
     /// Output gain of the variable gain amplifier, 0 to 255 in steps of 0.125 dB (cards that
     /// have one). High values clip the output amplifier.

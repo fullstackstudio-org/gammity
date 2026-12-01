@@ -251,9 +251,11 @@ pub struct Logo {
     pub file: String,
     /// Before or after scaling. Default: `after_resize`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "after_resize"))]
     pub when: Option<LogoWhen>,
     /// Where the logo sits. Default: `top_right`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "top_right"))]
     pub position: Option<Position>,
     /// Distance from the edge. Default: 0, 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,6 +263,7 @@ pub struct Logo {
     /// Opacity from 0 (invisible) to 1 (the PNG as it is). Default: 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(extend("default" = 1))]
     pub opacity: Option<f64>,
 }
 
@@ -282,14 +285,17 @@ pub enum BurnKind {
 pub struct BurnBox {
     /// Colour as `#rrggbb`. Default: `#000000`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "#000000"))]
     pub color: Option<String>,
     /// Opacity from 0 to 1. Default: 0.5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(extend("default" = 0.5))]
     pub opacity: Option<f64>,
     /// Space between the text and the edge of the box, in pixels. Default: 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 200))]
+    #[schemars(extend("default" = 4))]
     pub padding: Option<u32>,
 }
 
@@ -311,14 +317,17 @@ pub struct Burn {
     /// Clock format with `%H %M %S %Y %m %d %y %e %j %a %A %b %B %p %I %Z %z %%` (`type: "time"`).
     /// Default: `%H:%M:%S`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "%H:%M:%S"))]
     pub format: Option<String>,
     /// Time zone of the clock: `utc`, `local` or an IANA name such as `Europe/Amsterdam`
     /// (`type: "time"`). Default: `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "local"))]
     pub timezone: Option<String>,
     /// Which subtitles to show (`type: "subtitles"`): `auto` (the first track) or a language code
     /// of three lowercase letters. Default: `auto`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "auto"))]
     pub track: Option<String>,
     /// Font file below `<data_dir>/fonts/`. Default: the font that comes with gammity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,12 +335,15 @@ pub struct Burn {
     /// Text height in pixels of a 1080-line picture (scaled for other sizes). Default: 36.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 8, max = 400))]
+    #[schemars(extend("default" = 36))]
     pub size: Option<u32>,
     /// Text colour as `#rrggbb`. Default: `#ffffff`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "#ffffff"))]
     pub color: Option<String>,
     /// Where the text sits. Default: `bottom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "bottom"))]
     pub position: Option<Position>,
     /// Distance from the edge. Default: 0, 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,6 +461,7 @@ pub enum Video {
 #[serde(deny_unknown_fields)]
 pub struct VideoEncode {
     /// Output codec.
+    #[schemars(extend("default" = "aac"))]
     pub codec: VideoCodec,
     /// Width in pixels (even). Omit one of `width` and `height` to keep the aspect ratio;
     /// omit both to keep the source size.
@@ -461,12 +474,15 @@ pub struct VideoEncode {
     pub height: Option<u32>,
     /// How the picture is fitted when both `width` and `height` are set. Default: `fit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "fit"))]
     pub resize: Option<Resize>,
     /// Fill colour of `resize: "fit"` as `#rrggbb`. Default: `#000000`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "#000000"))]
     pub background: Option<String>,
     /// Sample aspect ratio `N:D` of the output. Default: `1:1` (square pixels).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "1:1"))]
     pub sar: Option<String>,
     /// Display aspect ratio `N:D` of the output; exclusive with `sar`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -486,6 +502,7 @@ pub struct VideoEncode {
     /// `bitrate_kbps`). Default: 2000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 50, max = 30_000))]
+    #[schemars(extend("default" = 2000))]
     pub buffer_ms: Option<u32>,
     /// Constant rate factor (`rc: "crf"`): 0 to 51 for H.264 and HEVC, 0 to 63 for AV1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -515,6 +532,7 @@ pub struct VideoEncode {
     pub interlace: Option<Interlace>,
     /// Pixel format; a 10-bit format makes 10-bit output. Default: `yuv420p`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "yuv420p"))]
     pub pix_fmt: Option<PixFmt>,
     /// Output frame rate. Default: the source rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -649,14 +667,17 @@ pub struct AudioLoudness {
     /// Target integrated loudness in LUFS. Default: -23.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -70.0, max = -5.0))]
+    #[schemars(extend("default" = -23))]
     pub target_lufs: Option<f64>,
     /// True-peak ceiling in dBTP. Default: -1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -9.0, max = 0.0))]
+    #[schemars(extend("default" = -1))]
     pub true_peak_db: Option<f64>,
     /// Target loudness range in LU. Default: 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1.0, max = 20.0))]
+    #[schemars(extend("default" = 7))]
     pub range_lu: Option<f64>,
 }
 
@@ -666,6 +687,7 @@ pub struct AudioLoudness {
 pub struct AudioProfile {
     /// Output codec. Default: `aac`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "aac"))]
     pub codec: Option<AudioCodec>,
     /// Bitrate in kbit/s. Default: 128 per stereo track (a codec default otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -674,6 +696,7 @@ pub struct AudioProfile {
     /// Sample rate in Hz: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000 or 96000.
     /// Default: 48000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = 48000))]
     pub sample_rate: Option<u32>,
     /// Number of channels (1 to 8); exclusive with `layout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -762,18 +785,23 @@ macro_rules! transcode_params {
             $($extra)*
             /// Hardware pipeline. Default: `auto`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "auto"))]
             pub hw: Option<HwKind>,
             /// GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "auto"))]
             pub device: Option<String>,
             /// Where the source is decoded. Default: `auto`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "auto"))]
             pub decode: Option<DecodeMode>,
             /// Deinterlacing. Default: `auto`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "auto"))]
             pub deinterlace: Option<Deinterlace>,
             /// Output rate of the deinterlacer. Default: `frame`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "frame"))]
             pub deinterlace_rate: Option<DeinterlaceRate>,
             /// Crop after decoding.
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -782,6 +810,7 @@ macro_rules! transcode_params {
             /// Default: 2.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[schemars(range(min = 0.1, max = 20.0))]
+            #[schemars(extend("default" = 2))]
             pub gop_s: Option<f64>,
             /// Keyframe interval in frames; exclusive with `gop_s`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -802,6 +831,7 @@ macro_rules! transcode_params {
             pub burn: Vec<Burn>,
             /// What to do with renditions that do not fit on the GPUs. Default: `cpu`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "cpu"))]
             pub on_full: Option<OnFull>,
             /// Default audio encoding. Default: AAC 128 kbit/s at 48 kHz.
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -811,9 +841,11 @@ macro_rules! transcode_params {
             pub audio_tracks: Vec<AudioTrack>,
             /// Teletext and DVB subtitle tracks. Default: `copy`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "copy"))]
             pub subtitles: Option<PassThrough>,
             /// Data tracks such as SCTE-35. Default: `copy`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("default" = "copy"))]
             pub data: Option<PassThrough>,
             /// The ladder. When set it replaces the renditions of the profile.
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
