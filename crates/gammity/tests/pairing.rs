@@ -605,8 +605,10 @@ fn a_code_redeemed_in_parallel_is_used_once() {
         1,
         "{statuses:?}"
     );
+    // The losers are refused as an invalid (already used) code; once five refusals from this
+    // address have been counted, the address lockout answers 429 instead. Both are refusals.
     assert!(
-        statuses.iter().all(|s| *s == 200 || *s == 403),
+        statuses.iter().all(|s| matches!(*s, 200 | 403 | 429)),
         "{statuses:?}"
     );
     assert_eq!(a.config()["link"]["peers"].as_array().unwrap().len(), 1);
