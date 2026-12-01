@@ -111,6 +111,55 @@ fn render_unit(template: &str, params: &UnitParams) -> String {
     out
 }
 
+/// The groups the service user is added to when they exist on the host (`/dev/video*`,
+/// `/dev/snd/*`, `/dev/dri/renderD*`).
+const WANTED_GROUPS: [&str; 3] = ["video", "audio", "render"];
+
+/// Sets `SupplementaryGroups=` to the wanted groups that are in `existing`. Returns the unit and the
+/// groups left out. systemd refuses to start a unit with a group that does not exist, so a
+/// missing one must not be written. No group at all removes the line.
+fn with_groups(unit: &str, existing: &[String]) -> (String, Vec<&'static str>) {
+    let have: Vec<&str> = WANTED_GROUPS
+        .iter()
+        .copied()
+        .filter(|g| existing.iter().any(|e| e == g))
+        .collect();
+    let left_out: Vec<&'static str> = WANTED_GROUPS
+        .iter()
+        .copied()
+        .filter(|g| !have.contains(g))
+        .collect();
+    let mut out = String::with_capacity(unit.len());
+    for line in unit.lines() {
+        if line.starts_with("SupplementaryGroups=") {
+            if !have.is_empty() {
+                out.push_str(&format!("SupplementaryGroups={}\n", have.join(" ")));
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    (out, left_out)
+}
+
+/// The group names of this host: `/etc/group` and, for directory services, `getent group`.
+fn host_groups() -> Vec<String> {
+    let mut names: Vec<String> = fs::read_to_string("/etc/group")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split(':').next().map(str::to_owned))
+        .collect();
+    if let Ok(out) = std::process::Command::new("getent").arg("group").output() {
+        names.extend(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.split(':').next().map(str::to_owned)),
+        );
+    }
+    names
+}
+
 /// The helper service unit for `params`: its `ExecStart` names the binary, the service user
 /// (who may own the request file) and the config file (for the health check).
 fn render_helper_service(template: &str, params: &UnitParams) -> String {
@@ -698,7 +747,13 @@ pub fn install(opts: &InstallOptions) -> Result<()> {
         config: opts.config.clone(),
         user: opts.user.clone(),
     };
-    let rendered = render_unit(UNIT_TEMPLATE, &params);
+    let (rendered, left_out) = with_groups(&render_unit(UNIT_TEMPLATE, &params), &host_groups());
+    if !left_out.is_empty() {
+        println!(
+            "      groups not on this host, left out of SupplementaryGroups: {}",
+            left_out.join(", ")
+        );
+    }
     let unit_path = Path::new(UNIT_PATH);
     let existing = fs::read_to_string(unit_path).ok();
     match decide_unit(existing.as_deref(), &rendered, opts.force) {
@@ -1078,6 +1133,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_groups_of_the_host_are_written() {
+        let groups = |names: &[&str]| names.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let unit = render_unit(UNIT_TEMPLATE, &defaults());
+        let (all, left) = with_groups(&unit, &groups(&["root", "video", "audio", "render"]));
+        assert!(all.contains("\nSupplementaryGroups=video audio render\n"));
+        assert!(left.is_empty());
+        let (some, left) = with_groups(&unit, &groups(&["video", "audio"]));
+        assert!(some.contains("\nSupplementaryGroups=video audio\n"));
+        assert_eq!(left, ["render"]);
+        let (none, left) = with_groups(&unit, &groups(&["root"]));
+        assert!(!none.contains("\nSupplementaryGroups="));
+        assert_eq!(left, ["video", "audio", "render"]);
+        // Nothing else changes.
+        assert_eq!(some.lines().count(), unit.lines().count());
+        assert_eq!(none.lines().count(), unit.lines().count() - 1);
+    }
+
+    #[test]
     fn substitutes_binary_config_and_user() {
         let params = UnitParams {
             bin: PathBuf::from("/opt/gammity/bin/gammity"),
@@ -1092,7 +1165,7 @@ mod tests {
         assert!(unit.contains("\nGroup=tv\n"));
         assert!(unit.contains("\nReadWritePaths=/srv/gammity\n"));
         // Everything else is untouched.
-        assert!(unit.contains("\nSupplementaryGroups=video audio render\n"));
+        assert!(unit.contains("\nSupplementaryGroups=video\n"));
         assert!(unit.contains("\nDeviceAllow=char-video4linux rw\n"));
         assert!(unit.contains("\nDeviceAllow=char-alsa rw\n"));
         assert!(unit.contains("\nDeviceAllow=char-drm rw\n"));

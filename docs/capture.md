@@ -148,7 +148,7 @@ Both devices run on their own clocks. ffmpeg stamps the video and the audio from
 ## Permissions
 
 The gammity user needs the `video` group (V4L2) and the `audio` group (ALSA). The packaged service unit has
-`SupplementaryGroups=video audio render`, and `gammity service install` writes it. On some distributions the groups differ:
+`SupplementaryGroups=video`, and `gammity service install` adds `audio` and `render` when the host has those groups. On some distributions the groups differ:
 check with `ls -l /dev/video* /dev/snd/*`.
 
 The unit also has `ProtectClock=yes` and `ProtectKernelLogs=yes`, which turn on a **device allow list** (only a few
