@@ -29,6 +29,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
@@ -138,9 +139,20 @@ pub(super) async fn serve(
             ),
         ));
     }
-    // The segment a low-latency part (not the first) belongs to.
+    // The segment a low-latency part (not the first) belongs to, and the output that holds it:
+    // this one, or the variant of an ABR ladder that `v/{stream}/...` names.
     let part_of = match &resource {
-        gammity_output::HlsResource::Part(sequence, index) if *index > 0 => Some(*sequence),
+        gammity_output::HlsResource::Part(sequence, index) if *index > 0 => {
+            Some((Arc::clone(&endpoint), *sequence))
+        }
+        gammity_output::HlsResource::Variant(variant, inner) => match &**inner {
+            gammity_output::HlsResource::Part(sequence, index) if *index > 0 => state
+                .registry
+                .hls()
+                .member(variant, gammity_config::model::HlsContainer::Ts)
+                .map(|member| (member, *sequence)),
+            _ => None,
+        },
         _ => None,
     };
     // An on-demand output starts its segmenter now and a playlist request waits for the
@@ -174,7 +186,7 @@ pub(super) async fn serve(
                     // programme is the one this output sends, read from the header of its
                     // segment (the output's own `filter` has been applied to it).
                     let seed = part_of
-                        .and_then(|seq| endpoint.store().part(seq, 0))
+                        .and_then(|(holder, seq)| holder.store().part(seq, 0))
                         .map(|first| gammity_output::tracks::leading_psi(first.parts()))
                         .unwrap_or_default();
                     let parts = gammity_output::tracks::filter_segment(&parts, filter, &seed);

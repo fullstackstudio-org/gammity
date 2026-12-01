@@ -570,3 +570,105 @@ async fn percent_encoded_selections_read_like_plain_ones() {
     assert_eq!(list.status, 200, "{}", list.text());
     env.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn low_latency_parts_of_a_ladder_variant_are_filtered_against_its_own_segment() {
+    // A ladder: `s1` lists `s1v` as a variant, both cut on one grid, both with low latency.
+    let sessions = SessionRegistry::new();
+    let play = PlayRegistry::new(sessions.clone());
+    let output = |stream: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({
+            "id": "hls", "segment_s": 1, "window": 6, "low_latency": { "part_ms": 500 }
+        });
+        for (k, val) in extra.as_object().into_iter().flatten() {
+            v[k] = val.clone();
+        }
+        let cfg: HlsOutput = serde_json::from_value(v).unwrap();
+        let factory = HlsFactory::new(stream, &cfg, play.clone())
+            .unwrap()
+            .with_ladder(Some(play.segment_sync("t1", 1, false)));
+        OutputSpec {
+            id: OutputId::new("hls"),
+            fingerprint: 1,
+            factory: Arc::new(factory),
+            gate: gammity_core::gate::SendGate::open(),
+        }
+    };
+    let main_source = MockSourceFactory::new("mock://ladder-main");
+    let variant_source = MockSourceFactory::new("mock://ladder-variant");
+    let mut sup = Supervisor::new(
+        SourceRegistry::new(TaskTracker::new()),
+        SupervisorConfig::default(),
+    );
+    let state = PlayState::new(play.clone(), sup.view());
+    sup.apply(ApplyPlan::Add(stream_spec(
+        "s1",
+        &main_source,
+        vec![output("s1", serde_json::json!({ "variants": ["s1v"] }))],
+    )))
+    .await;
+    sup.apply(ApplyPlan::Add(stream_spec(
+        "s1v",
+        &variant_source,
+        vec![output("s1v", serde_json::json!({}))],
+    )))
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    {
+        let cancel = cancel.clone();
+        let app = router_with_play(Some(state));
+        tokio::spawn(async move {
+            let _ = serve_router(listener, cancel, app).await;
+        });
+    }
+    let fixture = read_fixture("h264_aac_spts.ts");
+    let feeders = [
+        spawn_feeder(main_source, fixture.clone(), 500),
+        spawn_feeder(variant_source, fixture, 500),
+    ];
+    assert!(wait_until(WAIT, || play.hls().endpoint("/hls/s1v").is_some()).await);
+
+    // A part with index 1 of the variant, named in the variant's own playlist, asked for
+    // through the ladder (`/hls/s1/v/s1v/...`) with a selection.
+    let mut part = None;
+    for _ in 0..80 {
+        let playlist = request(addr, "GET", "/hls/s1v/index.m3u8").await.text();
+        part = playlist
+            .lines()
+            .filter_map(|l| l.split("URI=\"").nth(1))
+            .filter_map(|l| l.split('"').next())
+            .find(|u| u.contains(".1.ts"))
+            .map(str::to_owned);
+        if part.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let last = request(addr, "GET", "/hls/s1v/index.m3u8").await;
+    let part = part.unwrap_or_else(|| panic!("no part 1: {} {}", last.status, last.text()));
+    let whole = request(addr, "GET", &format!("/hls/s1/v/s1v/{part}")).await;
+    assert_eq!(whole.status, 200, "{}", whole.text());
+    let filtered = request(addr, "GET", &format!("/hls/s1/v/s1v/{part}?tracks=a1")).await;
+    assert_eq!(filtered.status, 200);
+    assert!(
+        !filtered.body.is_empty(),
+        "a part of a variant was filtered to nothing"
+    );
+    assert!(filtered.body.len() < whole.body.len());
+    let with_data = payload_pids(&filtered.body);
+    // Only the audio stream carries data (the video PID is gone or PCR-only).
+    let whole_data = payload_pids(&whole.body);
+    assert!(
+        with_data.len() < whole_data.len(),
+        "{with_data:?} {whole_data:?}"
+    );
+    assert!(with_data.iter().all(|p| whole_data.contains(p)));
+
+    for f in feeders {
+        f.abort();
+    }
+    cancel.cancel();
+    sup.shutdown().await;
+}
