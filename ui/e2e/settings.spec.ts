@@ -159,10 +159,12 @@ test('save & test: shown only when the server has the test endpoint, and runs af
   const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'r2' }) });
   await login(page, 'admin');
 
-  // Without the endpoint (this server answers 404) the primary button is a plain Save.
+  // Without the endpoint (a server that answers 404) the primary button is a plain Save.
+  await page.route('**/api/v1/softcams/test', (route) => route.fulfill({ status: 404, body: '' }));
   await page.goto('/#/settings/dvb');
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save & test' })).toHaveCount(0);
+  await page.unroute('**/api/v1/softcams/test');
 
   // A server that has it: Save stays, Save & test is the primary button and tests the saved softcam.
   const posted: unknown[] = [];

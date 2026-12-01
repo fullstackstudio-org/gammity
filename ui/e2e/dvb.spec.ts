@@ -178,10 +178,11 @@ test('the scan wizard creates two streams in one config change and reports a tak
   }
   await expect(page.locator('[data-created]').getByRole('link', { name: 'Demo One' })).toBeVisible();
 
-  // Both streams run: they read their program from the adapter.
+  // Both streams run: they read their program from the adapter (the replayed fixture can show
+  // continuity errors under load, which makes a running stream "Degraded").
   await page.goto('/#/streams');
   for (const name of ['Demo One', 'Demo Two HD']) {
-    await expect(page.getByRole('row').filter({ hasText: name }).getByText('On air')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('row').filter({ hasText: name }).getByText(/^(On air|Degraded)/).first()).toBeVisible({ timeout: 30_000 });
   }
 
   // Scanning again and choosing a service that already has a stream: the id clash is reported
