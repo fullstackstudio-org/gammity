@@ -4,16 +4,19 @@
   // option names why. gammity passes each as its own argument for this stream.
   import { getContext } from 'svelte';
   import { FORM, type FormContext } from '../../form/context.svelte';
-  import { ENCODER_KEY_HELP, ENCODER_VALUE_HELP, encoderOptionProblems } from '../../transcode/args';
+  import { ENCODER_KEY_HELP, ENCODER_VALUE_HELP, encoderOptionProblems, type Family } from '../../transcode/args';
 
   let {
     value = $bindable(),
     path,
+    families = [],
     disabled = false,
   }: {
     value: Record<string, string> | undefined;
     /** Config path of the map, for the problems the server reports. */
     path: string;
+    /** The encoder families the stream can end up with (empty: not checked). */
+    families?: Family[];
     disabled?: boolean;
   } = $props();
 
@@ -56,7 +59,7 @@
   function problems(i: number): string[] {
     const r = rows[i];
     if (r.key === '' && r.val === '') return [];
-    const out = r.key === '' ? ['Give the option a name.'] : encoderOptionProblems(r.key, r.val);
+    const out = r.key === '' ? ['Give the option a name.'] : encoderOptionProblems(r.key, r.val, families);
     if (r.key !== '' && rows.findIndex((x) => x.key === r.key) !== i) out.push(`"${r.key}" is set twice: the last one counts.`);
     if (r.key !== '') out.push(...ctx.at(`${path}.${r.key}`).filter((m) => !out.includes(m)));
     return out;

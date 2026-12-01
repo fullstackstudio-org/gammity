@@ -578,9 +578,11 @@ fn prepare(
             options.push(("ac".to_owned(), "1".to_owned()));
         }
     }
-    for (key, value) in &eff.encoder_options {
-        options.push((key.clone(), value.clone()));
-    }
+    // Audio has no parameter lists: every key is plain (the validator refuses the rest).
+    let family = gammity_config::extra_args::Family::audio(codec)
+        .unwrap_or(gammity_config::extra_args::Family::Aac);
+    let resolved = super::resolve_encoder_options(rendition, family, &eff.encoder_options)?;
+    options.extend(resolved.plain);
 
     // Filters: the capture clock, layout (downmix first, so the loudness is measured on what
     // is encoded), volume, loudness.

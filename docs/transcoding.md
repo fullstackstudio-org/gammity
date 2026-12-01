@@ -93,11 +93,14 @@ row is accepted and validated now.
 - `open_gop` is refused with a hardware encoder (`hw` other than `auto` or `none`).
 - `logo.file` and `font` are relative paths below `<data_dir>/overlays/` and `<data_dir>/fonts/`; absolute
   paths, `..` and other extensions are refused.
-- `encoder_options` keys match `^[a-z0-9_-]{1,32}$` and are not on the deny list: options that write or read
-  files (`passlogfile`, `stats`, `qpfile`, ...), free-form parameter lists (`x264-params`, `x265-params`,
-  `svtav1-params`, ...), and options that change inputs, outputs, filters or the mapping (`i`, `f`, `map`,
-  `vf`, `filter_complex`, ...). Values use `A-Z a-z 0-9 _ . : + , -`, at most 64 characters. The options are
-  passed as separate arguments scoped to one output stream.
+- `encoder_options` keys match `^[a-z0-9_-]{1,32}$` and each takes exactly one value. Because ffmpeg reads its own
+  program options (`vstats`, `copyts`, `progress`, `map`, `stream_loop`, ...) with their own arity and meaning, every
+  program option is refused as a key, except `b`, `q`, `qscale`, `aq` and `profile`; so are container options
+  (`fflags`, `avoid_negative_ts`, `mpegts_*`, ...), options that read or write files (`passlogfile`, `stats`,
+  `qpfile`, `x265-stats`, ...), the keyframe and timestamp options `extra_args` refuses, and `flags` with `pass1` or
+  `pass2`. `x264-params`, `x265-params` and `svtav1-params` are checked key by key and merged like those of
+  `extra_args`. Values use `A-Z a-z 0-9 _ . : + , -`, at most 64 characters, and never start with `.` or a protocol
+  (`name:`). The options are passed as separate arguments scoped to one output stream.
 - `extra_args` are separate ffmpeg arguments with their own rules: see
   [What `extra_args` refuses](#what-extra_args-refuses-and-why).
 - A transcoder whose renditions all copy both the video and the audio gets a warning: nothing is transcoded.
@@ -259,7 +262,8 @@ validation warns, and the dashboard shows the same hint above the ladder.
 ### `encoder_options` or `extra_args`
 
 - `encoder_options` is a map of private options of the encoder, checked key by key: a name matching
-  `^[a-z0-9_-]{1,32}$` that is not on the deny list, and a value of 1 to 64 characters from `A-Z a-z 0-9 _ . : + , -`.
+  `^[a-z0-9_-]{1,32}$` that is no ffmpeg program, container or file option (see the list of rules above), and a
+  value of 1 to 64 characters from `A-Z a-z 0-9 _ . : + , -`. Parameter lists (`x264-params`, ...) are merged.
   Each becomes `-<key>:v <value>` (`-<key>:a:<n>` for audio). Use it for plain settings such as `tune`
   `zerolatency` or `aq-mode` `3`. The dashboard shows it as "Extra encoder options" under Advanced, with the
   allowed pattern in the help text and a message at the row that is wrong.

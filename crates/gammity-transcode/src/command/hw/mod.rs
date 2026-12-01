@@ -1161,9 +1161,11 @@ fn device_plan(
         HwFamily::Vaapi => vaapi::encode(&enc, &mut args, &mut notes)?,
         HwFamily::Amf => amf::encode(&enc, &mut args)?,
     }
-    for (key, value) in &v.encoder_options {
+    let options = super::resolve_encoder_options(id, family.extra_family(), &v.encoder_options)?;
+    for (key, value) in &options.plain {
         video::opt(&mut args, key, value);
     }
+    notes.extend(options.notes);
     let extra = super::resolve_extra(
         id,
         gammity_config::extra_args::Track::Video,

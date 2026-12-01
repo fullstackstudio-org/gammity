@@ -38,7 +38,7 @@
 
 <AdvancedSection title="Advanced" {changed} bind:open>
   {#snippet children()}
-    <EncoderOptions bind:value={target.encoder_options} path="{path}.encoder_options" {disabled} />
+    <EncoderOptions bind:value={target.encoder_options} path="{path}.encoder_options" {families} {disabled} />
     <ExtraArgs bind:value={target.extra_args} path="{path}.extra_args" {track} {families} {disabled} />
   {/snippet}
 </AdvancedSection>

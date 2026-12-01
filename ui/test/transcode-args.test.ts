@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  ENCODER_OPTION_DENY,
   OPTIONS,
   allowedNames,
   arity,
   audioFamilies,
   encoderOptionProblems,
+  encoderOptionRefused,
   extraArgProblems,
   fromRows,
   rowProblems,
@@ -23,23 +23,13 @@ import {
 import { audioMode, copiesEverything, copyHint } from '../src/lib/transcode/copy.ts';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
-const rust = readFileSync(join(root, 'crates/gammity-config/src/validate/transcode.rs'), 'utf8');
 const rustTable = readFileSync(join(root, 'crates/gammity-config/src/extra_args.rs'), 'utf8');
-
-/** The items of a list of one `"name",` per line in a `const NAME: ...` table. */
-function rustList(source: string, name: string): string[] {
-  const start = source.indexOf(`const ${name}:`);
-  assert.ok(start >= 0, `${name} not found in the Rust source`);
-  const body = source.slice(start, source.indexOf('\n];', start));
-  return [...body.matchAll(/^\s*"([^"]+)",\s*$/gm)].map((m) => m[1]);
-}
 
 const H264 = videoFamilies('h264');
 const problems = (args: string[]) => extraArgProblems(args, 'video', H264);
 const first = (args: string[]) => problems(args)[0] ?? { index: NaN, message: '' };
 
 test('the tables are the ones of the server', () => {
-  assert.deepEqual(new Set(rustList(rust, 'ENCODER_OPTION_DENY')), ENCODER_OPTION_DENY);
   // Every option of the JSON is in the Rust table source (the JSON itself is checked by Rust).
   for (const o of OPTIONS) assert.ok(rustTable.includes(`"${o.name}"`), o.name);
 });
@@ -144,10 +134,21 @@ test('shape and limits', () => {
 test('encoder options follow the key and value patterns', () => {
   assert.deepEqual(encoderOptionProblems('tune', 'zerolatency'), []);
   assert.deepEqual(encoderOptionProblems('aq-mode', '3'), []);
+  assert.deepEqual(encoderOptionProblems('profile', 'high'), []);
   assert.match(encoderOptionProblems('AQ', '3')[0], /lowercase/);
-  assert.match(encoderOptionProblems('x264-params', 'a=b')[0], /not allowed/);
   assert.match(encoderOptionProblems('tune', '/etc/passwd')[0], /Values are/);
   assert.match(encoderOptionProblems('tune', '')[0], /Values are/);
+  assert.match(encoderOptionProblems('tune', 'file:x')[0], /must not name files/);
+  // Program, container and file options take their own meaning in ffmpeg.
+  assert.match(encoderOptionProblems('vstats', 'evil.ts')[0], /"vstats" is not allowed/);
+  for (const key of ['copyts', 'nocopyts', 'fflags', 'progress', 'vpre', 'stream_loop', 'bsf', 'x265-stats']) {
+    assert.ok(encoderOptionRefused(key), key);
+  }
+  assert.match(encoderOptionProblems('flags', '+pass1')[0], /pass1 and pass2/);
+  // Parameter lists are checked key by key.
+  assert.deepEqual(encoderOptionProblems('x264-params', 'ref=3:me=umh', H264), []);
+  assert.match(encoderOptionProblems('x264-params', 'keyint=50', H264)[0], /must not set `keyint`/);
+  assert.match(encoderOptionProblems('x265-params', 'ref=3', H264)[0], /applies to libx265 only/);
 });
 
 test('the editor rows follow the arity of the allow-list', () => {

@@ -333,6 +333,11 @@ pub(super) fn plan(
         &v.extra_args,
         ":v",
     )?;
+    let options = super::resolve_encoder_options(
+        id,
+        gammity_config::extra_args::Family::software_video(v.codec),
+        &v.encoder_options,
+    )?;
     let mut args = Vec::new();
     args.push("-c:v".to_owned());
     args.push(encoder.to_owned());
@@ -472,6 +477,7 @@ pub(super) fn plan(
             opt(&mut args, "forced-idr", 1);
         }
     }
+    let params = gammity_config::extra_args::merge_params(&params, &options.params);
     let params = gammity_config::extra_args::merge_params(&params, &extra.params);
     if !params.is_empty() {
         let name = match v.codec {
@@ -485,7 +491,7 @@ pub(super) fn plan(
         }
     }
     // The escape hatch comes last, so an option can refine what the builder set.
-    for (key, value) in &v.encoder_options {
+    for (key, value) in &options.plain {
         opt(&mut args, key, value);
     }
     // Free arguments come after everything gammity set, so they can override it.
@@ -495,6 +501,6 @@ pub(super) fn plan(
         encoder,
         chain,
         args,
-        notes: extra.notes,
+        notes: options.notes.into_iter().chain(extra.notes).collect(),
     })
 }

@@ -17,30 +17,6 @@ export const ENCODER_KEY_HELP = 'Names use lowercase letters, digits, _ and -, u
 /** The rule for the value of an encoder option, in words (shown as help text). */
 export const ENCODER_VALUE_HELP = 'Values are 1 to 64 characters from A-Z a-z 0-9 _ . : + , -';
 
-/** Encoder option names that are refused (see `ENCODER_OPTION_DENY` on the server). */
-export const ENCODER_OPTION_DENY = new Set([
-  'pass', 'passlogfile', 'stats', 'stats_file', 'stats_enc', 'qpfile', 'dump', 'dump_extra', 'csv', 'log_file', 'log-file',
-  'analysis-save', 'analysis-load', 'multi-pass-opt-analysis', 'multi-pass-opt-distortion', 'temporal-layers-file',
-  'x264opts', 'x264-params', 'x265-params', 'svtav1-params', 'aom-params', 'rav1e-params',
-  'i', 'f', 'y', 'n', 'map', 'vf', 'af', 'filter', 'filter_complex', 'filter_script', 'lavfi', 'attach', 'dump_attachment',
-  'report', 'progress', 'protocol_whitelist', 'ss', 't', 'to', 'sseof', 'c', 'codec', 'vcodec', 'acodec', 'scodec', 'dcodec',
-  'metadata',
-]);
-
-/** The problems with one encoder option (empty when it is fine). */
-export function encoderOptionProblems(key: string, value: string): string[] {
-  const out: string[] = [];
-  if (!/^[a-z0-9_-]{1,32}$/.test(key)) {
-    out.push(`The name "${key}" is not allowed. ${ENCODER_KEY_HELP}`);
-    return out;
-  }
-  if (ENCODER_OPTION_DENY.has(key)) {
-    out.push(`"${key}" is not allowed: it writes or reads files, takes a free-form parameter list or changes the inputs, outputs or filters. Use a custom argument for parameter lists such as -x264-params.`);
-  }
-  if (!/^[A-Za-z0-9_.:+,-]{1,64}$/.test(value)) out.push(`The value is not allowed. ${ENCODER_VALUE_HELP}`);
-  return out;
-}
-
 // ---- the allow-list -------------------------------------------------------------------------
 
 export type Track = 'video' | 'audio';
@@ -404,4 +380,45 @@ export function rowProblems(rows: ArgRow[], track: Track = 'video', families: Fa
 export function allowedNames(track: Track, families: Family[]): string[] {
   const names = OPTIONS.filter((s) => s.track === track && (families.length === 0 || families.some((f) => applies(s, f)))).map((s) => `-${s.name}`);
   return [...new Set(names)].sort();
+}
+
+// ---- encoder_options ------------------------------------------------------------------------
+
+const EO = table.encoder_options;
+const TOOL = "is an option of the ffmpeg program, not of the encoder: ffmpeg reads it with its own meaning (it can write files, add inputs or outputs, or change the timing)";
+
+/** Why an `encoder_options` key is refused (see `encoder_option_refused` on the server). */
+export function encoderOptionRefused(key: string): string | null {
+  if (REFUSED.has(key)) return REFUSED.get(key)!;
+  if (EO.file_options.includes(key)) return 'writes or reads files, or takes a free-form parameter list';
+  if (EO.container_options.includes(key)) return "is a container option: the container is gammity's";
+  if (EO.tool_options.includes(key) && !EO.tool_options_kept.includes(key)) return TOOL;
+  if (key.startsWith('no') && EO.tool_options.includes(key.slice(2))) return TOOL;
+  return null;
+}
+
+const PARAM_FAMILY: Record<string, Family> = { 'x264-params': 'x264', 'x265-params': 'x265', 'svtav1-params': 'svtav1' };
+
+/**
+ * The problems with one encoder option (empty when it is fine), as the server finds them: every
+ * key takes one value, so program, container and file options are refused, and parameter lists
+ * are checked key by key. `families`: the encoders the stream can end up with (empty: not checked).
+ */
+export function encoderOptionProblems(key: string, value: string, families: Family[] = []): string[] {
+  if (!/^[a-z0-9_-]{1,32}$/.test(key)) return [`The name "${key}" is not allowed. ${ENCODER_KEY_HELP}`];
+  const list = (table.param_lists as ParamListSpec[]).find((l) => l.option === key);
+  if (list) {
+    const own = PARAM_FAMILY[key];
+    if (families.length > 0 && !families.includes(own)) return [`"${key}" applies to ${familyLabel(own)} only.`];
+    if (enc.encode(value).length > EXTRA_ARG_MAX_BYTES) return [`The value must be at most ${EXTRA_ARG_MAX_BYTES} bytes.`];
+    const what = checkParams(list.id, value);
+    return what ? [`The value ${what}.`] : [];
+  }
+  const why = encoderOptionRefused(key);
+  if (why) return [`"${key}" is not allowed: it ${why}.`];
+  if (!/^[A-Za-z0-9_.:+,-]{1,64}$/.test(value)) return [`The value is not allowed. ${ENCODER_VALUE_HELP}`];
+  const unsafe = unsafeValue(value, { kind: 'bool' });
+  if (unsafe) return [`The value ${unsafe}: values must not name files or addresses.`];
+  if (key === 'flags' && /pass[12]/.test(value)) return ['The flags pass1 and pass2 are not allowed: two-pass encoding writes statistics files.'];
+  return [];
 }

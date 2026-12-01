@@ -340,6 +340,16 @@ pub enum BuildError {
         /// The first problem.
         message: String,
     },
+    /// An `encoder_options` key or value is refused (the validator refuses it first).
+    #[error("rendition {rendition:?}: encoder_options.{key}: {reason}")]
+    EncoderOption {
+        /// The rendition.
+        rendition: String,
+        /// The key.
+        key: String,
+        /// Why.
+        reason: String,
+    },
     /// Open GOPs and a ladder cannot be combined: renditions would not cut at the same points.
     #[error("open_gop cannot be used with more than one encoded rendition")]
     OpenGopInLadder,
@@ -493,6 +503,59 @@ impl Extra {
         }
         args.extend(self.args.iter().cloned());
     }
+}
+
+/// The `encoder_options` of a stream, resolved for the encoder that encodes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EncoderOptions {
+    /// Plain options, written as `-<key><scope> <value>`.
+    pub plain: Vec<(String, String)>,
+    /// Items of the encoder's parameter list, merged into gammity's own by key.
+    pub params: Vec<(String, String)>,
+    /// Parameter lists of another encoder, left out.
+    pub notes: Vec<BuildNote>,
+}
+
+/// Resolves `encoder_options` for the encoder `family`. The keys are checked again (the
+/// validator refuses them first), so no program, container or file option reaches ffmpeg.
+pub(crate) fn resolve_encoder_options(
+    rendition: &str,
+    family: Family,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<EncoderOptions, BuildError> {
+    let mut out = EncoderOptions::default();
+    let refuse = |key: &str, reason: String| BuildError::EncoderOption {
+        rendition: rendition.to_owned(),
+        key: key.to_owned(),
+        reason,
+    };
+    for (key, value) in options {
+        if let Some(list) = extra_args::param_list_named(key) {
+            let own = match list {
+                extra_args::ParamList::X264 => Family::X264,
+                extra_args::ParamList::X265 => Family::X265,
+                extra_args::ParamList::Svtav1 => Family::Svtav1,
+            };
+            if own != family {
+                out.notes.push(BuildNote::ExtraArgSkipped {
+                    option: format!("encoder_options.{key}"),
+                    encoder: family.label(),
+                });
+                continue;
+            }
+            out.params = extra_args::check_param_list(list, value)
+                .map_err(|what| refuse(key, format!("the value {what}")))?;
+            continue;
+        }
+        if let Some(why) = extra_args::encoder_option_refused(key) {
+            return Err(refuse(key, format!("it {why}")));
+        }
+        if let Some(why) = extra_args::unsafe_value_plain(value) {
+            return Err(refuse(key, format!("the value {why}")));
+        }
+        out.plain.push((key.clone(), value.clone()));
+    }
+    Ok(out)
 }
 
 /// Resolves the `extra_args` of a stream (`track`) for the encoder `family`, with the stream

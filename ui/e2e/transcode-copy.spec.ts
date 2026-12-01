@@ -132,9 +132,12 @@ test('encoder options and custom arguments sit under Advanced with their message
   // An encoder option: the allowed pattern is in the help text, a refused one says why.
   await expect(card.getByText('lowercase letters, digits, _ and -')).toBeVisible();
   await card.getByRole('button', { name: 'Add an option' }).click();
+  await card.getByLabel('Option name').fill('vstats');
+  await card.getByLabel('Option value').fill('x');
+  await expect(card.getByText('"vstats" is not allowed')).toBeVisible();
   await card.getByLabel('Option name').fill('x264-params');
   await card.getByLabel('Option value').fill('a=b');
-  await expect(card.getByText('"x264-params" is not allowed')).toBeVisible();
+  await expect(card.getByText('not in the allowed set of x264-params keys')).toBeVisible();
   await card.getByLabel('Option name').fill('tune');
   await card.getByLabel('Option value').fill('zerolatency');
   await expect(card.getByText('is not allowed')).toHaveCount(0);

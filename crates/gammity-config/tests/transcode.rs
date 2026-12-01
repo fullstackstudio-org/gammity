@@ -681,9 +681,6 @@ fn encoder_options_are_restricted() {
         "passlogfile",
         "pass",
         "stats",
-        "x264-params",
-        "x265-params",
-        "svtav1-params",
         "vf",
         "filter_complex",
         "map",
@@ -711,6 +708,123 @@ fn encoder_options_are_restricted() {
         &opts("tune", ""),
         &format!("{HD}.encoder_options.tune"),
         "the value must be",
+    );
+}
+
+#[test]
+fn encoder_options_refuse_program_container_and_file_options() {
+    let opts = |k: &str, v: &str| with(&format!("{HD}.encoder_options"), json!({ k: v }));
+    // The reproduction: a boolean program option whose value would become an output file.
+    assert_error(
+        &opts("vstats", "evil.ts"),
+        &format!("{HD}.encoder_options.vstats"),
+        "not allowed",
+    );
+    for key in [
+        "vstats_file",
+        "print_graphs",
+        "print_graphs_file",
+        "benchmark",
+        "benchmark_all",
+        "copy_unknown",
+        "ignore_unknown",
+        "stats_period",
+        "stats_enc_pre",
+        "progress",
+        "report",
+        "dump",
+        "dump_attachment",
+        "attach",
+        "target",
+        "pre",
+        "fpre",
+        "vpre",
+        "apre",
+        "spre",
+        "map_metadata",
+        "y",
+        "n",
+        "filter",
+        "filter_script",
+        "lavfi",
+        "bsf",
+        "absf",
+        "vbsf",
+        "copyts",
+        "nocopyts",
+        "start_at_zero",
+        "itsoffset",
+        "fflags",
+        "avoid_negative_ts",
+        "output_ts_offset",
+        "mpegts_flags",
+        "init_hw_device",
+        "filter_hw_device",
+        "vaapi_device",
+        "qsv_device",
+        "t",
+        "ss",
+        "to",
+        "fs",
+        "frames",
+        "shortest",
+        "metadata",
+        "program",
+        "stream_loop",
+        "readrate",
+        "g",
+        "force_key_frames",
+        "sc_threshold",
+        "aom-params",
+        "x265-stats",
+    ] {
+        assert_error(
+            &opts(key, "1"),
+            &format!("{HD}.encoder_options.{key}"),
+            "not allowed",
+        );
+    }
+    // Two-pass flags, and values that name files.
+    assert_error(
+        &opts("flags", "+pass1"),
+        &format!("{HD}.encoder_options.flags"),
+        "pass1 and pass2",
+    );
+    for value in ["file:x", "gopher:x", ".x"] {
+        assert_error(
+            &opts("tune", value),
+            &format!("{HD}.encoder_options.tune"),
+            "must not name files",
+        );
+    }
+    // Plain encoder settings and the kept program options stay valid.
+    for (k, v) in [
+        ("tune", "zerolatency"),
+        ("aq-mode", "3"),
+        ("flags", "+cgop"),
+        ("profile", "high"),
+        ("b", "3000k"),
+        ("spatial-aq", "1"),
+        ("level", "4.1"),
+    ] {
+        assert_valid(&opts(k, v));
+    }
+    // Parameter lists go through the key allow-list and are merged.
+    assert_valid(&opts("x264-params", "ref=3:me=umh"));
+    assert_error(
+        &opts("x264-params", "keyint=50"),
+        &format!("{HD}.encoder_options.x264-params"),
+        "must not set `keyint`",
+    );
+    assert_error(
+        &opts("x264-params", "stats=x"),
+        &format!("{HD}.encoder_options.x264-params"),
+        "not in the allowed set",
+    );
+    assert_error(
+        &opts("x265-params", "ref=3"),
+        &format!("{HD}.encoder_options.x265-params"),
+        "applies to libx265 only",
     );
 }
 

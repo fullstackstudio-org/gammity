@@ -7,6 +7,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Security
+
+- Transcoding: `encoder_options` keys are now checked against the way ffmpeg reads them. Every key takes exactly
+  one value, so options of the ffmpeg program itself (which ffmpeg reads with their own meaning), container
+  options and options that read or write files are refused, values can no longer name a file or a protocol, and
+  `x264-params`, `x265-params` and `svtav1-params` are checked key by key and merged with gammity's own. Before,
+  some of these keys passed validation and could make ffmpeg write files in the state directory or change the
+  output timing. A config that used such a key fails validation with the key named; the command builder checks
+  the keys again. Present since `encoder_options` was added.
+
 ### Added
 
 - Transcoding: copy one track type and custom ffmpeg options. In the dashboard every rendition has **Video:

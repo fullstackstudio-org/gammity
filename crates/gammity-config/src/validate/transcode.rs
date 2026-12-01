@@ -11,63 +11,6 @@ use crate::model::{
     Video, VideoCodec, VideoEncode,
 };
 
-/// Option keys of `encoder_options` that are refused: they write or read files, take a free-form
-/// list of encoder settings (which can name files), or change what the command line connects.
-const ENCODER_OPTION_DENY: &[&str] = &[
-    // Files written or read by an encoder.
-    "pass",
-    "passlogfile",
-    "stats",
-    "stats_file",
-    "stats_enc",
-    "qpfile",
-    "dump",
-    "dump_extra",
-    "csv",
-    "log_file",
-    "log-file",
-    "analysis-save",
-    "analysis-load",
-    "multi-pass-opt-analysis",
-    "multi-pass-opt-distortion",
-    "temporal-layers-file",
-    // Free-form parameter lists: they hold arbitrary settings, files included.
-    "x264opts",
-    "x264-params",
-    "x265-params",
-    "svtav1-params",
-    "aom-params",
-    "rav1e-params",
-    // Everything that would change inputs, outputs, filters or the mapping.
-    "i",
-    "f",
-    "y",
-    "n",
-    "map",
-    "vf",
-    "af",
-    "filter",
-    "filter_complex",
-    "filter_script",
-    "lavfi",
-    "attach",
-    "dump_attachment",
-    "report",
-    "progress",
-    "protocol_whitelist",
-    "ss",
-    "t",
-    "to",
-    "sseof",
-    "c",
-    "codec",
-    "vcodec",
-    "acodec",
-    "scodec",
-    "dcodec",
-    "metadata",
-];
-
 /// Longest value of an `encoder_options` entry.
 const ENCODER_OPTION_VALUE_MAX: usize = 64;
 
@@ -880,7 +823,6 @@ impl Validator {
             );
             self.real(&format!("{path}.loudness.range_lu"), l.range_lu, 1.0, 20.0);
         }
-        self.encoder_options(&format!("{path}.encoder_options"), &a.encoder_options);
         let families: Vec<Family> = match a.codec {
             Some(codec) => Family::audio(codec).into_iter().collect(),
             // Inherited: any audio encoder.
@@ -890,6 +832,11 @@ impl Validator {
                 .filter(|f| f.track() == Track::Audio)
                 .collect(),
         };
+        self.encoder_options(
+            &format!("{path}.encoder_options"),
+            &families,
+            &a.encoder_options,
+        );
         self.extra_args(
             &format!("{path}.extra_args"),
             Track::Audio,
@@ -1028,7 +975,11 @@ impl Validator {
             self.logo(&format!("{path}.logo"), logo);
         }
         self.burns(&format!("{path}.burn"), &v.burn);
-        self.encoder_options(&format!("{path}.encoder_options"), &v.encoder_options);
+        self.encoder_options(
+            &format!("{path}.encoder_options"),
+            &Family::video_candidates(v.codec),
+            &v.encoder_options,
+        );
         self.extra_args(
             &format!("{path}.extra_args"),
             Track::Video,
@@ -1271,26 +1222,48 @@ impl Validator {
         }
     }
 
-    fn encoder_options(&mut self, path: &str, options: &BTreeMap<String, String>) {
+    /// `encoder_options`: private encoder options, each `-<key>:<scope> <value>`. A key always
+    /// takes exactly one value, so every key ffmpeg reads otherwise (its own program options,
+    /// container options, file options) is refused; parameter lists are checked key by key and
+    /// merged like those of `extra_args`.
+    fn encoder_options(
+        &mut self,
+        path: &str,
+        families: &[Family],
+        options: &BTreeMap<String, String>,
+    ) {
         for (key, value) in options {
+            let at = format!("{path}.{key}");
             let key_ok = !key.is_empty()
                 && key.len() <= 32
                 && key.bytes().all(|b| {
                     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
                 });
             if !key_ok {
-                self.error(
-                    &format!("{path}.{key}"),
-                    "option names match ^[a-z0-9_-]{1,32}$",
-                );
+                self.error(&at, "option names match ^[a-z0-9_-]{1,32}$");
                 continue;
             }
-            if ENCODER_OPTION_DENY.contains(&key.as_str()) {
-                self.error(
-                    &format!("{path}.{key}"),
-                    "this option writes or reads files, takes a free-form parameter list or \
-                     changes the command line's inputs, outputs or filters: it is not allowed",
-                );
+            if let Some(list) = extra_args::param_list_named(key) {
+                let family = match list {
+                    extra_args::ParamList::X264 => Family::X264,
+                    extra_args::ParamList::X265 => Family::X265,
+                    extra_args::ParamList::Svtav1 => Family::Svtav1,
+                };
+                if !families.contains(&family) {
+                    self.error(&at, format!("applies to {} only", family.label()));
+                } else if value.len() > extra_args::MAX_BYTES {
+                    self.error(
+                        &at,
+                        format!("the value must be at most {} bytes", extra_args::MAX_BYTES),
+                    );
+                } else if let Err(what) = extra_args::check_param_list(list, value) {
+                    self.error(&at, format!("the value {what}"));
+                }
+                continue;
+            }
+            if let Some(why) = extra_args::encoder_option_refused(key) {
+                self.error(&at, format!("this option is not allowed: it {why}"));
+                continue;
             }
             let value_ok = !value.is_empty()
                 && value.len() <= ENCODER_OPTION_VALUE_MAX
@@ -1300,10 +1273,20 @@ impl Validator {
                 });
             if !value_ok {
                 self.error(
-                    &format!("{path}.{key}"),
+                    &at,
                     format!(
                         "the value must be 1 to {ENCODER_OPTION_VALUE_MAX} characters from A-Z a-z 0-9 _ . : + , -"
                     ),
+                );
+            } else if let Some(why) = extra_args::unsafe_value_plain(value) {
+                self.error(
+                    &at,
+                    format!("the value {why}: values must not name files or addresses"),
+                );
+            } else if key == "flags" && (value.contains("pass1") || value.contains("pass2")) {
+                self.error(
+                    &at,
+                    "the flags pass1 and pass2 are not allowed: two-pass encoding writes statistics files",
                 );
             }
         }

@@ -457,7 +457,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: keys match\n`^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or\nfilters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
+          "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: one value per key, keys\nmatch `^[a-z0-9_-]{1,32}$` and are no program, container or file options; values use\n`A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
           "type": "object"
         },
         "extra_args": {
@@ -13644,7 +13644,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Private options of the encoder, passed as separate arguments scoped to this output\nstream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add\ninputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.",
+          "description": "Private options of the encoder, passed as separate arguments scoped to this output\nstream, each with exactly one value. Keys match `^[a-z0-9_-]{1,32}$` and must not be\noptions of the ffmpeg program, container options or options that read or write files;\nvalues use `A-Z a-z 0-9 _ . : + , -` and name no file or protocol. `x264-params`,\n`x265-params` and `svtav1-params` are checked key by key and merged with gammity's.",
           "type": "object"
         },
         "extra_args": {

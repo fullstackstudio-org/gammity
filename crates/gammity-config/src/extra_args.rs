@@ -1102,6 +1102,353 @@ const fn key(name: &'static str, rule: Rule) -> ParamKey {
     ParamKey { name, rule }
 }
 
+/// Options of the ffmpeg program itself (fftools: global, per-file and per-stream options), as
+/// `ffmpeg -h full` lists them before the codec options, plus older aliases. An
+/// `encoder_options` key always takes one value, but ffmpeg reads these with its own arity and
+/// meaning: a boolean such as `vstats` turns the value into an output file, others add inputs,
+/// write files or move timestamps. They are refused as `encoder_options` keys, except the few in
+/// [`TOOL_OPTIONS_KEPT`]. A real-ffmpeg test checks that the list covers the ffmpeg it runs with.
+pub const TOOL_OPTIONS: &[&str] = &[
+    "L",
+    "ab",
+    "abort_on",
+    "absf",
+    "ac",
+    "accurate_seek",
+    "acodec",
+    "af",
+    "aframes",
+    "an",
+    "apad",
+    "apply_cropping",
+    "apre",
+    "aq",
+    "ar",
+    "aspect",
+    "async",
+    "atag",
+    "attach",
+    "auto_conversion_filters",
+    "autorotate",
+    "autoscale",
+    "b",
+    "benchmark",
+    "benchmark_all",
+    "bitexact",
+    "bits_per_raw_sample",
+    "bsf",
+    "bsfs",
+    "buildconf",
+    "c",
+    "canvas_size",
+    "ch_layout",
+    "channel_layout",
+    "chroma_intra_matrix",
+    "codec",
+    "codecs",
+    "colors",
+    "content_light",
+    "copy_unknown",
+    "copyinkf",
+    "copypriorss",
+    "copytb",
+    "copyts",
+    "cpucount",
+    "cpuflags",
+    "dbsf",
+    "dc",
+    "dcodec",
+    "debug_ts",
+    "decoders",
+    "deinterlace",
+    "demuxers",
+    "devices",
+    "dframes",
+    "discard",
+    "display_hflip",
+    "display_rotation",
+    "display_vflip",
+    "disposition",
+    "dispositions",
+    "dn",
+    "drop_changed",
+    "dts_delta_threshold",
+    "dts_error_threshold",
+    "dump",
+    "dump_attachment",
+    "enc_time_base",
+    "encoders",
+    "f",
+    "filter",
+    "filter_buffered_frames",
+    "filter_complex",
+    "filter_complex_script",
+    "filter_complex_threads",
+    "filter_hw_device",
+    "filter_script",
+    "filter_threads",
+    "filters",
+    "find_stream_info",
+    "fix_sub_duration",
+    "fix_sub_duration_heartbeat",
+    "force_fps",
+    "force_key_frames",
+    "formats",
+    "fpre",
+    "fps_mode",
+    "fpsmax",
+    "frame_drop_threshold",
+    "frames",
+    "fs",
+    "guess_layout_max",
+    "h",
+    "help",
+    "hex",
+    "hide_banner",
+    "hwaccel",
+    "hwaccel_device",
+    "hwaccel_output_format",
+    "hwaccels",
+    "ignore_unknown",
+    "init_hw_device",
+    "inter_matrix",
+    "intra",
+    "intra_matrix",
+    "isync",
+    "itsoffset",
+    "itsscale",
+    "lavfi",
+    "layouts",
+    "license",
+    "loglevel",
+    "map",
+    "map_channel",
+    "map_chapters",
+    "map_metadata",
+    "mastering_display",
+    "max_alloc",
+    "max_error_rate",
+    "max_muxing_queue_size",
+    "metadata",
+    "muxdelay",
+    "muxers",
+    "muxing_queue_data_threshold",
+    "muxpreload",
+    "n",
+    "pass",
+    "passlogfile",
+    "pix_fmt",
+    "pix_fmts",
+    "pre",
+    "print_graphs",
+    "print_graphs_file",
+    "print_graphs_format",
+    "profile",
+    "program",
+    "progress",
+    "protocols",
+    "psnr",
+    "q",
+    "qphist",
+    "qscale",
+    "qsv_device",
+    "r",
+    "rc_override",
+    "re",
+    "readrate",
+    "readrate_catchup",
+    "readrate_initial_burst",
+    "recast_media",
+    "reinit_filter",
+    "report",
+    "s",
+    "sample_fmt",
+    "sample_fmts",
+    "sbsf",
+    "scodec",
+    "sdp_file",
+    "seek_timestamp",
+    "shortest",
+    "shortest_buf_duration",
+    "sinks",
+    "sn",
+    "sources",
+    "spre",
+    "ss",
+    "sseof",
+    "stag",
+    "start_at_zero",
+    "stats",
+    "stats_enc_post",
+    "stats_enc_post_fmt",
+    "stats_enc_pre",
+    "stats_enc_pre_fmt",
+    "stats_mux_pre",
+    "stats_mux_pre_fmt",
+    "stats_period",
+    "stdin",
+    "stream_group",
+    "stream_loop",
+    "streamid",
+    "t",
+    "tag",
+    "target",
+    "thread_queue_size",
+    "time_base",
+    "timecode",
+    "timelimit",
+    "timestamp",
+    "to",
+    "top",
+    "tvstd",
+    "v",
+    "vaapi_device",
+    "vbsf",
+    "vc",
+    "vcodec",
+    "vdt",
+    "version",
+    "vf",
+    "vframes",
+    "vn",
+    "vpre",
+    "vstats",
+    "vstats_file",
+    "vstats_version",
+    "vsync",
+    "vtag",
+    "xerror",
+    "y",
+];
+
+/// Program options that take one value and only set an encoder parameter; kept as
+/// `encoder_options` keys so existing configs stay valid.
+pub const TOOL_OPTIONS_KEPT: &[&str] = &["aq", "b", "profile", "q", "qscale"];
+
+/// Container (AVFormatContext and MPEG-TS muxer) options: the container is gammity's.
+pub const CONTAINER_OPTIONS: &[&str] = &[
+    "analyzeduration",
+    "audio_preload",
+    "avioflags",
+    "avoid_negative_ts",
+    "chunk_duration",
+    "chunk_size",
+    "codec_whitelist",
+    "correct_ts_overflow",
+    "cryptokey",
+    "dump_separator",
+    "duration_probesize",
+    "f_err_detect",
+    "f_strict",
+    "fdebug",
+    "fflags",
+    "flush_packets",
+    "format_whitelist",
+    "formatprobesize",
+    "fpsprobesize",
+    "indexmem",
+    "max_delay",
+    "max_interleave_delta",
+    "max_probe_packets",
+    "max_streams",
+    "max_ts_probe",
+    "metadata_header_padding",
+    "mpegts_copyts",
+    "mpegts_flags",
+    "mpegts_m2ts_mode",
+    "mpegts_original_network_id",
+    "mpegts_pmt_start_pid",
+    "mpegts_service_id",
+    "mpegts_service_type",
+    "mpegts_start_pid",
+    "mpegts_transport_stream_id",
+    "muxrate",
+    "nit_period",
+    "omit_video_pes_length",
+    "output_ts_offset",
+    "packetsize",
+    "pat_period",
+    "pcr_period",
+    "pes_payload_size",
+    "probesize",
+    "protocol_blacklist",
+    "protocol_whitelist",
+    "rtbufsize",
+    "sdt_period",
+    "seek2any",
+    "skip_estimate_duration_from_pts",
+    "skip_initial_bytes",
+    "start_time_realtime",
+    "tables_version",
+    "use_wallclock_as_timestamps",
+];
+
+/// Private encoder options that write or read files.
+const ENCODER_FILE_OPTIONS: &[&str] = &[
+    "analysis-load",
+    "analysis-save",
+    "csv",
+    "dump_extra",
+    "log-file",
+    "log_file",
+    "multi-pass-opt-analysis",
+    "multi-pass-opt-distortion",
+    "qpfile",
+    "stats_enc",
+    "stats_file",
+    "temporal-layers-file",
+    "x264opts",
+    "x265-stats",
+    "aom-params",
+    "rav1e-params",
+];
+
+/// The parameter list an option name stands for (`x264-params`), if it is one gammity merges.
+#[must_use]
+pub fn param_list_named(name: &str) -> Option<ParamList> {
+    [ParamList::X264, ParamList::X265, ParamList::Svtav1]
+        .into_iter()
+        .find(|l| l.option() == name)
+}
+
+/// Parses and checks a parameter-list value (`ref=3:me=umh`) against the list's key
+/// allow-list: the items in order, or the clause that says what is wrong.
+///
+/// # Errors
+///
+/// What is wrong, as a clause that follows "the value".
+pub fn check_param_list(list: ParamList, value: &str) -> Result<Vec<(String, String)>, String> {
+    check_params(list, value)
+}
+
+/// Why an `encoder_options` key is refused, if it is. Parameter lists are not refused here:
+/// they are checked with [`check_param_list`] and merged.
+#[must_use]
+pub fn encoder_option_refused(key: &str) -> Option<&'static str> {
+    const TOOL: &str = "is an option of the ffmpeg program, not of the encoder: ffmpeg reads it with its own meaning (it can write files, add inputs or outputs, or change the timing)";
+    if let Some((_, why)) = REFUSED.iter().find(|(n, _)| *n == key) {
+        return Some(why);
+    }
+    if ENCODER_FILE_OPTIONS.contains(&key) {
+        return Some("writes or reads files, or takes a free-form parameter list");
+    }
+    if CONTAINER_OPTIONS.contains(&key) {
+        return Some("is a container option: the container is gammity's");
+    }
+    let tool = |k: &str| TOOL_OPTIONS.contains(&k) && !TOOL_OPTIONS_KEPT.contains(&k);
+    if tool(key) {
+        return Some(TOOL);
+    }
+    // `-nofoo` negates the program's boolean `foo`.
+    if key
+        .strip_prefix("no")
+        .is_some_and(|rest| TOOL_OPTIONS.contains(&rest))
+    {
+        return Some(TOOL);
+    }
+    None
+}
+
 /// One option of a parsed list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arg {
@@ -1178,6 +1525,13 @@ fn specs_named(track: Track, name: &str) -> Vec<&'static OptionSpec> {
         .iter()
         .filter(|s| s.track == track && s.name == name)
         .collect()
+}
+
+/// Why a plain (non parameter-list) value is refused, if it is: a path, a leading `.` or `@`,
+/// or a protocol prefix.
+#[must_use]
+pub fn unsafe_value_plain(value: &str) -> Option<&'static str> {
+    unsafe_value(value, Rule::Bool)
 }
 
 /// Why a value starting like a URL scheme or naming a file is refused, if it is.
@@ -1569,6 +1923,15 @@ struct Export {
     options: &'static [OptionSpec],
     refused: Vec<Refused>,
     param_lists: Vec<ParamListExport>,
+    encoder_options: EncoderOptionsExport,
+}
+
+#[derive(Serialize)]
+struct EncoderOptionsExport {
+    tool_options: &'static [&'static str],
+    tool_options_kept: &'static [&'static str],
+    container_options: &'static [&'static str],
+    file_options: &'static [&'static str],
 }
 
 #[derive(Serialize)]
@@ -1592,7 +1955,7 @@ struct ParamListExport {
     owned: Vec<Refused>,
 }
 
-/// The allow-list as JSON for the dashboard, which checks the arguments while typing with the
+/// The allow-list (and the `encoder_options` key rules) as JSON for the dashboard, which checks the arguments while typing with the
 /// same table. The checked-in copy is `ui/src/lib/transcode/extra-args.json`; regenerate it with
 /// `cargo run -p gammity -- schema --extra-args > ui/src/lib/transcode/extra-args.json`.
 #[must_use]
@@ -1625,6 +1988,12 @@ pub fn table_json_pretty() -> String {
                 owned: refused(l.owned()),
             })
             .collect(),
+        encoder_options: EncoderOptionsExport {
+            tool_options: TOOL_OPTIONS,
+            tool_options_kept: TOOL_OPTIONS_KEPT,
+            container_options: CONTAINER_OPTIONS,
+            file_options: ENCODER_FILE_OPTIONS,
+        },
     };
     let mut text = serde_json::to_string_pretty(&export).expect("the table serialises");
     text.push('\n');

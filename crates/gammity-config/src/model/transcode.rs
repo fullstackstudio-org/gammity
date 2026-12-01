@@ -526,8 +526,10 @@ pub struct VideoEncode {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub burn: Vec<Burn>,
     /// Private options of the encoder, passed as separate arguments scoped to this output
-    /// stream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add
-    /// inputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`.
+    /// stream, each with exactly one value. Keys match `^[a-z0-9_-]{1,32}$` and must not be
+    /// options of the ffmpeg program, container options or options that read or write files;
+    /// values use `A-Z a-z 0-9 _ . : + , -` and name no file or protocol. `x264-params`,
+    /// `x265-params` and `svtav1-params` are checked key by key and merged with gammity's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
     /// Extra ffmpeg arguments for this output stream, one list item per argument (never a shell
@@ -695,9 +697,9 @@ pub struct AudioProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_channels: Option<bool>,
     /// Private options of the audio encoder, passed as separate arguments scoped to this
-    /// output stream. The same rules as the video `encoder_options`: keys match
-    /// `^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or
-    /// filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
+    /// output stream. The same rules as the video `encoder_options`: one value per key, keys
+    /// match `^[a-z0-9_-]{1,32}$` and are no program, container or file options; values use
+    /// `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub encoder_options: BTreeMap<String, String>,
     /// Extra ffmpeg arguments for this output stream, one list item per argument: the audio

@@ -1035,6 +1035,42 @@ fn an_option_the_encoder_lacks_is_left_out_with_a_note() {
 }
 
 #[test]
+fn encoder_option_parameter_lists_are_merged_and_program_options_never_reach_ffmpeg() {
+    let args = args_of(
+        json!({ "renditions": [
+            { "id": "a", "video": { "codec": "h264", "rc": "cbr", "bitrate_kbps": 1000,
+                "encoder_options": { "x264-params": "ref=3", "tune": "film" },
+                "extra_args": ["-x264-params", "me=umh"] } }
+        ]}),
+        &progressive(),
+    );
+    assert_eq!(
+        values(&args, "-x264-params:v"),
+        ["open-gop=0:nal-hrd=cbr:ref=3:me=umh"]
+    );
+    assert_eq!(values(&args, "-tune:v"), ["film"]);
+    for (key, value) in [
+        ("vstats", "evil.ts"),
+        ("copyts", "1"),
+        ("fflags", "+genpts"),
+    ] {
+        let err = build_with(
+            &json!({ "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000,
+                    "encoder_options": { key: value } } }
+            ]}),
+            &progressive(),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, BuildError::EncoderOption { .. }),
+            "{key}: {err:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unvalidated_list_never_reaches_ffmpeg() {
     // The builder reads the list with the allow-list again (the validator refuses it first).
     for list in [

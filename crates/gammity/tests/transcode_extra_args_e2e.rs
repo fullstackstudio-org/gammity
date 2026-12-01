@@ -379,3 +379,34 @@ fn every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value() {
     assert!(checked > 40, "only {checked} options were checked");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_program_option_list_covers_this_ffmpeg() {
+    use gammity_config::extra_args::{TOOL_OPTIONS, encoder_option_refused};
+    if !tools_or_skip() {
+        return;
+    }
+    // Every option of the program (the part of `ffmpeg -h full` before the codec options) must be
+    // a refused `encoder_options` key, or one of the few kept ones.
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-h", "full"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let head = text.split("AVCodecContext AVOptions").next().unwrap();
+    let mut missing = Vec::new();
+    for line in head.lines().filter(|l| l.starts_with('-')) {
+        let name = line[1..]
+            .split(|c: char| c.is_whitespace() || c == '[' || c == ':')
+            .next()
+            .unwrap();
+        if name.is_empty() || name.starts_with('-') || name == "?" {
+            continue;
+        }
+        if !TOOL_OPTIONS.contains(&name) {
+            missing.push(name.to_owned());
+        }
+    }
+    assert!(missing.is_empty(), "add to TOOL_OPTIONS: {missing:?}");
+    assert!(encoder_option_refused("vstats").is_some());
+}
