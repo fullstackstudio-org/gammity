@@ -443,7 +443,7 @@ pub struct ClusterJobView {
     /// While moving: the old node, which keeps it until the new one is on air.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover_from: Option<String>,
-    /// Since when it has that node (controller clock, Unix milliseconds).
+    /// Since when it has that node (Unix milliseconds); only on the controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
     /// What its node reports: `running`, `starting` or `fenced`.
@@ -468,8 +468,9 @@ pub struct ClusterJobPending {
     /// The node it is on its way to (a drain or a manual move).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    /// Since when it waits for this reason (controller clock, Unix milliseconds).
-    pub since_ms: u64,
+    /// Since when it waits for this reason (Unix milliseconds); only on the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
 }
 
 /// One node in `GET /api/v1/cluster/jobs`.

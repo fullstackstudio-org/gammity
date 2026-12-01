@@ -984,9 +984,73 @@ fn an_answering_node_that_keeps_an_exclusive_job_fenced_loses_it() {
     assert_eq!(second.table.entries["tv"].fenced_since_ms, Some(1000));
     let third = run(&jobs, &nodes, &second.table, 1000 + s.fence_ms - 1);
     assert_eq!(node_of(&third, "tv"), Some("a"));
-    let fourth = run(&jobs, &nodes, &third.table, 1000 + s.fence_ms);
+    // The fenced report may be stale: the job waits on a for another fence before it moves.
+    let t = 1000 + s.fence_ms;
+    let fourth = run(&jobs, &nodes, &third.table, t);
+    assert!(fourth.table.entries.is_empty());
+    let p = &fourth.table.pending["tv"];
+    assert_eq!(
+        (p.code, p.node.as_deref()),
+        (PendingCode::Fencing, Some("a"))
+    );
+    let fifth = run(&jobs, &nodes, &fourth.table, t + s.fence_ms - 1);
+    assert!(fifth.table.entries.is_empty());
+    let sixth = run(&jobs, &nodes, &fifth.table, t + s.fence_ms);
+    // Not back to a, which keeps it fenced.
+    assert_eq!(node_of(&sixth, "tv"), Some("b"));
+    assert_eq!(sixth.moves[0].cause, MoveCause::Failover);
+}
+
+#[test]
+fn a_lagging_node_blocks_a_stopping_job_for_one_fence_only() {
+    // tv leaves a (it left the group); a answers but never applies the new table (its
+    // fetches fail), and reports nothing: after a fence from the start of the wait it
+    // cannot run the job any more.
+    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];
+    let first = run(
+        &[exclusive(job("tv", &["a", "b"]))],
+        &nodes,
+        &Table::default(),
+        0,
+    );
+    report(&mut nodes, &first.table);
+    let moved = [exclusive(job("tv", &["b"]))];
+    let second = run(&moved, &nodes, &first.table, 1000);
+    assert_eq!(second.table.pending["tv"].code, PendingCode::Stopping);
+    nodes[0].jobs.clear();
+    let s = settings();
+    let third = run(&moved, &nodes, &second.table, 1000 + s.fence_ms - 1);
+    assert_eq!(third.table.pending["tv"].code, PendingCode::Stopping);
+    let fourth = run(&moved, &nodes, &third.table, 1000 + s.fence_ms);
     assert_eq!(node_of(&fourth, "tv"), Some("b"));
-    assert_eq!(fourth.moves[0].cause, MoveCause::Failover);
+}
+
+#[test]
+fn early_in_a_term_every_new_exclusive_placement_waits_a_fence() {
+    // A node removed from cluster.nodes is invisible to a new controller.
+    let mut a = NodeFacts::up("a");
+    a.table = (5, 1);
+    let nodes = [a];
+    let jobs = [exclusive(job("tv", &["a"])), job("web", &["a"])];
+    let s = settings();
+    let round = |age: u64| {
+        schedule(Input {
+            jobs: &jobs,
+            nodes: &nodes,
+            previous: &Table::default(),
+            term: 5,
+            now_ms: age,
+            term_age_ms: age,
+            settings: &s,
+            requests: &Requests::default(),
+            last_auto_ms: None,
+        })
+    };
+    let early = round(s.fence_ms - 1);
+    assert_eq!(early.table.pending["tv"].code, PendingCode::Fencing);
+    assert_eq!(early.table.pending["tv"].node, None);
+    assert_eq!(node_of(&early, "web"), Some("a"));
+    assert_eq!(node_of(&round(s.fence_ms), "tv"), Some("a"));
 }
 
 #[test]

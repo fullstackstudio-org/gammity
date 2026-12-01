@@ -159,6 +159,13 @@ async fn set_drain(api: &ApiState, id: &str, draining: bool) -> Response {
     }
     match crate::cluster::drain_node(c, id, draining).await {
         Ok(()) => ok(api, &serde_json::json!({ "id": id, "draining": draining })),
+        // This node could not keep the flag on disk, or the other node did not take it.
+        Err(message) if id == c.id() => fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "not_persisted",
+            &message,
+            &[],
+        ),
         Err(message) => fail(StatusCode::BAD_GATEWAY, "unreachable", &message, &[]),
     }
 }

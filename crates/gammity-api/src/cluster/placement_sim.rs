@@ -98,6 +98,8 @@ struct Node {
     running_gen: BTreeMap<String, u64>,
     snapshot: Snapshot,
     phase: u64,
+    /// Every table fetch fails until then (a node whose fetches keep failing for a while).
+    fetch_broken_until: u64,
 }
 
 impl Node {
@@ -144,7 +146,7 @@ impl Node {
     }
 
     /// Takes the snapshot it reports: the jobs of its table and those it still sends.
-    fn refresh(&mut self, id: &str, real: u64) {
+    fn refresh(&mut self, id: &str, real: u64, from_running: bool) {
         let fenced_in = self.fenced_in(real);
         let mut jobs: BTreeMap<String, Reported> = self
             .table
@@ -166,8 +168,9 @@ impl Node {
                 )
             })
             .collect();
-        // A job it still sends counts as running, table or not.
-        for (job, generation) in &self.running_gen {
+        // A job it still sends counts as running, table or not (what task 15.7 must do;
+        // without it, see `table_only_reports_leave_a_gap_until_stage_derivation`).
+        for (job, generation) in self.running_gen.iter().filter(|_| from_running) {
             jobs.entry(job.clone()).or_insert(Reported {
                 generation: *generation,
                 state: JobState::Running,
@@ -192,6 +195,8 @@ struct Controller {
     table: Table,
     /// Last answer per node (controller's local time) and what it said.
     seen: BTreeMap<usize, (u64, Snapshot)>,
+    /// Whether the first round of the term ran (after `ADOPT_WAIT_MS` or a majority).
+    adopted: bool,
 }
 
 enum Event {
@@ -246,6 +251,15 @@ struct Sim {
     moves: usize,
     /// The chaos is over: no more failures and no more operator requests.
     calm: bool,
+    /// Nodes report what they still send (the requirement on task 15.7); `false`: from the
+    /// table only.
+    from_running: bool,
+    /// Assert at every step (`false`: count the overlaps instead).
+    strict: bool,
+    /// Steps at which an exclusive job was produced by two nodes (when not strict).
+    overlaps: usize,
+    /// Longest time an exclusive output takes to stop.
+    max_stop_ms: u64,
 }
 
 impl Sim {
@@ -282,6 +296,10 @@ impl Sim {
             log: VecDeque::new(),
             moves: 0,
             calm: false,
+            from_running: true,
+            strict: true,
+            overlaps: 0,
+            max_stop_ms: MAX_STOP_MS,
         }
     }
 
@@ -332,6 +350,7 @@ impl Sim {
                 end: t + len,
                 table: Table::default(),
                 seen: BTreeMap::new(),
+                adopted: false,
             });
             // A new term begins once the grants of the old one ran out: right after its
             // holder's lease ended, or later.
@@ -357,6 +376,7 @@ impl Sim {
                     };
                 }
                 node.draining = false;
+                node.fetch_broken_until = 0;
             }
             return;
         }
@@ -399,6 +419,12 @@ impl Sim {
         }
         if self.rng.chance(3) {
             let a = self.rng.below(n as u64) as usize;
+            let until = real + 2000 + self.rng.below(18_000) / STEP_MS * STEP_MS;
+            self.nodes[a].fetch_broken_until = until;
+            self.note(format!("{real}: n{a} fetches fail until {until}"));
+        }
+        if self.rng.chance(3) {
+            let a = self.rng.below(n as u64) as usize;
             self.nodes[a].draining = !self.nodes[a].draining;
             self.note(format!("{real}: n{a} draining {}", self.nodes[a].draining));
         }
@@ -415,6 +441,17 @@ impl Sim {
         let own = self.nodes[me].snapshot.clone();
         let ctl = &self.controllers[c];
         let start_local = self.nodes[me].local(ctl.start);
+        if !ctl.adopted {
+            // Wait for a majority of reports, at most ADOPT_WAIT_MS; no round, no fence.
+            let reporting = 1 + ctl.seen.len();
+            let waited = now.saturating_sub(start_local);
+            if reporting < n / 2 + 1 && waited < super::assignments::ADOPT_WAIT_MS {
+                self.note(format!("{real}: ctl n{me} waits for reports ({reporting})"));
+                return;
+            }
+            self.controllers[c].adopted = true;
+        }
+        let ctl = &self.controllers[c];
         let facts: Vec<NodeFacts> = (0..n)
             .map(|i| {
                 let mut f = NodeFacts::up(&format!("n{i}"));
@@ -490,14 +527,17 @@ impl Sim {
         ));
         let term = self.controllers[c].term;
         self.controllers[c].table = out.table;
-        // The controller holds its own table at once and sees itself.
+        // The controller holds its own table at once and sees itself: fenced in, but only
+        // once it holds a committed table of its term (as `fence_as_controller`).
         let node = &mut self.nodes[me];
         if term >= node.highest_term {
             node.highest_term = term;
             if self.controllers[c].table.version() > node.table.version() {
                 node.table = self.controllers[c].table.clone();
             }
-            node.fence_until = node.fence_until.max(now + LEASE_MS);
+            if node.table.term == term {
+                node.fence_until = node.fence_until.max(now + LEASE_MS);
+            }
         }
     }
 
@@ -580,7 +620,7 @@ impl Sim {
                     return;
                 }
                 // Fetch first, then extend; a fetch may fail.
-                if self.rng.chance(150) {
+                if real < self.nodes[node].fetch_broken_until || self.rng.chance(150) {
                     self.note(format!("{real}: n{node} fetch lost"));
                     return;
                 }
@@ -646,11 +686,17 @@ impl Sim {
         }
     }
 
-    fn check(&self, real: u64) {
+    fn check(&mut self, real: u64) {
         for job in self.jobs.iter().filter(|j| j.is_exclusive()) {
             let producers: Vec<usize> = (0..self.nodes.len())
                 .filter(|&i| self.nodes[i].produces(&job.id))
                 .collect();
+            if !self.strict {
+                if producers.len() > 1 {
+                    self.overlaps += 1;
+                }
+                continue;
+            }
             if producers.len() > 1 {
                 for l in &self.log {
                     eprintln!("{l}");
@@ -667,7 +713,12 @@ impl Sim {
 
     /// Runs one schedule; returns how many jobs moved between nodes.
     fn run(seed: u64) -> usize {
-        let mut sim = Self::new(seed);
+        Self::run_with(Self::new(seed)).0
+    }
+
+    /// Runs one schedule; returns the moves and the overlaps counted (when not strict).
+    fn run_with(mut sim: Self) -> (usize, usize) {
+        let seed = sim.seed;
         let calm_after = 90_000;
         sim.plan_controllers(calm_after);
         // After the chaos one controller stays for good, and the network is whole.
@@ -681,6 +732,7 @@ impl Sim {
             end: u64::MAX,
             table: Table::default(),
             seen: BTreeMap::new(),
+            adopted: false,
         });
         let jobs = sim.jobs.clone();
         let mut real = 0;
@@ -712,15 +764,19 @@ impl Sim {
                 }
             }
             for i in 0..sim.nodes.len() {
-                let stop = sim.rng.below(MAX_STOP_MS / STEP_MS + 1) * STEP_MS;
+                let stop = sim.rng.below(sim.max_stop_ms / STEP_MS + 1) * STEP_MS;
                 let id = format!("n{i}");
                 sim.nodes[i].advance(&id, &jobs, real, stop);
                 if (real + 1000 - sim.nodes[i].phase + 250).is_multiple_of(1000) {
-                    sim.nodes[i].refresh(&id, real);
+                    let from_running = sim.from_running;
+                    sim.nodes[i].refresh(&id, real, from_running);
                 }
             }
             sim.check(real);
             real += STEP_MS;
+        }
+        if !sim.strict {
+            return (sim.moves, sim.overlaps);
         }
         // Liveness: once healed, every exclusive job runs on exactly one node, every other
         // job on at least one.
@@ -744,7 +800,7 @@ impl Sim {
                 j.id
             );
         }
-        sim.moves
+        (sim.moves, 0)
     }
 }
 
@@ -776,4 +832,27 @@ fn exclusive_jobs_never_run_twice_through_failures_and_controller_changes() {
 #[test]
 fn exclusive_jobs_never_run_twice_in_3000_schedules() {
     schedules(3000);
+}
+
+/// The gap task 15.7 must close, kept visible: a node that reports from its table only (not
+/// from what it still sends) drops a job from its report the moment it applies a table
+/// without it, while its output may take longer to go quiet than the controller takes to
+/// start it elsewhere. Nothing in this task can see that; with outputs that take up to 3 s
+/// to stop, the schedules find overlaps. Reporting the running jobs (`from_running`, the
+/// requirement on task 15.7) closes it for moves between nodes that answer; after the end of
+/// a fence the output must still stop within `FENCE_STOP_LATENCY_MS`.
+#[test]
+fn table_only_reports_leave_a_gap_until_stage_derivation() {
+    let mut overlaps = 0;
+    for seed in 1..=300_u64 {
+        let mut sim = Sim::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        sim.from_running = false;
+        sim.strict = false;
+        sim.max_stop_ms = 3000;
+        overlaps += Sim::run_with(sim).1;
+    }
+    assert!(
+        overlaps > 0,
+        "the table-only model no longer overlaps: check whether reporting changed"
+    );
 }

@@ -143,6 +143,9 @@ pub struct Placement {
     state: Arc<Mutex<State>>,
     /// `<data_dir>/cluster/drain.json` (none in tests).
     drain_file: Option<PathBuf>,
+    /// Serialises changes of the drain flag with their write to `drain.json`, so the file
+    /// always ends with the last change.
+    drain_lock: Arc<Mutex<()>>,
 }
 
 /// The content of `drain.json`.
@@ -164,7 +167,11 @@ impl Placement {
                     tracing::warn!(path = %path.display(), "cannot read the drain file, not draining: {e}");
                     false
                 }),
-            Err(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "cannot read the drain file, not draining: {e}");
+                false
+            }
         };
         if draining {
             tracing::info!("this node drains (kept from before the restart)");
@@ -172,6 +179,7 @@ impl Placement {
         let p = Self {
             state: Arc::default(),
             drain_file: Some(path),
+            drain_lock: Arc::default(),
         };
         p.lock().draining = draining;
         p
@@ -193,25 +201,46 @@ impl Placement {
         self.lock().draining
     }
 
-    /// Starts or ends draining this node and keeps the flag on disk. The error is a message
-    /// for people (the flag is changed in memory anyway).
+    /// Starts or ends draining this node and keeps the flag on disk; changes are serialised
+    /// with their write. The error is a message for people: the flag is changed in memory
+    /// but would not survive a restart. Blocking (a small synced write).
     pub fn set_draining(&self, draining: bool) -> Result<(), String> {
-        {
+        let _serial = self
+            .drain_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let changed = {
             let mut st = self.lock();
-            if st.draining == draining {
-                return Ok(());
-            }
+            let changed = st.draining != draining;
             st.draining = draining;
-        }
-        if draining {
-            tracing::info!("this node drains: the controller moves its jobs away one by one");
-        } else {
-            tracing::info!("this node no longer drains");
+            changed
+        };
+        if changed {
+            if draining {
+                tracing::info!("this node drains: the controller moves its jobs away one by one");
+            } else {
+                tracing::info!("this node no longer drains");
+            }
         }
         match &self.drain_file {
-            Some(path) => store_drain(path, draining)
-                .map_err(|e| format!("cannot write {}: {e}", path.display())),
+            // Written also when unchanged: an earlier failed write is repaired.
+            Some(path) => store_drain(path, draining).map_err(|e| {
+                format!(
+                    "the drain flag is set but cannot be kept across a restart: cannot write {}: {e}",
+                    path.display()
+                )
+            }),
             None => Ok(()),
+        }
+    }
+
+    /// As controller of `term`: this node fences its own exclusive jobs in until `now_ms` +
+    /// `lease_ms`, but only once it holds a committed table of this term (after adoption):
+    /// before that its table is the previous term's and may be stale.
+    pub fn fence_as_controller(&self, term: u64, now_ms: u64, lease_ms: u64) {
+        let mut st = self.lock();
+        if st.table.term == term {
+            st.fence_until = Some(now_ms + lease_ms);
         }
     }
 
@@ -356,8 +385,6 @@ impl Placement {
         }
         let started = st.term_start.map_or(now, |(_, at)| at);
         let term_age = now.saturating_sub(started);
-        // While this node is controller it sees itself and holds the newest table.
-        st.fence_until = Some(now + u64::from(cluster.lease_ms));
         if !st.adopted {
             let reporting = 1 + view
                 .peers()
@@ -410,6 +437,10 @@ impl Placement {
             st.table = Arc::new(out.table.clone());
         }
         st.jobs = Arc::new(jobs);
+        drop(st);
+        // It sees itself and holds the newest table of its term: fenced in (not before the
+        // first committed round of the term).
+        self.fence_as_controller(term, now, u64::from(cluster.lease_ms));
         Ok(out)
     }
 
@@ -578,7 +609,9 @@ fn store_drain(path: &Path, draining: bool) -> std::io::Result<()> {
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     std::fs::create_dir_all(&dir)?;
-    let temp = dir.join(format!("drain.json.{}.tmp", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!("drain.json.{}.{seq}.tmp", std::process::id()));
     let bytes = serde_json::to_vec(&DrainRecord { draining })?;
     let result = (|| {
         let mut file = std::fs::File::create(&temp)?;
@@ -606,7 +639,9 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
     let now = clock::now_ms();
     // The controller's times are on its cluster clock; shown as Unix milliseconds.
     let wall = now_ms();
-    let to_wall = |t: u64| wall.saturating_sub(now.saturating_sub(t));
+    // Only the controller's own times are on its clock; a copy elsewhere shows none.
+    let is_controller = svc.controller().controller_term() == Some(table.term) && table.term > 0;
+    let to_wall = |t: u64| is_controller.then(|| wall.saturating_sub(now.saturating_sub(t)));
     let facts = capacity::facts(&cluster, &view, &own, now);
     let jobs = jobs::extract(config);
     let mut ids: BTreeSet<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
@@ -670,7 +705,7 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
                 node: entry.map(|e| e.node.clone()),
                 generation: entry.map(|e| e.generation),
                 handover_from: entry.and_then(|e| e.handover_from.clone()),
-                since_ms: entry.map(|e| to_wall(e.since_ms)),
+                since_ms: entry.and_then(|e| to_wall(e.since_ms)),
                 reported: entry.and_then(|e| reported(&e.node, id)),
                 pending: if entry.is_some() { None } else { pending },
             }
@@ -699,7 +734,7 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
     ClusterJobs {
         enabled: true,
         controller: svc.controller().info().id,
-        is_controller: svc.controller().controller_term() == Some(table.term) && table.term > 0,
+        is_controller,
         term: table.term,
         generation: table.generation,
         rebalance: match cluster.scheduler.rebalance {
@@ -823,6 +858,26 @@ mod tests {
         assert_eq!(states(&p)[0].1, "starting");
         assert_eq!(p.runnable("a", now).len(), 2);
         assert!(!p.fenced_in(now + 3000));
+    }
+
+    #[test]
+    fn a_controller_is_fenced_in_only_on_a_table_of_its_term() {
+        let p = Placement::default();
+        p.lock().table = Arc::new(Table {
+            term: 3,
+            generation: 7,
+            ..Table::default()
+        });
+        // Term 4 began; the first round has not committed: its table is term 3's.
+        p.fence_as_controller(4, 1000, 3000);
+        assert!(!p.fenced_in(1000));
+        p.lock().table = Arc::new(Table {
+            term: 4,
+            generation: 8,
+            ..Table::default()
+        });
+        p.fence_as_controller(4, 1000, 3000);
+        assert!(p.fenced_in(1000) && !p.fenced_in(4000));
     }
 
     #[test]

@@ -2516,10 +2516,13 @@
           ]
         },
         "since_ms": {
-          "description": "Since when it waits for this reason (controller clock, Unix milliseconds).",
+          "description": "Since when it waits for this reason (Unix milliseconds); only on the controller.",
           "format": "uint64",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "target": {
           "description": "The node it is on its way to (a drain or a manual move).",
@@ -2531,8 +2534,7 @@
       },
       "required": [
         "code",
-        "message",
-        "since_ms"
+        "message"
       ],
       "type": "object"
     },
@@ -2609,7 +2611,7 @@
           ]
         },
         "since_ms": {
-          "description": "Since when it has that node (controller clock, Unix milliseconds).",
+          "description": "Since when it has that node (Unix milliseconds); only on the controller.",
           "format": "uint64",
           "minimum": 0,
           "type": [

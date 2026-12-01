@@ -326,8 +326,9 @@ struct Round<'a> {
     touched: BTreeSet<String>,
     /// Exclusive jobs that left a node in this round: that node may still run them.
     leaving: BTreeMap<String, String>,
-    /// Exclusive jobs whose node is no longer in the cluster: it may still run them until
-    /// the fence has passed.
+    /// Exclusive jobs whose node may still run them until a fence has passed from now: a
+    /// node no longer in the cluster, or one that kept them fenced (on a report that may be
+    /// stale).
     missing: BTreeMap<String, String>,
     /// Where a job should go back to when it is placed in this round.
     hint: BTreeMap<String, String>,
@@ -518,6 +519,10 @@ impl<'a> Round<'a> {
         if fenced {
             let since = prev.fenced_since_ms.unwrap_or(self.input.now_ms);
             if self.input.now_ms.saturating_sub(since) >= fence {
+                // The report may be a second or two old: the node may have heard the
+                // controller since. It waits as `fencing` on the node for another fence_ms
+                // before it goes anywhere, and then not back to this node.
+                self.missing.insert(job.id.clone(), node.id.clone());
                 self.avoid.insert(job.id.clone(), node.id.clone());
                 return Keep::Place(Some(node.id.clone()), MoveCause::Failover);
             }
@@ -645,28 +650,36 @@ impl<'a> Round<'a> {
         Ok(fitting.into_iter().map(|(_, _, n)| n).collect())
     }
 
-    /// The node that may still run exclusive `job` besides `target`, and whether it answers
-    /// (`stopping`) or must fence itself first (`fencing`).
-    fn blocker(&self, job: &Job, target: Option<&str>) -> Option<(PendingCode, String, u64)> {
+    /// The node that may still run exclusive `job` besides `target` (`None`: a node this
+    /// controller cannot name, early in its term), and whether it answers (`stopping`) or
+    /// must fence itself first (`fencing`).
+    fn blocker(
+        &self,
+        job: &Job,
+        target: Option<&str>,
+    ) -> Option<(PendingCode, Option<String>, u64)> {
         if !job.is_exclusive() {
             return None;
         }
         if let Some(node) = self.leaving.get(&job.id)
             && Some(node.as_str()) != target
         {
-            return Some((PendingCode::Stopping, node.clone(), self.next_gen));
+            return Some((PendingCode::Stopping, Some(node.clone()), self.next_gen));
         }
         let fence = self.input.settings.fence_ms;
+        let now = self.input.now_ms;
         if let Some(node) = self.missing.get(&job.id) {
-            return Some((PendingCode::Fencing, node.clone(), 0));
+            return Some((PendingCode::Fencing, Some(node.clone()), 0));
         }
+        // A wait for a node to fence itself lasts fence_ms from its start, whatever the
+        // node's reports say in between (they may be stale).
         if let Some(p) = self.previous.pending.get(&job.id)
             && p.code == PendingCode::Fencing
             && let Some(node) = &p.node
-            && !self.nodes.contains_key(node.as_str())
-            && self.input.now_ms.saturating_sub(p.since_ms) < fence
+            && Some(node.as_str()) != target
+            && now.saturating_sub(p.since_ms) < fence
         {
-            return Some((PendingCode::Fencing, node.clone(), 0));
+            return Some((PendingCode::Fencing, Some(node.clone()), 0));
         }
         let prev_stop = self
             .previous
@@ -684,25 +697,35 @@ impl<'a> Round<'a> {
             let known = node.seen_ms_ago.is_some_and(|s| s <= term_age)
                 && (term_age >= fence || node.table.0 == self.input.term);
             if !known && self.age(node) < fence {
-                return Some((PendingCode::Fencing, node.id.clone(), 0));
+                return Some((PendingCode::Fencing, Some(node.id.clone()), 0));
             }
             let reports = node
                 .jobs
                 .get(&job.id)
                 .is_some_and(capacity::Reported::active);
+            // A node that has not applied the table that took the job away may still run it,
+            // but not beyond a fence from the start of the wait: without the newer table it
+            // cannot extend its fence (fetch first, then extend).
             let lagging = prev_stop.is_some_and(|p| {
-                p.node.as_deref() == Some(node.id.as_str()) && node.table.1 < p.after_generation
+                p.node.as_deref() == Some(node.id.as_str())
+                    && node.table.1 < p.after_generation
+                    && now.saturating_sub(p.since_ms) < fence
             });
             if !(reports || lagging) {
                 continue;
             }
             if node.health.alive() {
                 let after = prev_stop.map_or(self.previous.generation, |p| p.after_generation);
-                return Some((PendingCode::Stopping, node.id.clone(), after));
+                return Some((PendingCode::Stopping, Some(node.id.clone()), after));
             }
-            if self.age(node) < self.input.settings.fence_ms {
-                return Some((PendingCode::Fencing, node.id.clone(), 0));
+            if self.age(node) < fence {
+                return Some((PendingCode::Fencing, Some(node.id.clone()), 0));
             }
+        }
+        // In the first fence_ms of a term a node removed from cluster.nodes is invisible: it
+        // may still run what an earlier controller gave it.
+        if self.input.term_age_ms < fence {
+            return Some((PendingCode::Fencing, None, 0));
         }
         None
     }
@@ -751,7 +774,18 @@ impl<'a> Round<'a> {
             (None, Some(node)) => (Some(node), MoveCause::Failover),
             (from, _) => (from, cause),
         };
-        let ranked = self.candidates(job, self.avoid.get(&job.id).map(String::as_str));
+        let kept_fenced = waited
+            .filter(|p| p.code == PendingCode::Fencing)
+            .and_then(|p| p.node.as_deref())
+            .filter(|n| {
+                self.nodes.get(n).is_some_and(|f| {
+                    f.jobs
+                        .get(&job.id)
+                        .is_some_and(|r| r.state == JobState::Fenced)
+                })
+            });
+        let avoid = self.avoid.get(&job.id).map(String::as_str).or(kept_fenced);
+        let ranked = self.candidates(job, avoid);
         let choice = match &ranked {
             Ok(list) => preferred
                 .as_deref()
@@ -761,20 +795,22 @@ impl<'a> Round<'a> {
             Err(_) => None,
         };
         if let Some((code, node, after)) = self.blocker(job, choice.as_deref()) {
-            let message = match code {
-                PendingCode::Stopping => {
-                    format!("exclusive: waits until {node} stopped it")
-                }
-                _ => format!("exclusive: waits until {node} has fenced it (not seen)"),
+            let message = match (code, &node) {
+                (PendingCode::Stopping, Some(n)) => format!("exclusive: waits until {n} stopped it"),
+                (_, Some(n)) => format!("exclusive: waits until {n} must have fenced it"),
+                (_, None) => "exclusive: a new controller waits until every node of an earlier term must have fenced it".to_owned(),
             };
             // Room for it is kept where it runs now and where it goes.
             if let Some(t) = choice.as_deref().or(preferred.as_deref()) {
                 self.charge(job, t);
             }
-            if self.nodes.contains_key(node.as_str()) && choice.as_deref() != Some(node.as_str()) {
-                self.charge(job, &node);
+            if let Some(n) = node.as_deref()
+                && self.nodes.contains_key(n)
+                && choice.as_deref() != Some(n)
+            {
+                self.charge(job, n);
             }
-            self.wait(job, code, message, Some(node), after, preferred);
+            self.wait(job, code, message, node, after, preferred);
             return;
         }
         match (ranked, choice) {

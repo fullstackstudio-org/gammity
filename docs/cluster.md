@@ -531,11 +531,18 @@ only on the controller's current table:
   measurement error + 500 ms for the node to actually stop sending + 10% of `lease_ms` for clock drift. With the
   default lease that is 4.3 s.
 - A node it has not heard from in its term counts as possibly running anything until `fence_ms` after the term
-  began, and in that first `fence_ms` only a report made from a table of the new term counts.
+  began, and in that first `fence_ms` only a report made from a table of the new term counts. A node removed from
+  `cluster.nodes` is invisible to a new controller, so in the first `fence_ms` of a term every exclusive job that
+  was not adopted from a report waits as `fencing`.
+- The controller fences in its own exclusive jobs only once it holds a committed table of its term (after
+  adoption), never on the previous term's table.
 - A node that answers but keeps reporting an exclusive job as `fenced` for `fence_ms` (a one-way partition, a node of
-  another protocol version) loses it to another node. A node removed from `cluster.nodes` keeps its exclusive job
-  fenced for `fence_ms` before it is placed elsewhere. A job that becomes exclusive while it moves make-before-break
-  stops on the new side first and goes back to the old one.
+  another protocol version) loses it: since that report may be a second or two old, the job first waits as `fencing`
+  on that node for another `fence_ms`, then goes to another node. A node removed from `cluster.nodes` keeps its
+  exclusive job fenced for `fence_ms` before it is placed elsewhere. A job that becomes exclusive while it moves
+  make-before-break stops on the new side first and goes back to the old one.
+- A node that stopped reporting a job but has not applied the table that took it away (its fetches fail) holds a
+  `stopping` job for at most `fence_ms`: without the newer table it cannot extend its fence.
 - Fence, "last heard" and the controller's handover and rebalance times run on `CLOCK_BOOTTIME` on Linux, so a
   suspend or a VM pause that the guest sees counts. On macOS (development) the clock is `CLOCK_MONOTONIC`, which keeps
   running in sleep there; elsewhere `CLOCK_MONOTONIC`, which such builds do not support for clusters. A hypervisor
@@ -553,8 +560,10 @@ Plan controller maintenance accordingly (move the controller role off a node in 
 candidates stable networking.
 
 A simulation (`crates/gammity-api/src/cluster/placement_sim.rs`) checks this over seeded schedules with per-message
-latency, clocks running 1% fast or slow, one-way and two-way link failures, lost table fetches, stale reports, stop
-delays, crashes, controller changes, drains, moves and rebalances.
+latency, clocks running 1% fast or slow, one-way and two-way link failures, lost table fetches (also for seconds in a
+row on one node), stale reports, stop delays, crashes, controller changes with the adoption wait, drains, moves and
+rebalances. A variant in which nodes report from their table only (and outputs take up to 3 s to stop) does find
+overlaps: it keeps the requirement on stage derivation below visible.
 
 **What stage derivation must do (tasks 15.7 and 15.12).** The fencing above is only as good as the node that obeys it:
 
@@ -568,7 +577,8 @@ the node `draining`; the controller moves its jobs one at a time. A non-exclusiv
 new node starts it, and the old one keeps it until the new one reports it on air (`moving` in the API; at most 30 s
 when the new node never does). An exclusive job moves break-before-make: it waits as `stopping` until the old node
 applied the table and stopped it, then starts on the new node. `undrain` ends it; nothing moves back by itself. The
-flag lives on the node and is kept in `<data_dir>/cluster/drain.json`, so a restarted node is still draining.
+flag lives on the node and is kept in `<data_dir>/cluster/drain.json`, so a restarted node is still draining; when the
+file cannot be written the API answers `500 not_persisted` (the flag holds until a restart).
 
 **Rebalance and moves.** `POST /api/v1/cluster/rebalance?preview=1` lists what a rebalance would move (from the most
 to the least loaded members, by the share of their scarcest resource, at most 32 jobs, non-exclusive only,

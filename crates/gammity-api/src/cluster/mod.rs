@@ -985,7 +985,8 @@ async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
         return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid drain request");
     };
     if let Err(e) = c.inner.placement.set_draining(body.draining) {
-        tracing::warn!("{e}; the drain flag holds until a restart");
+        tracing::warn!("{e}");
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "not_persisted", &e);
     }
     json_answer(&serde_json::json!({ "ok": true, "draining": body.draining }))
 }
@@ -994,10 +995,10 @@ async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
 /// a signed `POST /cluster/v1/drain`. The error is a message for people.
 pub async fn drain_node(svc: &ClusterService, id: &str, draining: bool) -> Result<(), String> {
     if id == svc.inner.own_id {
-        if let Err(e) = svc.inner.placement.set_draining(draining) {
-            tracing::warn!("{e}; the drain flag holds until a restart");
-        }
-        return Ok(());
+        return svc.inner.placement.set_draining(draining).map_err(|e| {
+            tracing::warn!("{e}");
+            e
+        });
     }
     let cluster = svc.current();
     let Some(node) = cluster.node(id) else {

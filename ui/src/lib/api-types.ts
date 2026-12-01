@@ -794,8 +794,8 @@ export interface ClusterJobPending {
   message: string;
   /** For `stopping` and `fencing`: the node that may still run it. */
   node?: string | null;
-  /** Since when it waits for this reason (controller clock, Unix milliseconds). */
-  since_ms: number;
+  /** Since when it waits for this reason (Unix milliseconds); only on the controller. */
+  since_ms?: number | null;
   /** The node it is on its way to (a drain or a manual move). */
   target?: string | null;
 }
@@ -822,7 +822,7 @@ export interface ClusterJobView {
   priority: number;
   /** What its node reports: `running`, `starting` or `fenced`. */
   reported?: string | null;
-  /** Since when it has that node (controller clock, Unix milliseconds). */
+  /** Since when it has that node (Unix milliseconds); only on the controller. */
   since_ms?: number | null;
   /** `assigned`, `moving` (a make-before-break handover runs) or `pending`. */
   state: string;
