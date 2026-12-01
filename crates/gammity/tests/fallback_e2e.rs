@@ -4,7 +4,8 @@
 //! Stream `src` has a UDP main input (an ffmpeg process in the test sends a broadcast-like
 //! program: H.264 on PID 0x1E1, AAC `eng` on 0x1E2, MP2 `dut` on 0x1E3, service 7) and a
 //! fallback with the lowest priority: an `image` slate (1280x720, one MP2 track) or a looping
-//! `file` (720x576 4:3 H.264, one AAC track, ffmpeg's default PIDs). Every PID, the track count,
+//! `file` (720x576 4:3 H.264, one AAC track, ffmpeg's default PIDs; a 5 s clip, so it loops
+//! while on air). Every PID, the track count,
 //! the program number and the picture size differ from the main.
 //!
 //! With transcoding, transcoder `t` reads `src` and makes two renditions (`hd`, `ld`), each a
@@ -41,6 +42,12 @@ use serde_json::Value;
 
 /// Seconds the main must be healthy before `src` returns to it.
 const RETURN_AFTER_S: u64 = 3;
+
+/// Length of the fallback video: shorter than the time the test stays on the fallback, so the
+/// file loops on air. A loop of the input on air once held back its video (and the PCR) until
+/// the timestamps passed the old ones again, which only showed when the loop of the 20 s clip
+/// it used before happened to fall into the fallback phase (on a loaded machine).
+const FALLBACK_S: u32 = 5;
 
 fn has_tools() -> bool {
     let x264 = Command::new("ffmpeg")
@@ -125,18 +132,19 @@ fn main_source(dir: &Path) -> PathBuf {
     path
 }
 
-/// The fallback video: 20 s of a different picture, size (4:3 SD), PIDs and a single AAC track.
+/// The fallback video: a different picture, size (4:3 SD), PIDs and a single AAC track. Only
+/// [`FALLBACK_S`] long, so it loops while it is on air (also while it waits as warm standby).
 fn fallback_video(dir: &Path) -> PathBuf {
     let path = dir.join("fallback.ts");
     ffmpeg(&[
         "-f",
         "lavfi",
         "-i",
-        "smptebars=size=720x576:rate=25:duration=20",
+        &format!("smptebars=size=720x576:rate=25:duration={FALLBACK_S}"),
         "-f",
         "lavfi",
         "-i",
-        "sine=frequency=1000:sample_rate=48000:duration=20",
+        &format!("sine=frequency=1000:sample_rate=48000:duration={FALLBACK_S}"),
         "-c:v",
         "libx264",
         "-preset",

@@ -42,6 +42,13 @@ pub(crate) const PTS_MASK: u64 = PTS_WRAP - 1;
 /// Data kept before the newest random access point, so audio that is muxed ahead of the video
 /// can still start at the keyframe's PTS.
 const AUDIO_MARGIN: Duration = Duration::from_secs(1);
+/// The new input's audio starts at its first frame at most this long (90 kHz, 2 s) after the
+/// cut; a frame further after it belongs to another timeline (a loop in the input).
+const AUDIO_START_LIMIT: i64 = 180_000;
+/// A video picture shown at most this long (90 kHz, 1 s) before the highest held picture
+/// belongs to the held group (reordering with B-pictures); one further back means the
+/// timeline jumped back.
+const HOLD_REORDER_LIMIT: i64 = 90_000;
 /// Upper bound of a splice buffer (a target that never delivers a random access point).
 const MAX_BUFFER_BYTES: usize = 24 << 20;
 /// Random access points kept per buffer.
@@ -532,8 +539,11 @@ impl SpliceGate {
             }
             let start = match (self.audio_from, pes_pts()) {
                 // Audio may come before the keyframe in the mux: start at the first frame
-                // at or after the cut, wherever it is.
-                (Some(cut), Some(pts)) => pts_at_or_after(pts, cut),
+                // at or after the cut, wherever it is. A frame much later than the cut is on
+                // another timeline (the last audio of a looping file's previous pass).
+                (Some(cut), Some(pts)) => {
+                    pts_at_or_after(pts, cut) && pts_diff(pts, cut) <= AUDIO_START_LIMIT
+                }
                 _ => at_cut,
             };
             if start {
@@ -616,7 +626,9 @@ impl SpliceGate {
 /// For video the pictures go out in display-closed groups: a group is released only when the
 /// next anchor picture (one shown after every held picture) starts, so the old input ends
 /// right before an anchor and every picture it sent is shown, with no gap in display order
-/// (with B-pictures, an anchor sent without its B-pictures would leave one).
+/// (with B-pictures, an anchor sent without its B-pictures would leave one). A picture more
+/// than [`HOLD_REORDER_LIMIT`] before the held ones is a timeline that jumped back (a looping
+/// file): it releases what every PID holds, so the old timeline ends before the new one starts.
 /// At a cut the held, incomplete PES are dropped. Costs one PES of delay per PID (up to a
 /// group of pictures between two anchors for video with B-pictures, typically 40 to 120 ms).
 #[derive(Debug)]
@@ -663,9 +675,23 @@ impl Holdback {
                         .payload()
                         .and_then(|pl| PesHeader::parse(pl).ok())
                         .and_then(|h| h.pts);
-                    // A picture shown before a held one belongs to the held group.
+                    // A picture shown before a held one belongs to the held group, unless it
+                    // is so far before it that the timeline jumped back (a looping file
+                    // starting over): holding it would hold the video until the timeline
+                    // passed the old one again. Everything held then belongs to the old
+                    // timeline and goes out first, also the last audio of every PID, so no
+                    // packet of the old timeline follows one of the new.
+                    let jumped = matches!((pts, self.held_pts),
+                        (Some(pts), Some(max)) if pts_diff(max, pts) > HOLD_REORDER_LIMIT);
+                    if jumped {
+                        for held in &mut self.held {
+                            for packet in held.drain(..) {
+                                out.extend_from_slice(&packet);
+                            }
+                        }
+                    }
                     release = match (pts, self.held_pts) {
-                        (Some(pts), Some(max)) => pts_at_or_after(pts, max),
+                        (Some(pts), Some(max)) => jumped || pts_at_or_after(pts, max),
                         _ => true,
                     };
                     self.held_pts = match (pts, self.held_pts) {
@@ -872,6 +898,37 @@ mod tests {
         assert_eq!((kf.index, kf.pts, kf.dts), (1, Some(12_600), Some(9600)));
         assert_eq!(b.point_from(2), None);
         assert_eq!(b.point_from(0).map(|p| p.index), Some(1));
+    }
+
+    #[test]
+    fn audio_from_before_a_loop_does_not_start_the_audio() {
+        let t0 = Instant::now();
+        let mut b = SpliceBuffer::new(plan());
+        // A looping file: the last audio frame of the old pass (PTS 5 s) comes right before
+        // the first keyframe of the new pass (PTS 10_800). Its PTS is after the keyframe's,
+        // but on the old timeline.
+        let stale = 5 * 90_000;
+        b.push(
+            chunk(&[
+                pes(VIDEO, 0, stale - 3600, Some(stale - 7200), P, Some(0)),
+                pes(AUDIO, 0, stale, None, &[0xFF, 0xF1], None),
+                pes(VIDEO, 1, 10_800, Some(7200), IDR, Some(1_080_000)),
+                pes(AUDIO, 1, 10_800, None, &[0xFF, 0xF1], None),
+                pes(VIDEO, 2, 14_400, Some(10_800), P, None),
+            ]),
+            t0,
+        );
+        let kf = b.latest_point().expect("keyframe");
+        assert_eq!(kf.index, 2);
+        let (data, _, _) = b.splice(Some(kf), 0);
+        assert_eq!(
+            pids_and_pts(&data),
+            vec![
+                (VIDEO, Some(10_800)),
+                (AUDIO, Some(10_800)),
+                (VIDEO, Some(14_400)),
+            ]
+        );
     }
 
     #[test]
@@ -1110,5 +1167,39 @@ mod tests {
         let out = h.filter(&chunk(&[f(6, 8)])).expect("second group");
         assert_eq!(pids_and_pts(out.data()).len(), 3);
         // At a cut the held P(8) never goes out.
+    }
+
+    #[test]
+    fn holdback_follows_a_timeline_that_jumps_back() {
+        // A looping file on air: after 20 s the PTS starts over. The pictures of the new pass
+        // are not part of the held group; holding them would hold the video (and the PCR on
+        // its PID) until the PTS passes the old one again.
+        let mut h = Holdback::new(&EsPlan {
+            other: vec![],
+            ..plan()
+        });
+        let f = |cc: u8, pts: u64| pes(VIDEO, cc, pts, None, P, Some(pts * 300));
+        let a = |cc: u8, pts: u64| pes(AUDIO, cc, pts, None, P, None);
+        let before = 20 * 90_000;
+        assert!(h.filter(&chunk(&[f(0, before), a(0, before)])).is_none());
+        // The old audio frame goes out with the old picture, before the new picture (whose
+        // PCR would otherwise come before it).
+        let out = h.filter(&chunk(&[f(1, 3600)])).expect("the old timeline");
+        assert_eq!(
+            pids_and_pts(out.data()),
+            vec![(VIDEO, Some(before)), (AUDIO, Some(before))]
+        );
+        for (cc, frame) in (2..10).zip(2..) {
+            let out = h
+                .filter(&chunk(&[f(cc, frame * 3600)]))
+                .expect("every new picture releases the one before");
+            assert_eq!(
+                pids_and_pts(out.data()),
+                vec![(VIDEO, Some((frame - 1) * 3600))]
+            );
+        }
+        // A forward jump releases as before.
+        let out = h.filter(&chunk(&[f(10, before * 3)])).expect("forward");
+        assert_eq!(pids_and_pts(out.data()), vec![(VIDEO, Some(9 * 3600))]);
     }
 }
