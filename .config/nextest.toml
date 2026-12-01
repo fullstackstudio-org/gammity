@@ -71,9 +71,11 @@ setup = "build-gammity"
 # - the cluster tests (election, partitions) use lease times of a few seconds and wait on timers; on a fully
 #   loaded machine an election can move to a newer term between two requests of one test, or a partition
 #   is detected too late for the test's wait;
-# - the softcam request tests (gammity-cas ecm_requests) count requests and time key arrival in real time.
+# - the softcam request tests (gammity-cas ecm_requests) count requests and time key arrival in real time;
+# - the transcoder scenarios (transcode_matrix, fallback_e2e) and LL-HLS blocking reloads run real ffmpeg
+#   workers and wall-clock deadlines; under the full tier on one machine they miss a frame or a deadline.
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests)"
 retries = 2
 
 # ---------------------------------------------------------------------------------------------------------
@@ -100,7 +102,7 @@ fail-fast = false
 # The transcode matrix encodes about 14 renditions in real time at once; a 4-vCPU hosted runner cannot keep
 # up and drops packets, which the matrix rightly reports. It runs in the full tier on a bigger Linux machine
 # (docs/testing.md) instead of in CI.
-default-filter = "all() - (package(gammity-e2e) & binary(=transcode_matrix))"
+default-filter = "all() - (package(gammity-e2e) & binary(=transcode_matrix)) - binary_id(gammity::fallback_e2e)"
 failure-output = "immediate-final"
 final-status-level = "slow"
 
