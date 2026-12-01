@@ -93,7 +93,7 @@ export const FIELDS: FieldDef[] = [
   // Access
   { key: 'play-require', section: 'access', label: 'Who may play', path: 'play.require', kind: 'select', options: [{ value: 'none', label: 'Everyone' }, { value: 'user', label: 'Signed-in users or a token' }], reset: 'Follow the global policy' },
   { key: 'play-allow', section: 'access', label: 'Allowed addresses', hint: 'Addresses, networks or ranges, separated by commas', path: 'play.allow', kind: 'list', reset: 'No restriction' },
-  { key: 'play-backend', section: 'access', label: 'Access backend', hint: 'The id of an entry of auth.backends', path: 'play.backend', kind: 'text', reset: 'None' },
+  { key: 'play-backend', section: 'access', label: 'Access backend', hint: 'The id of an access backend (Settings, Access)', path: 'play.backend', kind: 'text', reset: 'None' },
   // DVR
   { key: 'dvr-enabled', section: 'dvr', label: 'Recording', path: 'dvr.enabled', kind: 'bool' },
   { key: 'dvr-retention', section: 'dvr', label: 'Keep recordings', unit: 'hours', path: 'dvr.retention_h', kind: 'number', reset: 'Default' },
