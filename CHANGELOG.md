@@ -9,6 +9,11 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DVB scan wizard: a `This transponder` (`current`) scan now lists the announced transponders of the NIT (actual
+  and other networks) with their delivery system tuning (`announced` in `GET /adapters/{id}/scan`), without
+  interrupting the adapter. Each is marked "in use by <adapter>" or free, and a free one can be turned into a new
+  adapter (*Add adapter here*).
+
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
   one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them
@@ -75,6 +80,9 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- `ffmpeg` installed after gammity started is found without a restart: while it is missing, the preview outputs
+  and the transcoders look for it again every 60 seconds, and `POST /transcoding/capabilities/refresh` does so at
+  once. The preview decoder and the transcoder probe share one detection (`gammity_core::ffmpeg`).
 - The capability probe no longer refuses `hw: "nvenc"` on a machine whose CUDA kernel cache is empty: the first
   `scale_cuda` test compiles kernels for several seconds and timed out after 5 s; a timed-out CUDA test is repeated once
   with a longer timeout.

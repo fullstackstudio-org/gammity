@@ -280,6 +280,10 @@ streams for the ones you pick. It uses `POST /adapters/{id}/scan` and `POST /ada
    The last two modes take the adapter for themselves. While streams read from it they are refused unless you agree
    to interrupt them: the streams get no data during the scan and fall back to their other inputs. Afterwards, also
    after a cancel, the adapter tunes back to its own transponder with the full DiSEqC sequence.
+   A *This transponder* scan also lists the **announced transponders**: the transponders its NIT (actual and other
+   networks) announces, with their tuning from the delivery descriptor, without leaving the transponder. Ones an
+   adapter is tuned to say "in use by <adapter>"; free ones offer *Add adapter here*, which opens a new adapter
+   with that tuning. Use *Follow the network* only to read the services of those transponders.
 2. **Scan.** Progress arrives live: transponders visited, locked, services found. A scan visits at most 512
    transponders and waits up to `timeout_s` (default 15, at most 300) for the tables of each one.
 3. **Services.** Filter by TV or radio, free or scrambled, or search by name, provider or program number, and tick

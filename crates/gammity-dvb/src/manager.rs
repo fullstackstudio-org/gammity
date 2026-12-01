@@ -446,10 +446,22 @@ impl AdapterManager {
         }
         let scan_id = self.inner.next_scan.fetch_add(1, Ordering::Relaxed) + 1;
         tracing::info!(adapter = %id, scan = scan_id, mode = request.mode.as_str(), "scan requested");
+        let peers: Vec<(String, gammity_config::model::Tune)> = adapters
+            .iter()
+            .filter_map(|(peer, t)| {
+                t.shared
+                    .config
+                    .borrow()
+                    .tune
+                    .clone()
+                    .map(|tune| (peer.clone(), tune))
+            })
+            .collect();
         let job = ScanJob::new(
             scan_id,
             id,
             request,
+            peers,
             shared.scan.clone(),
             self.inner.env.scan_updates.clone(),
         );

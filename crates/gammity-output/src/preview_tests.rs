@@ -5,6 +5,7 @@
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
+use gammity_core::ffmpeg::find_in;
 use gammity_core::mock::wait_until;
 use gammity_core::stats::OutputStats;
 use gammity_core::{StreamBusTx, TsChunk};
@@ -262,6 +263,71 @@ fn ffmpeg_detection_and_live_reconfiguration() {
     rt.configure(Some("/nonexistent/ffmpeg"), 5);
     assert_eq!(rt.concurrency(), 5);
     assert!(!rt.available());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ffmpeg_installed_after_start_is_found_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gammity-preview-late-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let late = dir.join("late-ffmpeg");
+    let late_path = late.to_str().unwrap();
+    let _ = std::fs::remove_file(&late);
+
+    // The configured path does not exist yet: unavailable, and redetecting finds nothing.
+    let rt = PreviewRuntime::empty();
+    let mut watcher = rt.watch();
+    rt.configure(Some(late_path), 2);
+    assert!(!rt.available());
+    assert!(!rt.redetect());
+    assert!(!*watcher.borrow_and_update());
+
+    // A loop that looks every 20 ms while nothing is found.
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn({
+        let rt = rt.clone();
+        let cancel = cancel.clone();
+        async move {
+            rt.redetect_while_missing(Duration::from_millis(20), cancel)
+                .await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(!rt.available());
+
+    // ffmpeg is installed: the loop finds it without a restart or a settings change.
+    std::fs::write(&late, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&late, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || rt.available()).await);
+    assert_eq!(rt.ffmpeg_path(), Some(late.clone()));
+    assert_eq!(rt.concurrency(), 2);
+    assert!(*watcher.borrow_and_update());
+    cancel.cancel();
+    task.await.unwrap();
+
+    // A runtime with a decoder is not touched by redetect; one that was removed again can be
+    // refreshed by hand (the refresh endpoint).
+    assert!(rt.redetect());
+    rt.configure(Some("/nonexistent/ffmpeg"), 2);
+    assert!(!rt.available());
+    rt.configure(Some(late_path), 2);
+    assert!(rt.available());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ffmpeg_on_path_is_found_by_the_default_setting() {
+    use std::os::unix::fs::PermissionsExt;
+    // The default setting (no path) looks `ffmpeg` up in PATH; this checks the lookup with a
+    // PATH-style list instead of changing the process environment.
+    let dir = std::env::temp_dir().join(format!("gammity-preview-path-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(find_in("ffmpeg", dir.as_os_str()), None);
+    let script = dir.join("ffmpeg");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(find_in("ffmpeg", dir.as_os_str()), Some(script));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

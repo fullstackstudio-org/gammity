@@ -49,7 +49,8 @@ use crate::{
     pidplan::{PlanInput, Planned, plan},
     scan::{
         Queue, ScanJob, ScanMode, ScanProgress, ScanState, ScanTransponder, TransponderOrigin,
-        band_tunes, is_complete, lcn_map, nit_transponders, orbital_position, same_transponder,
+        announced_transponders, band_tunes, is_complete, lcn_map, nit_transponders,
+        orbital_position, same_transponder,
     },
     si::{AdapterServices, CaHook, CaHookContext, CaHookFactory, SiMonitor},
     status::{
@@ -1326,7 +1327,29 @@ async fn scan_current(shared: Arc<Shared>, job: ScanJob, unit: Duration) {
             .map(AsRef::as_ref),
     );
     result.apply_lcns(&lcns);
-    job.update(|p| p.transponders = vec![result]);
+    let orbital = services
+        .original_network_id
+        .zip(services.transport_stream_id)
+        .and_then(|(onid, tsid)| {
+            services
+                .nit
+                .as_ref()
+                .and_then(|n| orbital_position(n, onid, tsid))
+        });
+    let announced = announced_transponders(
+        services
+            .nit
+            .iter()
+            .chain(services.nit_other.values())
+            .map(AsRef::as_ref),
+        &result.tune,
+        orbital,
+        &job.peers,
+    );
+    job.update(|p| {
+        p.transponders = vec![result];
+        p.announced = announced;
+    });
     job.finish(ScanState::Completed, None);
 }
 

@@ -35,7 +35,6 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -286,37 +285,8 @@ pub fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
 
 // ---- executables ------------------------------------------------------------------------
 
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-/// Finds an executable called `name` in the directories of `PATH`.
-#[must_use]
-pub fn find_in_path(name: &str) -> Option<PathBuf> {
-    find_in(name, std::env::var_os("PATH")?.as_os_str())
-}
-
-fn find_in(name: &str, path_var: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path_var)
-        .filter(|d| !d.as_os_str().is_empty())
-        .map(|d| d.join(name))
-        .find(|p| is_executable_file(p))
-}
-
-/// Finds `ffmpeg`: the configured path (a file, or a name looked up in `PATH`), else `ffmpeg`
-/// in `PATH`.
-#[must_use]
-pub fn detect_ffmpeg(configured: Option<&str>) -> Option<PathBuf> {
-    match configured.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) if c.contains('/') => {
-            let p = PathBuf::from(c);
-            is_executable_file(&p).then_some(p)
-        }
-        Some(c) => find_in_path(c),
-        None => find_in_path("ffmpeg"),
-    }
-}
+// One detection for the preview decoder and the transcoder probe (see `gammity_core::ffmpeg`).
+pub use gammity_core::ffmpeg::{detect_ffmpeg, find_in_path};
 
 // ---- runtime ----------------------------------------------------------------------------
 
@@ -441,6 +411,46 @@ impl PreviewRuntime {
             configured: want,
         }));
         self.inner.available.send_replace(available);
+    }
+
+    /// Looks for `ffmpeg` again while there is no decoder (it may have been installed after
+    /// gammity started), with the `ffmpeg_path` of the last [`PreviewRuntime::configure`].
+    /// Returns whether previews can be made afterwards. A runtime that has a decoder is left
+    /// alone: a changed setting goes through `configure`.
+    pub fn redetect(&self) -> bool {
+        if self.inner.fixed.load(Ordering::Relaxed) {
+            return true;
+        }
+        let current = self.inner.state.load();
+        if current.decoder.is_some() {
+            return true;
+        }
+        let configured = current.configured.clone().flatten();
+        let Some(path) = detect_ffmpeg(configured.as_deref()) else {
+            return false;
+        };
+        tracing::info!(ffmpeg = %path.display(), "ffmpeg found: previews are available now");
+        self.inner.state.store(Arc::new(RtState {
+            decoder: Some(Arc::new(FfmpegDecoder::new(path.clone())) as Arc<dyn PreviewDecoder>),
+            ffmpeg: Some(path),
+            limit: Arc::clone(&current.limit),
+            concurrency: current.concurrency,
+            configured: current.configured.clone(),
+        }));
+        self.inner.available.send_replace(true);
+        true
+    }
+
+    /// Calls [`PreviewRuntime::redetect`] every `every` while no decoder exists, until
+    /// `cancel` fires.
+    pub async fn redetect_while_missing(&self, every: Duration, cancel: CancellationToken) {
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(every) => {}
+            }
+            self.redetect();
+        }
     }
 
     /// Whether previews can be made.

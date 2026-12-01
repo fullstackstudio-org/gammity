@@ -18,7 +18,8 @@ stream through an input of type `transcode`.
 > confirmed run is recorded in [testing.md](testing.md#hardware-transcoding-on-real-gpus).
 
 Without ffmpeg (or without a hardware device) nothing else stops: the transcoder is `unavailable` and every
-other stream keeps running. See [examples/transcode.json](../examples/transcode.json).
+other stream keeps running. ffmpeg installed later is found within a minute, or at once by
+`POST /transcoding/capabilities/refresh`; the transcoder then starts without a restart. See [examples/transcode.json](../examples/transcode.json).
 
 ## Configuration
 

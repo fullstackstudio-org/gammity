@@ -3521,6 +3521,28 @@ pub struct ScanTransponderInfo {
     pub services: Vec<ScanServiceInfo>,
 }
 
+/// A transponder a NIT announces, listed by a `current` scan without visiting it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnnouncedTransponderInfo {
+    /// The tuning from the delivery system descriptor (the shape of `adapters[].tune`:
+    /// frequency, symbol rate, modulation, polarization, FEC, ...).
+    pub tune: gammity_config::model::Tune,
+    /// Short description, e.g. `11778 V 27500` or `474 MHz`.
+    pub summary: String,
+    /// `original_network_id`.
+    pub original_network_id: u16,
+    /// `transport_stream_id`.
+    pub transport_stream_id: u16,
+    /// `network_id` of the NIT that announces it.
+    pub network_id: u16,
+    /// Network name of that NIT.
+    pub network_name: Option<String>,
+    /// Announced by a NIT actual (`false`: by a NIT other).
+    pub actual: bool,
+    /// The adapter whose configured tuning is this transponder (this one included), if any.
+    pub in_use_by: Option<String>,
+}
+
 /// A scan as it runs, and its result (`GET /adapters/{id}/scan`, `adapter.scan`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AdapterScan {
@@ -3546,6 +3568,10 @@ pub struct AdapterScan {
     pub services_found: u32,
     /// The transponders visited, in order.
     pub transponders: Vec<ScanTransponderInfo>,
+    /// `current` mode: the transponders the NITs of the tuned transponder announce (actual and
+    /// other), listed without retuning. Empty in the other modes.
+    #[serde(default)]
+    pub announced: Vec<AnnouncedTransponderInfo>,
     /// Why the scan failed.
     pub error: Option<String>,
 }

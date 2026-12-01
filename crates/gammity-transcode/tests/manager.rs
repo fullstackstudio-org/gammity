@@ -91,6 +91,16 @@ impl Rig {
         caps: gammity_transcode::Capabilities,
         gpus: Option<GpuManager>,
     ) -> Self {
+        Self::build(mode, timing, Some(caps), gpus)
+    }
+
+    /// `caps: None` makes the workers probe the ffmpeg of the config for real.
+    fn build(
+        mode: FakeMode,
+        timing: Timing,
+        caps: Option<gammity_transcode::Capabilities>,
+        gpus: Option<GpuManager>,
+    ) -> Self {
         let launcher = FakeLauncher::new(mode);
         let sources = TestSources::new();
         let bus = sources.add("src", Some(testing::facts()));
@@ -100,7 +110,7 @@ impl Rig {
         opts.launcher = Arc::new(launcher.clone());
         opts.events = Some(events);
         opts.timing = timing;
-        opts.capabilities = Some(Arc::new(caps));
+        opts.capabilities = caps.map(Arc::new);
         opts.gpus = gpus;
         opts.gpu_poll = None;
         let mgr = TranscoderManager::new(opts);
@@ -300,6 +310,50 @@ async fn a_missing_binary_makes_the_transcoder_unavailable() {
     // Retried after `retry_failed`.
     rig.until("running", |r| r.state("t1") == TranscoderState::Running)
         .await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ffmpeg_installed_later_wakes_the_transcoders_that_waited_for_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::build(FakeMode::Echo, timing(), None, None);
+    let ffmpeg = std::env::temp_dir().join(format!("gmt-late-ffmpeg-{}", std::process::id()));
+    let _ = std::fs::remove_file(&ffmpeg);
+    let mut cfg = serde_json::to_value(config(&[transcoder("t1", 3000)], 8)).unwrap();
+    cfg["settings"]["ffmpeg_path"] = json!(ffmpeg.to_str().unwrap());
+    rig.apply(&parse_value(&cfg).unwrap());
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("unavailable", |r| {
+        r.state("t1") == TranscoderState::Unavailable
+    })
+    .await;
+    assert!(
+        rig.mgr
+            .status("t1")
+            .unwrap()
+            .reason
+            .unwrap()
+            .contains("ffmpeg was not found")
+    );
+    // Nothing to find yet.
+    assert!(!rig.mgr.redetect_ffmpeg());
+
+    // ffmpeg is installed at the configured path: re-detection wakes the worker, which probes
+    // the new binary (it knows nothing about encoders, so the transcoder fails differently).
+    std::fs::write(&ffmpeg, "#!/bin/sh\necho 'ffmpeg version 7.0 fake'\n").unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(rig.mgr.redetect_ffmpeg());
+    rig.until("no longer waiting for ffmpeg", |r| {
+        r.mgr
+            .status("t1")
+            .unwrap()
+            .reason
+            .is_none_or(|reason| !reason.contains("ffmpeg was not found"))
+    })
+    .await;
+    // Once found, nothing changes again.
+    assert!(!rig.mgr.redetect_ffmpeg());
+    let _ = std::fs::remove_file(&ffmpeg);
     rig.finish().await;
 }
 

@@ -685,6 +685,14 @@ operator can also upload one on the stream page ("Set picture", `POST /api/v1/st
 1 MiB): it is stored as `<data_dir>/images/<id>.png` (or `.jpg`) and `image` is set to `images/<id>.png`. The
 dashboard's Content-Security-Policy admits the hosts of configured picture URLs for images.
 
+## ffmpeg installed while gammity runs
+
+`ffmpeg` is looked for at start and whenever `settings.ffmpeg_path` changes. When it is missing, gammity looks
+again every 60 seconds (the preview outputs become available and the transcoders that waited for it start), and
+at once on `POST /api/v1/transcoding/capabilities/refresh`. Installing ffmpeg therefore needs no restart. The
+preview decoder and the transcoder capability probe share one detection (the `settings.ffmpeg_path` file, a name
+looked up in `PATH`, else `ffmpeg` in `PATH`).
+
 ## Mosaic
 
 `#/mosaic` is a multiviewer wall of every stream (filter by category or tag, choose the number of columns, put
