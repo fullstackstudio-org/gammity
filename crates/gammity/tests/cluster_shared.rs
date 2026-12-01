@@ -178,13 +178,13 @@ fn a_shared_change_reaches_every_node_and_followers_refuse_shared_edits() {
         assert_eq!(a.len(), audit_before[i] + 1, "node {i}: {a:#?}");
         if i == ctrl {
             assert_eq!(newest["source"], "api");
-            assert_eq!(a[0]["actor"], "loopback");
+            assert_eq!(a[0]["actor"], "token");
         } else {
             assert_eq!(newest["source"], "cluster", "node {i}: {newest}");
             assert_eq!(newest["actor"], format!("cluster:n{ctrl}"));
             assert_eq!(a[0]["actor"], "cluster");
             assert_eq!(a[0]["actor_name"], format!("cluster:n{ctrl}"));
-            assert_eq!(a[0]["detail"]["original_actor"], "loopback");
+            assert_eq!(a[0]["detail"]["original_actor"], "test-admin");
         }
     }
 
@@ -574,7 +574,7 @@ fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_
         audit(c, ctrl).len() > audit_before
     });
     let record = audit(&c, ctrl)[0].clone();
-    assert_eq!(record["actor"], "loopback", "{record}");
+    assert_eq!(record["actor"], "token", "{record}");
     assert_eq!(record["detail"]["local_write_failed"], true, "{record}");
     // Once it can write again, the controller applies the committed revision to itself.
     chmod(&dir, 0o755);

@@ -252,6 +252,13 @@ pub fn send(
     for (n, v) in headers {
         head.push_str(&format!("{n}: {v}\r\n"));
     }
+    // The test token, for API requests that bring no credentials of their own.
+    let own_auth = headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("authorization") || n.eq_ignore_ascii_case("cookie"));
+    if !own_auth && path.starts_with("/api/") {
+        head.push_str(&format!("Authorization: {}\r\n", super::test_auth::BEARER));
+    }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).ok()?;
     stream.write_all(&bytes).ok()?;
