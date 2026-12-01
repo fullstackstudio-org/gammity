@@ -393,6 +393,15 @@ export type CiTsNode = "ci" | "sec";
 /** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
 export type Cidr = string;
 
+/** `settings.clearkey_licence`: the ClearKey licence endpoint of the HLS and DASH outputs
+ * with `drm` (`{path}/clearkey`, and `{path}/drm/{kid}.key` for HLS). It hands out the
+ * content keys in the clear: for tests and players under your control only. */
+export interface ClearKeyLicence {
+  /** Networks whose clients get keys (after the output's own access check). Default:
+   * loopback only (`127.0.0.0/8`, `::1`). */
+  allow?: Cidr[];
+}
+
 /** The cluster this node belongs to. */
 export interface Cluster {
   /** Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the
@@ -686,6 +695,32 @@ export interface Diseqc {
 
 /** The order of the committed and uncommitted switch. */
 export type DiseqcOrder = "uncommitted_first" | "committed_first";
+
+/** Top-level `drm`: the key providers that outputs with `drm` name. */
+export interface DrmConfig {
+  /** Key providers. Ids are unique; an output's `drm.provider` names one. */
+  providers?: DrmProvider[];
+}
+
+/** A key provider. The `type` key selects the variant. */
+export type DrmProvider = {
+  /** Provider id. */
+  id: string;
+  /** The content keys, at least one. An output with `rotate_s` uses them in turn (key
+   * period `p` uses key `p` modulo their number); otherwise only the first one. */
+  keys: StaticKey[];
+  /** System-specific `pssh` data that the DRM service made for these keys (base64 of the
+   * data inside the `pssh` box: a Widevine `WidevinePsshData`, a PlayReady object). An
+   * output that signals `widevine` or `playready` needs the data of that system. */
+  pssh?: PsshData;
+  type: "static";
+};
+
+/** The protection scheme of common encryption (ISO/IEC 23001-7). */
+export type DrmScheme = "cenc" | "cbcs";
+
+/** A DRM system that an output signals. */
+export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
@@ -2269,6 +2304,11 @@ export type Output = {
   ad_markers?: HlsAdMarkers;
   /** Segment container. */
   container?: HlsContainer;
+  /** DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
+   * a key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /
+   * `SAMPLE-AES`) per system. Needs `container: "fmp4"`; cannot be combined with
+   * `encryption`. See docs/drm.md. Default: off. */
+  drm?: OutputDrm | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** AES-128 encryption of the segments, with the key served at `{path}/key/{period}.key`
@@ -2318,6 +2358,10 @@ export type Output = {
 } | {
   /** SCTE-35 ad cues in the manifest. Default: `none`. */
   ad_markers?: DashAdMarkers;
+  /** DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key
+   * provider (`drm.providers`), signalled with `ContentProtection` elements per system.
+   * See docs/drm.md. Default: off. */
+  drm?: OutputDrm | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
@@ -2576,6 +2620,19 @@ export type Output = {
   type: "link";
 };
 
+/** Common encryption of an HLS (fMP4) or DASH output (AD-67). */
+export interface OutputDrm {
+  /** Id of the key provider (`drm.providers[].id`). */
+  provider: string;
+  /** A new key every `rotate_s` seconds of media (needs a provider with more than one
+   * key); 0 keeps one key. Default: 0. */
+  rotate_s?: number;
+  /** The protection scheme. Default: `cenc`. */
+  scheme?: DrmScheme;
+  /** The DRM systems signalled in the manifest or playlists. Default: `["clearkey"]`. */
+  systems?: DrmSystem[];
+}
+
 /** How an output is scrambled. The `type` key selects the variant. */
 export type OutputScramble = {
   /** Checksum handling. Default: `auto`. */
@@ -2738,6 +2795,14 @@ export interface Psi {
 
 /** Whether PSI is rebuilt or passed through. */
 export type PsiMode = "regenerate" | "passthrough";
+
+/** `pssh` data per system (base64). */
+export interface PsshData {
+  /** PlayReady `pssh` data: the PlayReady object (base64). */
+  playready?: string | null;
+  /** Widevine `pssh` data (base64). */
+  widevine?: string | null;
+}
 
 /** How an upload authenticates. The `type` key selects the variant. */
 export type PushAuth = {
@@ -2968,6 +3033,10 @@ export interface Settings {
   /** The audit log: who changed what, when and from where, kept as JSON Lines files under
    * `data_dir/audit/` (one per month). Applies live. */
   audit?: AuditSettings;
+  /** The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.
+   * It hands out content keys in the clear, so it is for tests and players under your
+   * control; by default only loopback clients get keys. Default: off. */
+  clearkey_licence?: ClearKeyLicence | null;
   /** Config versions: a copy of the config file for every accepted change, kept under
    * `data_dir/config-history/` so an earlier version can be inspected and restored.
    * Applies live. */
@@ -3126,6 +3195,15 @@ export interface StableMode {
 
 /** Refill level of a stable input after its buffer ran dry. */
 export type StableRefill = "half" | "full";
+
+/** One content key. */
+export interface StaticKey {
+  /** The AES-128 content key: 32 hex digits (or an `${env:NAME}` reference). Shown as
+   * `***` by the API. */
+  key: Secret;
+  /** The key id: 32 hex digits, or a UUID (`8-4-4-4-12`). */
+  key_id: string;
+}
 
 /** A token of a static access backend. */
 export interface StaticToken {

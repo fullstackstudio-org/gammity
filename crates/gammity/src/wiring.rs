@@ -179,6 +179,13 @@ pub fn configure_hls_keys(
         .set_dir(gammity_api::data_dir(config, config_path).join(HLS_KEY_DIR));
 }
 
+/// Sets the DRM key providers and the ClearKey policy of `play` from `config` (AD-67). An
+/// output with `drm` takes its keys when it is built, so a changed key reaches an output when
+/// it restarts.
+pub fn configure_drm(play: &PlayRegistry, config: &gammity_config::model::Config) {
+    play.drm().configure(config);
+}
+
 /// Wraps the factory of `output` in BISS scrambling when the output has `scramble` (only
 /// `udp` and `srt` outputs can). A key that cannot be used makes the output unusable: it must
 /// never send in clear by mistake.

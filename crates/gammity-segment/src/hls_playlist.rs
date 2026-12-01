@@ -455,6 +455,7 @@ pub fn render_cmaf_master(
 ) -> String {
     let period = &latest.period;
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+    out.push_str(&session_keys(latest, uri_suffix));
     out.push_str(&subtitle_renditions(subs, uri_suffix));
     let bandwidth = |i: usize| -> u64 {
         let t = &period.tracks[i];
@@ -578,6 +579,10 @@ pub fn render_cmaf_media_with(
     let mut current: Option<u64> = None;
     // The key tag in effect: (period, explicit IV).
     let mut key: Option<(u64, Option<u64>)> = None;
+    // The key period of the common encryption tags in effect (AD-67). They apply to the
+    // media only (init segments are never encrypted with SAMPLE-AES), so they carry on over
+    // an `EXT-X-MAP`.
+    let mut drm_key: Option<u64> = None;
     for (implied, (s, t, f)) in (first.sequence..).zip(listed.iter()) {
         if current != Some(s.period.id) {
             if current.is_some() {
@@ -597,12 +602,89 @@ pub fn render_cmaf_media_with(
                 key = Some(wanted);
             }
         }
+        drm_key_change(&mut out, &s.period, s.drm_period, &mut drm_key, uri_suffix);
         out.push_str(&before(s.sequence));
         let d = ms(t, f);
         let _ = writeln!(out, "#EXTINF:{}.{:03},", d / 1000, d % 1000);
         let _ = writeln!(out, "{}/{}.m4s{uri_suffix}", t.key, s.sequence);
     }
     Some(out)
+}
+
+/// The URI of the ClearKey key of `kid`, relative to the playlist (`drm/{kid hex}.key`).
+#[must_use]
+pub fn clearkey_uri(kid: &[u8; 16]) -> String {
+    format!("drm/{}.key", crate::cmaf::encrypt::hex(kid))
+}
+
+/// The key tags (`tag`: `EXT-X-KEY` or `EXT-X-SESSION-KEY`) of the common encryption of key
+/// period `period` (AD-67): one per signalled system, with `METHOD=SAMPLE-AES-CTR` (`cenc`)
+/// or `METHOD=SAMPLE-AES` (`cbcs`), the key id and the system's `KEYFORMAT`:
+///
+/// - ClearKey: `KEYFORMAT="identity"` with the URI of the key (`drm/{kid}.key`, answered by
+///   the ClearKey test endpoint when it is on),
+/// - Widevine: the `pssh` box as a `data:` URI,
+/// - PlayReady: the PlayReady object as a `data:` URI.
+///
+/// A system without `pssh` data from the key provider is left out.
+#[must_use]
+pub fn drm_key_tags(
+    enc: &crate::cmaf::encrypt::Encryptor,
+    period: u64,
+    tag: &str,
+    uri_suffix: &str,
+) -> String {
+    use crate::cmaf::encrypt::{DrmSystem, base64, hex};
+    let kid = enc.kid(period);
+    let method = enc.scheme().hls_method();
+    let mut out = String::new();
+    for system in enc.systems() {
+        let uri = match system {
+            DrmSystem::ClearKey => format!("{}{uri_suffix}", clearkey_uri(&kid)),
+            DrmSystem::Widevine => match enc.pssh(*system, period) {
+                Some(pssh) => format!("data:text/plain;base64,{}", base64(&pssh)),
+                None => continue,
+            },
+            DrmSystem::PlayReady => match enc.system_data(*system) {
+                Some(pro) => format!("data:text/plain;charset=UTF-16;base64,{}", base64(pro)),
+                None => continue,
+            },
+        };
+        let _ = writeln!(
+            out,
+            "#{tag}:METHOD={method},URI=\"{uri}\",KEYID=0x{},KEYFORMAT=\"{}\",KEYFORMATVERSIONS=\"1\"",
+            hex(&kid),
+            system.hls_keyformat()
+        );
+    }
+    out
+}
+
+/// The `EXT-X-SESSION-KEY` tags of a multivariant playlist whose newest segment is `latest`
+/// (empty without common encryption), so a player can start the licence request early.
+#[must_use]
+pub fn session_keys(latest: &CmafSegment, uri_suffix: &str) -> String {
+    match (&latest.period.drm, latest.drm_period) {
+        (Some(enc), Some(p)) => drm_key_tags(enc, p, "EXT-X-SESSION-KEY", uri_suffix),
+        _ => String::new(),
+    }
+}
+
+/// Writes the key tags of a segment's key period when it differs from `current` (the key
+/// period of the tags in effect), and notes it.
+fn drm_key_change(
+    out: &mut String,
+    period: &crate::cmaf::Period,
+    drm_period: Option<u64>,
+    current: &mut Option<u64>,
+    uri_suffix: &str,
+) {
+    if let (Some(enc), Some(p)) = (&period.drm, drm_period)
+        && *current != Some(p)
+    {
+        out.push_str(&drm_key_tags(enc, p, "EXT-X-KEY", uri_suffix));
+        *current = Some(p);
+    }
 }
 
 /// The URI of part `index` of segment `sequence` of the CMAF track `key`, relative to the
@@ -740,6 +822,7 @@ pub fn render_cmaf_low_latency(
     );
     let mut current: Option<u64> = None;
     let mut last_key = None;
+    let mut drm_key: Option<u64> = None;
     // The end of the previous listed segment on the wall clock.
     let mut end: Option<SystemTime> = None;
     for (n, t, f) in &listed {
@@ -763,6 +846,7 @@ pub fn render_cmaf_low_latency(
         }
         end =
             time.map(|t| t + std::time::Duration::from_micros(s.duration_90k * 1_000_000 / PTS_HZ));
+        drm_key_change(&mut out, &s.period, s.drm_period, &mut drm_key, uri_suffix);
         out.push_str(&before(s.sequence));
         if let Some(chunks) = window
             .parts_of(s.sequence)
@@ -796,6 +880,13 @@ pub fn render_cmaf_low_latency(
                 ),
             );
         }
+        drm_key_change(
+            &mut out,
+            &open.period,
+            open.drm_period,
+            &mut drm_key,
+            uri_suffix,
+        );
         cmaf_part_lines(&mut out, t, open.sequence, chunks, uri_suffix);
         next = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
         last_key = Some(t.key.as_str());
@@ -944,6 +1035,7 @@ mod tests {
             duration_90k: 360_000,
             availability_start: at(1_000),
             key_period: None,
+            drm_period: None,
         }
     }
 
@@ -973,6 +1065,7 @@ mod tests {
                 frame_duration: 0,
                 init: Bytes::from_static(b"init"),
             }],
+            drm: None,
         })
     }
 
@@ -1290,6 +1383,7 @@ mod tests {
                 track("video", TrackKind::Video, 90_000),
                 track("audio0", TrackKind::Audio, 48_000),
             ],
+            drm: None,
         })
     }
 
@@ -1334,6 +1428,7 @@ mod tests {
                 chunks: vec![Some(v.clone()), Some(a.clone())],
                 segment_start_90k: v0,
                 duration_90k: v.duration,
+                drm_period: period.drm.as_ref().map(|_| 0),
             };
             assert!(store.push_part_at(part, t(first_ms + 480 * index as u64)));
         }
@@ -1362,6 +1457,7 @@ mod tests {
             duration_90k: 90_000,
             availability_start: at(1_000),
             key_period: None,
+            drm_period: period.drm.as_ref().map(|_| 0),
         };
         store.push_at(segment, t(first_ms + 480));
     }
@@ -1388,6 +1484,7 @@ mod tests {
             chunks: vec![Some(chunk(0, 1_350_000, 46_800, 5)), None],
             segment_start_90k: 1_350_000,
             duration_90k: 46_800,
+            drm_period: None,
         };
         assert!(store.push_part_at(part, t));
         let window = store.part_window();
@@ -1534,5 +1631,95 @@ mod tests {
             );
             push_av(&store, &p, seq, first, true);
         }
+    }
+
+    /// A period of [`cmaf_period`] with common encryption.
+    fn drm_period(scheme: crate::cmaf::encrypt::Scheme, keys: usize) -> Arc<crate::cmaf::Period> {
+        let mut p = (*cmaf_period(100, 0)).clone();
+        p.drm = Some(crate::cmaf::encrypt::SharedEncryptor(Arc::new(
+            crate::cmaf::encrypt::test_encryptor(scheme, keys, 8),
+        )));
+        Arc::new(p)
+    }
+
+    #[test]
+    fn cenc_fmp4_playlist_has_key_tags_per_system_and_at_rotations() {
+        use crate::cmaf::encrypt::Scheme;
+        let p = drm_period(Scheme::Cenc, 2);
+        // Four 4 s segments, key periods 0, 0, 1, 1.
+        let segs: Vec<Arc<CmafSegment>> = (100..104)
+            .map(|n| {
+                let mut s = cmaf_segment(n, &p);
+                s.drm_period = Some((n - 100) / 2);
+                Arc::new(s)
+            })
+            .collect();
+        let text = render_cmaf_media(&segs, "audio0", "?t=1").unwrap();
+        let keys = |kid: &str, b64_pssh: &str| {
+            format!(
+                "#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI=\"drm/{kid}.key?t=1\",KEYID=0x{kid},\
+                 KEYFORMAT=\"identity\",KEYFORMATVERSIONS=\"1\"\n\
+                 #EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI=\"data:text/plain;base64,{b64_pssh}\",\
+                 KEYID=0x{kid},KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\",\
+                 KEYFORMATVERSIONS=\"1\"\n\
+                 #EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI=\"data:text/plain;charset=UTF-16;base64,qrs=\",\
+                 KEYID=0x{kid},KEYFORMAT=\"com.microsoft.playready\",KEYFORMATVERSIONS=\"1\"\n"
+            )
+        };
+        // The Widevine pssh: version 0, the system id, data `08 01`.
+        let wv = "AAAAInBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAAIIAQ==";
+        let k1 = keys("01010101010101010101010101010101", wv);
+        let k2 = keys("02020202020202020202020202020202", wv);
+        assert_eq!(
+            text,
+            format!(
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n\
+                 #EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MAP:URI=\"audio0_100/init.mp4?t=1\"\n\
+                 {k1}#EXTINF:4.000,\naudio0_100/100.m4s?t=1\n#EXTINF:4.000,\naudio0_100/101.m4s?t=1\n\
+                 {k2}#EXTINF:4.000,\naudio0_100/102.m4s?t=1\n#EXTINF:4.000,\naudio0_100/103.m4s?t=1\n"
+            )
+        );
+        // The multivariant playlist names the newest key period as session keys.
+        let master = render_cmaf_master(&segs[3], &[], "?t=1");
+        assert_eq!(master.matches("#EXT-X-SESSION-KEY:").count(), 3, "{master}");
+        assert!(master.contains("URI=\"drm/02020202020202020202020202020202.key?t=1\""));
+        // cbcs is SAMPLE-AES.
+        let p = drm_period(Scheme::Cbcs, 1);
+        let mut s = cmaf_segment(100, &p);
+        s.drm_period = Some(0);
+        let text = render_cmaf_media(&[Arc::new(s)], "audio0", "").unwrap();
+        assert_eq!(text.matches("METHOD=SAMPLE-AES,").count(), 3, "{text}");
+        // A clear output has none of it.
+        let clear = render_cmaf_media(
+            &[Arc::new(cmaf_segment(100, &cmaf_period(100, 0)))],
+            "audio0",
+            "",
+        )
+        .unwrap();
+        assert!(!clear.contains("KEY"), "{clear}");
+    }
+
+    #[test]
+    fn low_latency_parts_of_an_encrypted_segment_follow_its_key_tags() {
+        use crate::cmaf::encrypt::Scheme;
+        let store = crate::CmafStore::new(crate::CmafStoreConfig::new(10));
+        let mut p = (*av_period(100, 0)).clone();
+        p.drm = Some(crate::cmaf::encrypt::SharedEncryptor(Arc::new(
+            crate::cmaf::encrypt::test_encryptor(Scheme::Cbcs, 1, 0),
+        )));
+        let p = Arc::new(p);
+        // One complete segment and the first part of the next.
+        push_av(&store, &p, 100, 1_764_300_001_520, true);
+        push_av(&store, &p, 101, 1_764_300_002_520, false);
+        let window = store.part_window();
+        let text =
+            render_cmaf_low_latency(&window, "video", 45_000, "", &|_| String::new()).unwrap();
+        let key = text
+            .find("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"drm/")
+            .unwrap();
+        let part = text.find("#EXT-X-PART:").unwrap();
+        assert!(key < part, "{text}");
+        // One key period: the tags once.
+        assert_eq!(text.matches("#EXT-X-KEY:").count(), 3, "{text}");
     }
 }

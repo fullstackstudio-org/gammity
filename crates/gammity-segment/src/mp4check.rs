@@ -301,3 +301,308 @@ pub fn check_length_prefixed(sample: &[u8]) -> Result<usize, String> {
     }
     Ok(nals)
 }
+
+/// The common encryption an init segment declares (AD-67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitProtectionInfo {
+    /// The sample entry type (`encv` / `enca`).
+    pub sample_entry: String,
+    /// `frma`: the original sample entry type.
+    pub original_format: String,
+    /// `schm` scheme type (`cenc` / `cbcs`).
+    pub scheme: String,
+    /// `tenc` default key id.
+    pub kid: [u8; 16],
+    /// `tenc` default per-sample IV size.
+    pub iv_size: u8,
+    /// `tenc` default pattern (crypt, skip); (0, 0) for a version 0 `tenc`.
+    pub pattern: (u8, u8),
+    /// `tenc` default constant IV (when the IV size is 0).
+    pub constant_iv: Option<[u8; 16]>,
+    /// System ids of the `pssh` boxes in the `moov`.
+    pub pssh_systems: Vec<[u8; 16]>,
+}
+
+fn arr16(b: &[u8], at: usize) -> Result<[u8; 16], String> {
+    b.get(at..at + 16)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| format!("truncated at {at}"))
+}
+
+/// What a `tenc` payload declares: protected, pattern, IV size, key id, constant IV.
+type Tenc = (u8, (u8, u8), u8, [u8; 16], Option<[u8; 16]>);
+
+fn parse_tenc(p: &[u8]) -> Result<Tenc, String> {
+    let version = *p.first().ok_or("short tenc")?;
+    let pattern_byte = *p.get(5).ok_or("short tenc")?;
+    let pattern = if version >= 1 {
+        (pattern_byte >> 4, pattern_byte & 0x0F)
+    } else {
+        (0, 0)
+    };
+    let protected = *p.get(6).ok_or("short tenc")?;
+    let iv_size = *p.get(7).ok_or("short tenc")?;
+    let kid = arr16(p, 8)?;
+    let constant_iv = if protected == 1 && iv_size == 0 {
+        let n = *p.get(24).ok_or("tenc without constant IV")?;
+        if n != 16 {
+            return Err(format!("constant IV of {n} bytes"));
+        }
+        Some(arr16(p, 25)?)
+    } else {
+        None
+    };
+    if iv_size != 0 && iv_size != 8 && iv_size != 16 {
+        return Err(format!("per-sample IV size {iv_size}"));
+    }
+    Ok((protected, pattern, iv_size, kid, constant_iv))
+}
+
+/// Checks the protection of an init segment: the sample entry is `encv`/`enca` with a
+/// `sinf` holding `frma`, `schm` (`cenc` or `cbcs`, version 1.0) and `schi`/`tenc`. `None`
+/// for a clear init segment.
+pub fn check_init_protection(data: &[u8]) -> Result<Option<InitProtectionInfo>, String> {
+    let boxes = parse_boxes(data, 0)?;
+    let stsd = find(&boxes, "moov/trak/mdia/minf/stbl/stsd")?;
+    let entries = parse_boxes(stsd.payload.get(8..).ok_or("short stsd")?, 0)?;
+    let entry = entries.first().ok_or("no sample entry")?;
+    let header = match entry.kind.as_str() {
+        "encv" => 78,
+        "enca" => 28,
+        _ => return Ok(None),
+    };
+    let children = parse_boxes(entry.payload.get(header..).ok_or("short sample entry")?, 0)?;
+    let sinf = children
+        .iter()
+        .find(|b| b.kind == "sinf")
+        .ok_or("encrypted sample entry without sinf")?;
+    let parts = parse_boxes(&sinf.payload, 0)?;
+    let get = |kind: &str| {
+        parts
+            .iter()
+            .find(|b| b.kind == kind)
+            .ok_or_else(|| format!("sinf without {kind}"))
+    };
+    let frma = get("frma")?;
+    let original_format =
+        String::from_utf8_lossy(frma.payload.get(..4).ok_or("short frma")?).into_owned();
+    let schm = get("schm")?;
+    let scheme = String::from_utf8_lossy(schm.payload.get(4..8).ok_or("short schm")?).into_owned();
+    if scheme != "cenc" && scheme != "cbcs" {
+        return Err(format!("scheme {scheme}"));
+    }
+    if be32(&schm.payload, 8)? != 0x0001_0000 {
+        return Err("schm version is not 1.0".into());
+    }
+    let schi = parse_boxes(&get("schi")?.payload, 0)?;
+    let tenc = schi
+        .iter()
+        .find(|b| b.kind == "tenc")
+        .ok_or("schi without tenc")?;
+    let (protected, pattern, iv_size, kid, constant_iv) = parse_tenc(&tenc.payload)?;
+    if protected != 1 {
+        return Err("tenc: not protected".into());
+    }
+    if scheme == "cbcs" && (iv_size != 0 || constant_iv.is_none()) {
+        return Err("cbcs without a constant IV".into());
+    }
+    if scheme == "cenc" && iv_size == 0 {
+        return Err("cenc without per-sample IVs".into());
+    }
+    let moov = find(&boxes, "moov")?;
+    let pssh_systems = moov
+        .children
+        .iter()
+        .filter(|b| b.kind == "pssh")
+        .map(|b| arr16(&b.payload, 4))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(InitProtectionInfo {
+        sample_entry: entry.kind.clone(),
+        original_format,
+        scheme,
+        kid,
+        iv_size,
+        pattern,
+        constant_iv,
+        pssh_systems,
+    }))
+}
+
+/// One sample's `senc` entry: its IV and its subsamples (clear, protected).
+pub type SencEntry = (Vec<u8>, Vec<(u16, u32)>);
+
+/// The sample encryption of one CMAF chunk (`moof` + `mdat`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkProtection {
+    /// Per sample: its `senc` entry.
+    pub samples: Vec<SencEntry>,
+    /// The samples, as they are in the `mdat` (still encrypted).
+    pub data: Vec<Vec<u8>>,
+    /// The key id of the `seig` sample group, if the chunk has one.
+    pub seig_kid: Option<[u8; 16]>,
+    /// System ids of the `pssh` boxes in the `moof`.
+    pub pssh_systems: Vec<[u8; 16]>,
+}
+
+fn u16_at(b: &[u8], at: usize) -> Result<u16, String> {
+    b.get(at..at + 2)
+        .map(|s| u16::from_be_bytes([s[0], s[1]]))
+        .ok_or_else(|| format!("truncated at {at}"))
+}
+
+fn child<'a>(parent: &'a Mp4Box, kind: &str) -> Result<&'a Mp4Box, String> {
+    parent
+        .children
+        .iter()
+        .find(|b| b.kind == kind)
+        .ok_or_else(|| format!("{} without {kind}", parent.kind))
+}
+
+/// Reads the `senc` entries of `count` samples (sizes `sizes`) and returns them with the
+/// size of each entry.
+fn parse_senc(
+    p: &[u8],
+    iv_size: u8,
+    sizes: &[u32],
+) -> Result<(Vec<SencEntry>, Vec<usize>), String> {
+    let flags = be32(p, 0)? & 0x00FF_FFFF;
+    let count = be32(p, 4)? as usize;
+    if count != sizes.len() {
+        return Err(format!("senc has {count} samples, trun {}", sizes.len()));
+    }
+    let mut at = 8;
+    let mut samples = Vec::with_capacity(count);
+    let mut entry_sizes = Vec::with_capacity(count);
+    for size in sizes {
+        let start = at;
+        let iv = p
+            .get(at..at + usize::from(iv_size))
+            .ok_or("truncated senc")?
+            .to_vec();
+        at += usize::from(iv_size);
+        let mut subs = Vec::new();
+        if flags & 2 != 0 {
+            let n = u16_at(p, at)?;
+            at += 2;
+            for _ in 0..n {
+                subs.push((u16_at(p, at)?, be32(p, at + 2)?));
+                at += 6;
+            }
+            let total: u64 = subs
+                .iter()
+                .map(|(c, p)| u64::from(*c) + u64::from(*p))
+                .sum();
+            if total != u64::from(*size) {
+                return Err(format!("subsamples cover {total} of {size} bytes"));
+            }
+        }
+        entry_sizes.push(at - start);
+        samples.push((iv, subs));
+    }
+    if at != p.len() {
+        return Err(format!("senc has {} trailing bytes", p.len() - at));
+    }
+    Ok((samples, entry_sizes))
+}
+
+/// Checks that `saiz` lists `sizes` for every `senc` entry.
+fn check_saiz(z: &[u8], sizes: &[usize]) -> Result<(), String> {
+    if be32(z, 0)? & 1 != 0 {
+        return Err("saiz with aux_info_type".into());
+    }
+    let default = *z.get(4).ok_or("short saiz")?;
+    if be32(z, 5)? as usize != sizes.len() {
+        return Err("saiz sample count differs".into());
+    }
+    for (k, size) in sizes.iter().enumerate() {
+        let listed = if default > 0 {
+            default
+        } else {
+            *z.get(9 + k).ok_or("short saiz")?
+        };
+        if usize::from(listed) != *size {
+            return Err(format!("saiz says {listed} for an entry of {size}"));
+        }
+    }
+    Ok(())
+}
+
+/// The key id of the `seig` group of a `traf`, after checking that `sbgp` maps all `count`
+/// samples to it; `None` without a `sgpd`.
+fn seig_kid(traf: &Mp4Box, count: usize) -> Result<Option<[u8; 16]>, String> {
+    let Ok(sgpd) = child(traf, "sgpd") else {
+        return Ok(None);
+    };
+    let g = &sgpd.payload;
+    if g.get(4..8) != Some(b"seig") || g.first() != Some(&1) {
+        return Err("sgpd is not a version 1 seig".into());
+    }
+    let s = &child(traf, "sbgp")?.payload;
+    if s.get(4..8) != Some(b"seig")
+        || be32(s, 8)? != 1
+        || be32(s, 12)? as usize != count
+        || be32(s, 16)? != 0x0001_0001
+    {
+        return Err("sbgp does not map every sample to the seig entry".into());
+    }
+    // Version and flags, grouping type, default_length, entry_count, then the entry:
+    // reserved, pattern, isProtected, IV size, key id.
+    Ok(Some(arr16(g, 16 + 4)?))
+}
+
+/// Checks the sample encryption boxes of every chunk of a media segment of a track with
+/// per-sample IVs of `iv_size` bytes: `senc` lists every sample of `trun`, `saiz` gives the
+/// size of every `senc` entry, `saio` points at the first entry (relative to the `moof`),
+/// subsamples cover each sample exactly, and a `sbgp` maps every sample to the `seig` entry
+/// of a `sgpd` when there is one.
+pub fn check_fragment_protection(data: &[u8], iv_size: u8) -> Result<Vec<ChunkProtection>, String> {
+    let boxes = parse_boxes(data, 0)?;
+    let mut out = Vec::new();
+    for (i, moof) in boxes.iter().enumerate().filter(|(_, b)| b.kind == "moof") {
+        let mdat = boxes
+            .get(i + 1)
+            .filter(|b| b.kind == "mdat")
+            .ok_or("moof without mdat")?;
+        let info = check_fragment(&data[moof.offset..mdat.offset + mdat.size])?;
+        let traf = find(&moof.children, "traf")?;
+        let senc = child(traf, "senc")?;
+        let (samples, entry_sizes) = parse_senc(&senc.payload, iv_size, &info.sizes)?;
+        check_saiz(&child(traf, "saiz")?.payload, &entry_sizes)?;
+        let o = &child(traf, "saio")?.payload;
+        if be32(o, 4)? != 1 {
+            return Err("saio must have one offset".into());
+        }
+        let offset = if o.first() == Some(&1) {
+            be64(o, 8)? as usize
+        } else {
+            be32(o, 8)? as usize
+        };
+        let expected = senc.offset + 16 - moof.offset;
+        if offset != expected {
+            return Err(format!("saio offset {offset}, senc entries at {expected}"));
+        }
+        let seig_kid = seig_kid(traf, samples.len())?;
+        let pssh_systems = moof
+            .children
+            .iter()
+            .filter(|b| b.kind == "pssh")
+            .map(|b| arr16(&b.payload, 4))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut sample_data = Vec::with_capacity(samples.len());
+        let mut at = 0;
+        for size in &info.sizes {
+            sample_data.push(mdat.payload[at..at + *size as usize].to_vec());
+            at += *size as usize;
+        }
+        out.push(ChunkProtection {
+            samples,
+            data: sample_data,
+            seig_kid,
+            pssh_systems,
+        });
+    }
+    if out.is_empty() {
+        return Err("no moof".into());
+    }
+    Ok(out)
+}

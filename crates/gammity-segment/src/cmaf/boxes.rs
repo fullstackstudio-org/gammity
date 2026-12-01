@@ -164,6 +164,18 @@ const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_000
 
 /// Writes the init segment of one track.
 pub fn init_segment(entry: &SampleEntry, timescale: u32, language: Option<&str>) -> Vec<u8> {
+    init_segment_protected(entry, timescale, language, None)
+}
+
+/// [`init_segment`] of an encrypted track (AD-67) when `protection` is set: the sample
+/// entry becomes `encv`/`enca` with a `sinf` (`frma`, `schm`, `schi`/`tenc`) and the `pssh`
+/// boxes of the protection go at the end of the `moov`.
+pub fn init_segment_protected(
+    entry: &SampleEntry,
+    timescale: u32,
+    language: Option<&str>,
+    protection: Option<&InitProtection>,
+) -> Vec<u8> {
     let mut w = BoxWriter::new();
     w.begin(b"ftyp");
     w.bytes(b"iso6");
@@ -254,7 +266,11 @@ pub fn init_segment(entry: &SampleEntry, timescale: u32, language: Option<&str>)
     w.begin(b"stbl");
     w.begin_full(b"stsd", 0, 0);
     w.u32(1);
+    let entry_start = w.len();
     sample_entry(&mut w, entry);
+    if let Some(p) = protection {
+        protect_entry(&mut w, entry_start, entry.is_video(), p);
+    }
     w.end();
     for kind in [b"stts", b"stsc", b"stco"] {
         w.begin_full(kind, 0, 0);
@@ -279,6 +295,9 @@ pub fn init_segment(entry: &SampleEntry, timescale: u32, language: Option<&str>)
     w.u32(0);
     w.end();
     w.end();
+    if let Some(p) = protection {
+        w.bytes(&p.pssh);
+    }
     w.end(); // moov
     w.finish()
 }
@@ -440,6 +459,21 @@ pub fn chunk(
     data: &[&[u8]],
     video: bool,
 ) -> Vec<u8> {
+    chunk_protected(styp, sequence, base_decode_time, samples, data, video, None)
+}
+
+/// [`chunk`] of encrypted samples (AD-67) when `protection` is set: the `pssh` boxes of the
+/// protection follow `mfhd`, and the `traf` gets `saiz`, `saio` and `senc` (plus a `seig`
+/// sample group, `sbgp` + `sgpd`, when the protection names the key of the fragment).
+pub fn chunk_protected(
+    styp: bool,
+    sequence: u32,
+    base_decode_time: u64,
+    samples: &[SampleInfo],
+    data: &[&[u8]],
+    video: bool,
+    protection: Option<&FragmentProtection>,
+) -> Vec<u8> {
     let data_len: usize = data.iter().map(|d| d.len()).sum();
     let mut w = BoxWriter {
         buf: Vec::with_capacity(data_len + 128 + samples.len() * 16),
@@ -459,6 +493,9 @@ pub fn chunk(
     w.begin_full(b"mfhd", 0, 0);
     w.u32(sequence);
     w.end();
+    if let Some(p) = protection {
+        w.bytes(&p.pssh);
+    }
     w.begin(b"traf");
     // default-base-is-moof
     w.begin_full(b"tfhd", 0, 0x02_0000);
@@ -482,9 +519,17 @@ pub fn chunk(
         }
     }
     w.end(); // trun
+    let saio = protection.map(|p| sample_encryption(&mut w, p, samples.len()));
     w.end(); // traf
     w.end(); // moof
     let moof_len = w.len() - moof_start;
+    if let Some((saio_at, senc_data)) = saio {
+        // `saio` offsets are relative to the base data offset: the moof (default-base-is-moof).
+        w.patch_u32(
+            saio_at,
+            u32::try_from(senc_data - moof_start).unwrap_or(u32::MAX),
+        );
+    }
     w.patch_u32(
         data_offset_at,
         u32::try_from(moof_len + 8).unwrap_or(u32::MAX),
@@ -496,6 +541,219 @@ pub fn chunk(
         w.bytes(d);
     }
     w.finish()
+}
+
+/// One subsample of an encrypted sample: `clear` bytes in the clear, then `protected`
+/// encrypted bytes (ISO/IEC 23001-7, `senc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subsample {
+    /// `BytesOfClearData`.
+    pub clear: u16,
+    /// `BytesOfProtectedData`.
+    pub protected: u32,
+}
+
+/// The auxiliary information of one encrypted sample: its IV (empty with a constant IV)
+/// and its subsamples (empty for full-sample encryption).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SampleAux {
+    /// The per-sample IV (8 bytes for `cenc`, empty for `cbcs`).
+    pub iv: Vec<u8>,
+    /// The subsamples (video); empty when the whole sample is encrypted (audio).
+    pub subsamples: Vec<Subsample>,
+}
+
+impl SampleAux {
+    /// Size of the entry in `senc` (what `saiz` lists).
+    pub fn size(&self, with_subsamples: bool) -> usize {
+        self.iv.len()
+            + if with_subsamples {
+                2 + 6 * self.subsamples.len()
+            } else {
+                0
+            }
+    }
+}
+
+/// The key of a fragment as a `seig` sample group entry (key rotation, AD-67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeigEntry {
+    /// `crypt_byte_block` and `skip_byte_block` (`cbcs` video: 1 and 9; else 0 and 0).
+    pub pattern: (u8, u8),
+    /// `Per_Sample_IV_Size` (8 for `cenc`, 0 with a constant IV).
+    pub iv_size: u8,
+    /// The key id.
+    pub kid: [u8; 16],
+    /// The constant IV (when `iv_size` is 0).
+    pub constant_iv: Option<[u8; 16]>,
+}
+
+impl SeigEntry {
+    fn write(&self, w: &mut BoxWriter) {
+        w.u8(0); // reserved
+        w.u8((self.pattern.0 << 4) | (self.pattern.1 & 0x0F));
+        w.u8(1); // isProtected
+        w.u8(self.iv_size);
+        w.bytes(&self.kid);
+        if self.iv_size == 0
+            && let Some(iv) = &self.constant_iv
+        {
+            w.u8(16);
+            w.bytes(iv);
+        }
+    }
+}
+
+/// What makes a fragment an encrypted one (AD-67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FragmentProtection {
+    /// One entry per sample, in order.
+    pub aux: Vec<SampleAux>,
+    /// The samples have subsamples (`senc` flag 2): video.
+    pub subsamples: bool,
+    /// The key of the fragment as a sample group (key rotation), if any.
+    pub seig: Option<SeigEntry>,
+    /// Whole `pssh` boxes for the `moof` (key rotation), possibly empty.
+    pub pssh: Vec<u8>,
+}
+
+/// What makes an init segment one of an encrypted track (AD-67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitProtection {
+    /// `schm` scheme type (`cenc` or `cbcs`).
+    pub scheme: [u8; 4],
+    /// The default key id (`tenc`).
+    pub kid: [u8; 16],
+    /// `default_Per_Sample_IV_Size` (8 for `cenc`, 0 with a constant IV).
+    pub iv_size: u8,
+    /// `default_crypt_byte_block` and `default_skip_byte_block`; present means a version 1
+    /// `tenc` (which `cbcs` uses).
+    pub pattern: Option<(u8, u8)>,
+    /// `default_constant_IV` (when `iv_size` is 0).
+    pub constant_iv: Option<[u8; 16]>,
+    /// Whole `pssh` boxes for the `moov`.
+    pub pssh: Vec<u8>,
+}
+
+/// Writes a `pssh` box: version 1 with the key ids when `kids` is not empty (the W3C common
+/// format), else version 0.
+pub fn pssh_box(system_id: &[u8; 16], kids: &[[u8; 16]], data: &[u8]) -> Vec<u8> {
+    let mut w = BoxWriter::new();
+    w.begin_full(b"pssh", u8::from(!kids.is_empty()), 0);
+    w.bytes(system_id);
+    if !kids.is_empty() {
+        w.u32(u32::try_from(kids.len()).unwrap_or(u32::MAX));
+        for kid in kids {
+            w.bytes(kid);
+        }
+    }
+    w.u32(u32::try_from(data.len()).unwrap_or(u32::MAX));
+    w.bytes(data);
+    w.end();
+    w.finish()
+}
+
+/// Turns the sample entry that starts at `start` (the last box written) into an `encv` or
+/// `enca` entry with a `sinf` that names the original type.
+fn protect_entry(w: &mut BoxWriter, start: usize, video: bool, p: &InitProtection) {
+    let mut original = [0u8; 4];
+    original.copy_from_slice(&w.buf[start + 4..start + 8]);
+    w.buf[start + 4..start + 8].copy_from_slice(if video { b"encv" } else { b"enca" });
+    // Reopen the entry: `end` below writes its new size.
+    w.open.push(start);
+    w.begin(b"sinf");
+    w.begin(b"frma");
+    w.bytes(&original);
+    w.end();
+    w.begin_full(b"schm", 0, 0);
+    w.bytes(&p.scheme);
+    w.u32(0x0001_0000);
+    w.end();
+    w.begin(b"schi");
+    w.begin_full(b"tenc", u8::from(p.pattern.is_some()), 0);
+    w.u8(0); // reserved
+    match p.pattern {
+        Some((crypt, skip)) => w.u8((crypt << 4) | (skip & 0x0F)),
+        None => w.u8(0),
+    }
+    w.u8(1); // default_isProtected
+    w.u8(p.iv_size);
+    w.bytes(&p.kid);
+    if p.iv_size == 0
+        && let Some(iv) = &p.constant_iv
+    {
+        w.u8(16);
+        w.bytes(iv);
+    }
+    w.end(); // tenc
+    w.end(); // schi
+    w.end(); // sinf
+    w.end(); // the sample entry
+}
+
+/// Writes the sample encryption boxes of a `traf` (`sbgp` + `sgpd` with a `seig` entry,
+/// `saiz`, `saio`, `senc`). Returns where the `saio` offset goes and where the first
+/// sample's entry in `senc` starts (both positions in the writer).
+fn sample_encryption(w: &mut BoxWriter, p: &FragmentProtection, count: usize) -> (usize, usize) {
+    let count32 = u32::try_from(count).unwrap_or(u32::MAX);
+    if let Some(seig) = &p.seig {
+        w.begin_full(b"sbgp", 0, 0);
+        w.bytes(b"seig");
+        w.u32(1);
+        w.u32(count32);
+        // The first entry of the `sgpd` of this fragment (a fragment-local index).
+        w.u32(0x0001_0001);
+        w.end();
+        let mut entry = BoxWriter::new();
+        seig.write(&mut entry);
+        let entry = entry.finish();
+        w.begin_full(b"sgpd", 1, 0);
+        w.bytes(b"seig");
+        w.u32(u32::try_from(entry.len()).unwrap_or(0));
+        w.u32(1);
+        w.bytes(&entry);
+        w.end();
+    }
+    let sizes: Vec<usize> = p.aux.iter().map(|a| a.size(p.subsamples)).collect();
+    let uniform = sizes
+        .first()
+        .copied()
+        .filter(|f| sizes.iter().all(|s| s == f));
+    w.begin_full(b"saiz", 0, 0);
+    match uniform {
+        Some(size) if size > 0 => {
+            w.u8(u8::try_from(size).unwrap_or(u8::MAX));
+            w.u32(count32);
+        }
+        _ => {
+            w.u8(0);
+            w.u32(count32);
+            for s in &sizes {
+                w.u8(u8::try_from(*s).unwrap_or(u8::MAX));
+            }
+        }
+    }
+    w.end();
+    w.begin_full(b"saio", 0, 0);
+    w.u32(1);
+    let saio_at = w.len();
+    w.u32(0);
+    w.end();
+    w.begin_full(b"senc", 0, if p.subsamples { 0x2 } else { 0 });
+    w.u32(count32);
+    let senc_data = w.len();
+    for a in &p.aux {
+        w.bytes(&a.iv);
+        if p.subsamples {
+            w.u16(u16::try_from(a.subsamples.len()).unwrap_or(u16::MAX));
+            for s in &a.subsamples {
+                w.u16(s.clear);
+                w.u32(s.protected);
+            }
+        }
+    }
+    w.end();
+    (saio_at, senc_data)
 }
 
 #[cfg(test)]

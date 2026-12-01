@@ -14,6 +14,7 @@ An `hls` output cuts the stream into segments in memory and serves a live playli
 | `{track}.m3u8`, `{track}/init.mp4`, `{track}/{sequence}.m4s` | media playlists, init and media segments of `container: "fmp4"` |
 | `sub0.m3u8`, `sub0/{sequence}.vtt`, `sub0.srt` | subtitles, see [subtitles.md](subtitles.md) |
 | `key/{period}.key` | the AES-128 key of a period, with `encryption` (below) |
+| `drm/{key id}.key`, `clearkey` | the ClearKey test endpoint of an output with `drm`, see [drm.md](drm.md) |
 | `{sequence}.{part}.ts` | a part of a TS segment, with `low_latency` (below) |
 | `{track}/{sequence}.{part}.m4s` | a part (one CMAF chunk) of an fMP4 media segment, with `low_latency` (below) |
 
@@ -26,6 +27,7 @@ More about HLS elsewhere:
 - On-demand outputs (`on_demand`, `idle_s`): [operations.md](operations.md#on-demand-hls-and-dash-outputs).
 - Pushing the files to an origin, a CDN ingest or an S3-compatible store (`push`): [push.md](push.md).
 - HTTPS on the play listener: [operations.md](operations.md#https-on-a-listener).
+- DRM (common encryption `cenc`/`cbcs` with key providers, `drm`): [drm.md](drm.md).
 - SCTE-35 ad markers (`ad_markers`, `split_at_cues`): [scte35.md](scte35.md).
 - Subtitle renditions: [subtitles.md](subtitles.md).
 - The M3U playlist of all channels: [operations.md](operations.md#m3u-playlists).

@@ -53,6 +53,7 @@ use gammity_core::{
     Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
     SessionProtocol, StreamId,
 };
+use gammity_segment::cmaf::encrypt::Encryptor;
 use gammity_segment::mpd::{self, MpdOptions, TextFormat};
 use gammity_segment::subtitles::{Selection, SubtitleStore, stpp, wvtt};
 use gammity_segment::{CmafSegment, CmafStore, CmafStoreConfig};
@@ -94,6 +95,8 @@ pub enum DashResource {
     Segment(String, u64),
     /// `{track}.srt`: the last minutes of a subtitle track as an SRT file.
     Srt(String),
+    /// `clearkey`: the ClearKey licence endpoint (`POST`; outputs with `drm`, AD-67).
+    ClearKeyLicence,
     /// `v/{stream}/{track}/...`: a file of variant `stream` of an ABR ladder (`variants`).
     Variant(String, Box<DashResource>),
 }
@@ -112,7 +115,7 @@ impl DashResource {
         match self {
             Self::Init(t) | Self::Segment(t, _) => Some(t),
             Self::Variant(_, inner) => inner.track(),
-            Self::Manifest | Self::Srt(_) => None,
+            Self::Manifest | Self::Srt(_) | Self::ClearKeyLicence => None,
         }
     }
 
@@ -140,6 +143,9 @@ impl DashResource {
     pub fn parse(rest: &str) -> Option<Self> {
         if rest == MANIFEST_NAME {
             return Some(Self::Manifest);
+        }
+        if rest == crate::drm::CLEARKEY_LICENCE {
+            return Some(Self::ClearKeyLicence);
         }
         if let Some(track) = rest.strip_suffix(".srt") {
             return valid_subtitle_name(track).then(|| Self::Srt(track.to_owned()));
@@ -201,6 +207,10 @@ pub struct DashEndpoint {
     registry: DashRegistry,
     /// Stream ids of the variants of an ABR ladder (`variants`).
     variants: Vec<String>,
+    /// Present for an output with `drm` (AD-67).
+    drm: Option<Arc<Encryptor>>,
+    /// The ClearKey policy (AD-67).
+    drm_registry: crate::drm::DrmRegistry,
 }
 
 impl Based for DashEndpoint {
@@ -331,6 +341,7 @@ impl DashEndpoint {
             text_wvtt: self.offer.webvtt,
             text_ttml: self.offer.ttml,
             subtitle_segments: &texts,
+            clearkey_licence: self.drm.as_ref().map(|_| crate::drm::CLEARKEY_LICENCE),
         };
         // The variants that run and have segments (an idle on-demand one is woken).
         let windows: Vec<(String, Vec<Arc<CmafSegment>>)> = self
@@ -437,7 +448,9 @@ impl DashEndpoint {
                     },
                 }
             }
-            DashResource::Variant(..) => return DashReply::NotFound,
+            DashResource::Variant(..) | DashResource::ClearKeyLicence => {
+                return DashReply::NotFound;
+            }
         };
         let Some(session) = clients.touch(client) else {
             return DashReply::SessionClosed;
@@ -452,6 +465,20 @@ impl DashEndpoint {
             }
         }
         reply
+    }
+
+    /// Answers a ClearKey licence request (`POST {base}/clearkey`, AD-67) of an admitted
+    /// client.
+    pub fn clearkey_licence(&self, client: &DashClient, body: &[u8]) -> crate::drm::ClearKeyReply {
+        if self.cancel.is_cancelled() {
+            return crate::drm::ClearKeyReply::NotFound;
+        }
+        crate::drm::licence(
+            &self.drm_registry,
+            self.drm.as_deref(),
+            client.remote.map(|a| a.ip()),
+            body,
+        )
     }
 
     /// Ends idle sessions (see [`ClientSessions`]).
@@ -609,6 +636,8 @@ impl DashRegistry {
 /// Creates [`Output`]s for a DASH output configuration.
 #[derive(Debug, Clone)]
 pub struct DashFactory {
+    /// Common encryption of an output with `drm` (AD-67).
+    drm: Option<Arc<Encryptor>>,
     stream: StreamId,
     output: OutputId,
     base: String,
@@ -652,7 +681,14 @@ impl DashFactory {
                 "segment_s and window must be at least 1".into(),
             ));
         }
+        let drm = cfg
+            .drm
+            .as_ref()
+            .map(|d| registry.drm().encryptor(d))
+            .transpose()
+            .map_err(OutputBuildError::Invalid)?;
         Ok(Self {
+            drm,
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             base,
@@ -735,6 +771,8 @@ impl Output for DashTask {
             offer: f.offer,
             registry: f.registry.dash().clone(),
             variants: f.variants.clone(),
+            drm: f.drm.clone(),
+            drm_registry: f.registry.drm().clone(),
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -776,6 +814,7 @@ impl Output for DashTask {
                 Arc::clone(&unsupported),
                 resume,
             )
+            .with_encryption(f.drm.clone())
             .with_subtitles(subtitle_pipeline(
                 f.subtitles.as_ref(),
                 sub_store.as_ref(),

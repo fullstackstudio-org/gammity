@@ -33,6 +33,7 @@
 
 pub mod audio;
 pub mod boxes;
+pub mod encrypt;
 pub mod h264;
 pub mod hevc;
 pub mod nal;
@@ -47,7 +48,11 @@ use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::{Codec, Pmt, StreamKind};
 
 use self::audio::{AudioCodec, AudioConfig, Parsed, parse_frame};
-use self::boxes::{FLAGS_NON_SYNC, FLAGS_SYNC, SampleEntry, SampleInfo, chunk, init_segment};
+use self::boxes::{
+    FLAGS_NON_SYNC, FLAGS_SYNC, FragmentProtection, SampleEntry, SampleInfo, chunk_protected,
+    init_segment_protected,
+};
+use self::encrypt::{Encryptor, SampleCodec, SharedEncryptor};
 use self::h264::AvcParams;
 use self::hevc::HevcParams;
 use self::nal::split_annex_b;
@@ -149,6 +154,8 @@ pub struct Period {
     pub start_90k: u64,
     /// Its tracks: the video track first, then the audio tracks in PMT order.
     pub tracks: Vec<TrackInfo>,
+    /// The common encryption of its tracks (AD-67), when the output encrypts.
+    pub drm: Option<SharedEncryptor>,
 }
 
 impl Period {
@@ -213,6 +220,9 @@ pub struct CmafSegment {
     /// The HLS key period when the media segments were encrypted by an encrypting
     /// [`CmafStore`] (the fragments then hold the ciphertext; init segments stay clear).
     pub key_period: Option<u64>,
+    /// The key period of the common encryption (AD-67) of its fragments, when the period
+    /// encrypts ([`Period::drm`]).
+    pub drm_period: Option<u64>,
 }
 
 impl CmafSegment {
@@ -292,6 +302,8 @@ pub struct CmafPart {
     pub segment_start_90k: u64,
     /// Duration of the anchor track's chunk on the 90 kHz clock.
     pub duration_90k: u64,
+    /// The key period of the common encryption (AD-67) of the segment, when it encrypts.
+    pub drm_period: Option<u64>,
 }
 
 impl CmafPart {
@@ -345,6 +357,8 @@ struct OpenSegment {
     chunks: Vec<Vec<TrackChunk>>,
     /// Parts so far.
     parts: u32,
+    /// The key period of the common encryption of the segment (AD-67).
+    drm_period: Option<u64>,
 }
 
 /// The elementary stream of a track.
@@ -386,6 +400,8 @@ struct Track {
     next_time: Option<u64>,
     /// Typical video frame duration (90 kHz).
     frame_90k: u64,
+    /// The `cenc` IV counter (AD-67): random at the start, one up per sample.
+    iv_counter: u64,
 }
 
 impl Track {
@@ -403,6 +419,7 @@ impl Track {
             samples: Vec::new(),
             next_time: None,
             frame_90k: 0,
+            iv_counter: random_u64(),
         }
     }
 
@@ -426,6 +443,15 @@ impl Track {
                         channels: *channels,
                     })
             }
+        }
+    }
+
+    /// The track as common encryption sees it.
+    fn codec(&self) -> SampleCodec {
+        match self.source {
+            Source::H264 => SampleCodec::Avc,
+            Source::Hevc => SampleCodec::Hevc,
+            Source::Audio(_) => SampleCodec::Audio,
         }
     }
 
@@ -704,6 +730,13 @@ impl Clock {
     }
 }
 
+/// A random start for a `cenc` IV counter (0 if the random source fails: the IVs then still
+/// count up and never repeat within a track).
+fn random_u64() -> u64 {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_or(0, |()| u64::from_be_bytes(b))
+}
+
 fn rescale(v: u64, from: u32, to: u32) -> u64 {
     if from == to || from == 0 {
         return v;
@@ -791,6 +824,8 @@ pub struct Packager {
     seen_epoch: Option<u64>,
     /// The next segment starts a new period ([`Self::force_period`]).
     force_next_period: bool,
+    /// Common encryption of the samples (AD-67).
+    drm: Option<Arc<Encryptor>>,
 }
 
 impl Packager {
@@ -817,7 +852,28 @@ impl Packager {
             epoch: 0,
             seen_epoch: None,
             force_next_period: false,
+            drm: None,
         }
+    }
+
+    /// Encrypts every fragment with common encryption (AD-67): the init segments of its
+    /// periods describe the protection and the fragments carry `senc`/`saiz`/`saio`. The
+    /// key period of a segment follows from its start on the media timeline, so the members
+    /// of an ABR ladder (one shared timeline) change keys at the same segment.
+    #[must_use]
+    pub fn with_encryption(mut self, encryptor: Option<Arc<Encryptor>>) -> Self {
+        self.drm = encryptor;
+        self
+    }
+
+    /// The common encryption of the fragments, if any.
+    pub fn encryption(&self) -> Option<&Arc<Encryptor>> {
+        self.drm.as_ref()
+    }
+
+    /// The key period of a segment that starts at `start_90k`, when encrypting.
+    fn drm_period(&self, start_90k: u64) -> Option<u64> {
+        self.drm.as_ref().map(|e| e.key_period(start_90k))
     }
 
     /// Makes the next segment start a new period: the output left media out before it (an
@@ -1181,11 +1237,16 @@ impl Packager {
         sequence: u64,
         start_90k: u64,
     ) -> Arc<Period> {
+        let drm_period = self.drm_period(start_90k).unwrap_or(0);
         let tracks = entries
             .iter()
             .map(|(i, entry)| {
                 let t = &self.tracks[*i];
                 let timescale = t.timescale();
+                let protection = self
+                    .drm
+                    .as_ref()
+                    .map(|e| e.init_protection(t.codec(), drm_period));
                 TrackInfo {
                     name: t.name.clone(),
                     key: format!("{}_{sequence}", t.name),
@@ -1196,7 +1257,12 @@ impl Packager {
                     language: t.language.clone(),
                     entry: entry.clone(),
                     frame_duration: u32::try_from(t.frame_90k).unwrap_or(0),
-                    init: Bytes::from(init_segment(entry, timescale, t.language.as_deref())),
+                    init: Bytes::from(init_segment_protected(
+                        entry,
+                        timescale,
+                        t.language.as_deref(),
+                        protection.as_ref(),
+                    )),
                 }
             })
             .collect();
@@ -1205,6 +1271,7 @@ impl Packager {
             ordinal: self.periods,
             start_90k,
             tracks,
+            drm: self.drm.clone().map(SharedEncryptor),
         });
         self.periods += 1;
         self.period = Some(Arc::clone(&p));
@@ -1235,20 +1302,34 @@ impl Packager {
         let force_period = self.place_timeline(anchor, segment.duration_90k, now);
         // 2. Period.
         let (entries, same_period) = self.period_entries(&ready, force_period);
-        // 3. Fragments.
-        let mut fragments = Vec::with_capacity(entries.len());
+        // 3. Fragments: timed first, so the start (and the key period) is known, then
+        //    encrypted and written.
+        let mut runs = Vec::with_capacity(entries.len());
         for &(i, _) in &entries {
-            let fragment = if self.tracks[i].kind() == TrackKind::Video {
-                self.video_fragment(i, sequence, segment.keyframe)
+            let samples = std::mem::take(&mut self.tracks[i].samples);
+            let run = if self.tracks[i].kind() == TrackKind::Video {
+                // `keyframe`: the cutter started the segment at a random access point (an
+                // IDR, or an I picture with a recovery point as broadcasters send in open
+                // GOPs).
+                self.video_run(i, samples, self.segment_90k, segment.keyframe)
             } else {
-                self.audio_fragment(i, sequence)
+                self.audio_run(i, samples)
             };
-            fragments.push(fragment);
+            runs.push((i, run));
         }
         let anchor_index = entries.iter().position(|(i, _)| *i == anchor).unwrap_or(0);
         let ts = self.tracks[anchor].timescale();
-        let start_90k = rescale(fragments[anchor_index].base_time, ts, PTS_HZ as u32);
-        let duration_90k = rescale(fragments[anchor_index].duration, ts, PTS_HZ as u32);
+        let start_90k = rescale(runs[anchor_index].1.base, ts, PTS_HZ as u32);
+        let duration_90k = rescale(runs[anchor_index].1.duration, ts, PTS_HZ as u32);
+        let drm_period = self.drm_period(start_90k);
+        let fragments: Vec<TrackFragment> = runs
+            .into_iter()
+            .map(|(i, mut run)| {
+                let video = self.tracks[i].kind() == TrackKind::Video;
+                let protection = self.protect(i, &mut run, drm_period);
+                run.fragment(sequence as u32, video, protection.as_ref())
+            })
+            .collect();
 
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,
@@ -1263,21 +1344,33 @@ impl Packager {
             duration_90k,
             availability_start,
             key_period: None,
+            drm_period,
         })
     }
 
-    /// `keyframe`: the cutter started the segment at a random access point (an IDR, or an
-    /// I picture with a recovery point as broadcasters send in open GOPs).
-    fn video_fragment(&mut self, i: usize, sequence: u64, keyframe: bool) -> TrackFragment {
-        let samples = std::mem::take(&mut self.tracks[i].samples);
-        let run = self.video_run(i, samples, self.segment_90k, keyframe);
-        run.fragment(sequence as u32, true)
-    }
-
-    fn audio_fragment(&mut self, i: usize, sequence: u64) -> TrackFragment {
-        let samples = std::mem::take(&mut self.tracks[i].samples);
-        let run = self.audio_run(i, samples);
-        run.fragment(sequence as u32, false)
+    /// Encrypts the samples of `run` (of track `i`) in place with the key of `drm_period`
+    /// and returns what its boxes need; `None` without encryption.
+    fn protect(
+        &mut self,
+        i: usize,
+        run: &mut Run,
+        drm_period: Option<u64>,
+    ) -> Option<FragmentProtection> {
+        let (Some(enc), Some(period)) = (self.drm.as_ref(), drm_period) else {
+            return None;
+        };
+        let t = &mut self.tracks[i];
+        let codec = t.codec();
+        let mut data: Vec<Vec<u8>> = run
+            .samples
+            .iter_mut()
+            .map(|s| std::mem::take(&mut s.data))
+            .collect();
+        let protection = enc.protect(period, codec, &mut data, &mut t.iv_counter);
+        for (s, d) in run.samples.iter_mut().zip(data) {
+            s.data = d;
+        }
+        Some(protection)
     }
 
     /// Times the video samples (not empty) of a fragment or chunk that lasts `span_90k` (as
@@ -1527,13 +1620,14 @@ impl Packager {
             .iter()
             .map(|info| self.track_of(info))
             .collect();
+        let drm = open.drm_period;
         let counts = Self::counts(open);
         let anchor_slot = open.anchor;
         let anchor = slots[anchor_slot]?;
         let rest = self.tracks[anchor].samples.split_off(k);
         let mut chunks: Vec<Option<TrackChunk>> = vec![None; slots.len()];
         let span = i64::try_from(span_90k).unwrap_or(0);
-        chunks[anchor_slot] = self.chunk_of(anchor, span, keyframe, None, counts[anchor_slot]);
+        chunks[anchor_slot] = self.chunk_of(anchor, span, keyframe, None, counts[anchor_slot], drm);
         self.tracks[anchor].samples = rest;
         self.other_chunks(&slots, anchor_slot, &mut chunks, &counts);
         match self.record(chunks) {
@@ -1604,11 +1698,13 @@ impl Packager {
         let slots: Vec<Option<usize>> = entries.iter().map(|(i, _)| Some(*i)).collect();
         let anchor_slot = entries.iter().position(|(i, _)| *i == anchor).unwrap_or(0);
         let span = i64::try_from(span_90k).unwrap_or(0);
-        let Some(anchor_chunk) = self.chunk_of(anchor, span, keyframe, None, 0) else {
+        let Some(mut anchor_run) = self.run_of(anchor, span, keyframe, None) else {
             return PartOutcome::Pending;
         };
         let ts = self.tracks[anchor].timescale();
-        let start_90k = rescale(anchor_chunk.base_time, ts, PTS_HZ as u32);
+        let start_90k = rescale(anchor_run.base, ts, PTS_HZ as u32);
+        let drm_period = self.drm_period(start_90k);
+        let anchor_chunk = self.finish_chunk(anchor, &mut anchor_run, 0, drm_period);
         let period = match self.period.clone().filter(|_| same_period) {
             Some(p) => p,
             None => self.new_period(&entries, sequence, start_90k),
@@ -1622,6 +1718,7 @@ impl Packager {
             start_90k,
             chunks: vec![Vec::new(); slots.len()],
             parts: 0,
+            drm_period,
         });
         let counts = vec![0u32; slots.len()];
         self.other_chunks(&slots, anchor_slot, &mut chunks, &counts);
@@ -1642,10 +1739,17 @@ impl Packager {
         let counts = Self::counts(open);
         let anchor_slot = open.anchor;
         let span = i64::try_from(part.duration_90k).unwrap_or(0);
+        let drm = open.drm_period;
         let mut chunks: Vec<Option<TrackChunk>> = vec![None; slots.len()];
         if let Some(anchor) = slots[anchor_slot] {
-            chunks[anchor_slot] =
-                self.chunk_of(anchor, span, part.independent, None, counts[anchor_slot]);
+            chunks[anchor_slot] = self.chunk_of(
+                anchor,
+                span,
+                part.independent,
+                None,
+                counts[anchor_slot],
+                drm,
+            );
         }
         self.other_chunks(&slots, anchor_slot, &mut chunks, &counts);
         self.record(chunks)
@@ -1660,6 +1764,7 @@ impl Packager {
         chunks: &mut [Option<TrackChunk>],
         counts: &[u32],
     ) {
+        let drm = self.open.as_ref().and_then(|o| o.drm_period);
         let end_90k = slots[anchor_slot].and_then(|a| {
             let t = &self.tracks[a];
             t.next_time
@@ -1671,7 +1776,7 @@ impl Packager {
             }
             if let Some(i) = *track {
                 chunks[slot] = match end_90k {
-                    Some(end) => self.chunk_of(i, 0, false, Some(end), counts[slot]),
+                    Some(end) => self.chunk_of(i, 0, false, Some(end), counts[slot], drm),
                     None => None,
                 };
             }
@@ -1687,6 +1792,7 @@ impl Packager {
     /// that start before that time on the timeline. A video chunk lasts `span_90k` and
     /// starts with a sync sample when `keyframe` is set (see [`Self::video_run`]). `count`
     /// chunks of the track were made for the segment before (the first one gets `styp`).
+    /// With encryption the samples are encrypted with the key of `drm_period`.
     fn chunk_of(
         &mut self,
         i: usize,
@@ -1694,7 +1800,34 @@ impl Packager {
         keyframe: bool,
         until_90k: Option<i64>,
         count: u32,
+        drm_period: Option<u64>,
     ) -> Option<TrackChunk> {
+        let mut run = self.run_of(i, span_90k, keyframe, until_90k)?;
+        Some(self.finish_chunk(i, &mut run, count, drm_period))
+    }
+
+    /// Encrypts (with `drm_period`) and writes chunk number `count` of track `i`.
+    fn finish_chunk(
+        &mut self,
+        i: usize,
+        run: &mut Run,
+        count: u32,
+        drm_period: Option<u64>,
+    ) -> TrackChunk {
+        let video = self.tracks[i].kind() == TrackKind::Video;
+        let protection = self.protect(i, run, drm_period);
+        run.chunk(count, self.chunk_number, video, protection.as_ref())
+    }
+
+    /// The timed samples of the chunk of track `i` (see [`Self::chunk_of`]); `None` when it
+    /// has none.
+    fn run_of(
+        &mut self,
+        i: usize,
+        span_90k: i64,
+        keyframe: bool,
+        until_90k: Option<i64>,
+    ) -> Option<Run> {
         let video = self.tracks[i].kind() == TrackKind::Video;
         let samples: Vec<Sample> = match until_90k.filter(|_| !video) {
             None => std::mem::take(&mut self.tracks[i].samples),
@@ -1719,12 +1852,11 @@ impl Packager {
         if samples.is_empty() {
             return None;
         }
-        let run = if video {
+        Some(if video {
             self.video_run(i, samples, span_90k, keyframe)
         } else {
             self.audio_run(i, samples)
-        };
-        Some(run.chunk(count, self.chunk_number, video))
+        })
     }
 
     /// Adds the chunks of a part to the segment in progress.
@@ -1750,6 +1882,7 @@ impl Packager {
             chunks,
             segment_start_90k: open.start_90k,
             duration_90k,
+            drm_period: open.drm_period,
         })
     }
 
@@ -1764,7 +1897,7 @@ impl Packager {
             if chunks.is_empty()
                 && let Some(i) = self.track_of(&open.period.tracks[slot])
             {
-                chunks.extend(self.chunk_of(i, 0, false, None, 0));
+                chunks.extend(self.chunk_of(i, 0, false, None, 0, open.drm_period));
             }
             fragments.push(concat(&chunks));
         }
@@ -1785,6 +1918,7 @@ impl Packager {
             duration_90k,
             availability_start,
             key_period: None,
+            drm_period: open.drm_period,
         })
     }
 }
@@ -1819,16 +1953,35 @@ struct Run {
 }
 
 impl Run {
-    fn write(&self, styp: bool, sequence: u32, video: bool) -> Vec<u8> {
+    fn write(
+        &self,
+        styp: bool,
+        sequence: u32,
+        video: bool,
+        protection: Option<&FragmentProtection>,
+    ) -> Vec<u8> {
         let data: Vec<&[u8]> = self.samples.iter().map(|s| s.data.as_slice()).collect();
-        chunk(styp, sequence, self.base, &self.infos, &data, video)
+        chunk_protected(
+            styp,
+            sequence,
+            self.base,
+            &self.infos,
+            &data,
+            video,
+            protection,
+        )
     }
 
     /// A whole media segment (`styp` + `moof` + `mdat`).
-    fn fragment(&self, sequence: u32, video: bool) -> TrackFragment {
+    fn fragment(
+        &self,
+        sequence: u32,
+        video: bool,
+        protection: Option<&FragmentProtection>,
+    ) -> TrackFragment {
         TrackFragment {
             source_dts: self.samples[0].dts,
-            data: Bytes::from(self.write(true, sequence, video)),
+            data: Bytes::from(self.write(true, sequence, video, protection)),
             base_time: self.base,
             duration: self.duration,
             samples: u32::try_from(self.infos.len()).unwrap_or(u32::MAX),
@@ -1836,10 +1989,16 @@ impl Run {
     }
 
     /// Chunk number `index` of its track in the segment (the first starts with `styp`).
-    fn chunk(&self, index: u32, sequence: u32, video: bool) -> TrackChunk {
+    fn chunk(
+        &self,
+        index: u32,
+        sequence: u32,
+        video: bool,
+        protection: Option<&FragmentProtection>,
+    ) -> TrackChunk {
         TrackChunk {
             index,
-            data: Bytes::from(self.write(index == 0, sequence, video)),
+            data: Bytes::from(self.write(index == 0, sequence, video, protection)),
             base_time: self.base,
             duration: self.duration,
             samples: u32::try_from(self.infos.len()).unwrap_or(u32::MAX),

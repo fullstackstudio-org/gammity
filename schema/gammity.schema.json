@@ -1408,6 +1408,20 @@
       ],
       "type": "string"
     },
+    "ClearKeyLicence": {
+      "additionalProperties": false,
+      "description": "`settings.clearkey_licence`: the ClearKey licence endpoint of the HLS and DASH outputs\nwith `drm` (`{path}/clearkey`, and `{path}/drm/{kid}.key` for HLS). It hands out the\ncontent keys in the clear: for tests and players under your control only.",
+      "properties": {
+        "allow": {
+          "description": "Networks whose clients get keys (after the output's own access check). Default:\nloopback only (`127.0.0.0/8`, `::1`).",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Cluster": {
       "additionalProperties": false,
       "description": "The cluster this node belongs to.",
@@ -2369,6 +2383,96 @@
         {
           "const": "committed_first",
           "description": "The committed switch first.",
+          "type": "string"
+        }
+      ]
+    },
+    "DrmConfig": {
+      "additionalProperties": false,
+      "description": "Top-level `drm`: the key providers that outputs with `drm` name.",
+      "properties": {
+        "providers": {
+          "description": "Key providers. Ids are unique; an output's `drm.provider` names one.",
+          "items": {
+            "$ref": "#/$defs/DrmProvider"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "DrmProvider": {
+      "description": "A key provider. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keys written in the configuration (ClearKey tests, simple setups with a DRM service\nthat was given the same keys).",
+          "properties": {
+            "id": {
+              "description": "Provider id.",
+              "type": "string"
+            },
+            "keys": {
+              "description": "The content keys, at least one. An output with `rotate_s` uses them in turn (key\nperiod `p` uses key `p` modulo their number); otherwise only the first one.",
+              "items": {
+                "$ref": "#/$defs/StaticKey"
+              },
+              "type": "array"
+            },
+            "pssh": {
+              "$ref": "#/$defs/PsshData",
+              "description": "System-specific `pssh` data that the DRM service made for these keys (base64 of the\ndata inside the `pssh` box: a Widevine `WidevinePsshData`, a PlayReady object). An\noutput that signals `widevine` or `playready` needs the data of that system."
+            },
+            "type": {
+              "const": "static",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "keys"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DrmScheme": {
+      "description": "The protection scheme of common encryption (ISO/IEC 23001-7).",
+      "oneOf": [
+        {
+          "const": "cenc",
+          "description": "AES-128-CTR (`SAMPLE-AES-CTR` in HLS): Widevine, PlayReady, ClearKey in DASH.",
+          "type": "string"
+        },
+        {
+          "const": "cbcs",
+          "description": "AES-128-CBC with a 1:9 pattern (`SAMPLE-AES` in HLS): FairPlay, and Widevine and\nPlayReady on newer devices.",
+          "type": "string"
+        }
+      ]
+    },
+    "DrmSystem": {
+      "description": "A DRM system that an output signals.",
+      "oneOf": [
+        {
+          "const": "clearkey",
+          "description": "W3C ClearKey: the key itself from the ClearKey licence endpoint\n(`settings.clearkey_licence`). For tests.",
+          "type": "string"
+        },
+        {
+          "const": "widevine",
+          "description": "Google Widevine (needs the provider's Widevine `pssh` data).",
+          "type": "string"
+        },
+        {
+          "const": "playready",
+          "description": "Microsoft PlayReady (needs the provider's PlayReady object).",
+          "type": "string"
+        },
+        {
+          "const": "fairplay",
+          "description": "Apple FairPlay (needs a key provider that returns `skd://` key URIs; not available\nwith the `static` provider).",
           "type": "string"
         }
       ]
@@ -7596,6 +7700,17 @@
               "default": "ts",
               "description": "Segment container."
             },
+            "drm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputDrm"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from\na key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /\n`SAMPLE-AES`) per system. Needs `container: \"fmp4\"`; cannot be combined with\n`encryption`. See docs/drm.md. Default: off."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled outputs are not started.",
@@ -7708,6 +7823,17 @@
               "$ref": "#/$defs/DashAdMarkers",
               "default": "none",
               "description": "SCTE-35 ad cues in the manifest. Default: `none`."
+            },
+            "drm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputDrm"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key\nprovider (`drm.providers`), signalled with `ContentProtection` elements per system.\nSee docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -8441,6 +8567,38 @@
         }
       ]
     },
+    "OutputDrm": {
+      "additionalProperties": false,
+      "description": "Common encryption of an HLS (fMP4) or DASH output (AD-67).",
+      "properties": {
+        "provider": {
+          "description": "Id of the key provider (`drm.providers[].id`).",
+          "type": "string"
+        },
+        "rotate_s": {
+          "description": "A new key every `rotate_s` seconds of media (needs a provider with more than one\nkey); 0 keeps one key. Default: 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scheme": {
+          "$ref": "#/$defs/DrmScheme",
+          "default": "cenc",
+          "description": "The protection scheme. Default: `cenc`."
+        },
+        "systems": {
+          "description": "The DRM systems signalled in the manifest or playlists. Default: `[\"clearkey\"]`.",
+          "items": {
+            "$ref": "#/$defs/DrmSystem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
     "OutputScramble": {
       "description": "How an output is scrambled. The `type` key selects the variant.",
       "oneOf": [
@@ -9070,6 +9228,27 @@
           "type": "string"
         }
       ]
+    },
+    "PsshData": {
+      "additionalProperties": false,
+      "description": "`pssh` data per system (base64).",
+      "properties": {
+        "playready": {
+          "description": "PlayReady `pssh` data: the PlayReady object (base64).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "widevine": {
+          "description": "Widevine `pssh` data (base64).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "PushAuth": {
       "description": "How an upload authenticates. The `type` key selects the variant.",
@@ -9885,6 +10064,17 @@
           "default": {},
           "description": "The audit log: who changed what, when and from where, kept as JSON Lines files under\n`data_dir/audit/` (one per month). Applies live."
         },
+        "clearkey_licence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClearKeyLicence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.\nIt hands out content keys in the clear, so it is for tests and players under your\ncontrol; by default only loopback clients get keys. Default: off."
+        },
         "config_history": {
           "$ref": "#/$defs/ConfigHistorySettings",
           "default": {},
@@ -10257,6 +10447,25 @@
           "type": "string"
         }
       ]
+    },
+    "StaticKey": {
+      "additionalProperties": false,
+      "description": "One content key.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The AES-128 content key: 32 hex digits (or an `${env:NAME}` reference). Shown as\n`***` by the API."
+        },
+        "key_id": {
+          "description": "The key id: 32 hex digits, or a UUID (`8-4-4-4-12`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "key"
+      ],
+      "type": "object"
     },
     "StaticToken": {
       "additionalProperties": false,
@@ -12885,6 +13094,10 @@
         }
       ],
       "description": "The default descrambling of every input that has none of its own and whose adapter has\nnone: `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an\ninput is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;\n`{ \"type\": \"none\" }` at a level ends the chain there. Descrambling is only lawful for\ncontent you hold the rights to or have the provider's permission for; see docs/cas.md."
+    },
+    "drm": {
+      "$ref": "#/$defs/DrmConfig",
+      "description": "DRM (AD-67): the key providers that HLS (fMP4) and DASH outputs with `drm` take their\nkeys from. See docs/drm.md."
     },
     "epg": {
       "$ref": "#/$defs/EpgConfig",

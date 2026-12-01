@@ -448,6 +448,8 @@ pub struct PlayRegistry {
     endpoints: Arc<RwLock<HashMap<String, Arc<PlayEndpoint>>>>,
     hls: HlsRegistry,
     hls_keys: HlsKeys,
+    /// The DRM key providers and the ClearKey policy (AD-67).
+    drm: crate::drm::DrmRegistry,
     dash: DashRegistry,
     icecast: IcecastRegistry,
     previews: PreviewRegistry,
@@ -484,6 +486,7 @@ impl PlayRegistry {
             endpoints: Arc::default(),
             hls: HlsRegistry::default(),
             hls_keys: HlsKeys::default(),
+            drm: crate::drm::DrmRegistry::default(),
             dash: DashRegistry::default(),
             icecast: IcecastRegistry::default(),
             previews: PreviewRegistry::default(),
@@ -521,6 +524,11 @@ impl PlayRegistry {
     /// Where the HLS outputs with `encryption` get their keys from.
     pub fn hls_keys(&self) -> &HlsKeys {
         &self.hls_keys
+    }
+
+    /// The DRM key providers and the ClearKey policy of the HLS and DASH outputs with `drm`.
+    pub fn drm(&self) -> &crate::drm::DrmRegistry {
+        &self.drm
     }
 
     /// The base paths of the running DASH outputs.

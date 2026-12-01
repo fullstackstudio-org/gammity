@@ -40,16 +40,21 @@ pub(super) async fn serve(
             )
         });
     };
+    let licence = matches!(resource, gammity_output::DashResource::ClearKeyLicence);
     if method == Method::OPTIONS {
         let mut r = StatusCode::NO_CONTENT.into_response();
         let h = r.headers_mut();
         h.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+            HeaderValue::from_static(if licence {
+                "POST, OPTIONS"
+            } else {
+                "GET, HEAD, OPTIONS"
+            }),
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("range"),
+            HeaderValue::from_static(if licence { "content-type" } else { "range" }),
         );
         h.insert(
             header::ACCESS_CONTROL_MAX_AGE,

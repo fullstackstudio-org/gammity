@@ -722,6 +722,18 @@ impl CmafPipeline {
         }
     }
 
+    /// Encrypts every fragment with common encryption (AD-67) when `encryptor` is set.
+    pub(crate) fn with_encryption(
+        mut self,
+        encryptor: Option<Arc<gammity_segment::cmaf::encrypt::Encryptor>>,
+    ) -> Self {
+        let target = self.cutter.config().target;
+        let packager =
+            std::mem::replace(&mut self.packager, Packager::new(PackagerConfig { target }));
+        self.packager = packager.with_encryption(encryptor);
+        self
+    }
+
     /// Adds SCTE-35 ad markers (and split points).
     pub(crate) fn with_ad_markers(mut self, ads: Option<crate::ad_markers::AdMarkers>) -> Self {
         self.ads = ads;

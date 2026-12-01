@@ -9,6 +9,19 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Common encryption of HLS (fMP4) and DASH outputs (task 16.3, AD-67): `drm: { "provider", "scheme", "systems",
+  "rotate_s" }` on an output encrypts its CMAF segments with `cenc` (AES-128-CTR) or `cbcs` (AES-128-CBC, 1:9
+  pattern), with keys from `drm.providers[]` of type `static` (key ids and keys in the config, keys shown as `***`,
+  optional Widevine and PlayReady `pssh` data). Video is encrypted per NAL unit with clear headers (H.264, HEVC),
+  audio as whole samples; init segments carry `encv`/`enca` with `sinf`/`tenc` and `pssh`, every fragment and every
+  LL-HLS chunk `senc`/`saiz`/`saio`. Key rotation by media time (`rotate_s`, a `seig` sample group and `pssh` per
+  fragment, a new `EXT-X-KEY`). DASH manifests get `ContentProtection` (`mp4protection` with `cenc:default_KID`,
+  ClearKey with `dashif:laurl`, Widevine, PlayReady), HLS playlists `EXT-X-KEY` and `EXT-X-SESSION-KEY` with
+  `SAMPLE-AES-CTR`/`SAMPLE-AES` and the `KEYFORMAT` of each system. `settings.clearkey_licence` switches on a
+  ClearKey licence endpoint for tests (`POST {path}/clearkey`, HLS `{path}/drm/{kid}.key`; loopback only unless
+  `allow` says otherwise). Validation: `drm` with `encryption` or with TS segments, unknown providers and systems
+  without `pssh` data are errors; outputs of a protected stream without `drm` are warnings. See docs/drm.md.
+
 - SRT as a transport of the gammity link (task 15L.11). Over a lossy path between sites a link pull can now run
   over SRT instead of HTTP-TS: set `link.srt_port` on the publisher, and `transport: "srt"` on a `gammity` input or
   on an upstream (`auto` stays HTTP-TS, an explicit `srt` is never silently HTTP: that provider fails and the

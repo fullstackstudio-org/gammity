@@ -707,6 +707,12 @@ pub struct HlsOutput {
     /// client; serve the play listener over HTTPS. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
+    /// DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
+    /// a key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /
+    /// `SAMPLE-AES`) per system. Needs `container: "fmp4"`; cannot be combined with
+    /// `encryption`. See docs/drm.md. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drm: Option<super::OutputDrm>,
     /// Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
     /// `docs/push.md`. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -868,6 +874,11 @@ pub struct DashOutput {
     #[schemars(transform = d::segmented_idle_s::schema)]
     #[schemars(range(min = 1))]
     pub idle_s: u32,
+    /// DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key
+    /// provider (`drm.providers`), signalled with `ContentProtection` elements per system.
+    /// See docs/drm.md. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drm: Option<super::OutputDrm>,
     /// Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
     /// `docs/push.md`. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]

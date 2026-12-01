@@ -89,6 +89,8 @@ pub struct CmafSegmentParts {
     pub program_time: SystemTime,
     /// Start of the segment on the 90 kHz timeline (the anchor track's).
     pub start_90k: u64,
+    /// The key period of the common encryption of the segment (AD-67), if it encrypts.
+    pub drm_period: Option<u64>,
 }
 
 impl CmafSegmentParts {
@@ -333,6 +335,7 @@ impl CmafStore {
                     .pinned_time
                     .unwrap_or_else(|| program_time(now, part.duration_90k, follows)),
                 start_90k: part.segment_start_90k,
+                drm_period: part.drm_period,
             });
             inner.open_parts = 0;
             inner.broken = None;
