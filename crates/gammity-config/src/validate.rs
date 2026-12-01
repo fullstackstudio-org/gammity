@@ -14,10 +14,10 @@ use crate::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
         EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
         HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
-        PlayRequire, PreviewMode, Processing, PsiMode, RtmpOutputMode, RtspInput, RtspTransport,
-        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
-        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
-        UdpInput, UdpOutput,
+        PlayRequire, PreviewMode, PreviewSource, Processing, PsiMode, RtmpOutputMode, RtspInput,
+        RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput,
+        StaticAuthBackend, Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack,
+        SubtitleTracks, Subtitles, UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -1111,6 +1111,16 @@ impl Validator {
                 );
             }
             self.output(&obase, &s.id, output);
+            if let Output::Preview(o) = output
+                && o.source == PreviewSource::Link
+                && !s.inputs.iter().any(|i| matches!(i, Input::Gammity(_)))
+            {
+                self.error(
+                    &format!("{obase}.source"),
+                    "\"link\" relays the picture of the gammity upstream: the stream needs a \
+                     `gammity` input",
+                );
+            }
             if let Output::Hls(o) = output
                 && o.encryption.is_some()
             {
@@ -1659,6 +1669,27 @@ impl Validator {
                 self.min(&format!("{base}.interval_s"), o.interval_s, 1);
                 self.range(&format!("{base}.width"), o.width.into(), 16, 4096);
                 self.range(&format!("{base}.quality"), o.quality.into(), 1, 31);
+                if o.source == PreviewSource::Link {
+                    // The picture is the upstream's: nothing is decoded here.
+                    if o.mode != PreviewMode::default() {
+                        self.warn(
+                            &format!("{base}.mode"),
+                            "is ignored with source \"link\": the picture is fetched from the upstream when a viewer asks for it",
+                        );
+                    }
+                    if o.width != 480 {
+                        self.warn(
+                            &format!("{base}.width"),
+                            "is ignored with source \"link\": the picture has the size the upstream makes it",
+                        );
+                    }
+                    if o.quality != 5 {
+                        self.warn(
+                            &format!("{base}.quality"),
+                            "is ignored with source \"link\": the picture has the quality the upstream makes it",
+                        );
+                    }
+                }
                 if o.mode != PreviewMode::Enabled && o.interval_s != 30 {
                     self.warn(
                         &format!("{base}.interval_s"),

@@ -117,7 +117,7 @@ impl GammityStats {
         i.reason = reason;
     }
 
-    fn set_provider(&self, provider: &str, descriptor: Option<&LinkDescriptor>) {
+    pub(crate) fn set_provider(&self, provider: &str, descriptor: Option<&LinkDescriptor>) {
         let mut i = self.guard();
         i.provider = Some(provider.to_owned());
         i.generation = descriptor.map(|d| d.generation);

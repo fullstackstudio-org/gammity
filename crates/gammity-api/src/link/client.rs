@@ -27,6 +27,8 @@ use crate::peer::client::{Call, FetchError, PeerClient, PeerStream};
 const HELLO_LIMIT: usize = 16 * 1024;
 /// Largest descriptor answer (the publisher builds at most 64 KiB).
 const DESCRIPTOR_LIMIT: usize = 128 * 1024;
+/// Largest preview picture the link carries (both sides keep to it).
+pub const PREVIEW_LIMIT: usize = 2 * 1024 * 1024;
 /// Largest catalogue page (500 entries).
 const CATALOGUE_LIMIT: usize = 4 * 1024 * 1024;
 /// Largest watch answer (500 entries).
@@ -34,6 +36,8 @@ const WATCH_LIMIT: usize = 1024 * 1024;
 
 /// How long `hello` and a descriptor may take.
 const SMALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a preview picture may take.
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a catalogue page may take.
 const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(20);
 /// What a watch may take beyond the wait it asks for.
@@ -73,6 +77,15 @@ pub struct HelloAnswer {
 pub struct FetchedDescriptor {
     /// The descriptor.
     pub descriptor: LinkDescriptor,
+    /// Its `ETag`, for the next conditional request.
+    pub etag: Option<String>,
+}
+
+/// A preview picture and its entity tag.
+#[derive(Debug, Clone)]
+pub struct FetchedPicture {
+    /// The body, as the upstream sent it (the caller checks that it is a JPEG).
+    pub bytes: Bytes,
     /// Its `ETag`, for the next conditional request.
     pub etag: Option<String>,
 }
@@ -141,6 +154,14 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
         stream: &str,
         etag: Option<&str>,
     ) -> Result<Option<FetchedDescriptor>, FetchError>;
+
+    /// `GET /link/v1/streams/{id}/preview.jpg`, conditional on `etag`; `Ok(None)` is a
+    /// `304`. At most [`PREVIEW_LIMIT`] bytes.
+    async fn preview(
+        &self,
+        stream: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<FetchedPicture>, FetchError>;
 
     /// `GET /link/v1/streams/{id}/ts`: waits at most `head` for the answer to start, and
     /// fails a read after `idle` without data.
@@ -339,6 +360,26 @@ impl UpstreamApi for HttpUpstreamApi {
             .map_err(|e| FetchError::Unreachable(format!("invalid answer: {e}")))?;
         Ok(Some(FetchedDescriptor {
             descriptor,
+            etag: fetched.etag,
+        }))
+    }
+
+    async fn preview(
+        &self,
+        stream: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<FetchedPicture>, FetchError> {
+        let path = format!("{PREFIX}/streams/{}/preview.jpg", segment(stream));
+        let call = self.call(&path, PREVIEW_LIMIT, PREVIEW_TIMEOUT);
+        let fetched = match etag {
+            Some(tag) => match self.client.get_if_none_match(&call, tag).await? {
+                Some(f) => f,
+                None => return Ok(None),
+            },
+            None => self.client.get(&call).await?,
+        };
+        Ok(Some(FetchedPicture {
+            bytes: fetched.body,
             etag: fetched.etag,
         }))
     }

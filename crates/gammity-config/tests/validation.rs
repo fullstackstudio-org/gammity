@@ -881,6 +881,48 @@ fn preview_settings_for_the_wrong_mode_warn() {
 }
 
 #[test]
+fn a_relayed_preview_needs_a_gammity_input_and_ignores_the_decoder_settings() {
+    let gammity = json!({ "id": "g", "type": "gammity", "from": ["hq"] });
+    let upstream = json!({ "id": "hq", "url": "https://hq.example.net", "peer": "edge",
+        "key": "0123456789abcdef0123456789abcdef" });
+    // Without a `gammity` input there is no upstream to take the picture from.
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "source": "link" }]);
+    assert_error(
+        &c,
+        "streams[0].outputs[0].source",
+        "needs a `gammity` input",
+    );
+    // With one it is valid, and the settings that only the decoder uses warn when set.
+    let mut c = base();
+    c["link"] = json!({ "upstreams": [upstream] });
+    c["streams"][0]["inputs"] = json!([gammity]);
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "source": "link" }]);
+    assert_valid(&c);
+    assert!(
+        warnings(&c)
+            .iter()
+            .all(|w| !w.path.starts_with("streams[0].outputs[0]")),
+        "the defaults do not warn"
+    );
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "source": "link",
+        "mode": "on_demand", "width": 640, "quality": 2 }]);
+    assert_valid(&c);
+    assert_warning(&c, "streams[0].outputs[0].mode", "source \"link\"");
+    assert_warning(&c, "streams[0].outputs[0].width", "source \"link\"");
+    assert_warning(&c, "streams[0].outputs[0].quality", "source \"link\"");
+    // The same settings are normal for a decoded picture.
+    c["streams"][0]["outputs"] =
+        json!([{ "id": "p", "type": "preview", "mode": "on_demand", "width": 640, "quality": 2 }]);
+    assert_valid(&c);
+    assert!(
+        warnings(&c)
+            .iter()
+            .all(|w| !w.path.starts_with("streams[0].outputs[0]"))
+    );
+}
+
+#[test]
 fn output_paths_must_be_well_formed() {
     for bad in ["no-slash", "/a b", "/a/../b", "/a?x=1", "/{nope}"] {
         let mut c = base();

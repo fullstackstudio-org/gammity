@@ -135,6 +135,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // The guide sources that mirror the guide of a gammity upstream (derived from the link
     // state) fetch their document through the link, signed with the upstream's key.
     epg.set_fetchers(api.link().guide_fetchers());
+    // Preview outputs with `source: "link"` show the picture of the stream's gammity upstream.
+    engine
+        .play()
+        .previews()
+        .set_relay(api.link().preview_relay());
     // The radio outputs title their stream with the programme on air in the EPG.
     engine
         .play()

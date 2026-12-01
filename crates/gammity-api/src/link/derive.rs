@@ -21,8 +21,13 @@
 //!   `_link_<upstream>` (one per upstream that at least one stream needs, see
 //!   [`epg_source_id`]). The section generates no EIT when the transport stream already
 //!   carries it (`eit_in_ts`), so the EIT is never generated twice;
+//! - the **preview** (task 15L.7): for every stream with an enabled `gammity` input whose
+//!   `mirror.preview` is on, whose upstream descriptor has a `preview` block and that has no
+//!   preview output of its own (enabled or not: a local one wins), the output
+//!   `{ type: "preview", id: "preview", source: "link" }`, which shows the upstream's
+//!   picture without ffmpeg ([`PREVIEW_OUTPUT`]);
 //! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the other mirrored
-//!   facilities (preview, catch-up) and of the cluster's assignments.
+//!   facilities (catch-up) and of the cluster's assignments.
 //!
 //! [`Deriver`] runs it: at once when the config file changed (the run loop calls
 //! [`Deriver::refresh_now`] before it applies), and when the link state moved, debounced to
@@ -36,7 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gammity_config::model::{
-    Config, EpgCharset, EpgSource, GammityInput, Input, LinkMirror, LinkSelector, Stream,
+    Config, EpgCharset, EpgSource, GammityInput, Input, LinkMirror, LinkSelector, Output, Stream,
     StreamEpg, inline_upstream_id,
 };
 use gammity_config::{
@@ -139,6 +144,7 @@ pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overla
         mirror_streams(file, link, &mut overlay);
         meta_parts(file, link, &mut overlay);
         epg_parts(file, link, &mut overlay);
+        preview_parts(file, link, &mut overlay);
     }
     for d in &extra.parts {
         overlay.parts.extend(d.derive(file, link));
@@ -477,6 +483,94 @@ fn epg_origin(upstream: &str) -> Origin {
     Origin::link(format!("guide of {shown}"), vec![upstream.to_owned()], None)
 }
 
+// ---- the preview ----------------------------------------------------------------------
+
+/// The id of the derived preview output. A stream that has an output with this id keeps it.
+pub const PREVIEW_OUTPUT: &str = "preview";
+
+/// The upstream whose picture the stream `own` with the `gammity` input `g` shows: the first
+/// provider whose descriptor for the stream has a `preview` block, when the input mirrors it.
+fn mirrored_preview(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<String> {
+    if !g.enabled || !g.mirror.preview {
+        return None;
+    }
+    let at = g.upstream_stream(own);
+    g.providers(own).into_iter().find(|p| {
+        link.upstreams
+            .get(p)
+            .and_then(|u| u.descriptors.get(at))
+            .is_some_and(|d| d.preview.is_some())
+    })
+}
+
+/// The output that shows the upstream's picture.
+fn preview_output() -> Option<Output> {
+    serde_json::from_value(serde_json::json!({
+        "type": "preview",
+        "id": PREVIEW_OUTPUT,
+        "source": "link",
+    }))
+    .ok()
+}
+
+/// Whether a stream with `outputs` may get the derived preview output: it has no preview
+/// output of its own (enabled or not) and nothing else uses the id.
+fn takes_preview(outputs: &[Output]) -> bool {
+    !outputs
+        .iter()
+        .any(|o| matches!(o, Output::Preview(_)) || o.id() == PREVIEW_OUTPUT)
+}
+
+/// The preview of the upstreams for the streams that mirror it.
+fn preview_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
+    let Some(output) = preview_output() else {
+        return;
+    };
+    let origin = |upstream: &str| {
+        let shown = if upstream.starts_with('@') {
+            "the inline upstream".to_owned()
+        } else {
+            format!("upstream \"{upstream}\"")
+        };
+        Origin::link(
+            format!("preview of {shown}"),
+            vec![upstream.to_owned()],
+            None,
+        )
+    };
+    for stream in file
+        .streams
+        .iter()
+        .filter(|s| s.enabled && takes_preview(&s.outputs))
+    {
+        let Some(upstream) = stream.inputs.iter().find_map(|i| match i {
+            Input::Gammity(g) => mirrored_preview(g, &stream.id, link),
+            _ => None,
+        }) else {
+            continue;
+        };
+        overlay.parts.push(DerivedPart {
+            stream: stream.id.clone(),
+            origin: origin(&upstream),
+            part: Part::Output(output.clone()),
+        });
+    }
+    // The streams of the mirror rules carry their outputs themselves.
+    for derived in &mut overlay.streams {
+        let stream = &mut derived.stream;
+        if !takes_preview(&stream.outputs) {
+            continue;
+        }
+        let wanted = stream.inputs.iter().any(|i| match i {
+            Input::Gammity(g) => mirrored_preview(g, &stream.id, link).is_some(),
+            _ => false,
+        });
+        if wanted {
+            stream.outputs.push(output.clone());
+        }
+    }
+}
+
 // ---- the task -------------------------------------------------------------------------
 
 struct DeriverInner {
@@ -706,6 +800,9 @@ pub fn streams_per_rule(markers: &gammity_config::Markers) -> HashMap<String, us
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod epg_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod preview_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

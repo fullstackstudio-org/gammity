@@ -7,6 +7,8 @@
 //!   [`LINK`] with the keys of `link.peers`, the `allow` list of the peer (refused exactly
 //!   like an unknown peer or a bad signature) and a rate limit per peer on the small routes.
 //! - [`serve_epg`]: `GET /link/v1/epg.xml.gz`, the guide of the streams a peer may see.
+//! - [`serve_preview`]: `GET /link/v1/streams/{id}/preview.jpg`, the picture of the stream's
+//!   preview output (task 15L.7); [`preview_relay`] is the subscriber's side of it.
 //! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
 //!   rule of the HTTP-TS output, counted as demand for on-demand streams.
 //! - [`sessions`]: the peer sessions, apart from the viewer sessions.
@@ -31,8 +33,10 @@ pub mod generation;
 pub mod grants;
 pub mod guard;
 pub mod mirror_epg;
+pub mod preview_relay;
 pub mod resolver;
 pub mod serve_epg;
+pub mod serve_preview;
 pub mod serve_ts;
 pub mod sessions;
 pub mod source;
@@ -72,7 +76,14 @@ pub const PREFIX: &str = "/link/v1";
 pub const PROTOCOL: u32 = 1;
 
 /// Features this publisher speaks (`hello.features`); a subscriber ignores unknown names.
-pub const FEATURES: &[&str] = &["ts_http", "descriptor", "catalogue", "watch", "epg"];
+pub const FEATURES: &[&str] = &[
+    "ts_http",
+    "descriptor",
+    "catalogue",
+    "watch",
+    "epg",
+    "preview",
+];
 
 /// Reason of a session closed by an operator.
 pub const REASON_CLOSED_BY_OPERATOR: &str = "closed_by_operator";
@@ -189,6 +200,9 @@ struct Inner {
     epg_docs: serve_epg::EpgDocs,
     /// The timing of the mirrored guide.
     guide_timings: mirror_epg::GuideTimings,
+    /// The pictures of the upstreams, for preview outputs with `source: "link"` (task
+    /// 15L.7).
+    preview_relay: Arc<preview_relay::PreviewRelay>,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
     events: guard::EventLimiter,
@@ -312,6 +326,10 @@ impl LinkPublisher {
         let timings = mirror_epg::GuideTimings::from_env();
         Self {
             inner: Arc::new(Inner {
+                preview_relay: Arc::new(preview_relay::PreviewRelay::new(
+                    state.clone(),
+                    store.clone(),
+                )),
                 state: state.clone(),
                 deriver: derive::Deriver::new(store.clone(), state),
                 instance,
@@ -338,6 +356,13 @@ impl LinkPublisher {
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What preview outputs with `source: "link"` fetch their pictures from; hand it to
+    /// [`gammity_output::PreviewRegistry::set_relay`].
+    #[must_use]
+    pub fn preview_relay(&self) -> Arc<dyn gammity_output::PreviewRelay> {
+        Arc::clone(&self.inner.preview_relay) as Arc<dyn gammity_output::PreviewRelay>
     }
 
     /// The peer sessions.
@@ -627,6 +652,7 @@ pub fn peer_router(api: ApiState) -> Router {
     let routes: Router<ApiState> = Router::new()
         .route("/hello", get(hello))
         .route("/streams/{id}/ts", get(serve_ts::serve))
+        .route("/streams/{id}/preview.jpg", get(serve_preview::serve))
         .route("/streams/{id}", get(catalogue::describe))
         .route("/catalogue", get(catalogue::catalogue))
         .route("/watch", get(watch::watch))

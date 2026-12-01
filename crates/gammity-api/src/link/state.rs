@@ -673,6 +673,11 @@ impl LinkState {
         self.inner.store.config()
     }
 
+    #[cfg(test)]
+    pub(crate) fn inner_store(&self) -> ConfigStore {
+        self.inner.store.clone()
+    }
+
     /// The instance id of this server (what `via` lists).
     #[must_use]
     pub fn own_instance(&self) -> String {
@@ -831,6 +836,16 @@ impl LinkState {
             .and_then(|e| e.stats.upgrade())
             .map(|s| s.info().via)
             .unwrap_or_default()
+    }
+
+    /// The upstream the `gammity` input `input` of `stream` pulls from now (`None` while it
+    /// pulls from none).
+    #[must_use]
+    pub fn active_provider(&self, stream: &str, input: &str) -> Option<String> {
+        lock(&self.inner.inputs)
+            .get(&(stream.to_owned(), input.to_owned()))
+            .and_then(|e| e.stats.upgrade())
+            .and_then(|s| s.info().provider)
     }
 
     /// Every provider of `from` for `stream`, best first (the standalone ranking of AD-72
@@ -1478,6 +1493,12 @@ pub(crate) mod testing {
         pub ts: HashMap<String, VecDeque<Vec<TsItem>>>,
         /// The guide document `open_epg` hands out: its `ETag` and its bytes.
         pub epg: Option<(String, Vec<u8>)>,
+        /// The picture `preview` hands out: its `ETag` and its bytes; `None` answers 404.
+        pub preview: Option<(String, Vec<u8>)>,
+        /// An error `preview` answers instead of the picture.
+        pub preview_error: Option<FetchError>,
+        /// How long `preview` takes to answer.
+        pub preview_delay: Duration,
     }
 
     /// A fake upstream.
@@ -1493,6 +1514,10 @@ pub(crate) mod testing {
         pub watch_calls: AtomicUsize,
         /// `open_ts` requests.
         pub opens: AtomicUsize,
+        /// `preview` requests.
+        pub preview_calls: AtomicUsize,
+        /// The stream and the `If-None-Match` value of every `preview` request.
+        pub preview_tags: Mutex<Vec<(String, Option<String>)>>,
     }
 
     /// A hello for protocol `protocol` with the publisher clock `skew_ms` ahead.
@@ -1635,6 +1660,37 @@ pub(crate) mod testing {
                     body: Box::new(ScriptedFeed {
                         items: VecDeque::from([Ok(Some(Bytes::from(bytes.clone()))), Ok(None)]),
                     }),
+                })),
+            }
+        }
+
+        async fn preview(
+            &self,
+            stream: &str,
+            etag: Option<&str>,
+        ) -> Result<Option<crate::link::client::FetchedPicture>, FetchError> {
+            self.preview_calls.fetch_add(1, Ordering::Relaxed);
+            lock(&self.preview_tags).push((stream.to_owned(), etag.map(str::to_owned)));
+            let (delay, error, picture) = {
+                let script = lock(&self.script);
+                (
+                    script.preview_delay,
+                    script.preview_error.clone(),
+                    script.preview.clone(),
+                )
+            };
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            if let Some(e) = error {
+                return Err(e);
+            }
+            match picture {
+                None => Err(FetchError::Unreachable("HTTP 404".to_owned())),
+                Some((tag, _)) if etag == Some(tag.as_str()) => Ok(None),
+                Some((tag, bytes)) => Ok(Some(crate::link::client::FetchedPicture {
+                    bytes: Bytes::from(bytes),
+                    etag: Some(tag),
                 })),
             }
         }

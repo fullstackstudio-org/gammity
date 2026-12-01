@@ -23,6 +23,11 @@
 //!   are spread over the streams); requests only ever read the cache and never start
 //!   `ffmpeg`.
 //!
+//! A fourth way, `source: "link"`, makes no picture at all: the endpoint asks the
+//! [`PreviewRelay`] of the registry (the gammity link, which fetches the picture from the
+//! upstream of the stream) when a viewer asks, and never starts `ffmpeg` or buffers the
+//! stream. `mode`, `width` and `quality` do not apply to it.
+//!
 //! All decodes of the process share one limit (`settings.preview_concurrency`, see
 //! [`PreviewRuntime`]) and have a timeout of [`DECODE_TIMEOUT`]. Without an `ffmpeg`
 //! executable every preview output reports `unavailable` and the rest of the program runs
@@ -41,7 +46,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use async_trait::async_trait;
 use bytes::Bytes;
-use gammity_config::model::{PreviewMode, PreviewOutput};
+use gammity_config::model::{PreviewMode, PreviewOutput, PreviewSource};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
     Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError, StreamId,
@@ -496,6 +501,12 @@ pub struct PreviewImage {
 }
 
 impl PreviewImage {
+    /// A picture made from `jpeg` now (the caller has checked that it is a JPEG).
+    #[must_use]
+    pub fn from_jpeg(jpeg: Bytes) -> Self {
+        Self::new(jpeg)
+    }
+
     fn new(bytes: Bytes) -> Self {
         let mut h = DefaultHasher::new();
         bytes.hash(&mut h);
@@ -564,6 +575,35 @@ pub enum PreviewReply {
     Timeout,
     /// Making the picture failed.
     Failed(String),
+    /// `source: "link"`: the picture cannot be had from the upstream (and no recent one is
+    /// kept); the text says why.
+    Unreachable(String),
+}
+
+/// What the [`PreviewRelay`] answers for a stream.
+#[derive(Debug, Clone)]
+pub enum RelayAnswer {
+    /// The picture of the upstream; `stale` when it is older than the cache time because the
+    /// upstream could not be reached.
+    Image {
+        /// The picture.
+        image: Arc<PreviewImage>,
+        /// See above.
+        stale: bool,
+    },
+    /// The upstream has no preview for the stream (any more).
+    Disabled,
+    /// The picture cannot be had; the text says why.
+    Unavailable(String),
+}
+
+/// Fetches the picture of a stream from outside: the gammity link implements it, for preview
+/// outputs with `source: "link"`.
+#[async_trait]
+pub trait PreviewRelay: Send + Sync + std::fmt::Debug + 'static {
+    /// The picture of `stream` (its upstream's): from the relay's cache while it is current,
+    /// else fetched. Called when a viewer asks, never on a timer.
+    async fn fetch(&self, stream: &StreamId) -> RelayAnswer;
 }
 
 /// How a preview output is doing, for the dashboard.
@@ -605,7 +645,16 @@ pub struct PreviewEndpoint {
     image: ArcSwapOption<PreviewImage>,
     flight: Mutex<Option<watch::Receiver<Flight>>>,
     last_error: Mutex<Option<String>>,
+    /// `source: "link"`: the picture comes from the relay (the rest of the decoding state
+    /// stays unused).
+    link: bool,
+    relay: RelaySlot,
+    /// `source: "link"`: the upstream said it has no preview.
+    disabled: AtomicBool,
 }
+
+/// Where the relay of the registry is kept (set once the gammity link runs).
+type RelaySlot = Arc<RwLock<Option<Arc<dyn PreviewRelay>>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -651,6 +700,18 @@ impl PreviewEndpoint {
     /// How this output is doing.
     #[must_use]
     pub fn state(&self) -> PreviewState {
+        if self.link {
+            if self.disabled.load(Ordering::Relaxed) {
+                return PreviewState::Disabled;
+            }
+            if self.image.load().is_some() {
+                return PreviewState::Ready;
+            }
+            return match lock(&self.last_error).clone() {
+                Some(e) => PreviewState::Error(e),
+                None => PreviewState::Waiting,
+            };
+        }
         if self.mode == PreviewMode::Disabled {
             return PreviewState::Disabled;
         }
@@ -668,6 +729,9 @@ impl PreviewEndpoint {
 
     /// Answers a request for the picture according to the mode (see the module docs).
     pub async fn fetch(self: &Arc<Self>) -> PreviewReply {
+        if self.link {
+            return self.fetch_link().await;
+        }
         match self.mode {
             PreviewMode::Disabled => PreviewReply::Disabled,
             _ if !self.runtime.available() => PreviewReply::Unavailable,
@@ -679,6 +743,50 @@ impl PreviewEndpoint {
                 None => PreviewReply::Pending,
             },
             PreviewMode::OnDemand => self.fetch_on_demand().await,
+        }
+    }
+
+    /// `source: "link"`: the relay's picture; a new one is announced like a decoded one.
+    async fn fetch_link(&self) -> PreviewReply {
+        let relay = self
+            .relay
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(relay) = relay else {
+            return PreviewReply::Unreachable("the gammity link is not running".to_owned());
+        };
+        match relay.fetch(&self.stream).await {
+            RelayAnswer::Image { image, stale } => {
+                self.disabled.store(false, Ordering::Relaxed);
+                *lock(&self.last_error) = None;
+                let known = self
+                    .image
+                    .load()
+                    .as_ref()
+                    .is_some_and(|current| current.etag == image.etag);
+                if !known {
+                    self.image.store(Some(Arc::clone(&image)));
+                    // No receivers is the normal case without open dashboards.
+                    let _ = self.events.send(PreviewEvent {
+                        stream: self.stream.clone(),
+                        output: self.output.clone(),
+                        etag: image.etag.clone(),
+                        time_ms: image.time_ms,
+                    });
+                }
+                PreviewReply::Image { image, stale }
+            }
+            RelayAnswer::Disabled => {
+                self.disabled.store(true, Ordering::Relaxed);
+                self.image.store(None);
+                PreviewReply::Disabled
+            }
+            RelayAnswer::Unavailable(why) => {
+                self.disabled.store(false, Ordering::Relaxed);
+                *lock(&self.last_error) = Some(why.clone());
+                PreviewReply::Unreachable(why)
+            }
         }
     }
 
@@ -820,6 +928,7 @@ struct RegInner {
     endpoints: RwLock<HashMap<String, Arc<PreviewEndpoint>>>,
     events: broadcast::Sender<PreviewEvent>,
     runtime: PreviewRuntime,
+    relay: RelaySlot,
 }
 
 /// The paths of the running preview outputs, the picture events and the decoder runtime.
@@ -844,8 +953,18 @@ impl PreviewRegistry {
                 endpoints: RwLock::default(),
                 events: broadcast::channel(EVENT_CAPACITY).0,
                 runtime,
+                relay: RelaySlot::default(),
             }),
         }
+    }
+
+    /// Sets what outputs with `source: "link"` fetch their pictures from (the gammity link).
+    pub fn set_relay(&self, relay: Arc<dyn PreviewRelay>) {
+        *self
+            .inner
+            .relay
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(relay);
     }
 
     /// The decoder and its limit.
@@ -955,6 +1074,7 @@ pub struct PreviewFactory {
     stream: StreamId,
     output: OutputId,
     path: String,
+    source: PreviewSource,
     mode: PreviewMode,
     interval: Duration,
     cache: Duration,
@@ -993,7 +1113,12 @@ impl PreviewFactory {
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             path,
-            mode: cfg.mode,
+            source: cfg.source,
+            // A relayed picture is fetched when a viewer asks, like `on_demand`.
+            mode: match cfg.source {
+                PreviewSource::Decode => cfg.mode,
+                PreviewSource::Link => PreviewMode::OnDemand,
+            },
             interval: Duration::from_secs(u64::from(cfg.interval_s)),
             cache: Duration::from_secs(u64::from(cfg.cache_s)),
             params: PreviewParams {
@@ -1077,11 +1202,23 @@ impl Output for PreviewTask {
             image: ArcSwapOption::empty(),
             flight: Mutex::new(None),
             last_error: Mutex::new(None),
+            link: f.source == PreviewSource::Link,
+            relay: Arc::clone(&f.registry.inner.relay),
+            disabled: AtomicBool::new(false),
         });
         let _registration = f
             .registry
             .register(Arc::clone(&endpoint))
             .map_err(|e| OutputError::Other(e.to_string()))?;
+
+        if f.source == PreviewSource::Link {
+            // The picture is the upstream's: nothing is buffered, no `ffmpeg` runs and the
+            // output does not depend on it being installed.
+            drop(bus);
+            status.send_replace(OutputStatus::Running);
+            cancel.cancelled().await;
+            return Ok(());
+        }
 
         if f.mode == PreviewMode::Disabled {
             // Nothing is buffered and nothing is decoded; the endpoint only answers 404.
