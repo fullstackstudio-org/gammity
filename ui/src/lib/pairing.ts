@@ -1,0 +1,221 @@
+// Pairing and secret rotation (task 18.6): the shapes the pairing endpoints answer and the small
+// pure helpers the dialogs use (expiry countdown, prefilled addresses, the rotation stepper).
+// No imports: the unit tests load this file too.
+
+/** What a join code is for. */
+export type CodeKind = 'cluster' | 'link';
+export type CodeState = 'pending' | 'used' | 'revoked' | 'expired';
+
+/** `POST /cluster/join-codes` and `POST /link/join-codes`: the code is shown once. */
+export interface CreatedCode {
+  code: string;
+  id: string;
+  kind: CodeKind;
+  target: string;
+  expires_ms: number;
+  url: string;
+  /** Certificate fingerprint of this server (`AA:BB:..`); null on plain http. */
+  fingerprint: string | null;
+}
+
+/** One row of `GET /pairing/codes`. */
+export interface CodeRow {
+  id: string;
+  kind: CodeKind;
+  target: string;
+  state: CodeState;
+  created_ms: number;
+  expires_ms: number;
+  created_by: string;
+  closed_ms?: number | null;
+  note?: string | null;
+  insecure?: boolean;
+}
+
+export const CLUSTER_ROLES = ['controller', 'ingest', 'transcode', 'dvr', 'origin', 'deliver', 'balancer'] as const;
+export type ClusterRoleName = (typeof CLUSTER_ROLES)[number];
+
+export const ROLE_TEXT: Record<ClusterRoleName, string> = {
+  controller: 'Controller',
+  ingest: 'Ingest',
+  transcode: 'Transcode',
+  dvr: 'Archive',
+  origin: 'Origin',
+  deliver: 'Deliver',
+  balancer: 'Balancer',
+};
+
+/** How long a code stays valid: the choices of the dialogs. */
+export const EXPIRY_CHOICES: { seconds: number; label: string }[] = [
+  { seconds: 900, label: '15 minutes' },
+  { seconds: 3600, label: '1 hour' },
+  { seconds: 86400, label: '24 hours' },
+];
+
+/** `1 min 5 s`, `12 s`, `1 h 2 min`: the time left until `expiresMs`; `Expired` once it is over. */
+export function countdown(expiresMs: number, nowMs: number): string {
+  const left = Math.floor((expiresMs - nowMs) / 1000);
+  if (left <= 0) return 'Expired';
+  if (left < 60) return `${left} s`;
+  if (left < 3600) {
+    const m = Math.floor(left / 60);
+    const s = left % 60;
+    return s === 0 ? `${m} min` : `${m} min ${s} s`;
+  }
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+export const CODE_STATE_TEXT: Record<CodeState, string> = {
+  pending: 'Waiting',
+  used: 'Used',
+  revoked: 'Revoked',
+  expired: 'Expired',
+};
+
+/** The state to show: a pending code whose time is over reads as expired before the server says so. */
+export function shownState(row: Pick<CodeRow, 'state' | 'expires_ms'>, nowMs: number): CodeState {
+  return row.state === 'pending' && row.expires_ms <= nowMs ? 'expired' : row.state;
+}
+
+interface ListenerLike {
+  bind?: string;
+  roles?: string[] | null;
+}
+
+/** The port of the first listener that serves `role` (a listener without `roles` serves them all). */
+export function listenerPort(listeners: ListenerLike[] | null | undefined, role: string): number | null {
+  for (const l of listeners ?? []) {
+    if (l.roles && !l.roles.includes(role)) continue;
+    const port = /:(\d{1,5})$/.exec(String(l.bind ?? ''));
+    if (port) return Number(port[1]);
+  }
+  return null;
+}
+
+/** True when a listener serves `role` (a listener without `roles` serves them all). */
+export function hasListenerFor(listeners: ListenerLike[] | null | undefined, role: string): boolean {
+  return listenerPort(listeners, role) !== null;
+}
+
+/**
+ * The address another server would use to reach a listener of this one: the scheme and host of the
+ * dashboard, with the port of the listener that has `role`. Empty when there is no such listener.
+ */
+export function prefillUrl(where: { protocol: string; hostname: string }, listeners: ListenerLike[] | null | undefined, role: string): string {
+  const port = listenerPort(listeners, role);
+  if (port === null) return '';
+  const host = where.hostname.includes(':') && !where.hostname.startsWith('[') ? `[${where.hostname}]` : where.hostname;
+  const scheme = where.protocol === 'https:' ? 'https' : 'http';
+  return `${scheme}://${host}:${port}`;
+}
+
+/** Whether `url` is a base address (`scheme://host:port`, no path); null when it is. The server decides about plain http. */
+export function addressProblem(url: string): string | null {
+  const text = url.trim();
+  if (text === '') return 'Enter the address of this server.';
+  let parsed: URL;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return 'This is not an address. Use https://host:port.';
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'Use an https:// address.';
+  if (parsed.username || parsed.password) return 'Leave out the user name and password.';
+  if ((parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search || parsed.hash) return 'Give the address only: https://host:port, without a path.';
+  return null;
+}
+
+/** The `http.listeners` of a raw config. */
+export function listenersOf(config: unknown): ListenerLike[] {
+  const http = (config as { http?: { listeners?: ListenerLike[] } } | null)?.http;
+  return http?.listeners ?? [];
+}
+
+// ---- secret rotation -------------------------------------------------------------------------
+
+export type RotationPhase = 'accept' | 'sign' | 'retire' | 'abort' | 'done' | 'aborted';
+export type NodeStep = 'pending' | 'done' | 'failed' | 'skipped';
+
+export interface RotationNode {
+  state: NodeStep;
+  error?: string | null;
+  at_ms?: number | null;
+  attempts: number;
+}
+
+export interface Rotation {
+  id: string;
+  hash: string;
+  phase: RotationPhase;
+  started_ms: number;
+  phase_started_ms: number;
+  finished_ms?: number | null;
+  started_by?: string | null;
+  nodes: Record<string, RotationNode>;
+  skipped: string[];
+}
+
+/** `GET /cluster/secret/rotation`. */
+export interface RotationView {
+  rotation: Rotation | null;
+  can_start: boolean;
+  blocked: string | null;
+  can_force: boolean;
+  can_abort: boolean;
+  local: 'single' | 'accepting' | 'retiring';
+}
+
+/** The three steps of a rotation, in order. */
+export const ROTATION_STEPS = [
+  { key: 'accept', label: 'Accept', text: 'Every node learns the new secret and accepts both.' },
+  { key: 'sign', label: 'Sign', text: 'Every node signs with the new secret.' },
+  { key: 'retire', label: 'Retire', text: 'Every node forgets the old secret.' },
+] as const;
+
+export type StepState = 'done' | 'current' | 'todo' | 'stopped';
+
+/** The state of each step of the stepper for the phase of a rotation. */
+export function stepStates(phase: RotationPhase | null): { key: string; label: string; text: string; state: StepState }[] {
+  const order = ['accept', 'sign', 'retire'];
+  return ROTATION_STEPS.map((s, i) => {
+    let state: StepState = 'todo';
+    if (phase === 'done') state = 'done';
+    else if (phase === 'aborted' || phase === 'abort') state = order.indexOf(s.key) === 0 ? 'stopped' : 'todo';
+    else if (phase !== null) {
+      const at = order.indexOf(phase);
+      state = i < at ? 'done' : i === at ? 'current' : 'todo';
+    }
+    return { ...s, state };
+  });
+}
+
+/** Whether a rotation is still running (the page polls while this is true). */
+export function rotationActive(view: RotationView | null): boolean {
+  const p = view?.rotation?.phase;
+  return p === 'accept' || p === 'sign' || p === 'retire' || p === 'abort';
+}
+
+export const PHASE_TEXT: Record<RotationPhase, string> = {
+  accept: 'Step 1 of 3: nodes accept the new secret',
+  sign: 'Step 2 of 3: nodes sign with the new secret',
+  retire: 'Step 3 of 3: nodes forget the old secret',
+  abort: 'Stopping: nodes go back to the old secret',
+  done: 'Finished',
+  aborted: 'Stopped',
+};
+
+export const NODE_STEP_TEXT: Record<NodeStep, string> = {
+  pending: 'Waiting',
+  done: 'Done',
+  failed: 'Failed, retrying',
+  skipped: 'Skipped',
+};
+
+/** The sentence that says what this node's own secret setup is. */
+export const LOCAL_TEXT: Record<RotationView['local'], string> = {
+  single: 'This node uses one secret.',
+  accepting: 'This node accepts the old and the new secret.',
+  retiring: 'This node is retiring the old secret.',
+};

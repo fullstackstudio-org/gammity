@@ -212,10 +212,10 @@ test('placement form: pick the groups, the review shows only what changed, and t
   expect(mock.streamPuts[0].body.placement).toEqual({ ingest: 'in', deliver: ['edge'], dvr: { group: 'in', replicas: 2 } });
 });
 
-test('without a cluster the stream settings keep the plain placement field and the cluster page offers the link only', async ({ page }) => {
+test('without a cluster the stream settings keep the plain placement field and the cluster page offers the nodes (to join) and the link only', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/demo');
   await expect(page.locator('[data-placement-form]')).toHaveCount(0);
   await page.goto('/#/cluster');
-  await expect(page.getByRole('navigation', { name: 'Cluster sections' }).getByRole('link')).toHaveText(['Link']);
+  await expect(page.getByRole('navigation', { name: 'Cluster sections' }).getByRole('link')).toHaveText(['Nodes', 'Link']);
 });

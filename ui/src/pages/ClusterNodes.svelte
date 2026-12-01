@@ -13,8 +13,12 @@
   import '../lib/stack-table.css';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
+  import Icon from '../lib/components/Icon.svelte';
+  import JoinCodes from '../lib/components/JoinCodes.svelte';
   import Lamp from '../lib/components/Lamp.svelte';
   import Meter from '../lib/components/Meter.svelte';
+  import AddNodeDialog from './cluster/AddNodeDialog.svelte';
+  import JoinCluster from './cluster/JoinCluster.svelte';
   import ClusterStandby from './ClusterStandby.svelte';
   import './cluster/cluster.css';
 
@@ -23,6 +27,9 @@
   const controller = $derived(view?.controller ?? null);
   const configNodes = $derived((live.configRaw as { cluster?: { nodes?: { id: string; api_url?: string | null }[] } } | null)?.cluster?.nodes);
   let busy = $state<string | null>(null);
+  let adding = $state(false);
+  /** Bumped when a join code was made, so the list of codes loads again. */
+  let codesSeq = $state(0);
 
   const isDraining = (n: ClusterNodeView) => n.state === 'draining' || n.status?.draining === true;
 
@@ -51,7 +58,8 @@
   <div class="pg"><p class="cl-wait" aria-busy="true">Loading the cluster.</p></div>
 {:else if !view.enabled}
   <div class="pg">
-    <EmptyState title="This server is not part of a cluster." text="Add a cluster section in the settings to run several gammity servers as one." />
+    <EmptyState title="This server is not part of a cluster." text="To run several gammity servers as one, join this server to a cluster with a code from one of its nodes, or add a cluster section in the settings." />
+    <JoinCluster />
   </div>
 {:else}
   <div class="pg">
@@ -80,6 +88,7 @@
           <h3 id="cl-nodes">Nodes</h3>
           <p class="t-meta">As this server sees them, from the status each node reports once a second.</p>
         </div>
+        {#if auth.canAdmin}<button type="button" class="btn" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add node</button>{/if}
       </header>
       <div class="cl-scroll">
         <table class="tbl stack" aria-label="Cluster nodes">
@@ -154,6 +163,9 @@
       </div>
       {#if !auth.canOperate}<p class="t-meta cl-none">Your role can look at the cluster but not drain nodes.</p>{/if}
     </section>
+
+    <JoinCodes kind="cluster" refresh={codesSeq} heading="Join codes for new nodes" />
+    <AddNodeDialog bind:open={adding} taken={nodes.map((n) => n.id)} oncreated={() => (codesSeq += 1)} />
   </div>
 {/if}
 

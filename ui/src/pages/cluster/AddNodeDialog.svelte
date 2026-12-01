@@ -1,0 +1,120 @@
+<script lang="ts">
+  // Cluster, Add node: makes a join code for a new node (`POST /cluster/join-codes`). The new node
+  // enters the code in its own dashboard ("Join a cluster"); nobody types a secret. The code is
+  // shown once, with its expiry and the certificate fingerprint of this server.
+  import { api, errorText } from '../../lib/api';
+  import { numberedId } from '../../lib/ids';
+  import { CLUSTER_ROLES, EXPIRY_CHOICES, ROLE_TEXT, type ClusterRoleName, type CreatedCode } from '../../lib/pairing';
+  import InsecurePairing from '../../lib/components/InsecurePairing.svelte';
+  import Modal from '../../lib/components/Modal.svelte';
+  import PairingCode from '../../lib/components/PairingCode.svelte';
+  import '../link/drawer.css';
+
+  let {
+    open = $bindable(false),
+    taken,
+    oncreated,
+  }: {
+    open: boolean;
+    /** Ids of the nodes that exist. */
+    taken: string[];
+    oncreated?: () => void;
+  } = $props();
+
+  const uid = $props.id();
+
+  let nodeId = $state('');
+  let roles = $state<ClusterRoleName[]>(['deliver']);
+  let zone = $state('');
+  let expires = $state(900);
+  let insecure = $state(false);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let created = $state.raw<CreatedCode | null>(null);
+
+  // A fresh form each time the dialog opens.
+  $effect(() => {
+    if (!open) return;
+    nodeId = numberedId('node', taken);
+    roles = ['deliver'];
+    zone = '';
+    expires = 900;
+    insecure = false;
+    error = null;
+    created = null;
+  });
+
+  function toggle(role: ClusterRoleName, on: boolean) {
+    roles = on ? [...roles, role] : roles.filter((r) => r !== role);
+  }
+
+  async function submit() {
+    if (busy) return;
+    error = null;
+    busy = true;
+    try {
+      const body: Record<string, unknown> = { roles: CLUSTER_ROLES.filter((r) => roles.includes(r)), expires_in_s: expires };
+      if (nodeId.trim() !== '') body.node_id = nodeId.trim();
+      if (zone.trim() !== '') body.zone = zone.trim();
+      if (insecure) body.allow_insecure = true;
+      created = await api.post<CreatedCode>('/cluster/join-codes', body);
+      oncreated?.();
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<Modal title={created ? 'Join code for the new node' : 'Add a node'} bind:open wide>
+  {#if created}
+    <PairingCode {created} where="On the new node, open its dashboard, Cluster, and choose Join a cluster. Enter this code there." />
+  {:else}
+    <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void submit())}>
+      <p class="ld-hint">Makes a one-time code. The new node enters it and receives the cluster secret from this server over a pinned connection. You never type a secret.</p>
+      <div class="ld-field">
+        <label class="ld-label" for="{uid}-id">Node id</label>
+        <input id="{uid}-id" class="field mono" autocomplete="off" spellcheck="false" bind:value={nodeId} placeholder="node-2" />
+        <p class="ld-hint">How the cluster names the new node.</p>
+      </div>
+      <fieldset class="ld-field" style="border:0;padding:0;margin:0">
+        <legend class="ld-label">What the node does</legend>
+        <div class="ld-checks">
+          {#each CLUSTER_ROLES as r (r)}
+            <label class="ld-check"><input type="checkbox" checked={roles.includes(r)} onchange={(e) => toggle(r, e.currentTarget.checked)} /><span>{ROLE_TEXT[r]}</span></label>
+          {/each}
+        </div>
+      </fieldset>
+      <div class="ld-field">
+        <label class="ld-label" for="{uid}-zone">Zone <span class="opt">(optional)</span></label>
+        <input id="{uid}-zone" class="field" autocomplete="off" spellcheck="false" bind:value={zone} placeholder="amsterdam" />
+        <p class="ld-hint">Used by the balancer to prefer nodes close to the viewer.</p>
+      </div>
+      <div class="ld-field">
+        <label class="ld-label" for="{uid}-exp">Code is valid for</label>
+        <select id="{uid}-exp" class="field" bind:value={expires}>
+          {#each EXPIRY_CHOICES as c (c.seconds)}<option value={c.seconds}>{c.label}</option>{/each}
+        </select>
+      </div>
+      <InsecurePairing bind:allow={insecure} />
+      {#if error}<p class="ld-err" role="alert">{error}</p>{/if}
+      <button type="submit" hidden aria-hidden="true" tabindex="-1">Make code</button>
+    </form>
+  {/if}
+  {#snippet footer()}
+    {#if created}
+      <button type="button" class="btn primary" onclick={() => (open = false)}>I have copied it</button>
+    {:else}
+      <button type="button" class="btn ghost" onclick={() => (open = false)}>Cancel</button>
+      <button type="button" class="btn primary" disabled={busy || roles.length === 0} onclick={() => void submit()}>{busy ? 'Making code' : 'Make join code'}</button>
+    {/if}
+  {/snippet}
+</Modal>
+
+<style>
+  .opt {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+</style>

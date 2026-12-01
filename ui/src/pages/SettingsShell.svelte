@@ -17,11 +17,15 @@
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
   import DrmProviders from '../lib/components/DrmProviders.svelte';
+  import ApiTokens from './ApiTokens.svelte';
+  import JoinCluster from './cluster/JoinCluster.svelte';
+  import SecretRotation from './cluster/SecretRotation.svelte';
   import Softcams from './Softcams.svelte';
   import System from './System.svelte';
   import Optimize from './Optimize.svelte';
   import Config from './Config.svelte';
 
+  const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
   const section = $derived(sectionOf(router.settingsSection) ?? sectionOf('general')!);
   const links = $derived(settingsLinks(section.key, auth.canAdmin));
   const views = $derived(subViews(section, auth.canAdmin));
@@ -74,6 +78,10 @@
                 <page.default />
               {/await}
             {/if}
+          {:else if block === 'tokens'}
+            {#if auth.canAdmin}<ApiTokens />{/if}
+          {:else if block === 'cluster'}
+            {#if clustered}<SecretRotation />{:else}<JoinCluster />{/if}
           {:else if block === 'cas-live'}
             <section class="block" aria-label="Live state of softcams and CA systems">
               <Softcams />

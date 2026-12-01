@@ -41,7 +41,10 @@
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import TestResult, { type TestOutcome } from '../lib/components/TestResult.svelte';
+  import JoinCodes from '../lib/components/JoinCodes.svelte';
+  import AddPeerDialog from './link/AddPeerDialog.svelte';
   import HandoverDialog from './link/HandoverDialog.svelte';
+  import JoinWithCodeDialog from './link/JoinWithCodeDialog.svelte';
   import MirrorDrawer from './link/MirrorDrawer.svelte';
   import PeerDrawer from './link/PeerDrawer.svelte';
   import UpstreamDrawer from './link/UpstreamDrawer.svelte';
@@ -254,6 +257,27 @@
     handover = { kind, id, key, url, linkId: ov?.id ?? link.id ?? 'this-server' };
     handoverOpen = true;
   }
+
+  // ---- pairing with a code and rotating keys -------------------------------------------------
+
+  let addPeerOpen = $state(false);
+  let joinOpen = $state(false);
+  /** Bumped when a join code was made, so the list of codes loads again. */
+  let codesSeq = $state(0);
+
+  async function rotate(kind: 'peer' | 'upstream', id: string) {
+    rotating = id;
+    try {
+      await api.post(`/link/${kind === 'peer' ? 'peers' : 'upstreams'}/${encodeURIComponent(id)}/rotate`);
+      toasts.show('ok', `Key of ${kind} ${id} is being rotated. Both servers switch by themselves.`, 8000);
+      await loadOverview();
+    } catch (e) {
+      toasts.show('bad', `Rotating the key of ${kind} ${id}: ${errorText(e)}`, 9000);
+    } finally {
+      rotating = null;
+    }
+  }
+  let rotating = $state<string | null>(null);
 
   // ---- peers --------------------------------------------------------------------------------
 
@@ -476,6 +500,7 @@
         <div class="ld-row">
           <button type="button" class="btn primary" onclick={addPeer}><Icon name="plus" size={15} /> Add a peer</button>
           <button type="button" class="btn" onclick={addUpstream}><Icon name="plus" size={15} /> Add an upstream</button>
+          <button type="button" class="btn" onclick={() => (joinOpen = true)}>Join with code</button>
         </div>
       {/if}
     </EmptyState>
@@ -487,7 +512,12 @@
           <h3 id="link-peers">Peers</h3>
           <p class="t-meta">Servers that may read streams from this one.</p>
         </div>
-        {#if editable}<button type="button" class="btn" onclick={addPeer}><Icon name="plus" size={15} /> Add peer</button>{/if}
+        {#if editable}
+          <div class="ld-row">
+            <button type="button" class="btn" onclick={() => (addPeerOpen = true)}><Icon name="plus" size={15} /> Add peer</button>
+            <button type="button" class="btn ghost" title="Make the key yourself and hand it over" onclick={addPeer}>Add manually</button>
+          </div>
+        {/if}
       </header>
       {#if peerRows.length === 0}
         <p class="t-meta none">No peers. Nothing is offered to other servers.</p>
@@ -505,6 +535,7 @@
                     <div class="c">
                       <strong class="mono">{r.id}</strong>
                       <StatusMark status={m.mark} label={m.label} />
+                      {#if r.view?.rotating}<span class="tag rot" data-rotating>Rotating</span>{/if}
                     </div>
                   </td>
                   <td data-label="Streams">{peerStreamsWord(r.view?.streams ?? 'linked')}</td>
@@ -518,6 +549,7 @@
                     {#if editable}
                       <button type="button" class="btn small" onclick={() => editPeer(r.entry)}><Icon name="edit" size={14} /> Edit</button>
                       {#if canTestPeer}<button type="button" class="btn small" disabled={testing !== null} onclick={() => void runTest('peer', r.entry)}>Test</button>{/if}
+                      <ConfirmButton small label="Rotate key" confirmText="Rotate the key of {r.id}?" busy={rotating === r.id} disabled={!!r.view?.rotating} title="Both servers switch to a new key by themselves" onconfirm={() => void rotate('peer', r.id)} />
                       <button type="button" class="btn small" onclick={() => setPeerEnabled(r.entry, r.entry.enabled === false)}>{r.entry.enabled === false ? 'Turn on' : 'Turn off'}</button>
                       <button type="button" class="btn small danger" onclick={() => removePeer(r.entry)}>Remove</button>
                     {/if}
@@ -562,7 +594,12 @@
           <h3 id="link-upstreams">Upstreams</h3>
           <p class="t-meta">Servers this one reads streams from.</p>
         </div>
-        {#if editable}<button type="button" class="btn" onclick={addUpstream}><Icon name="plus" size={15} /> Add upstream</button>{/if}
+        {#if editable}
+          <div class="ld-row">
+            <button type="button" class="btn" onclick={() => (joinOpen = true)}>Join with code</button>
+            <button type="button" class="btn ghost" title="Enter the address and the key yourself" onclick={addUpstream}><Icon name="plus" size={15} /> Add upstream</button>
+          </div>
+        {/if}
       </header>
       {#if upstreamRows.length === 0}
         <p class="t-meta none">No upstreams. A stream cannot pull from another gammity server yet.</p>
@@ -581,6 +618,7 @@
                     <div class="c">
                       <strong class="mono">{r.id}</strong>
                       <StatusMark status={m.mark} label={m.label} />
+                      {#if v?.rotating}<span class="tag rot" data-rotating>Rotating</span>{/if}
                       {#if v && v.state !== 'up' && v.error && r.entry.enabled !== false}
                         <span class="reason" data-reason>{v.error}</span>
                       {/if}
@@ -590,6 +628,7 @@
                   <td data-label="Address">
                     <div class="c">
                       <span class="mono addr">{r.entry.url}</span>
+                      {#if v?.pinned}<span class="t-small" data-pinned title="The certificate of this server is pinned by its fingerprint, so only that server is trusted.">Pinned certificate</span>{/if}
                       {#if v?.version}
                         <span class="t-small">gammity {v.version}, {r.entry.transport && r.entry.transport !== 'auto' ? String(r.entry.transport).toUpperCase() : 'automatic transport'}{#if skewText(v.clock_skew_ms)}, clock {skewText(v.clock_skew_ms)}{/if}</span>
                       {/if}
@@ -607,6 +646,7 @@
                     {#if editable}
                       <button type="button" class="btn small" onclick={() => editUpstream(r.entry)}><Icon name="edit" size={14} /> Edit</button>
                       {#if canTestUpstream}<button type="button" class="btn small" disabled={testing !== null} onclick={() => void runTest('upstream', r.entry)}>Test</button>{/if}
+                      <ConfirmButton small label="Rotate key" confirmText="Rotate the key of {r.id}?" busy={rotating === r.id} disabled={!!v?.rotating} title="Both servers switch to a new key by themselves" onconfirm={() => void rotate('upstream', r.id)} />
                       <button type="button" class="btn small" onclick={() => setUpstreamEnabled(r.entry, r.entry.enabled === false)}>{r.entry.enabled === false ? 'Turn on' : 'Turn off'}</button>
                       <button type="button" class="btn small danger" onclick={() => removeUpstream(r.entry)}>Remove</button>
                     {/if}
@@ -762,7 +802,11 @@
   {:else if !failure}
     <p class="t-meta" aria-busy="true">Loading the link.</p>
   {/if}
+  <JoinCodes kind="link" refresh={codesSeq} heading="Join codes for new peers" />
 </div>
+
+<AddPeerDialog bind:open={addPeerOpen} taken={peerEntries.map((p) => String(p.id))} oncreated={() => (codesSeq += 1)} />
+<JoinWithCodeDialog bind:open={joinOpen} taken={upstreamEntries.map((u) => String(u.id))} onjoined={() => void Promise.all([loadConfig(), loadOverview()])} />
 
 <PeerDrawer bind:open={peerOpen} entry={peerEntry} taken={peerEntries.map((p) => String(p.id))} canTest={canTestPeer} busy={saving} onsubmit={savePeer} />
 <UpstreamDrawer bind:open={upstreamOpen} entry={upstreamEntry} taken={upstreamIds} canTest={canTestUpstream} busy={saving} onsubmit={saveUpstream} />
@@ -851,6 +895,11 @@
   }
   .c.end {
     align-items: flex-end;
+  }
+  .tag.rot {
+    align-self: flex-start;
+    background: var(--warn-tint);
+    color: var(--ink);
   }
   .tags {
     display: flex;

@@ -1,5 +1,6 @@
 // The link as the dashboard tests see it: a server without link peers whose link state, config,
 // test endpoints, catalogue and `link` WebSocket topic are answered here (see link.spec.ts).
+import { randomBytes } from 'node:crypto';
 import type { Page, Route } from '@playwright/test';
 
 export type Obj = Record<string, unknown>;
@@ -174,6 +175,8 @@ export async function mockLink(page: Page, init: { link?: Obj; overview?: Obj } 
   });
 
   await page.route('**/api/v1/link', (route) => route.fulfill(envelope(mock.overview)));
+  // A key is made by the server (POST /secrets/generate): 64 hex digits here.
+  await page.route('**/api/v1/secrets/generate', (route) => route.fulfill(envelope({ secret: randomBytes(32).toString('hex') })));
   await page.route('**/api/v1/config', async (route) => {
     const method = route.request().method();
     if (method === 'PUT') {

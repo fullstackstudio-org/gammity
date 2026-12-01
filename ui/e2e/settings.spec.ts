@@ -380,7 +380,7 @@ test('access: users show their two-factor state and an admin can reset it', asyn
   await expect(table.getByRole('row').filter({ hasText: 'ann' })).toContainText('Off');
 });
 
-test('access: the 2FA policy is a plain choice and the API token text names the command, not the config', async ({ page }) => {
+test('access: the 2FA policy is a plain choice and the API token text points to Create token, not the config', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/settings/access');
   await expect(page.getByRole('heading', { name: 'Two-factor sign-in' })).toBeVisible();
@@ -388,7 +388,7 @@ test('access: the 2FA policy is a plain choice and the API token text names the 
   await expect(policy).toHaveValue('off');
   await policy.selectOption('admins');
   await expect(page.getByText('You have unsaved changes.')).toBeVisible();
-  await expect(page.getByText('gammity token create')).toBeVisible();
+  await expect(page.getByText('Use Create token above')).toBeVisible();
   await expect(page.getByText('only available in the raw JSON editor')).toHaveCount(0);
   // Only the section heading names the list: no second "API tokens" label and hint under it.
   await expect(page.getByText('API tokens', { exact: true })).toHaveCount(1);

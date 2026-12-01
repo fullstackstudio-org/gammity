@@ -1,0 +1,79 @@
+// The pure helpers of pairing and secret rotation. Run with `npm run test:unit`.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { addressProblem, countdown, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
+
+test('countdown: seconds, minutes, hours, expired', () => {
+  const now = 1_000_000;
+  assert.equal(countdown(now + 12_000, now), '12 s');
+  assert.equal(countdown(now + 60_000, now), '1 min');
+  assert.equal(countdown(now + 65_000, now), '1 min 5 s');
+  assert.equal(countdown(now + 899_000, now), '14 min 59 s');
+  assert.equal(countdown(now + 3_600_000, now), '1 h');
+  assert.equal(countdown(now + 3_720_000, now), '1 h 2 min');
+  assert.equal(countdown(now, now), 'Expired');
+  assert.equal(countdown(now - 5, now), 'Expired');
+  assert.equal(countdown(now + 400, now), 'Expired');
+});
+
+test('a pending code past its time shows as expired', () => {
+  assert.equal(shownState({ state: 'pending', expires_ms: 100 }, 200), 'expired');
+  assert.equal(shownState({ state: 'pending', expires_ms: 300 }, 200), 'pending');
+  assert.equal(shownState({ state: 'used', expires_ms: 100 }, 200), 'used');
+  assert.equal(shownState({ state: 'revoked', expires_ms: 100 }, 200), 'revoked');
+});
+
+test('listener ports by role', () => {
+  const l = [{ bind: '0.0.0.0:8000', roles: ['api', 'ui'] }, { bind: '[::]:8443', roles: ['cluster', 'link'] }, { bind: '0.0.0.0:9000' }];
+  assert.equal(listenerPort(l, 'api'), 8000);
+  assert.equal(listenerPort(l, 'cluster'), 8443);
+  assert.equal(listenerPort(l, 'play'), 9000);
+  assert.equal(listenerPort([{ bind: '0.0.0.0:8000', roles: ['api'] }], 'link'), null);
+  assert.equal(listenerPort(undefined, 'link'), null);
+  assert.equal(hasListenerFor(l, 'cluster'), true);
+  assert.equal(hasListenerFor(l, 'play'), true);
+  assert.equal(hasListenerFor(l.slice(0, 2), 'play'), false);
+  assert.deepEqual(listenersOf({ http: { listeners: l } }), l);
+  assert.deepEqual(listenersOf(null), []);
+});
+
+test('the prefilled address takes the host of the dashboard and the port of the listener', () => {
+  const l = [{ bind: '0.0.0.0:8443', roles: ['cluster'] }];
+  assert.equal(prefillUrl({ protocol: 'https:', hostname: 'n1.example.com' }, l, 'cluster'), 'https://n1.example.com:8443');
+  assert.equal(prefillUrl({ protocol: 'http:', hostname: '10.0.0.5' }, l, 'cluster'), 'http://10.0.0.5:8443');
+  assert.equal(prefillUrl({ protocol: 'http:', hostname: '::1' }, l, 'cluster'), 'http://[::1]:8443');
+  assert.equal(prefillUrl({ protocol: 'http:', hostname: 'x' }, l, 'link'), '');
+});
+
+test('the rotation stepper follows the phase', () => {
+  const states = (p: Parameters<typeof stepStates>[0]) => stepStates(p).map((s) => s.state);
+  assert.deepEqual(states(null), ['todo', 'todo', 'todo']);
+  assert.deepEqual(states('accept'), ['current', 'todo', 'todo']);
+  assert.deepEqual(states('sign'), ['done', 'current', 'todo']);
+  assert.deepEqual(states('retire'), ['done', 'done', 'current']);
+  assert.deepEqual(states('done'), ['done', 'done', 'done']);
+  assert.deepEqual(states('aborted'), ['stopped', 'todo', 'todo']);
+});
+
+test('a rotation is active until it is done or stopped', () => {
+  const view = (phase: string | null): RotationView =>
+    ({ rotation: phase === null ? null : { phase }, can_start: true, blocked: null, can_force: false, can_abort: false, local: 'single' }) as unknown as RotationView;
+  assert.equal(rotationActive(null), false);
+  assert.equal(rotationActive(view(null)), false);
+  assert.equal(rotationActive(view('accept')), true);
+  assert.equal(rotationActive(view('sign')), true);
+  assert.equal(rotationActive(view('retire')), true);
+  assert.equal(rotationActive(view('abort')), true);
+  assert.equal(rotationActive(view('done')), false);
+  assert.equal(rotationActive(view('aborted')), false);
+});
+
+test('an address is a base url without a path', () => {
+  assert.equal(addressProblem('https://n1.example.com:8443'), null);
+  assert.equal(addressProblem(' http://10.0.0.5:8443/ '), null);
+  assert.ok(addressProblem(''));
+  assert.ok(addressProblem('n1.example.com'));
+  assert.ok(addressProblem('ftp://n1.example.com'));
+  assert.ok(addressProblem('https://user:pw@n1.example.com'));
+  assert.ok(addressProblem('https://n1.example.com/link'));
+});

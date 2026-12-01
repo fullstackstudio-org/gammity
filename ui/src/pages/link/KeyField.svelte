@@ -1,11 +1,13 @@
 <script lang="ts">
   // The key of a peer or an upstream, write-only: a stored key is never shown (only the
-  // placeholder the server sends), a new one is made here in the browser ("Generate key", 32
-  // random bytes) and shown once, or typed (a pasted key, or an environment reference). Nothing
-  // here sends the key anywhere; the drawer writes it to the config through the review dialog.
+  // placeholder the server sends), a new one is made by the server ("Generate key", POST
+  // /secrets/generate) and shown once, or typed (a pasted key, or an environment reference).
+  // The drawer writes it to the config through the review dialog.
+  import { api, errorText } from '../../lib/api';
   import CopyField from '../../lib/components/CopyField.svelte';
   import Icon from '../../lib/components/Icon.svelte';
-  import { REDACTED, generateKey } from '../../lib/link';
+  import { REDACTED } from '../../lib/link';
+  import { toasts } from '../../lib/toast.svelte';
 
   let {
     id,
@@ -36,10 +38,20 @@
   let typing = $state(false);
   const kept = $derived(existing && value === REDACTED && !typing);
 
-  function make() {
-    value = generateKey();
-    generated = true;
-    typing = false;
+  let busy = $state(false);
+
+  async function make() {
+    busy = true;
+    try {
+      const reply = await api.post<{ secret: string }>('/secrets/generate', { format: 'token' });
+      value = reply.secret;
+      generated = true;
+      typing = false;
+    } catch (e) {
+      toasts.show('bad', `Could not generate a key: ${errorText(e)}`);
+    } finally {
+      busy = false;
+    }
   }
 
   function type() {
@@ -60,7 +72,7 @@
   {#if kept}
     <div class="ld-row">
       <span class="stored" id={id}><Icon name="lock" size={14} /> Stored, not shown</span>
-      <button type="button" class="btn small" {disabled} onclick={make}><Icon name="key" size={14} /> Generate new key</button>
+      <button type="button" class="btn small" disabled={disabled || busy} onclick={() => void make()}><Icon name="key" size={14} /> Generate new key</button>
       <button type="button" class="btn small ghost" {disabled} onclick={type}>Enter a key</button>
     </div>
   {:else if generated}
@@ -68,7 +80,7 @@
       <CopyField value={value} label="New key" what="Key copied." />
       <p class="ld-hint">Shown once. Copy it now: after saving, the hand-over for the other server shows it one last time, and the stored key is never shown again.</p>
       <div class="ld-row">
-        <button type="button" class="btn small" {disabled} onclick={make}>Generate another</button>
+        <button type="button" class="btn small" disabled={disabled || busy} onclick={() => void make()}>Generate another</button>
         {#if existing}<button type="button" class="btn small ghost" {disabled} onclick={keep}>Keep the stored key</button>{/if}
       </div>
     </div>
@@ -87,7 +99,7 @@
       bind:value
     />
     <div class="ld-row">
-      <button type="button" class="btn small" {disabled} onclick={make}><Icon name="key" size={14} /> Generate key</button>
+      <button type="button" class="btn small" class:primary={value === ''} disabled={disabled || busy} onclick={() => void make()}><Icon name="key" size={14} /> Generate key</button>
       {#if existing}<button type="button" class="btn small ghost" {disabled} onclick={keep}>Keep the stored key</button>{/if}
     </div>
   {/if}

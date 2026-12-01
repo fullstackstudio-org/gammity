@@ -5,6 +5,7 @@
   // configuration reaches the other nodes from there.
   import { settingsGuard } from '../lib/settingsguard.svelte';
   import { CLUSTER_SECTION } from '../lib/settings';
+  import SecretRotation from './cluster/SecretRotation.svelte';
   import SettingsForm from './SettingsForm.svelte';
   import './cluster/cluster.css';
 
@@ -21,5 +22,6 @@
 
 <div class="pg">
   <p class="t-meta">Changes are reviewed before they are saved. Peers, upstreams and mirror rules are on the <a href="#/cluster/link">Link</a> tab.</p>
+  <SecretRotation />
   <SettingsForm section={CLUSTER_SECTION} />
 </div>
