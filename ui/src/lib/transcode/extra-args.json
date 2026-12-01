@@ -736,19 +736,6 @@
       "help": "alternate scan order"
     },
     {
-      "name": "intra_dc_precision",
-      "track": "video",
-      "families": [
-        "mpeg2"
-      ],
-      "value": {
-        "kind": "int",
-        "min": 0,
-        "max": 3
-      },
-      "help": "DC precision"
-    },
-    {
       "name": "preset",
       "track": "video",
       "families": [
@@ -2476,6 +2463,7 @@
       "ac",
       "accurate_seek",
       "acodec",
+      "adrift_threshold",
       "af",
       "aframes",
       "an",

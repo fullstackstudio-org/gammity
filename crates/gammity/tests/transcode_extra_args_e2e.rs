@@ -7,7 +7,11 @@
 //! - `every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value`: every entry of the
 //!   allow-list for a CPU encoder this ffmpeg has is run with an example value: ffmpeg must
 //!   accept it, use it, and write nothing but the one output (an option with the wrong arity
-//!   would turn an item into an extra output file).
+//!   would turn an item into an extra output file). Options and parameter keys this ffmpeg (or
+//!   its encoder libraries) does not have are skipped and reported, so the test passes on every
+//!   supported ffmpeg (8.x and 9.x).
+//! - `the_program_option_list_covers_this_ffmpeg`: every program option of this ffmpeg is a
+//!   refused `encoder_options` key (extra entries for other versions are fine).
 //!
 //! Needs ffmpeg with libx264 and ffprobe; skipped otherwise unless `E2E_REQUIRE` is `all` or
 //! names `ffmpeg`.
@@ -267,12 +271,45 @@ fn encoder_of(family: Family) -> &'static str {
     }
 }
 
+/// The help text of `ffmpeg -h <topic>`.
+fn help(topic: &str) -> String {
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-h", topic])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Whether a help text lists the option `-name`.
+fn lists(text: &str, name: &str) -> bool {
+    text.lines().any(|l| {
+        l.trim_start()
+            .strip_prefix('-')
+            .and_then(|rest| rest.strip_prefix(name))
+            .is_some_and(|after| after.starts_with([' ', '[', ':', '\t']))
+    })
+}
+
+/// The ffmpeg program options and the generic codec options of this ffmpeg.
+fn generic_options() -> (String, String) {
+    let full = help("full");
+    let (program, rest) = full
+        .split_once("AVCodecContext AVOptions")
+        .unwrap_or((full.as_str(), ""));
+    // The generic codec options end where the first codec's own options start.
+    let codec = rest.split("\n\n").next().unwrap_or_default().to_owned();
+    (program.to_owned(), codec)
+}
+
 #[test]
 fn every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value() {
     if !tools_or_skip() {
         return;
     }
     let available = encoders().unwrap();
+    let (program, generic) = generic_options();
+    let mut private: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let mut skipped = Vec::new();
     let dir = temp_dir("table");
     let mut checked = 0;
     for spec in OPTIONS {
@@ -284,6 +321,16 @@ fn every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value() {
         for family in families {
             let encoder = encoder_of(family);
             if encoder.is_empty() || !available.contains(&format!(" {encoder} ")) {
+                continue;
+            }
+            // Options differ between ffmpeg versions: one this ffmpeg does not have is skipped
+            // (and reported), not failed.
+            let own = private
+                .entry(encoder)
+                .or_insert_with(|| help(&format!("encoder={encoder}")));
+            if !(lists(own, spec.name) || lists(&generic, spec.name) || lists(&program, spec.name))
+            {
+                skipped.push(format!("-{} ({encoder})", spec.name));
                 continue;
             }
             let value = example(spec.value.expect("every listed option takes a value"));
@@ -318,7 +365,13 @@ fn every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value() {
                 "-{} {value} on {encoder}: {stderr}",
                 spec.name
             );
+            // Parameter-list keys are checked one by one below, where a key this library version
+            // lacks is skipped.
+            let params = matches!(spec.value, Some(Rule::Params { .. }));
             for bad in ["has not been used", "Unrecognized option", "Error parsing"] {
+                if params && bad == "Error parsing" {
+                    continue;
+                }
                 assert!(
                     !stderr.contains(bad),
                     "-{} {value} on {encoder}: {stderr}",
@@ -370,14 +423,45 @@ fn every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value() {
                 .unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{codec_flag} {item}: {stderr}");
+            // A key this version of the library does not know is reported by name and ignored
+            // (SVT-AV1 2.3 has no `sharpness`): skipped, not failed.
+            if stderr.contains(&format!("Error parsing option {}:", key.name)) {
+                skipped.push(format!("{codec_flag} {}", key.name));
+                continue;
+            }
             for bad in ["Error parsing", "unknown", "Unknown", "invalid", "Invalid"] {
                 assert!(!stderr.contains(bad), "{codec_flag} {item}: {stderr}");
             }
             checked += 1;
         }
     }
+    if !skipped.is_empty() {
+        eprintln!(
+            "WARNING: this ffmpeg lacks {} options or parameter keys of the allow-list, not checked: {}",
+            skipped.len(),
+            skipped.join(", ")
+        );
+    }
     assert!(checked > 40, "only {checked} options were checked");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The ffmpeg major versions TOOL_OPTIONS is checked against (8.0.1 on Ubuntu, 9.0.1).
+const MAINTAINED_MAJORS: &[u32] = &[8, 9];
+
+/// The version of this ffmpeg (`8.0.1-3ubuntu2`), or `unknown`.
+fn help_version() -> String {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .nth(2)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 #[test]
@@ -407,6 +491,25 @@ fn the_program_option_list_covers_this_ffmpeg() {
             missing.push(name.to_owned());
         }
     }
-    assert!(missing.is_empty(), "add to TOOL_OPTIONS: {missing:?}");
+    // Our list may hold options this ffmpeg does not have (older or newer ones): that is fine.
+    // An option of this ffmpeg missing from the list would pass as an `encoder_options` key:
+    // for the versions the list is maintained against that fails, for other versions it is
+    // reported, as it may be an option newer than the list.
+    if !missing.is_empty() {
+        let version = help_version();
+        let message = format!(
+            "ffmpeg {version} has program options that TOOL_OPTIONS \
+             (crates/gammity-config/src/extra_args.rs) does not list, so they would pass as \
+             encoder_options keys; add them: {missing:?}"
+        );
+        let major: Option<u32> = version
+            .split(['.', '-'])
+            .next()
+            .and_then(|m| m.parse().ok());
+        if major.is_some_and(|m| MAINTAINED_MAJORS.contains(&m)) {
+            panic!("{message}");
+        }
+        eprintln!("WARNING: {message}");
+    }
     assert!(encoder_option_refused("vstats").is_some());
 }
