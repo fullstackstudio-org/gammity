@@ -141,6 +141,8 @@ const ABR_SLOW: f64 = 1.2;
 const ABR_SLOW_SEGMENTS: u32 = 3;
 /// Download speed at which a move up is considered.
 const ABR_FAST: f64 = 2.0;
+/// A refused URL this soon after the last one, despite a fresh playlist, is a failure.
+const DENIED_AGAIN: Duration = Duration::from_secs(10);
 /// Time after a variant change before moving up.
 const ABR_UP_AFTER: Duration = Duration::from_secs(60);
 
@@ -459,6 +461,7 @@ impl Fetcher {
     async fn run(&mut self, ctx: &SourceCtx) {
         let mut delay = MIN_BACKOFF;
         let mut retry_log = RetryLog::new();
+        let mut last_denied: Option<tokio::time::Instant> = None;
         loop {
             ctx.set_status(SourceStatus::Connecting);
             let wait = match self.session(ctx).await {
@@ -480,10 +483,23 @@ impl Fetcher {
                     UNSUPPORTED_RETRY
                 }
                 Ended::Denied(reason) => {
-                    // A fresh master playlist brings fresh tokens; no backoff.
+                    // A fresh master playlist brings fresh tokens: no backoff, unless the
+                    // fresh tokens were refused too (then this is a plain failure).
                     self.report.refetches.inc();
-                    tracing::debug!(source = %ctx.key, "HLS input: {reason}, loading the playlist again");
-                    Duration::ZERO
+                    let now = tokio::time::Instant::now();
+                    let again = last_denied
+                        .is_some_and(|t| now.saturating_duration_since(t) < DENIED_AGAIN);
+                    last_denied = Some(now);
+                    if again {
+                        warn_on_air!(ctx, source = %ctx.key, "HLS input: {reason} again after a playlist reload, retrying in {delay:?}");
+                        ctx.set_status(SourceStatus::Failed { reason });
+                        let wait = delay;
+                        delay = (delay * 2).min(MAX_BACKOFF);
+                        wait
+                    } else {
+                        tracing::debug!(source = %ctx.key, "HLS input: {reason}, loading the playlist again");
+                        Duration::ZERO
+                    }
                 }
                 Ended::Lost { reason, healthy } => {
                     self.stats.reconnects.inc();

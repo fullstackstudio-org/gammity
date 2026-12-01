@@ -99,7 +99,8 @@ mode:
   playlist is fetched again with `Cache-Control: no-cache`; when it is still stuck at the next check,
   the mirror counts as failed and the next one is used.
 - **Expiring URLs**: a 401, 403 or 410 on a segment or a media playlist reloads the master playlist
-  (fresh tokens) at once and continues at the same media sequence.
+  (fresh tokens) at once and continues at the same media sequence; when the fresh URL is refused
+  as well, the input backs off like after any failure.
 - **Adaptive variant** (`abr: true` on `hls`, off by default): when segments download at less than
   1.2 times real time for three segments in a row, the next lower variant of the master playlist is
   played; after a minute at twice real time it moves back up, never above the configured `variant`.
