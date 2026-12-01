@@ -11894,6 +11894,7 @@
       "description": "`streams[].dvr`: record the outgoing TS of the stream into an archive.\n\nOne archive per stream, kept on disk as immutable extents of raw TS. Either `retention_h`\nor `max_size_gb` (or both) must be set while the archive records, unless\n`settings.dvr.max_size_gb` bounds all archives. A change restarts only the recorder, never\nthe stream or its other outputs. See `docs/dvr.md`.",
       "properties": {
         "allow_clear": {
+          "default": false,
           "description": "Serve the clear forms of the archive (the HLS catch-up with TS segments when\n`encryption` is not set, the timeshift and clip TS streams, the MP4 export, and their\nrelays) although an output of the stream encrypts with `drm`. Default `false`: those\nforms then answer 403 `drm_protected`, because anyone who may play the catch-up could\notherwise copy the protected programme in the clear. Turn it on only when every\nclient that may reach the archive is allowed to have the content unprotected.",
           "type": "boolean"
         },

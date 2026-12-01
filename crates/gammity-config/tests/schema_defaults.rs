@@ -17,6 +17,10 @@ use serde_json::Value;
 /// schema `default`.
 const EXEMPT: &[(&str, &str)] = &[
     (
+        "DvrSettings.export_tmp_dir",
+        "computed: `tmp` inside `settings.data_dir`",
+    ),
+    (
         "Output.stage",
         "depends on whether the stream is placed (`ingest` when it is not)",
     ),

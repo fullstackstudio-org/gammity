@@ -80,6 +80,7 @@ pub struct StreamDvr {
     /// otherwise copy the protected programme in the clear. Turn it on only when every
     /// client that may reach the archive is allowed to have the content unprotected.
     #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(extend("default" = false))]
     pub allow_clear: bool,
     /// Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
     /// every catch-up request this archive cannot answer itself is authorised here and
