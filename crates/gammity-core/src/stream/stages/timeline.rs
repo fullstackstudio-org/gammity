@@ -516,6 +516,11 @@ mod tests {
     const SCTE: u16 = 0x1F0;
 
     fn ctx() -> StageCtx {
+        ctx_with(false)
+    }
+
+    /// A context for a program of video, audio and SCTE-35, or of audio only.
+    fn ctx_with(audio_only: bool) -> StageCtx {
         let mut c = StageCtx::new(Instant::now(), 0);
         let pmt = Pmt {
             program_number: 1,
@@ -543,6 +548,11 @@ mod tests {
                 },
             ],
         };
+        let mut pmt = pmt;
+        if audio_only {
+            pmt.streams.retain(|st| st.pid == AUDIO);
+            pmt.pcr_pid = AUDIO;
+        }
         c.program = Some(Arc::new(ProgramPlan {
             generation: 1,
             mode: PsiMode::Passthrough,
@@ -842,6 +852,41 @@ mod tests {
             .collect();
         // 845_760 and 847_680 would repeat audio the old input played (it ends at 847_920).
         assert_eq!(audio_pts, vec![849_600, 851_520]);
+    }
+
+    #[test]
+    fn audio_only_input_that_looped_still_trims_its_own_audio() {
+        let mut s = Timeline::new();
+        // An audio-only program: the audio is the clock.
+        let mut c = ctx_with(true);
+        // The old input loops: its audio goes back 5 s and goes on.
+        run(
+            &mut s,
+            &mut c,
+            &[
+                audio(898_000),
+                audio(899_920),
+                audio(450_000),
+                audio(451_920),
+            ],
+        );
+        c.splice = Some(SpliceInfo {
+            pts: Some(100_000),
+            dts: None,
+            pcr: None,
+            aligned: true,
+        });
+        s.on_input_switch(&mut c);
+        c.splice = None;
+        // The new input starts one frame after the old audio (offset 353_840); its frame
+        // before that would repeat the old input's last frame and is trimmed.
+        let out = run(
+            &mut s,
+            &mut c,
+            &[audio(98_080), audio(100_000), audio(101_920)],
+        );
+        let pts: Vec<u64> = out.iter().filter_map(|p| times(p).0).collect();
+        assert_eq!(pts, vec![453_840, 455_760]);
     }
 
     #[test]

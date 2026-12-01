@@ -614,6 +614,7 @@ async fn run(fallback: Fallback, transcoded: bool) {
     // Stop the main: the fallback takes over.
     drop(sender.take());
     let took = wait_active(&server, "src", "fallback", Duration::from_secs(15)).await;
+    let fallback_since = Instant::now();
     eprintln!("{tag}: on the fallback after {took:?}");
     // Segments made entirely during the fallback: skip the switch segment and one more.
     let (switch_seq, _) = sample(&server, transcoded, last, 1, &s.dir, "switch").await;
@@ -661,6 +662,18 @@ async fn run(fallback: Fallback, transcoded: bool) {
             }
         }
         let t = transcoder(&server).await;
+        // One fold per loop of the fallback while it was on air (and one spare): a jump is
+        // folded once, never again and again. (Counted up to now, a bound on the time the
+        // fallback was on air.)
+        let on_fallback = fallback_since.elapsed().as_secs();
+        let loops = on_fallback / u64::from(FALLBACK_S) + 1;
+        let jumps = t["stats"]["timeline_jumps"]
+            .as_u64()
+            .expect("timeline_jumps");
+        assert!(
+            jumps <= loops + 1,
+            "{jumps} timeline jumps for at most {loops} loops of the fallback: {t}"
+        );
         assert_eq!(
             t["restarts"].as_u64().unwrap_or(0),
             restarts,
