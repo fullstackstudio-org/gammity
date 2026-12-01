@@ -19,7 +19,12 @@
   import { dateTime, int, shortRevision } from '../lib/format';
   import { toasts } from '../lib/toast.svelte';
   import DiffView from '../lib/components/DiffView.svelte';
+  import EmptyState from '../lib/components/EmptyState.svelte';
+  import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import { describePath } from '../lib/pathlabel';
+  import { live } from '../lib/live.svelte';
+  import { settingsHref } from '../lib/router.svelte';
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
 
   const SOURCES: Record<string, string> = {
@@ -184,7 +189,7 @@
         general = 'The config changed in the meantime. The list was reloaded; review the restore again.';
         await refresh();
       } else if (e instanceof ApiFailure && e.code === 'config_invalid') {
-        general = `This version no longer validates, so it cannot be restored. ${e.details.map((d) => `${d.path ? `${d.path}: ` : ''}${d.message}`).join(' ')}`;
+        general = `This version no longer validates, so it cannot be restored. ${e.details.map((d) => `${d.path ? `${describePath(d.path, live.configRaw)}: ` : ''}${d.message}`).join(' ')}`;
       } else if (e instanceof ApiFailure && e.code === 'config_read_only') {
         general = 'The configuration is read-only on this server. Nothing was restored.';
       } else general = errorText(e);
@@ -205,14 +210,14 @@
     {/if}
     {#if keep === 0}
       <p class="note" role="status">
-        Versions are switched off (settings.config_history.keep is 0), so nothing new is saved.
+        Versions are switched off, so nothing new is saved. <a href={settingsHref('storage')}>Turn them on in Storage &amp; DVR</a>.
       </p>
     {/if}
     {#if general}
       <p class="note bad" role="alert">{general}</p>
     {/if}
 
-    <section class="panel scroll" aria-label="Config versions">
+    <section class="scroll" aria-label="Config versions">
       <table class="tbl">
         <thead>
           <tr>
@@ -234,7 +239,7 @@
                   aria-expanded={openKey === key(v)}
                   aria-controls={`version-${key(v)}`}
                   aria-label={`Details of the version of ${when(v)}`}
-                  onclick={() => toggle(v)}>{openKey === key(v) ? '▾' : '▸'}</button
+                  onclick={() => toggle(v)}><Icon name="chevron" size={14} /></button
                 >
               </td>
               <td class="num" title={v.time}>{when(v)}</td>
@@ -243,7 +248,7 @@
                 <span class="tag kind" title={v.source === 'cluster' && v.shared ? `Shared config revision ${v.shared}, from the cluster controller` : undefined}
                   >{sourceLabel(v.source)}{#if v.shared} {v.shared}{/if}</span
                 >
-                {#if v.current}<span class="tag ok">Running</span>{/if}
+                {#if v.current}<span class="tag now">Running</span>{/if}
               </td>
               <td class="muted">{summary(v.summary)}</td>
               <td class="mono">{v.revision}</td>
@@ -282,7 +287,7 @@
                         </p>
                         <ul>
                           {#each detail.content.problems as p, i (i)}
-                            <li>{p.path ? `${p.path}: ` : ''}{p.message}</li>
+                            <li>{p.path ? `${describePath(p.path, live.configRaw)}: ` : ''}{p.message}</li>
                           {/each}
                         </ul>
                       </div>
@@ -294,11 +299,15 @@
               </tr>
             {/if}
           {:else}
-            <tr
-              ><td colspan="6" class="empty"
-                >{loading ? 'Loading…' : 'No versions have been saved yet.'}</td
-              ></tr
-            >
+            <tr>
+              <td colspan="6" class="empty">
+                {#if loading}
+                  <span class="muted">Loading…</span>
+                {:else}
+                  <EmptyState title="No versions have been saved yet." text="Every save of the config keeps the version before it, so you can compare and go back." />
+                {/if}
+              </td>
+            </tr>
           {/each}
         </tbody>
       </table>
@@ -354,8 +363,20 @@
     all: unset;
     cursor: pointer;
     width: 1.5rem;
-    text-align: center;
-    color: var(--muted);
+    display: grid;
+    place-items: center;
+    color: var(--ink-2);
+  }
+  .expand :global(svg) {
+    transition: transform 120ms ease;
+  }
+  .expand[aria-expanded='true'] :global(svg) {
+    transform: rotate(90deg);
+  }
+  .tag.now {
+    background: var(--onair-tint);
+    color: var(--onair);
+    font-weight: 500;
   }
   .expand:focus-visible {
     outline: 2px solid var(--accent);
@@ -385,9 +406,12 @@
     flex: 1;
   }
   .empty {
-    padding: 28px 16px !important;
+    padding: 0 !important;
     text-align: center;
-    color: var(--muted);
+    border-bottom: 0 !important;
+  }
+  .note a {
+    color: var(--navy);
   }
   .note {
     margin: 0;

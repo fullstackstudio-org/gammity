@@ -1,9 +1,13 @@
 <script lang="ts">
-  // All servers: this one and every server of `ui.servers`, with stream counts and health. This
+  // All servers: this one and every other dashboard added in Settings, with stream counts and health. This
   // server asks the others itself (`GET /servers/overview`), so the page needs no token.
   import { api, errorText } from '../lib/api';
   import type { ServerOverview } from '../lib/api-types';
+  import '../lib/stack-table.css';
+  import EmptyState from '../lib/components/EmptyState.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import StatusMark from '../lib/components/StatusMark.svelte';
+  import { settingsHref } from '../lib/router.svelte';
   import { duration, int } from '../lib/format';
   import { servers } from '../lib/servers.svelte';
   import { target } from '../lib/target.svelte';
@@ -61,12 +65,16 @@
   }
 </script>
 
-<PageHeader title="All servers" context="This server and the servers in ui.servers, refreshed every 10 seconds." />
+<PageHeader title="All servers" context="This server and the other dashboards you added, refreshed every 10 seconds.">
+  {#snippet actions()}
+    <a class="btn" href={settingsHref('system')}>Add a server</a>
+  {/snippet}
+</PageHeader>
 
 <div class="pg">
   <p class="sum num" role="status">
     {#if loaded}
-      {totals.servers} servers{#if totals.down > 0}, <span class="bad">{totals.down} unreachable</span>{/if}.
+      {totals.servers} {totals.servers === 1 ? 'server' : 'servers'}{#if totals.down > 0}, <span class="bad">{totals.down} unreachable</span>{/if}.
       {int(totals.onair)} of {int(totals.streams)} streams online{#if totals.errors > 0}, <span class="bad">{int(totals.errors)} with errors</span>{/if},
       {int(totals.sessions)} sessions.
     {:else}
@@ -75,8 +83,8 @@
   </p>
   {#if failure}<p class="bad">{failure}</p>{/if}
 
-  <div class="panel scroll">
-    <table class="tbl">
+  <div class="scroll">
+    <table class="tbl stack">
       <thead>
         <tr>
           <th>Server</th>
@@ -92,22 +100,22 @@
       <tbody>
         {#each rows as row (row.local ? '' : row.name)}
           <tr class:down={!row.reachable}>
-            <td>
-              <div class="name display">{row.local ? 'This server' : row.name}</div>
-              <div class="mono muted">{row.local ? (row.hostname ?? '') : row.url}</div>
+            <td class="first">
+              <div class="name">{row.local ? 'This server' : row.name}</div>
+              <div class="t-small muted">{row.local ? (row.hostname ?? '') : row.url}</div>
             </td>
-            <td>
+            <td data-label="State">
               {#if row.reachable}
-                <span class="state ok"><svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4.5" fill="currentColor" /></svg> Reachable</span>
+                <StatusMark status="onair" label="Reachable" />
               {:else}
-                <span class="state bad" title={row.error ?? undefined}><svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.75" y="0.75" width="8.5" height="8.5" fill="currentColor" /></svg> {row.error ?? 'Unreachable'}</span>
+                <span title={row.error ?? undefined}><StatusMark status="error" label={row.error ?? 'Unreachable'} /></span>
               {/if}
             </td>
-            <td class="r num">{row.reachable ? `${row.streams_onair ?? 0} of ${row.streams_total ?? 0}` : '-'}</td>
-            <td class="r num" class:bad={(row.streams_error ?? 0) > 0}>{row.reachable ? (row.streams_error ?? 0) : '-'}</td>
-            <td class="r num">{row.reachable ? int(row.sessions ?? 0) : '-'}</td>
-            <td class="num muted">{row.version ?? '-'}</td>
-            <td class="r num">{row.uptime_s !== undefined && row.uptime_s !== null ? duration(row.uptime_s) : '-'}</td>
+            <td class="r num" data-label="Online">{row.reachable ? `${row.streams_onair ?? 0} of ${row.streams_total ?? 0}` : '-'}</td>
+            <td class="r num" data-label="Errors" class:bad={(row.streams_error ?? 0) > 0}>{row.reachable ? (row.streams_error ?? 0) : '-'}</td>
+            <td class="r num" data-label="Sessions">{row.reachable ? int(row.sessions ?? 0) : '-'}</td>
+            <td class="num muted" data-label="Version">{row.version ?? '-'}</td>
+            <td class="r num" data-label="Uptime">{row.uptime_s !== undefined && row.uptime_s !== null ? duration(row.uptime_s) : '-'}</td>
             <td class="r">
               {#if shown(row)}
                 <span class="muted">Shown</span>
@@ -117,7 +125,15 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="8" class="empty">{loaded ? 'No servers.' : 'Loading.'}</td></tr>
+          <tr>
+            <td colspan="8" class="empty">
+              {#if loaded}
+                <EmptyState title="No servers." text="This server did not answer. Check that gammity is still running." />
+              {:else}
+                <span class="muted">Asking the servers.</span>
+              {/if}
+            </td>
+          </tr>
         {/each}
       </tbody>
     </table>
@@ -126,26 +142,23 @@
 
 <style>
   .sum {
-    font-size: 14.5px;
+    margin: 0;
+  }
+  .scroll {
+    overflow-x: auto;
+  }
+  .empty {
+    padding: 0 !important;
+    border-bottom: 0 !important;
   }
   .bad {
     color: var(--alarm);
   }
   .name {
-    font-size: 16px;
-    font-weight: 600;
+    font-weight: 500;
   }
   .muted {
     color: var(--muted);
-  }
-  .state {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13.5px;
-  }
-  .state.ok {
-    color: var(--onair);
   }
   tr.down .name {
     color: var(--muted);

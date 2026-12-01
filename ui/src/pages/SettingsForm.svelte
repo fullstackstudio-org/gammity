@@ -424,7 +424,7 @@
         <strong>{shown.length} {shown.length === 1 ? 'problem' : 'problems'} to fix</strong>
         <ul>
           {#each shown.slice(0, 8) as issue, i (i)}
-            <li><code class="mono">{issue.path || 'config'}</code> {issue.message}</li>
+            <li><strong>{issue.path ? describePath(issue.path, live.configRaw) : 'Settings'}</strong> {issue.message}</li>
           {/each}
           {#if shown.length > 8}<li class="t-small">and {shown.length - 8} more.</li>{/if}
         </ul>
@@ -444,23 +444,28 @@
         {@const ks = drawn(group)}
         {#if ks.length > 0 && model}
           {@const single = ks.length === 1}
-          {@const bare = single && model.shape(propsOf(group)[ks[0]]).kind === 'object'}
+          {@const one = single ? model.shape(propsOf(group)[ks[0]]) : null}
+          {@const bare = single && one?.kind === 'object'}
+          {@const entries = single && one?.kind === 'array' && !!one.item && ['object', 'union'].includes(model.shape(one.item).kind)}
+          {@const scalar = single && !bare && !entries}
           <section class="group" aria-label={group.title ?? section.title}>
-            {#if group.title && (!single || bare || group.intro)}
+            <!-- A lone setting under its own title says it once: no second label, no repeated help. -->
+            {#if group.title && (!single || bare || entries || group.intro)}
               <h3>{group.title}</h3>
             {/if}
             {#if group.intro}<p class="intro">{group.intro}</p>{/if}
-            <div class={bare ? 'one' : 'fgrid'}>
+            <div class={bare || entries ? 'one' : 'fgrid'}>
               {#each ks as key (key)}
                 {@const p = join(group, key)}
-                {@const kind = model.shape(propsOf(group)[key]).kind}
                 <Field
                   node={propsOf(group)[key]}
                   bind:value={() => getAt(p), (v) => setAt(p, v)}
                   path={p}
                   exclude={p === 'descramble' ? ['none'] : []}
-                  label={single && group.title && !group.intro && kind !== 'object' ? group.title : undefined}
-                  bare={single && kind === 'object'}
+                  label={(scalar && group.title && !group.intro) || (entries && group.title) ? group.title : undefined}
+                  captionless={scalar && !!group.title && !!group.intro}
+                  headless={entries && !!group.title}
+                  bare={single && one?.kind === 'object'}
                 />
               {/each}
             </div>

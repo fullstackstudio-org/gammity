@@ -151,13 +151,13 @@
   }
   .from,
   .hint {
-    color: var(--muted, inherit);
-    font-size: 0.85em;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
     margin: 0;
   }
   .warn {
     margin: 0;
-    font-size: 0.85em;
-    color: var(--caution);
+    font-size: var(--t-meta);
+    color: var(--warn);
   }
 </style>

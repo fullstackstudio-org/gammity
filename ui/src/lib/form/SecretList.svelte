@@ -124,7 +124,7 @@
     align-items: center;
     gap: 8px;
     min-height: 32px;
-    background: var(--surface-2);
+    background: var(--sunk);
   }
   .dots {
     letter-spacing: 1px;
@@ -134,6 +134,6 @@
     margin: 0;
   }
   .warn {
-    color: var(--caution);
+    color: var(--warn);
   }
 </style>

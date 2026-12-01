@@ -1,0 +1,58 @@
+/*
+  A table that becomes a list of small cards on a phone: add the class `stack` to a `.tbl` and a
+  `data-label` to every cell that needs its column name. The header row stays for screen readers.
+  Wide tables that are only ever read (the audit log) keep scrolling sideways instead.
+*/
+@media (max-width: 640px) {
+  .tbl.stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .tbl.stack,
+  .tbl.stack tbody,
+  .tbl.stack tr,
+  .tbl.stack td {
+    display: block;
+  }
+  .tbl.stack tr {
+    padding: var(--s-3) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .tbl.stack tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .tbl.stack td {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-3);
+    padding: 2px 0;
+    border: 0;
+    text-align: left;
+  }
+  .tbl.stack td.r {
+    text-align: left;
+  }
+  .tbl.stack td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 92px;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+  }
+  .tbl.stack td.chk {
+    width: auto;
+  }
+  .tbl.stack td.first {
+    font-weight: 500;
+  }
+  .tbl.stack tbody tr:hover td {
+    background: transparent;
+  }
+  .tbl.stack td.loc {
+    white-space: normal;
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+}

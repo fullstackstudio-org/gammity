@@ -1,9 +1,11 @@
 <script lang="ts">
-  // The login page: shown instead of the dashboard while nobody is logged in.
+  // The login page: shown instead of the dashboard while nobody is logged in. Two steps: the name
+  // and password, then (for accounts with two-factor authentication) the code of the authenticator
+  // app or a recovery code.
   import { auth } from '../lib/auth.svelte';
   import { api, ApiFailure, errorText } from '../lib/api';
   import type { MeInfo } from '../lib/api-types';
-  import Brand from '../lib/components/Brand.svelte';
+  import AuthFrame from '../lib/components/AuthFrame.svelte';
 
   let user = $state('');
   let password = $state('');
@@ -49,36 +51,35 @@
       busy = false;
     }
   }
+
+  function back() {
+    needCode = false;
+    code = '';
+    password = '';
+    error = null;
+  }
 </script>
 
-<div class="wrap">
-  <form class="panel card" onsubmit={submit} aria-labelledby="login-title">
-    <div class="brand" aria-hidden="true">
-      <Brand part="mark" height={30} />
-      <Brand part="word" height={28} />
-    </div>
-    <h1 id="login-title">Sign in</h1>
-    <label>
-      <span>User name</span>
-      <input class="field" type="text" name="username" autocomplete="username" required bind:value={user} />
-    </label>
-    <label>
-      <span>Password</span>
-      <input
-        class="field"
-        type="password"
-        name="password"
-        autocomplete="current-password"
-        required
-        bind:value={password}
-      />
-    </label>
-    {#if needCode}
+<AuthFrame
+  title={needCode ? 'Enter your code' : 'Sign in'}
+  lead={needCode ? `${user.trim()} has two-factor authentication. Open your authenticator app and type the 6-digit code.` : undefined}
+>
+  <form onsubmit={submit} aria-label={needCode ? 'Two-factor code' : 'Sign in'}>
+    {#if !needCode}
+      <label>
+        <span>User name</span>
+        <input class="field" type="text" name="username" autocomplete="username" required bind:value={user} />
+      </label>
+      <label>
+        <span>Password</span>
+        <input class="field" type="password" name="password" autocomplete="current-password" required bind:value={password} />
+      </label>
+    {:else}
       <label>
         <span>Code from the authenticator app</span>
         <!-- svelte-ignore a11y_autofocus -->
         <input
-          class="field"
+          class="field code"
           type="text"
           name="code"
           inputmode="numeric"
@@ -87,71 +88,56 @@
           required
           bind:value={code}
         />
-        <span class="hint">Or one of your recovery codes.</span>
+        <span class="hint">Lost your phone? Type one of your recovery codes instead.</span>
       </label>
     {/if}
     {#if error}
       <p class="error" role="alert">{error}</p>
     {/if}
     <button type="submit" class="btn primary" disabled={busy || !user || !password || (needCode && !code.trim())}>
-      {busy ? 'Signing in…' : 'Sign in'}
+      {busy ? 'Signing in' : needCode ? 'Verify and sign in' : 'Sign in'}
     </button>
+    {#if needCode}
+      <button type="button" class="btn ghost" onclick={back}>Use another account</button>
+    {/if}
   </form>
-</div>
+</AuthFrame>
 
 <style>
-  .wrap {
-    display: grid;
-    place-items: center;
-    min-height: 100vh;
-    padding: 24px 16px;
-    box-sizing: border-box;
-    background: var(--paper);
-  }
-  .card {
+  form {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    width: 100%;
-    max-width: 360px;
-    padding: 28px 24px 24px;
-    box-sizing: border-box;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    color: var(--ink);
-  }
-  h1 {
-    margin: 4px 0 2px;
-    font-size: 18px;
-    font-weight: 600;
+    gap: var(--s-4);
   }
   label {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    font-size: 13.5px;
+    gap: 6px;
+    font-size: var(--t-meta);
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .field {
     width: 100%;
     box-sizing: border-box;
     min-height: 36px;
+    color: var(--ink);
+    font-size: var(--t-body);
+  }
+  .code {
+    letter-spacing: 0.2em;
+    font-variant-numeric: tabular-nums;
   }
   .hint {
     font-weight: 400;
-    font-size: 12.5px;
+    color: var(--ink-3);
   }
   .error {
     margin: 0;
     color: var(--alarm);
-    font-size: 13.5px;
+    font-size: var(--t-body);
   }
   .btn {
     min-height: 36px;
-    margin-top: 4px;
   }
 </style>

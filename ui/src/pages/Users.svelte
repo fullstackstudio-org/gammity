@@ -7,7 +7,10 @@
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { Selection } from '../lib/selection.svelte';
+  import '../lib/stack-table.css';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import EmptyState from '../lib/components/EmptyState.svelte';
+  import StatusMark from '../lib/components/StatusMark.svelte';
   import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
   import SelectCheck from '../lib/components/SelectCheck.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -32,6 +35,8 @@
   let busy = $state(false);
 
   const editable = $derived(live.canEditConfig);
+  /** Servers that do not report two-factor state (older versions) get no column. */
+  const reportsTwoFactor = $derived(users.some((u) => typeof u.two_factor === 'boolean'));
   const sel = new Selection();
   const order = $derived(users.map((u) => u.name));
   $effect(() => sel.prune(users.map((u) => u.name)));
@@ -205,31 +210,30 @@
 
 <div class="pg">
   {#if !auth.canAdmin}
-    <div class="panel alert">Only administrators can manage users.</div>
+    <p class="alert">Only administrators can manage users.</p>
   {:else}
     <ReadOnlyNote />
-    {#if failure}<div class="panel alert" role="alert">Could not load the users: {failure}</div>{/if}
+    {#if failure}<p class="alert" role="alert">Could not load the users: {failure}</p>{/if}
 
     {#if loaded && users.length === 0 && !failure}
-      <div class="panel empty">
-        <h2>No users yet</h2>
-        <p>
-          Without users nobody can sign in to the dashboard; at the next start gammity creates the account admin with the
-          password gammity. Add an administrator now and keep the password somewhere safe.
-        </p>
+      <EmptyState
+        title="No users yet."
+        text="Without users nobody can sign in. At the next start gammity creates the account admin with the password gammity. Add an administrator now and keep the password somewhere safe."
+      >
         {#if editable}<button type="button" class="btn primary" onclick={openAdd}>Add the first administrator</button>{/if}
-      </div>
+      </EmptyState>
     {:else if users.length > 0}
       <EntityBulkBar selection={sel} entity="users" noun="user" {order} onsaved={() => void load()} />
-      <div class="panel scroll">
-        <table class="tbl">
+      <div class="scroll">
+        <table class="tbl stack">
           <thead>
             <tr>
               <th class="chk"><SelectCheck selection={sel} {order} label="Select all users" /></th>
               <th>User</th>
               <th>Role</th>
+              {#if reportsTwoFactor}<th>Two-factor</th>{/if}
               <th>Allowed from</th>
-              <th class="r">On</th>
+              <th class="r">Can sign in</th>
               <th class="r"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
@@ -237,19 +241,23 @@
             {#each users as u (u.name)}
               <tr>
                 <td class="chk"><SelectCheck selection={sel} {order} id={u.name} label="Select {u.name}" /></td>
-                <td>
+                <td class="first">
                   <strong>{u.name}</strong>
                   {#if u.name === auth.user}<span class="tag">you</span>{/if}
-                  {#if u.two_factor}<span class="tag" title="Two-factor authentication is on">2FA</span>{/if}
                   {#if u.must_change_password}<span class="tag" title="Must choose a new password at the next sign-in">new password due</span>{/if}
                 </td>
-                <td>{roleLabel(u.role)}</td>
-                <td>
+                <td data-label="Role">{roleLabel(u.role)}</td>
+                {#if reportsTwoFactor}
+                  <td data-label="Two-factor">
+                    {#if u.two_factor}<StatusMark status="onair" label="On" />{:else}<StatusMark status="off" label="Off" />{/if}
+                  </td>
+                {/if}
+                <td data-label="Allowed from">
                   {#if u.allow.length === 0}<span class="t-small">Anywhere</span>{:else}
                     {#each u.allow as c (c)}<span class="tag kind">{c}</span>{' '}{/each}
                   {/if}
                 </td>
-                <td class="r">
+                <td class="r" data-label="Can sign in">
                   <Switch
                     checked={u.enabled}
                     label="Turn {u.name} {u.enabled ? 'off' : 'on'}"
@@ -287,7 +295,7 @@
       </div>
       <p class="t-small">At least one enabled administrator must always remain, so you cannot lock yourself out.</p>
     {:else if !loaded}
-      <div class="panel alert muted" aria-busy="true">Loading users.</div>
+      <p class="muted" aria-busy="true">Loading users.</p>
     {/if}
   {/if}
 </div>
@@ -367,26 +375,12 @@
     padding-right: 0;
   }
   .alert {
-    padding: 14px 16px;
+    margin: 0;
     color: var(--alarm);
   }
-  .alert.muted {
-    color: var(--muted);
-  }
-  .empty {
-    padding: 20px 22px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    align-items: flex-start;
-  }
-  .empty h2 {
-    font-size: 17px;
-    font-weight: 600;
-  }
-  .empty p {
+  .muted {
     margin: 0;
-    max-width: 62ch;
+    color: var(--ink-2);
   }
   .scroll {
     overflow-x: auto;
