@@ -19,7 +19,11 @@ All notable changes to gammity are documented in this file. The format is based 
   of a placed stream, the transcode group of a rendition stream, the nodes of a stream kept elsewhere by
   `cluster.nodes`). Multiplex jobs appear in `GET /api/v1/cluster/jobs` (kind `mux`), `GET
   /api/v1/multiplexes/{id}/status` has a `cluster` block with the job, and the multiplex page of the dashboard says
-  where it runs. `placement` is refused together with `cluster.nodes` and in a hot-standby pair.
+  where it runs. A node whose `placement.adapters` card is gone reports the job failed, so it moves. `placement` is
+  refused together with `cluster.nodes` and in a hot-standby pair. A multiplex named to one node by
+  `multiplexes[].cluster.nodes` keeps running there as before: no job, not fenced. In a cluster a multiplex with a
+  push output or a Simulcrypt-scrambled service needs `placement` or exactly one node in `cluster.nodes` (several
+  nodes now point to `placement`; a scrambled service without a push output was not checked before).
 
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
@@ -87,6 +91,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- Cluster: placed streams (and placed multiplexes) no longer run on every node from the start until the first stage
+  derivation. A node that runs nothing placed derives the empty overlay, which was no change, so it kept running the
+  configured stream (inputs, tuner, processing; its push outputs stayed gated) until something else changed. The
+  config that runs from the start is now the file config with the placement applied.
 - The capability probe no longer refuses `hw: "nvenc"` on a machine whose CUDA kernel cache is empty: the first
   `scale_cuda` test compiles kernels for several seconds and timed out after 5 s; a timed-out CUDA test is repeated once
   with a longer timeout.
@@ -112,13 +120,6 @@ All notable changes to gammity are documented in this file. The format is based 
   (`--token-file` reads the API token from a file); `packaging/keepalived.conf.example` moves a virtual address
   along (no VRRP in gammity, AD-57). `outputs[].source_address` on `udp` outputs binds the source address (for
   source-specific multicast from a pair's virtual address). See "The hot-standby pair" in docs/cluster.md.
-
-### Changed
-
-- Cluster: a multiplex with a push output named to one node by `multiplexes[].cluster.nodes` is now a pinned job of
-  the scheduler (in a cluster with a controller): its push outputs are fenced, so it stops sending while its node is
-  cut off from the controller. A multiplex with a push output in a cluster now needs `placement` or exactly one node
-  in `cluster.nodes` (several nodes need `placement`).
 
 
 ## [0.5.0] - 2026-12-01

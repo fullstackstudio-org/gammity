@@ -182,8 +182,8 @@ pub struct StagedStream {
     pub origin: Origin,
 }
 
-/// A placed multiplex that runs on this node (`multiplexes[].placement`, or one pinned to
-/// this node by `cluster.nodes`): it runs as configured.
+/// A placed multiplex that runs on this node (`multiplexes[].placement`): it runs as
+/// configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedMux {
     /// The multiplex id.
@@ -352,36 +352,22 @@ pub fn rendition_of<'c>(config: &'c Config, stream: &Stream) -> Option<&'c str> 
     })
 }
 
-/// The node a multiplex is pinned to as a job of the scheduler: in a cluster with a
-/// controller (not a hot-standby pair), a multiplex without `placement` with a push output
-/// whose `cluster.nodes` names exactly one node. Its push outputs are then fenced like those
-/// of a placed multiplex (job `mux:<id>` whose only candidate is that node).
+/// Whether two copies of multiplex `m` would be harmful: it has an enabled push output
+/// (`udp`, an `srt` caller) or a service scrambled with Simulcrypt. In a cluster such a
+/// multiplex needs `placement` (a fenced job) or exactly one node in `cluster.nodes`.
 #[must_use]
-pub fn pinned_mux_node<'c>(config: &Config, m: &'c crate::model::Multiplex) -> Option<&'c str> {
-    let cluster = config.cluster.as_ref()?;
-    if cluster.is_standby()
-        || m.placement.is_some()
-        || !cluster
-            .nodes
-            .iter()
-            .any(|n| n.has_role(crate::model::ClusterRole::Controller))
-    {
-        return None;
-    }
-    let nodes = &m.cluster.as_ref()?.nodes;
-    if nodes.len() != 1 || !m.outputs.iter().any(|o| o.enabled() && o.is_push()) {
-        return None;
-    }
-    Some(nodes[0].as_str())
+pub fn mux_is_exclusive(m: &crate::model::Multiplex) -> bool {
+    m.outputs.iter().any(|o| o.enabled() && o.is_push())
+        || m.services.iter().any(|s| s.scramble.is_some())
 }
 
-/// Whether multiplex `m` is placed by the cluster scheduler: it has `placement` or is pinned
-/// to one node ([`pinned_mux_node`]). It then runs only where the stage derivation of the
-/// cluster says so. Always false outside a cluster and in a hot-standby pair.
+/// Whether multiplex `m` is placed by the cluster scheduler (`placement`, job `mux:<id>`): it
+/// then runs only where the stage derivation of the cluster says so. A multiplex that
+/// `cluster.nodes` names to one node is not placed: it simply runs on that node (it can never
+/// have a second sender). Always false outside a cluster and in a hot-standby pair.
 #[must_use]
 pub fn is_mux_placed(config: &Config, m: &crate::model::Multiplex) -> bool {
-    config.cluster.as_ref().is_some_and(|c| !c.is_standby())
-        && (m.placement.is_some() || pinned_mux_node(config, m).is_some())
+    m.placement.is_some() && config.cluster.as_ref().is_some_and(|c| !c.is_standby())
 }
 
 /// The file config with the placement of `streams[].cluster.nodes` applied (AD-55): a stream

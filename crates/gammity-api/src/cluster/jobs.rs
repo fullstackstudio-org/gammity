@@ -9,8 +9,7 @@
 //! - `dvr:<stream>#<n>`: replica `n` (from 1) of the recording of a placed stream with
 //!   `placement.dvr`; replicas of one stream never share a node.
 //! - `mux:<multiplex>`: a multiplex with `placement` (the multiplexer and all its outputs) on
-//!   one member of `placement.group`, or one pinned to a single node by `cluster.nodes`
-//!   (its only candidate is that node; see `gammity_config::effective::pinned_mux_node`).
+//!   one member of `placement.group`. One that `cluster.nodes` names to one node is no job.
 //!
 //! A job is **exclusive** when two copies of it would be harmful: an ingest job that reads a
 //! tuner, sends to a push output (UDP, a modulator, an SRT caller, RTMP or HTTP push) or
@@ -156,7 +155,7 @@ pub struct Job {
     pub kind: JobKind,
     /// The stream, transcoder or multiplex it belongs to.
     pub subject: String,
-    /// The group it is placed in (for a multiplex pinned by `cluster.nodes`: that node).
+    /// The group it is placed in.
     pub group: String,
     /// The members of the group, sorted (empty when the group does not exist).
     pub candidates: Vec<String>,
@@ -315,7 +314,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
         });
     }
     for m in config.multiplexes.iter().filter(|m| m.enabled) {
-        if let Some(job) = mux_job(config, m, &members) {
+        if let Some(job) = mux_job(m, &members) {
             jobs.push(job);
         }
     }
@@ -323,35 +322,24 @@ pub fn extract(config: &Config) -> Vec<Job> {
     jobs
 }
 
-/// The job of multiplex `m`: placed by `placement`, or pinned to its one `cluster.nodes`
-/// node. Its bitrate is known exactly (`bitrate_kbps`): it comes in as the services' streams
-/// and goes out once per output (counted once: the scheduler counts a node's bandwidth, and
-/// most multiplexes have one push output).
-fn mux_job(config: &Config, m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>) -> Option<Job> {
-    let (group, candidates, priority, adapters, zone) = match &m.placement {
-        Some(p) => (
-            p.group.clone(),
-            members(&p.group),
-            p.priority,
-            {
-                let set: BTreeSet<&String> = p.adapters.iter().collect();
-                set.into_iter().cloned().collect()
-            },
-            p.zone.clone(),
-        ),
-        None => {
-            let node = gammity_config::effective::pinned_mux_node(config, m)?;
-            (node.to_owned(), vec![node.to_owned()], 0, Vec::new(), None)
-        }
+/// The job of multiplex `m` with `placement` (a multiplex that `cluster.nodes` names to one
+/// node is not a job: it runs on that node). Its bitrate is known exactly (`bitrate_kbps`):
+/// it comes in as the services' streams and goes out once per output (counted once: the
+/// scheduler counts a node's bandwidth, and most multiplexes have one push output).
+fn mux_job(m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>) -> Option<Job> {
+    let p = m.placement.as_ref()?;
+    let adapters: Vec<String> = {
+        let set: BTreeSet<&String> = p.adapters.iter().collect();
+        set.into_iter().cloned().collect()
     };
     let bitrate = f64::from(m.bitrate_kbps) / 1000.0;
     Some(Job {
         id: format!("mux:{}", m.id),
         kind: JobKind::Mux,
         subject: m.id.clone(),
-        group,
-        candidates,
-        priority,
+        group: p.group.clone(),
+        candidates: members(&p.group),
+        priority: p.priority,
         demand: Demand {
             // The multiplexer and the SI generators, plus packetising per service.
             #[allow(clippy::cast_precision_loss)]
@@ -361,7 +349,7 @@ fn mux_job(config: &Config, m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>
             dvr_gb: 0.0,
         },
         adapters,
-        zone,
+        zone: p.zone.clone(),
         exclusive: mux_reasons(m),
         spread: None,
         slow_stop: mux_stops_slowly(m),

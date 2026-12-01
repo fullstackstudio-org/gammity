@@ -122,33 +122,24 @@ fn a_placed_multiplex_is_an_exclusive_job_placed_in_its_group() {
 }
 
 #[test]
-fn a_multiplex_named_to_one_node_is_a_pinned_job() {
-    let c = config(r#", "cluster": { "nodes": ["b"] }"#);
-    let jobs = jobs::extract(&c);
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].candidates, ["b"]);
-    assert_eq!(jobs[0].group, "b");
-    let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b"), NodeFacts::up("c")];
-    let out = run(&jobs, &nodes, &Table::default(), 0);
-    assert_eq!(node_of(&out, "mux:m"), Some("b"));
-    // b dies: a pinned job has nowhere else to go.
-    report(&mut nodes, &out.table);
-    nodes[1].health = Health::Down;
-    nodes[1].seen_ms_ago = Some(1_000_000);
-    let out = run(&jobs, &nodes, &out.table, 1_000_000);
-    assert_eq!(node_of(&out, "mux:m"), None);
-    assert_eq!(out.table.pending["mux:m"].code, PendingCode::NoCandidates);
-    // Without a push output, or without a controller, nothing is pinned: it simply runs
-    // on its node, as before placement existed.
-    let http = r#"[ { "type": "http_ts", "id": "play" } ]"#;
-    let no_push = config_with(
+fn a_multiplex_named_to_one_node_is_no_job() {
+    // One node can never be a second sender: no job, no fence, with or without a
+    // controller, with a push output or a scrambled service.
+    let pinned = r#", "cluster": { "nodes": ["b"] }"#;
+    assert!(jobs::extract(&config(pinned)).is_empty());
+    assert!(jobs::extract(&config_with(r#"["ingest"]"#, pinned, UDP)).is_empty());
+    // A scrambled service without a push output makes a placed multiplex exclusive too, and
+    // it stops when its node is not fenced in.
+    let mut c = config_with(
         r#"["controller", "ingest"]"#,
-        r#", "cluster": { "nodes": ["b"] }"#,
-        http,
+        r#", "placement": { "group": "mux" }"#,
+        r#"[ { "type": "http_ts", "id": "play" } ]"#,
     );
-    assert!(jobs::extract(&no_push).is_empty());
-    let no_controller = config_with(r#"["ingest"]"#, r#", "cluster": { "nodes": ["b"] }"#, UDP);
-    assert!(jobs::extract(&no_controller).is_empty());
+    c.multiplexes[0].services[0].scramble =
+        Some(serde_json::from_value(serde_json::json!({ "cas": [{ "id": "c1" }] })).unwrap());
+    let jobs = jobs::extract(&c);
+    assert_eq!(jobs[0].exclusive, ["simulcrypt"]);
+    assert!(jobs[0].stops_slowly());
 }
 
 #[test]

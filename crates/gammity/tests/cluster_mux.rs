@@ -353,3 +353,63 @@ fn a_partitioned_node_stops_its_multiplex_before_another_node_sends_it() {
         "still one sender after the heal"
     );
 }
+
+/// A manual move (`POST /api/v1/cluster/jobs/mux:m/move`) is break-before-make: the old node
+/// stops sending (the controller applies the move to its own gates at once, so this can be
+/// within milliseconds of the request) before the new one starts, and afterwards only the new
+/// node sends.
+#[test]
+fn a_moved_multiplex_is_sent_by_one_node_at_a_time() {
+    let rx = Receiver::start();
+    let c = start("mux-move", rx.port);
+    let ctl = settled(&c, &[0, 1, 2]);
+    c.wait_until("the multiplex arrives", Duration::from_secs(30), |_| {
+        rx.hearing(Duration::from_millis(500))
+    });
+    let from = index(&placement(&c, ctl)["mux:m"].0);
+    let to = (0..3).find(|&i| i != from).unwrap();
+    let old = rx.sources(Instant::now() - Duration::from_secs(1));
+    assert_eq!(old.len(), 1, "one sender before the move: {old:?}");
+    // Only the node of the job runs the multiplex; the others keep it disabled (also the
+    // nodes that ran nothing placed since their start).
+    let other = (0..3).find(|&i| i != from && i != to).unwrap();
+    for i in [to, other] {
+        let st = api(&c, i, "/api/v1/multiplexes/m/status")["data"].clone();
+        assert_eq!(st["summary"]["status"], "off", "n{i}: {st}");
+    }
+    let moved = Instant::now();
+    let r = send(
+        c.nodes[ctl].api(),
+        "POST",
+        "/api/v1/cluster/jobs/mux:m/move",
+        Some(&json!({ "to": format!("n{to}") })),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    c.wait_until(
+        "the multiplex on the target",
+        Duration::from_secs(40),
+        |c| {
+            placement(c, ctl)
+                .get("mux:m")
+                .is_some_and(|(n, from)| *n == format!("n{to}") && from.is_none())
+        },
+    );
+    c.wait_until(
+        "the multiplex from the target",
+        Duration::from_secs(30),
+        |_| {
+            rx.sources(moved).iter().any(|s| !old.contains(s))
+                && rx.hearing(Duration::from_millis(500))
+        },
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let last = rx.sources(Instant::now() - Duration::from_millis(1500));
+    assert_eq!(last.len(), 1, "one sender after the move: {last:?}");
+    assert!(
+        !old.contains(&last[0]),
+        "the target sends, not the old node"
+    );
+    rx.assert_one_sender();
+}

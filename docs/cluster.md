@@ -784,8 +784,8 @@ whole multiplex (the multiplexer and every output) on exactly one member, and mo
   node must have to run it: a node without one of them is never chosen, also not at failover (the job then waits
   with `no_candidates`, `n1: no adapter mod1`).
 - **The job** is `mux:<id>`. Its demand is exact: `bitrate_kbps` in and out, and a little CPU per service. It is
-  **exclusive** when the multiplex has a push output (`udp`, an `srt` caller) or a service scrambled with Simulcrypt:
-  it is then fenced like an exclusive ingest job. There is one job per multiplex (a multiplex never runs on two nodes),
+  **exclusive** when the multiplex has a push output (`udp`, an `srt` caller) or a service scrambled with Simulcrypt
+  (also without any push output): it is then fenced like an exclusive ingest job. There is one job per multiplex (a multiplex never runs on two nodes),
   and exclusive jobs never move for balance.
 - **Fencing.** Every push output of a placed multiplex sends through a gate keyed `mux:<id>/<output>`: open until the
   end of the node's fence while its table gives it `mux:<id>`, else closed, checked at every flush of the UDP pacer
@@ -802,22 +802,29 @@ whole multiplex (the multiplexer and every output) on exactly one member, and mo
   HTTP-TS output is served only where it runs). The streams of its services are pulled there when they do not run
   there anyway: a placed stream from its ingest group (`stage: "ingest"`), a rendition stream from its transcode
   group (`stage: "transcode"`), a stream without placement that `cluster.nodes` keeps on other nodes from those nodes
-  (`stage: "any"`). Such a source has none of its own outputs (unless the node also delivers it) and is pulled all
-  the time, also an on-demand stream. A stream without placement and without `cluster.nodes` runs on every node, so
+  (`stage: "any"`). Such a source has none of its own outputs (unless the node also delivers it) and no archive (it
+  is recorded where it runs), and is pulled all the time, also an on-demand stream. A deliver node that is in the
+  multiplex's group pulls a placed source all the time, decided from the group and not from the table, so a multiplex
+  that moves to or from it does not restart the stream. A stream without placement and without `cluster.nodes` runs on every node, so
   it is read locally. When the job moves, the sources follow it.
 - **Status.** Multiplex jobs are listed in `GET /api/v1/cluster/jobs` (kind `mux`, subject the multiplex id), with
   drain, move and rebalance like any other job. `GET /api/v1/multiplexes/{id}/status` has a `cluster` block with the
-  job (node, state, hand-over, why it waits), and the multiplex page of the dashboard says where it runs.
+  job (node, state, hand-over, why it waits) on every node, also on the nodes that keep it disabled (its numbers there
+  are those of the disabled copy), and the multiplex page of the dashboard says where it runs. A node whose
+  `placement.adapters` card has no device or an error reports the job `failed`, and the scheduler moves it.
 - **Hot-standby pair.** `placement` is refused in a pair (`cluster.standby`): a pair runs every multiplex on both
   nodes and sends its push outputs only on the active one (see [What is gated](#what-is-gated)).
 
-**Pinned with `cluster.nodes`.** A multiplex without `placement` may still name exactly one node in
-`multiplexes[].cluster.nodes`; it runs only there. In a cluster with a controller, a multiplex with a push output
-named this way is a **pinned job**: `mux:<id>` with that node as its only candidate (its group in the job list is the
-node id), fenced like a placed one. It does not move when the node fails (the job waits with `no_candidates`); give
-it a `placement` to let it fail over. `placement` and `cluster.nodes` together are refused. In a cluster with a push
-output, a multiplex needs one of the two (validation refuses it otherwise), or every node would send it. In a cluster
-without any controller (a warning by itself) the named node runs it unfenced, as before placement existed.
+**One node with `cluster.nodes`.** A multiplex without `placement` may instead name exactly one node in
+`multiplexes[].cluster.nodes`: it runs on that node and is kept disabled on every other node. It is not a job of the
+scheduler and its outputs are not fenced (one node can never be a second sender), with or without a controller, so it
+keeps running while its node is cut off and after a restart without a controller; it does not move when the node
+fails (give it a `placement` for that). This supersedes the earlier note that such a multiplex's push outputs would
+be gated on its node's fence. **Changing `cluster.nodes`** from one node to another while the old node is
+partitioned can send it twice (the old node does not get the new shared config until the partition heals): move it
+while the old node is reachable, or use `placement`. `placement` and `cluster.nodes` together are refused. In a
+cluster, a multiplex with a push output or a Simulcrypt-scrambled service needs one of the two (validation refuses it
+otherwise), or every node would send or scramble it.
 
 `GET /api/v1/cluster/streams/{id}` shows a placed stream as this node sees it: the ingest job (node, handover, pending
 reason), the DVR replicas and transcoders, the deliver nodes, every involved node with its stage, state and bitrate

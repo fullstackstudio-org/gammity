@@ -98,10 +98,9 @@ pub struct Multiplex {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
     /// In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
-    /// every other node it is kept but not started). In a cluster with a controller a
-    /// multiplex with a push output (`udp`, an `srt` caller) named to one node is a pinned
-    /// job of the scheduler: it sends only while that node holds the fence. Exclusive with
-    /// `placement`.
+    /// every other node it is kept but not started). It is not a job of the scheduler and its
+    /// outputs are not fenced: one node can never be a second sender. It does not move when
+    /// that node fails (use `placement` for that). Exclusive with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<super::StreamCluster>,
     /// In a cluster: the group whose nodes may run the multiplex; the controller's scheduler

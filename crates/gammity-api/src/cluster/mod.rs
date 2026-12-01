@@ -1736,41 +1736,53 @@ async fn stage_loop(
 /// How often the stage loop looks at the fence on the cluster clock.
 const STAGE_STEP: Duration = Duration::from_millis(250);
 
-/// The ingest jobs of `config` this node cannot run (task 15.7): one of their `dvb` inputs
-/// reads an adapter whose device is missing or unusable here (after a hardware change), with
-/// why. Reported `failed`, so the scheduler places them elsewhere.
+/// The jobs of `config` this node cannot run (task 15.7), with why: an ingest job one of whose
+/// `dvb` inputs reads an adapter whose device is missing or unusable here (after a hardware
+/// change), and a multiplex job whose `placement.adapters` names such an adapter (a modulator
+/// card that is gone). Reported `failed`, so the scheduler places them elsewhere.
 #[must_use]
 pub fn failed_jobs(
     config: &gammity_config::Config,
     adapters: &[gammity_dvb::AdapterStatus],
 ) -> std::collections::BTreeMap<String, String> {
     use gammity_dvb::AdapterState;
+    let broken = |id: &str| {
+        adapters
+            .iter()
+            .find(|a| a.id == id)
+            .filter(|a| matches!(a.state, AdapterState::NoDevice | AdapterState::Error))
+            .map(|a| {
+                format!(
+                    "adapter {} is {}{}",
+                    a.id,
+                    a.state.as_str(),
+                    a.error
+                        .as_ref()
+                        .map(|e| format!(": {e}"))
+                        .unwrap_or_default()
+                )
+            })
+    };
     let mut out = std::collections::BTreeMap::new();
     for stream in config
         .streams
         .iter()
         .filter(|s| s.enabled && s.placement.is_some())
     {
-        let broken = stream.inputs.iter().find_map(|i| match i {
-            gammity_config::model::Input::Dvb(d) if d.enabled => adapters
-                .iter()
-                .find(|a| a.id == d.adapter)
-                .filter(|a| matches!(a.state, AdapterState::NoDevice | AdapterState::Error))
-                .map(|a| {
-                    format!(
-                        "adapter {} is {}{}",
-                        a.id,
-                        a.state.as_str(),
-                        a.error
-                            .as_ref()
-                            .map(|e| format!(": {e}"))
-                            .unwrap_or_default()
-                    )
-                }),
+        let reason = stream.inputs.iter().find_map(|i| match i {
+            gammity_config::model::Input::Dvb(d) if d.enabled => broken(&d.adapter),
             _ => None,
         });
-        if let Some(reason) = broken {
+        if let Some(reason) = reason {
             out.insert(format!("ingest:{}", stream.id), reason);
+        }
+    }
+    for m in config.multiplexes.iter().filter(|m| m.enabled) {
+        let Some(p) = &m.placement else {
+            continue;
+        };
+        if let Some(reason) = p.adapters.iter().find_map(|a| broken(a)) {
+            out.insert(format!("mux:{}", m.id), reason);
         }
     }
     out
@@ -1830,6 +1842,27 @@ pub fn running_jobs(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multiplex_whose_card_is_gone_is_a_failed_job() {
+        let config: gammity_config::Config = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "streams": [ { "id": "tv", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ] } ],
+            "multiplexes": [ { "id": "m", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
+                "network_id": 1, "network_name": "n",
+                "services": [ { "stream": "tv", "service_id": 1 } ],
+                "placement": { "group": "g", "adapters": ["mod1"] } } ]
+        }))
+        .unwrap();
+        let mut card = gammity_dvb::AdapterStatus::starting("mod1");
+        assert!(failed_jobs(&config, std::slice::from_ref(&card)).is_empty());
+        card.state = gammity_dvb::AdapterState::NoDevice;
+        let failed = failed_jobs(&config, std::slice::from_ref(&card));
+        assert!(
+            failed["mux:m"].contains("adapter mod1 is no_device"),
+            "{failed:?}"
+        );
+    }
 
     fn env(value: &'static str) -> impl Fn(&str) -> Option<String> {
         move |name| (name == "CLUSTER_SECRET").then(|| value.to_owned())

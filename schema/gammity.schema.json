@@ -7572,7 +7572,7 @@
               "type": "null"
             }
           ],
-          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). In a cluster with a controller a\nmultiplex with a push output (`udp`, an `srt` caller) named to one node is a pinned\njob of the scheduler: it sends only while that node holds the fence. Exclusive with\n`placement`."
+          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). It is not a job of the scheduler and its\noutputs are not fenced: one node can never be a second sender. It does not move when\nthat node fails (use `placement` for that). Exclusive with `placement`."
         },
         "delay_ms": {
           "default": 250,

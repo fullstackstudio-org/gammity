@@ -28,13 +28,15 @@
 //!   source stream is pulled there when that node does not ingest it. Other members of the
 //!   source's deliver groups pull the rendition streams from the transcode group.
 //!
-//! - **multiplexes** with `placement` (or pinned to one node by `cluster.nodes`) run on the
-//!   node of `mux:<id>`, as configured. The streams of their services are pulled there when
+//! - **multiplexes** with `placement` run on the node of `mux:<id>`, as configured (one that
+//!   `cluster.nodes` names to one node is not placed: the merge runs it on that node). The streams of their services are pulled there when
 //!   they do not run there anyway: a placed stream from its ingest group (`stage: "ingest"`),
 //!   a rendition stream from its transcode group (`stage: "transcode"`), a stream without
 //!   placement that `cluster.nodes` keeps on other nodes from those nodes (`stage: "any"`).
-//!   Such a pulled source has none of its own outputs (unless the node also delivers it) and
-//!   is pulled all the time, also when it is an on-demand stream.
+//!   Such a pulled source has none of its own outputs (unless the node also delivers it), no
+//!   archive, and is pulled all the time, also when it is an on-demand stream. A deliver node
+//!   that may run a multiplex of the stream (it is in the multiplex's group) pulls it all the
+//!   time too, decided from the group, so a multiplex moving to or from it does not restart it.
 //!
 //! A placed stream that none of this applies to does not run here (the merge disables
 //! every placed stream that is not staged). Streams without `placement` are untouched,
@@ -235,6 +237,8 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
         let mut s = stream.clone();
         pull_from(&mut s, nodes, "any");
         s.outputs.clear();
+        // The archive is recorded where the stream runs, not where a multiplex reads it.
+        s.dvr = None;
         s.on_demand = None;
         out.stage.streams.push(StagedStream {
             stream: s,
@@ -294,10 +298,10 @@ fn muxes<'c>(
             id: m.id.clone(),
             jobs: if assigned { vec![job] } else { Vec::new() },
             origin: Origin::cluster(
-                match &m.placement {
-                    Some(p) => format!("placement: multiplex in group \"{}\"", p.group),
-                    None => "placement: multiplex pinned by cluster.nodes".to_owned(),
-                },
+                format!(
+                    "placement: multiplex in group \"{}\"",
+                    m.placement.as_ref().map_or("", |p| p.group.as_str())
+                ),
                 Vec::new(),
             ),
         });
@@ -390,7 +394,22 @@ fn placed_stream(
                     .as_ref()
                     .is_some_and(|tp| members(file, std::slice::from_ref(&tp.group)).contains(own))
         });
-        if may_record || may_transcode || !dvr_jobs.is_empty() || source_here {
+        // Decided from the multiplexes' groups, not the table, like recording and transcoding.
+        let may_mux = file.multiplexes.iter().any(|m| {
+            m.enabled
+                && is_mux_placed(file, m)
+                && m.services.iter().any(|sv| sv.stream == stream.id)
+                && m.placement
+                    .as_ref()
+                    .is_some_and(|mp| members(file, std::slice::from_ref(&mp.group)).contains(own))
+        });
+        if may_record
+            || may_transcode
+            || may_mux
+            || !dvr_jobs.is_empty()
+            || sources.transcoder
+            || sources.mux
+        {
             s.on_demand = None;
         }
         if dvr_jobs.is_empty() {
@@ -474,6 +493,10 @@ fn rendition(
         .retain(|o| deliver_here && o.stage() == OutputStage::Deliver);
     if mux_source {
         s.on_demand = None;
+    }
+    if !deliver_here {
+        // Only a multiplex reads it here: no archive of its own.
+        s.dvr = None;
     }
     let role = match (deliver_here, mux_source) {
         (true, true) => "deliver, multiplex source",

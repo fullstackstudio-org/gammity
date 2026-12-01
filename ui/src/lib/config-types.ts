@@ -2308,10 +2308,9 @@ export interface Multiplex {
   /** Text encoding of the names in SDT and NIT. */
   charset?: EpgCharset;
   /** In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
-   * every other node it is kept but not started). In a cluster with a controller a
-   * multiplex with a push output (`udp`, an `srt` caller) named to one node is a pinned
-   * job of the scheduler: it sends only while that node holds the fence. Exclusive with
-   * `placement`. */
+   * every other node it is kept but not started). It is not a job of the scheduler and its
+   * outputs are not fenced: one node can never be a second sender. It does not move when
+   * that node fails (use `placement` for that). Exclusive with `placement`. */
   cluster?: StreamCluster | null;
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
