@@ -18,6 +18,7 @@ mod mux;
 mod rtmp;
 mod scte35;
 mod stats;
+mod testing;
 pub use cas::*;
 pub use cluster::*;
 pub use dvr::*;
@@ -28,6 +29,7 @@ pub use mux::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
+pub use testing::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
 
@@ -3332,6 +3334,11 @@ struct ApiTypes {
     dvr_urls: DvrUrls,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
+    test_response: TestResponse,
+    probe_response: ProbeResponse,
+    stream_ecm: StreamEcm,
+    multicast_suggestion: MulticastSuggestion,
+    net_interfaces: NetInterfaces,
     transcoding_capabilities: TranscodingCapabilities,
     cluster: ClusterOverview,
     link: LinkOverview,

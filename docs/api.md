@@ -80,8 +80,9 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password`, `POST /auth/2fa/setup`, `POST /auth/2fa/confirm`, `POST /auth/2fa/disable` (own account, dashboard sessions only) | yes | yes | yes | no |
+| `GET /streams/{id}/capture`, `GET /system/interfaces` | yes | yes | no | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test`, `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /adapters/{id}/rename`, `POST /multiplexes/{id}/rename`, `POST /config/rename-id`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 `POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
 off and close sessions in bulk, everything else is an administrator's (see [Bulk actions](#bulk-actions)).
@@ -212,6 +213,11 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /monitoring` | the monitoring exporters of the config (admin): `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`, `last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md) |
 | `POST /monitoring/exporters/{id}/test` | send one clearly marked test message through an alert exporter of the running config, in one attempt (admin); answers `{ ok, error?, duration_ms }` even when the receiver refuses; 404 `not_found`, 400 for an exporter that pushes metrics, 422 `exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter) |
+| `POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`, `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`, `POST /outputs/test` | "Save & test": test an entry that is **not saved yet** and change nothing; admin, rate limited. See [Tests and probes](#tests-and-probes) |
+| `GET /streams/{id}/capture?side=input\|output&input=&seconds=` | a `.ts` download of what a stream sends (`output`, default) or one input receives (`input`, with `input=<id>`): at most 60 s and 128 MiB, one per stream (operator). See [Capture](#capture) |
+| `GET /streams/{id}/ecm` | the ECM side of a stream (every dashboard role): `inputs` (`input`, `descramble` as in the stream status: counters, ECM numbers, the softcam in charge), `softcams` (the softcams these inputs name, as in `GET /softcams`) and `events` (the latest descrambling events of the stream, oldest first, at most 50: `bad_key`, `cam_switch`, `cw_timeout`, `cam_down`, `ecmg_down`, `cp_extended`). No control words, ECM content or credentials; 404 `stream_not_found` |
+| `GET /suggest/multicast?range=&port=&check=` | the next free multicast group (every dashboard role): `range` is an IPv4 network of at most 65536 groups (default `239.255.0.0/16`), `port` defaults to 1234; a group is free when no UDP input or output of the config (streams and multiplexes, enabled or not) uses it on any port, and `224.0.0.0/23` is never suggested. Answers `{ range, port, next, free (up to 10), used (every use in the range: address, port, role, stream, entry), clashes }`; with `check=address[:port]`, `clashes` lists who has exactly that group and port. 400 for a range outside multicast space, a prefix shorter than /16, or a bad `check` |
+| `GET /system/interfaces` | the network interfaces of this machine (operator): `interfaces[]` with `name`, `up`, `loopback`, `multicast`, `ipv4[]`, `ipv6[]`; what `interface` settings take |
 | `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
 | `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
 | `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
@@ -625,6 +631,54 @@ other_transponder`). Other codes: `scan_not_found`, `scan_running`, `no_transpon
 `history.tick` (1 per minute, only with topic `history`), `multiplexes.snapshot` and `multiplexes.update` (topic
 `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic `multiplex:<id>`), `config.changed` (with
 `streams` and `multiplexes`: the ids whose config changed), `config.invalid`, `error`, `pong`.
+
+## Tests and probes
+
+"Save & test" of the dashboard: endpoints that try an entry **before or right after it was saved** and never
+change anything (no config write, no stored state, no stream touched). All of them are admin routes (they take
+secrets and connect to the addresses in the body), share one rate limit (30 a minute, 4 at a time; `429
+rate_limited` with `Retry-After`) and a time box of their own.
+
+Request: `POST` with `{ "id": "<entry id>", "<kind>": { ... the entry as the form has it ... } }`. The kind is `softcam`,
+`source`, `backend`, `peer`, `upstream` or `exporter`. A secret the form never saw (it comes from `GET /config` as `***`)
+is replaced by the stored secret **of the entry with the same id**, never by position and never of another id; a `***`
+without a stored value is `422 unresolved_secret` with the paths. Inputs and outputs live inside a stream or multiplex,
+so their body also names the owner (`stream` or `multiplex`) and `***` resolves inside that owner's entry of the same id.
+A body without the entry or an id is `400 bad_request`; an entry that does not parse is `422 invalid_entry`.
+
+Answer (`data`), always the same shape: `{ "ok": bool, "summary": "one sentence", "details": [ { "label", "value" } ],
+"latency_ms": n }`. A test that ran and failed is a `200` with `ok: false` (no answer in time included); the HTTP
+status is an error only when the test could not run. Labels in `details` are unique per answer. Answers never contain a
+secret: addresses are shown without credentials and query, passwords, keys and tokens not at all.
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `POST /softcams/test` | `softcam` | Logs in to the newcamd server once and drops the connection: no ECM and no EMM is sent, so the card is not touched. Details: server, CAID, provider idents, card updates, login time. A server that allows one connection per user may close the connection of the running softcam while the test logs in. |
+| `POST /epg/sources/test` | `source` | Fetches the XMLTV document (at most 64 MiB, 45 s) and parses it like a refresh would, without storing it: channels, programmes, time span, size, the first warnings. `422 not_testable` for an `eit` source. |
+| `POST /auth/backends/test` | `backend`, `sample` | Asks the backend about a made-up client once, without cache. `sample` takes `stream`, `output`, `protocol`, `ip`, `user_agent`, `token`, `user`, `path`, `host` and `query` (`[[name, value]]`). `ok` means the backend could be asked and decided; a refusal is `ok: true` with `Decision: refuse` and its reason. A backend that cannot be reached is `ok: false`, with the decision `on_error` would give shown as `Fallback (on_error)`. |
+| `POST /link/peers/test` | `peer` | Checks the peer entry of this server (peers connect to us): the keys resolve and are long enough, the streams the grant shows it, the shares, and whether a listener has the `link` role. |
+| `POST /link/upstreams/test` | `upstream` | Signs a `hello` to the other server, then reads the first page of its catalogue: version, link protocol, clock skew (with the hint when signatures would be refused), shares, number of streams (`500+` when there is more). |
+| `POST /monitoring/test` | `exporter` | An alert exporter (webhook, Slack, Telegram, e-mail) sends one clearly marked test message in one attempt; a metrics exporter (InfluxDB, Zabbix) has no message, so the test connects to its address. |
+| `POST /inputs/probe` | `stream`, `input`, `seconds` | Opens the input on its own (nothing of the stream is touched), reads for `seconds` (1 to 15, default 6) and closes it. Answers the test shape plus `kind`, `bytes`, `first_data_ms` and `analyzer`: the analysis of what arrived (bit rate, the PIDs with type, codec and language, scrambling, continuity errors, the PAT/PMT model), as in `GET /streams/{id}/pids`. A unicast UDP port that an input of the config already listens on is `409 port_in_use` (a second socket would take its packets); listeners (SRT listener, RTMP listener) and inputs fed by the server itself are `422 not_testable`. A `dvb` input opens no frontend: the answer is the state of its adapter (lock, signal, bit rate, services) and an adapter is never tuned by a probe. |
+| `POST /outputs/test` | `stream` or `multiplex`, `output` | Connects a push output to its destination and closes again: an RTMP push does TCP, TLS and the RTMP handshake (the stream key is not sent and nothing is published), an SRT caller does the real SRT handshake with its passphrase and stream id, an HTTP push sends one `HEAD` without credentials (nothing is uploaded). Any other output has no destination: `422 not_testable`. |
+
+### Capture
+
+`GET /streams/{id}/capture?side=output|input&input=<input id>&seconds=N` streams a transport stream file
+(`video/mp2t`, `Content-Disposition: attachment`) of the outgoing stream (`side=output`, the default) or of one input
+(`side=input`, `input` required): for the support case "send me a piece of the stream". Operators and admins only.
+
+- `seconds` is 1 to 60 (default 10); more is `400 bad_request`, never silently cut. The file also ends at 128 MiB
+  (`X-Capture-Limit-Bytes`), at a whole packet.
+- One capture per stream at a time (`409 capture_running`) and three in all (`429 rate_limited`); the place is free when
+  the body ends or the client goes away.
+- Nothing is sent before the first data is there: no data within 10 s is `409 no_data`; a stream that does not run is `409
+  stream_not_running`.
+- An input is only tapped while its source runs (`409 input_not_running`, `404 input_not_found`): a capture never opens a
+  source, so it cannot open a socket, tune a frontend or widen the PID filters of an adapter (it subscribes with an empty
+  demand).
+- It is a plain subscriber, so a slow client can never slow the stream down. A client that falls so far behind that the bus
+  overwrites chunks it has not read gets an aborted download instead of a file with silent gaps.
 
 ## Conditional access
 

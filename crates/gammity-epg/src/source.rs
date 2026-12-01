@@ -122,6 +122,8 @@ pub enum Loaded {
         warnings: Vec<String>,
         /// Validators for the next load.
         validators: Validators,
+        /// Size of the document as it was read (compressed when it was compressed).
+        bytes: u64,
     },
 }
 
@@ -197,6 +199,7 @@ pub async fn load(
         None => None,
     };
     let job = ParseJob {
+        read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         now,
         tz,
         id_map: spec.id_map.clone(),
@@ -213,6 +216,8 @@ pub async fn load(
 
 /// Everything the blocking parse needs, owned so it can move to the blocking pool.
 struct ParseJob {
+    /// Bytes of the document read so far (compressed size), for the caller to report.
+    read: Arc<std::sync::atomic::AtomicU64>,
     now: i64,
     tz: Option<TimeZone>,
     id_map: SourceIdMap,
@@ -224,9 +229,14 @@ struct ParseJob {
 impl ParseJob {
     /// Reads `input` (plain or gzip), parses it and builds the source data.
     fn run<R: Read>(&self, input: R) -> Result<(SourceData, Vec<String>), LoadError> {
-        let limited = LimitedRead::new(input, self.limits.max_download_bytes, || {
-            LoadError::TooLarge(self.limits.max_download_bytes)
-        });
+        let limited = LimitedRead::new(
+            CountRead {
+                inner: input,
+                count: Arc::clone(&self.read),
+            },
+            self.limits.max_download_bytes,
+            || LoadError::TooLarge(self.limits.max_download_bytes),
+        );
         let mut raw = BufReader::with_capacity(32 * 1024, limited);
         let gzip = raw
             .fill_buf()
@@ -280,6 +290,7 @@ async fn load_file(
                 file: stamp,
                 ..Validators::default()
             },
+            bytes: job.read.load(std::sync::atomic::Ordering::Relaxed),
         })
     })
     .await
@@ -328,11 +339,13 @@ async fn load_url(
         file: None,
     };
 
+    let read = Arc::clone(&job.read);
     let (data, warnings) = parse_stream(HttpChunks(response), max, job).await?;
     Ok(Loaded::Data {
         data,
         warnings,
         validators: new_validators,
+        bytes: read.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -419,11 +432,13 @@ async fn load_remote(
         etag: document.etag,
         ..Validators::default()
     };
+    let read = Arc::clone(&job.read);
     let (data, warnings) = parse_stream(RemoteChunks(document.body), max, job).await?;
     Ok(Loaded::Data {
         data,
         warnings,
         validators: new_validators,
+        bytes: read.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -478,6 +493,21 @@ impl Read for PipeReader {
 }
 
 /// Fails with an error (instead of cutting off silently) once more than `limit` bytes were read.
+/// Counts the bytes that pass through a reader.
+struct CountRead<R> {
+    inner: R,
+    count: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<R: Read> Read for CountRead<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(out)?;
+        self.count
+            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
 struct LimitedRead<R, F> {
     inner: R,
     left: u64,

@@ -609,6 +609,77 @@ fn client_config(s: &Softcam, opts: &CamOptions) -> Result<ClientConfig, String>
     })
 }
 
+/// What [`test_login`] found.
+#[derive(Debug, Clone)]
+pub struct LoginTest {
+    /// How the connection ended up: `Connected`, `LoginFailed`, `Down`, or `Connecting` when
+    /// the server did not answer in time.
+    pub state: CamState,
+    /// The card the server reported, after a good login.
+    pub card: Option<Arc<newcamd::CardData>>,
+    /// From the start of the attempt to its end.
+    pub elapsed: Duration,
+    /// Why it failed (never contains the password or the DES key).
+    pub error: Option<String>,
+}
+
+/// Logs in to the candidate `softcam` once and drops the connection again: no ECM, no EMM and
+/// no retry is sent, so the card is not touched. Nothing is stored in a service. `enabled` is
+/// ignored.
+///
+/// # Errors
+///
+/// A message for people when the entry cannot be used at all (an unresolvable password or
+/// DES key).
+pub async fn test_login(softcam: &Softcam) -> Result<LoginTest, String> {
+    let mut cfg = client_config(softcam, &CamOptions::default())?;
+    // One attempt only: a failed login must not be retried while we wait.
+    cfg.reconnect_delay = Duration::from_secs(3600);
+    let limit = cfg.connect_timeout + Duration::from_secs(1);
+    let started = tokio::time::Instant::now();
+    let (replies, _unused) = mpsc::unbounded_channel();
+    let client = CamClient::spawn(0, cfg, replies);
+    let mut watch = client.watch();
+    let done = |s: &newcamd::CamStatus| s.state != CamState::Connecting;
+    let waited = tokio::time::timeout(limit, async {
+        loop {
+            if done(&watch.borrow_and_update()) {
+                return;
+            }
+            if watch.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .await;
+    let status = client.status();
+    let state = if waited.is_err() {
+        CamState::Connecting
+    } else {
+        status.state
+    };
+    let error = match state {
+        CamState::Connected => None,
+        CamState::Connecting => Some("no answer from the server in time".to_owned()),
+        CamState::LoginFailed => Some(
+            status
+                .last_error
+                .unwrap_or_else(|| "login refused by the server".to_owned()),
+        ),
+        CamState::Down => Some(
+            status
+                .last_error
+                .unwrap_or_else(|| "cannot connect".to_owned()),
+        ),
+    };
+    Ok(LoginTest {
+        state,
+        card: status.card,
+        elapsed: started.elapsed(),
+        error,
+    })
+}
+
 struct Shared {
     ctl: mpsc::UnboundedSender<Ctl>,
     work: mpsc::Sender<Work>,

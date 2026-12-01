@@ -95,6 +95,7 @@ impl Server {
         let api = api
             .with_cas(engine.cas().clone())
             .with_rtmp(engine.rtmp().clone())
+            .with_sources(engine.sources().clone())
             .with_dvr(engine.dvr().clone())
             .with_transcoders(engine.transcoders().clone());
         engine

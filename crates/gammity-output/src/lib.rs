@@ -37,6 +37,7 @@
 //! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
 
 pub(crate) mod ad_markers;
+pub mod connect_test;
 pub mod dash;
 pub mod filter;
 pub mod hls;

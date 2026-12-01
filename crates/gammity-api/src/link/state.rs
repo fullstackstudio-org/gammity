@@ -507,7 +507,7 @@ impl Upstream {
 }
 
 /// The hint for a clock difference worth mentioning.
-fn skew_hint(skew_ms: i64) -> Option<String> {
+pub(crate) fn skew_hint(skew_ms: i64) -> Option<String> {
     (skew_ms.abs() > SKEW_HINT_MS).then(|| {
         format!(
             "the clocks of the two servers differ by {} s: signatures are refused beyond 30 s, \
@@ -518,7 +518,7 @@ fn skew_hint(skew_ms: i64) -> Option<String> {
 }
 
 /// How a failed request shows in the state of the upstream.
-pub(super) fn classify(e: &FetchError) -> (UpstreamState, String) {
+pub(crate) fn classify(e: &FetchError) -> (UpstreamState, String) {
     match e {
         FetchError::Refused(code) => (
             UpstreamState::Unauthorized,
