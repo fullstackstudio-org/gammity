@@ -903,3 +903,175 @@ async fn on_full_fail_queues_until_a_gpu_frees_up() {
     assert_eq!(gpu_sessions(&rig, "nvidia:0"), 2);
     rig.finish().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Fallback inputs (task 13.12): the track layout of the renditions
+// ---------------------------------------------------------------------------------------------
+
+/// PAT and PMT packets of a program with H.264 video on `video` and AAC audio on `audio`.
+fn program_psi(
+    program: u16,
+    pmt_pid: u16,
+    video: u16,
+    audio: &[u16],
+) -> Vec<gammity_core::TsChunk> {
+    use gammity_ts::psi::pat::{Pat, PatEntry};
+    use gammity_ts::psi::pmt::{Pmt, PmtStream};
+    use gammity_ts::section::SectionPacketizer;
+    let mut streams = vec![PmtStream {
+        stream_type: 0x1B,
+        pid: video,
+        descriptors: Vec::new(),
+    }];
+    streams.extend(audio.iter().map(|&pid| PmtStream {
+        stream_type: 0x0F,
+        pid,
+        descriptors: Vec::new(),
+    }));
+    let pmt = Pmt {
+        program_number: program,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: video,
+        program_descriptors: Vec::new(),
+        streams,
+    };
+    let pat = Pat::new(
+        1,
+        0,
+        vec![PatEntry {
+            program_number: program,
+            pid: pmt_pid,
+        }],
+    );
+    let mut data = Vec::new();
+    SectionPacketizer::new(0)
+        .unwrap()
+        .packetize(&pat.to_section().unwrap(), 0, &mut data);
+    SectionPacketizer::new(pmt_pid)
+        .unwrap()
+        .packetize(&pmt.to_section().unwrap(), 0, &mut data);
+    vec![gammity_core::TsChunk::new_unchecked(
+        bytes::Bytes::from(data),
+        std::time::Instant::now(),
+    )]
+}
+
+type Program = Arc<std::sync::Mutex<(Vec<gammity_core::TsChunk>, u16)>>;
+
+/// Publishes the PSI of the current program and packets on its video PID every 5 ms.
+fn program_pump(bus: BusTx, program: Program, cancel: CancellationToken) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(5));
+        let mut n = 0_u32;
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                _ = tick.tick() => {}
+            }
+            let (chunks, video) = program.lock().unwrap().clone();
+            if n.is_multiple_of(20) {
+                for c in chunks {
+                    bus.send(c);
+                }
+            }
+            let mut data = Vec::new();
+            for i in 0..7_u8 {
+                let mut p = [0xFF_u8; 188];
+                p[0] = 0x47;
+                p[1] = (video >> 8) as u8;
+                p[2] = video as u8;
+                p[3] = 0x10 | ((n as u8).wrapping_mul(7).wrapping_add(i) & 0x0F);
+                data.extend_from_slice(&p);
+            }
+            bus.send(gammity_core::TsChunk::new_unchecked(
+                bytes::Bytes::from(data),
+                std::time::Instant::now(),
+            ));
+            n += 1;
+        }
+    });
+}
+
+fn program_facts(video: u16, audio: &[u16]) -> gammity_transcode::SourceFacts {
+    let mut facts = testing::facts();
+    if let Some(t) = facts.tracks.as_mut() {
+        t.video_pid = Some(video);
+        t.audio = audio
+            .iter()
+            .map(|&pid| gammity_transcode::SourceAudio {
+                pid,
+                language: None,
+                channels: None,
+            })
+            .collect();
+    }
+    facts
+}
+
+/// Switches the test source to a program.
+fn switch_to(rig: &Rig, program: &Program, video: u16, audio: &[u16], pnr: u16, main: bool) {
+    let pmt_pid = if main { 0x40 } else { 0x1000 };
+    let psi = program_psi(pnr, pmt_pid, video, audio);
+    *program.lock().unwrap() = (psi.clone(), video);
+    rig.sources.set_psi("src", psi, main);
+    rig.sources
+        .set_facts("src", Some(program_facts(video, audio)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fallback_with_other_tracks_keeps_the_worker_and_its_command() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.pump.cancel();
+    let program: Program = Arc::new(std::sync::Mutex::new((Vec::new(), 0x1E1)));
+    let pump = CancellationToken::new();
+    program_pump(rig.bus.clone(), Arc::clone(&program), pump.clone());
+    switch_to(&rig, &program, 0x1E1, &[0x1E2, 0x1E3], 7, true);
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let args = rig.launcher.launches()[0].args.clone();
+    assert!(args.iter().any(|a| a == "0:i:483"), "{args:?}"); // 0x1E3
+
+    // The fallback: other PIDs and program, one audio track, not the main input.
+    switch_to(&rig, &program, 0x100, &[0x101], 1, false);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(rig.launcher.launches().len(), 1, "{:#?}", rig.mgr.list());
+    assert_eq!(rig.state("t1"), TranscoderState::Running);
+
+    // Back on the main.
+    switch_to(&rig, &program, 0x1E1, &[0x1E2, 0x1E3], 7, true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(rig.launcher.launches().len(), 1, "{:#?}", rig.mgr.list());
+    pump.cancel();
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_started_on_the_fallback_takes_the_main_layout_when_the_main_is_back() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.pump.cancel();
+    let program: Program = Arc::new(std::sync::Mutex::new((Vec::new(), 0x100)));
+    let pump = CancellationToken::new();
+    program_pump(rig.bus.clone(), Arc::clone(&program), pump.clone());
+    switch_to(&rig, &program, 0x100, &[0x101], 1, false);
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+
+    // The main arrives with two audio tracks: after a few seconds on it the worker is
+    // rebuilt for the main's tracks, once.
+    switch_to(&rig, &program, 0x1E1, &[0x1E2, 0x1E3], 7, true);
+    rig.until("a second launch", |r| r.launcher.launches().len() == 2)
+        .await;
+    let args = &rig.launcher.launches()[1].args;
+    assert!(args.iter().any(|a| a == "0:i:483"), "{args:?}");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(rig.launcher.launches().len(), 2);
+    pump.cancel();
+    rig.finish().await;
+}

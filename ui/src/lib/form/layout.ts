@@ -13,6 +13,8 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
+  // A still picture as a slate, usually the fallback (the last input).
+  'Input:image': ['id', 'path', 'url', 'text', 'priority', 'audio', 'audio_codec'],
   // A rendition of a transcoder (docs/transcoding.md).
   'Input:transcode': ['id', 'transcoder', 'rendition', 'priority'],
   // A stream of another gammity over the link: the upstreams that provide it first.
@@ -94,6 +96,7 @@ export const TYPE_LABEL: Record<string, string> = {
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  image: 'Picture (slate)',
   dvb: 'DVB adapter',
   gammity: 'Another gammity (link)',
   transcode: 'Transcoder rendition',

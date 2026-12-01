@@ -381,6 +381,50 @@ impl Validator {
             self.effective_checks(c, &base, t);
         }
         self.transcoder_cycles(c);
+        self.rendition_backups(c);
+    }
+
+    /// A rendition stream (with a `transcode` input) whose backup is not a rendition: while
+    /// the stream is on it, the stream leaves the rendition's codec, PIDs and ladder (task
+    /// 13.12). A fallback belongs on the transcoder's source stream, where it goes through
+    /// the transcoder.
+    fn rendition_backups(&mut self, c: &Config) {
+        for (si, s) in c.streams.iter().enumerate() {
+            let Some(transcoder) = s.inputs.iter().find_map(|i| match i {
+                Input::Transcode(t) if t.enabled => Some(t.transcoder.as_str()),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let source = c
+                .transcoders
+                .iter()
+                .find(|t| t.id == transcoder)
+                .map(|t| t.source.as_str());
+            for (ii, input) in s.inputs.iter().enumerate() {
+                if !input.enabled() || matches!(input, Input::Transcode(_)) {
+                    continue;
+                }
+                let advice = match source {
+                    Some(src) => format!(
+                        "put the fallback on the source stream {src:?} instead, so it goes \
+                         through the transcoder"
+                    ),
+                    None => "put the fallback on the transcoder's source stream instead, so it \
+                             goes through the transcoder"
+                        .to_owned(),
+                };
+                self.warn(
+                    &format!("streams[{si}].inputs[{ii}]"),
+                    format!(
+                        "stream {:?} is a rendition of transcoder {transcoder:?}; this input \
+                         bypasses the transcoder, so while it is used the stream leaves the \
+                         rendition's codec, PIDs and ABR ladder: {advice}",
+                        s.id
+                    ),
+                );
+            }
+        }
     }
 
     /// Rules over the merged settings of a transcoder and its profile.
