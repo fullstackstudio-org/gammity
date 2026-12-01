@@ -290,6 +290,8 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::ClusterJobUnplaced => WebhookEvent::ClusterJobUnplaced,
             StreamEventKind::ClusterJobMoved => WebhookEvent::ClusterJobMoved,
             StreamEventKind::ClusterNodeDown => WebhookEvent::ClusterNodeDown,
+            StreamEventKind::StandbyActive => WebhookEvent::StandbyActive,
+            StreamEventKind::StandbyPassive => WebhookEvent::StandbyPassive,
             StreamEventKind::InputStalled => WebhookEvent::InputStalled,
             StreamEventKind::MirrorDown => WebhookEvent::MirrorDown,
             StreamEventKind::BufferUnderrun => WebhookEvent::BufferUnderrun,

@@ -3185,6 +3185,17 @@
           "description": "Cluster protocol version of this node.",
           "type": "string"
         },
+        "standby": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StandbyView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hot-standby pair (task 15.12), when `cluster.standby` is set."
+        },
         "states": {
           "description": "Nodes per state.",
           "items": {
@@ -5524,6 +5535,11 @@
         {
           "const": "stopped",
           "description": "Stopped (disabled, or no Simulcrypt service).",
+          "type": "string"
+        },
+        {
+          "const": "standby",
+          "description": "Not connected on purpose: this node is the passive node of a hot-standby pair.",
           "type": "string"
         }
       ]
@@ -16060,6 +16076,174 @@
         }
       ]
     },
+    "StandbyPeerView": {
+      "description": "The peer of a hot-standby pair as this node last heard it.",
+      "properties": {
+        "heard_ms_ago": {
+          "description": "Milliseconds since its last heartbeat.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The peer's node id.",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Its priority in its last heartbeat.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StandbyRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its role in its last heartbeat."
+        },
+        "up": {
+          "description": "Whether its heartbeat was heard within `dead_after_ms`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "up"
+      ],
+      "type": "object"
+    },
+    "StandbyRole": {
+      "description": "The role of a node of a hot-standby pair (AD-56).",
+      "oneOf": [
+        {
+          "const": "init",
+          "description": "Deciding (at start).",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "The push outputs send.",
+          "type": "string"
+        },
+        {
+          "const": "passive",
+          "description": "The push outputs are built and send nothing.",
+          "type": "string"
+        }
+      ]
+    },
+    "StandbyView": {
+      "description": "`GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it (task 15.12).",
+      "properties": {
+        "dead_after_ms": {
+          "description": "`cluster.standby.dead_after_ms`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "description": "This node's id.",
+          "type": "string"
+        },
+        "peer": {
+          "$ref": "#/$defs/StandbyPeerView",
+          "description": "The peer."
+        },
+        "preempt": {
+          "description": "`cluster.standby.preempt`.",
+          "type": "boolean"
+        },
+        "priority": {
+          "description": "`cluster.standby.priority`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why it has the role (absent while it decides at start).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/StandbyRole",
+          "description": "This node's role."
+        },
+        "since_ms": {
+          "description": "Since when it has the role, Unix milliseconds (an estimate from this node's clock).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transitions": {
+          "description": "Role changes since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "witness": {
+          "description": "`up` (a majority answered in the last round), `down` (no majority in the last two\nrounds), `unknown` (not probed yet, or one failed round) or `unconfigured`.",
+          "type": "string"
+        },
+        "witnesses": {
+          "description": "The witnesses (empty when none are configured).",
+          "items": {
+            "$ref": "#/$defs/StandbyWitnessView"
+          },
+          "type": "array"
+        },
+        "yielded": {
+          "description": "This node handed the role over by hand and does not take it back by rank.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node",
+        "role",
+        "since_ms",
+        "priority",
+        "preempt",
+        "dead_after_ms",
+        "yielded",
+        "peer",
+        "witnesses",
+        "witness",
+        "transitions"
+      ],
+      "type": "object"
+    },
+    "StandbyWitnessView": {
+      "description": "One witness of a hot-standby pair.",
+      "properties": {
+        "reachable": {
+          "description": "Whether it answered in the last round (absent before the first).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "The target as configured.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
     "StateCount": {
       "description": "How many nodes are in one state.",
       "properties": {
@@ -18962,6 +19146,9 @@
     "cluster_moves": {
       "$ref": "#/$defs/ClusterMoves"
     },
+    "cluster_standby": {
+      "$ref": "#/$defs/StandbyView"
+    },
     "config_status": {
       "$ref": "#/$defs/ConfigStatus"
     },
@@ -19316,6 +19503,7 @@
     "cluster",
     "cluster_jobs",
     "cluster_moves",
+    "cluster_standby",
     "link",
     "link_descriptor",
     "link_catalogue",

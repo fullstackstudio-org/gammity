@@ -96,6 +96,8 @@ struct CbrParams {
 struct UdpParams {
     dest: SocketAddr,
     interface: Option<String>,
+    /// `source_address`: the bind address (and so the source of every datagram).
+    source: Option<IpAddr>,
     ttl: u8,
     rtp: bool,
     /// TS packets per datagram, 1 to 7.
@@ -170,6 +172,7 @@ impl UdpOutputFactory {
             params: UdpParams {
                 dest: SocketAddr::new(cfg.address, cfg.port),
                 interface: cfg.interface.clone(),
+                source: cfg.source_address,
                 ttl: cfg.ttl,
                 rtp: cfg.rtp,
                 packets_per_datagram: usize::from(cfg.packets_per_datagram),
@@ -1121,6 +1124,11 @@ fn open_socket(p: &UdpParams) -> io::Result<std::net::UdpSocket> {
                 socket.join_multicast_v6(&group, index)?;
             }
         }
+    }
+    if let Some(source) = p.source {
+        // `source_address`: the datagrams leave with it (a source-specific multicast sender
+        // of a hot-standby pair binds the virtual address, task 15.12).
+        bind_ip = source;
     }
     socket.bind(&SocketAddr::new(bind_ip, 0).into())?;
     socket.connect(&p.dest.into())?;

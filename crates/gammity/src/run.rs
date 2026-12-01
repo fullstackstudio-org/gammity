@@ -203,6 +203,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     if let Some(c) = &cluster {
         // The push outputs of placed streams send through the cluster's gates (task 15.7).
         engine.set_gates(c.placement().gates());
+        // A hot-standby pair (task 15.12): the outputs that send only on the active node
+        // and the Simulcrypt channels follow the pair's active gate.
+        if let Some(sb) = c.standby() {
+            engine.set_standby(sb.gates(), sb.active());
+        }
     }
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());

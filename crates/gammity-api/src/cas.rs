@@ -193,6 +193,7 @@ fn ecmg_state(link: &EcmgLink) -> EcmgStateInfo {
         EcmgLink::Open(_) => EcmgStateInfo::Open,
         EcmgLink::Down(_) => EcmgStateInfo::Down,
         EcmgLink::Stopped => EcmgStateInfo::Stopped,
+        EcmgLink::Standby => EcmgStateInfo::Standby,
     }
 }
 

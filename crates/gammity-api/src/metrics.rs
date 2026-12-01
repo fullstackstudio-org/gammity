@@ -398,6 +398,9 @@ pub fn render(api: &ApiState) -> String {
         render_cluster(&cluster.view(), &mut out);
         render_controller(&cluster.controller().view(), &mut out);
         render_shared(&cluster.shared().status(&api.config().config()), &mut out);
+        if let Some(sb) = cluster.standby() {
+            render_standby(&sb.view(), &mut out);
+        }
         // Only the controller's table is the cluster's; the others hold a copy.
         if cluster.controller().controller_term().is_some() {
             render_jobs(cluster.placement(), &mut out);
@@ -618,6 +621,40 @@ fn render_jobs(placement: &crate::cluster::assignments::Placement, out: &mut Str
     );
     moves.add(&[], placement.moves_total());
     moves.render(out);
+}
+
+/// Hot-standby pair families (task 15.12). Label `state`: `init`, `active`, `passive`.
+fn render_standby(view: &crate::dto::StandbyView, out: &mut String) {
+    use crate::dto::StandbyRole;
+    let mut active = gauge(
+        "gammity_cluster_standby_active",
+        "1 while this node is the active node of its hot-standby pair (its push outputs send).",
+    );
+    let mut state = gauge(
+        "gammity_cluster_standby_state",
+        "1 for the role this node of a hot-standby pair has now, 0 for the others.",
+    );
+    let mut peer = gauge(
+        "gammity_cluster_standby_peer_up",
+        "Whether the peer of the hot-standby pair answered its heartbeat within dead_after_ms.",
+    );
+    let mut transitions = counter(
+        "gammity_cluster_standby_transitions_total",
+        "Role changes of this node of a hot-standby pair since the start.",
+    );
+    active.add(&[], flag(view.role == StandbyRole::Active));
+    for (name, role) in [
+        ("init", StandbyRole::Init),
+        ("active", StandbyRole::Active),
+        ("passive", StandbyRole::Passive),
+    ] {
+        state.add(&[("state", name)], flag(view.role == role));
+    }
+    peer.add(&[], flag(view.peer.up));
+    transitions.add(&[], view.transitions);
+    for family in [&active, &state, &peer, &transitions] {
+        family.render(out);
+    }
 }
 
 /// Shared config families (task 15.3).

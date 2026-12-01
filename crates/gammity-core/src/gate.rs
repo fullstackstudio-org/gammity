@@ -12,6 +12,12 @@
 //! An output without a gate ([`SendGate::open`], every output outside a cluster and every
 //! output of an unplaced stream) costs one branch per check; a gated one one atomic load and
 //! one read of the cluster clock.
+//!
+//! The hot-standby pair (task 15.12, AD-56) uses the same gates: its `ActiveGate` is a
+//! [`Gates`] whose cells are all [`OPEN`] while the node is active and all [`CLOSED`] while
+//! it is passive ([`Gates::set_all`]), so a gated output of a pair costs one atomic load and
+//! no clock read. A pair has no placement (validation), so an output follows either the
+//! fence of its placed job or the active state of its pair, never both.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -145,6 +151,8 @@ pub const SESSION_STOP: std::time::Duration = std::time::Duration::from_millis(2
 pub struct Gates {
     clock: GateClock,
     cells: Mutex<HashMap<String, Arc<GateCell>>>,
+    /// The deadline of a new cell ([`CLOSED`] unless [`Gates::set_all`] moved it).
+    initial: AtomicU64,
 }
 
 impl Gates {
@@ -154,6 +162,7 @@ impl Gates {
         Self {
             clock,
             cells: Mutex::new(HashMap::new()),
+            initial: AtomicU64::new(CLOSED),
         }
     }
 
@@ -167,15 +176,29 @@ impl Gates {
         self.cells.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The cell of `key`, created closed when there is none. The same cell every time, so an
-    /// output that keeps running keeps following it.
+    /// The cell of `key`, created closed when there is none (with the deadline of the last
+    /// [`Gates::set_all`] when there was one). The same cell every time, so an output that
+    /// keeps running keeps following it.
     #[must_use]
     pub fn cell(&self, key: &str) -> Arc<GateCell> {
+        let mut cells = self.lock();
+        let initial = self.initial.load(Ordering::Acquire);
         Arc::clone(
-            self.lock()
+            cells
                 .entry(key.to_owned())
-                .or_insert_with(|| Arc::new(GateCell::new(self.clock, CLOSED))),
+                .or_insert_with(|| Arc::new(GateCell::new(self.clock, initial))),
         )
+    }
+
+    /// Sets every cell, and every cell created from now on, to `until` (the active gate of a
+    /// hot-standby pair: [`OPEN`] while active, [`CLOSED`] while passive). Under the lock of
+    /// the cells, so a cell created at the same time gets the new deadline too.
+    pub fn set_all(&self, until: u64) {
+        let cells = self.lock();
+        self.initial.store(until, Ordering::Release);
+        for cell in cells.values() {
+            cell.set_until(until);
+        }
     }
 
     /// The gate of `key` for an output.
@@ -241,6 +264,20 @@ mod tests {
         gates.update(|_| None);
         assert!(!g.is_open());
         assert_eq!(gates.snapshot(), [("tv/mc".to_owned(), CLOSED)]);
+    }
+
+    #[test]
+    fn set_all_moves_existing_and_future_cells() {
+        let gates = Gates::new(now);
+        let a = gates.gate("s/a");
+        assert!(!a.is_open());
+        gates.set_all(OPEN);
+        assert!(a.is_open());
+        let b = gates.gate("s/b");
+        assert!(b.is_open(), "a cell made while open starts open");
+        gates.set_all(CLOSED);
+        assert!(!a.is_open() && !b.is_open());
+        assert!(!gates.gate("s/c").is_open());
     }
 
     /// A `closed_for` made once completes after its budget even while other branches of a

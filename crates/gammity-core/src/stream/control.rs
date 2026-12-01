@@ -89,6 +89,12 @@ pub enum StreamEventKind {
     /// A cluster node that runs jobs stopped answering (the stream is empty; `input` names
     /// the node).
     ClusterNodeDown,
+    /// This node of a hot-standby pair became active (the stream is empty; `from` is the
+    /// role it had, `reason` why).
+    StandbyActive,
+    /// This node of a hot-standby pair became passive (the stream is empty; `from` is the
+    /// role it had, `reason` why).
+    StandbyPassive,
     /// A stable input delivered nothing for longer than its hold time.
     InputStalled,
     /// A mirror of an HLS or HTTP input failed twice in a row and is skipped for a while.
@@ -141,6 +147,8 @@ impl StreamEventKind {
             Self::ClusterJobUnplaced => "cluster_job_unplaced",
             Self::ClusterJobMoved => "cluster_job_moved",
             Self::ClusterNodeDown => "cluster_node_down",
+            Self::StandbyActive => "standby_active",
+            Self::StandbyPassive => "standby_passive",
             Self::SoftcamFailover => "softcam_failover",
             Self::SoftcamRecovered => "softcam_recovered",
             Self::DvrSyncLag => "dvr_sync_lag",

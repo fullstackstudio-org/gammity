@@ -9,6 +9,11 @@
 //! Nothing on the packet path waits for it: a stream sends `CW_provision` with a non-blocking
 //! [`EcmgStream::provision`] and picks up ECMs and channel changes with
 //! [`EcmgStream::try_event`].
+//!
+//! On a node of a hot-standby pair (task 15.12, AD-56) the client is started with the pair's
+//! active gate ([`EcmgClient::start_gated`]): it connects only while the node is active,
+//! ends its connection when the node becomes passive and keeps its streams registered, so
+//! they get [`StreamEvent::Open`] again as soon as the node is active.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -62,6 +67,9 @@ pub enum EcmgLink {
     Down(String),
     /// Stopped.
     Stopped,
+    /// Not connected on purpose: this node is the passive node of a hot-standby pair; it
+    /// connects when it becomes active.
+    Standby,
 }
 
 /// What an [`EcmgStream`] receives.
@@ -184,6 +192,14 @@ impl EcmgClient {
     /// Starts the client task (needs a tokio runtime).
     #[must_use]
     pub fn start(config: EcmgConfig) -> Self {
+        Self::start_gated(config, None)
+    }
+
+    /// Starts the client task with an active gate (`Some`): it connects only while the gate
+    /// is `true` (the node is the active node of a hot-standby pair). `None` is
+    /// [`EcmgClient::start`].
+    #[must_use]
+    pub fn start_gated(config: EcmgConfig, active: Option<watch::Receiver<bool>>) -> Self {
         let (link, _) = watch::channel(EcmgLink::Connecting);
         let shared = Arc::new(Shared {
             link,
@@ -192,7 +208,7 @@ impl EcmgClient {
             first_stream_id: Mutex::new(config.first_stream_id),
         });
         let (cmd, rx) = mpsc::channel(COMMANDS);
-        let task = tokio::spawn(run(config, Arc::clone(&shared), rx));
+        let task = tokio::spawn(run(config, Arc::clone(&shared), rx, active));
         Self {
             shared,
             cmd,
@@ -366,12 +382,113 @@ fn notify(shared: &Shared, reg: &StreamReg, ev: StreamEvent) {
     }
 }
 
-async fn run(mut config: EcmgConfig, shared: Arc<Shared>, mut rx: mpsc::Receiver<Cmd>) {
+/// What a command means while the client is not connected.
+enum Idle {
+    /// Keep waiting.
+    Wait,
+    /// New settings: connect at once.
+    Reconfigured,
+    /// Every handle is gone.
+    Closed,
+}
+
+/// Takes a command while not connected: streams come and go, provisions are dropped.
+fn idle_command(
+    cmd: Option<Cmd>,
+    config: &mut EcmgConfig,
+    streams: &mut BTreeMap<u16, StreamReg>,
+) -> Idle {
+    match cmd {
+        None => Idle::Closed,
+        Some(Cmd::Add {
+            id,
+            nominal_cp,
+            events,
+        }) => {
+            streams.insert(
+                id,
+                StreamReg {
+                    nominal_cp,
+                    events,
+                    open: false,
+                },
+            );
+            Idle::Wait
+        }
+        Some(Cmd::Remove(id)) => {
+            streams.remove(&id);
+            Idle::Wait
+        }
+        Some(Cmd::Provision { .. }) => Idle::Wait,
+        Some(Cmd::Reconfigure(c)) => {
+            *config = c;
+            Idle::Reconfigured
+        }
+    }
+}
+
+/// Whether the active gate is open (no gate: always).
+fn gate_open(active: Option<&mut watch::Receiver<bool>>) -> bool {
+    active.is_none_or(|a| *a.borrow_and_update())
+}
+
+/// Resolves when the active gate closes (never without a gate, or once its sender is gone).
+async fn gate_closed(active: Option<&mut watch::Receiver<bool>>) {
+    let Some(a) = active else {
+        return std::future::pending().await;
+    };
+    loop {
+        if !*a.borrow_and_update() {
+            return;
+        }
+        if a.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+async fn run(
+    mut config: EcmgConfig,
+    shared: Arc<Shared>,
+    mut rx: mpsc::Receiver<Cmd>,
+    mut active: Option<watch::Receiver<bool>>,
+) {
     let mut streams: BTreeMap<u16, StreamReg> = BTreeMap::new();
     loop {
+        // A passive node of a hot-standby pair does not connect; it keeps its streams.
+        if !gate_open(active.as_mut()) {
+            shared.link.send_replace(EcmgLink::Standby);
+            tracing::info!(
+                host = %config.host,
+                port = config.port,
+                channel = config.channel_id,
+                "ECMG not connected: this node is the passive node of the standby pair"
+            );
+            while let Some(gate) = active.as_mut() {
+                tokio::select! {
+                    changed = gate.changed() => {
+                        if changed.is_err() || *gate.borrow_and_update() {
+                            break;
+                        }
+                    }
+                    cmd = rx.recv() => match idle_command(cmd, &mut config, &mut streams) {
+                        Idle::Closed => return,
+                        Idle::Wait | Idle::Reconfigured => {}
+                    },
+                }
+            }
+        }
         shared.link.send_replace(EcmgLink::Connecting);
         let why = match connect(&config).await {
-            Ok(sock) => session(&mut config, &shared, &mut rx, &mut streams, sock).await,
+            Ok(sock) => {
+                let (gate, link) = (&mut active, &mut rx);
+                tokio::select! {
+                    why = session(&mut config, &shared, link, &mut streams, sock) => why,
+                    () = gate_closed(gate.as_mut()) => {
+                        Some("this node became the passive node of the standby pair".to_owned())
+                    }
+                }
+            }
             Err(e) => Some(e),
         };
         for reg in streams.values_mut() {
@@ -383,6 +500,10 @@ async fn run(mut config: EcmgConfig, shared: Arc<Shared>, mut rx: mpsc::Receiver
         match why {
             None => {
                 // Reconfigured: reconnect at once with the new settings.
+                continue;
+            }
+            Some(_) if !gate_open(active.as_mut()) => {
+                // Passive now: the loop waits for the gate without counting a failure.
                 continue;
             }
             Some(why) => {
@@ -402,19 +523,11 @@ async fn run(mut config: EcmgConfig, shared: Arc<Shared>, mut rx: mpsc::Receiver
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(wake) => break,
-                cmd = rx.recv() => match cmd {
-                    None => return,
-                    Some(Cmd::Add { id, nominal_cp, events }) => {
-                        streams.insert(id, StreamReg { nominal_cp, events, open: false });
-                    }
-                    Some(Cmd::Remove(id)) => {
-                        streams.remove(&id);
-                    }
-                    Some(Cmd::Provision { .. }) => {}
-                    Some(Cmd::Reconfigure(c)) => {
-                        config = c;
-                        break;
-                    }
+                () = gate_closed(active.as_mut()) => break,
+                cmd = rx.recv() => match idle_command(cmd, &mut config, &mut streams) {
+                    Idle::Closed => return,
+                    Idle::Wait => {}
+                    Idle::Reconfigured => break,
                 },
             }
         }

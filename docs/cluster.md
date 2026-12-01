@@ -3,8 +3,9 @@
 Several gammity servers can form a cluster: they know each other from their config, authenticate every request
 between them, and keep a live view of each other's state, load and capacity. This page describes that foundation:
 membership, the node-to-node transport, the heartbeat, the election of the controller and what the API shows.
-Shared configuration, placement of streams, internal stream transport, DVR replication, the balancer and the
-hot-standby pair build on it and are documented as they arrive.
+Shared configuration, placement of streams, internal stream transport, DVR replication and the balancer build on it
+and are documented as they arrive. Two servers can instead form a [hot-standby pair](#the-hot-standby-pair) without a
+controller.
 
 Without a `cluster` section gammity is a single server and none of this runs.
 
@@ -456,9 +457,9 @@ controller change they keep the document the previous controller wrote). The par
 candidate among its members are frozen until a candidate joins the group (validation warns about it). Make the
 controller candidates members of every group whose shared parts you change (a candidate in a group runs that group's
 shared streams unless `streams[].cluster.nodes` says otherwise). A shared state larger than
-about 8 MiB of JSON does not fit the peer transport (16 MiB, hex-encoded sealed payload). The subscriber store and the per-node connection limits are not replicated. The hot-standby pair
-mode (`cluster.standby.config_leader`, a majority of one) is not part of this release; a single candidate already
-works as a majority of one.
+about 8 MiB of JSON does not fit the peer transport (16 MiB, hex-encoded sealed payload). The subscriber store and the per-node connection limits are not replicated. A [hot-standby
+pair](#the-hot-standby-pair) shares no configuration (it has no controller; a statically named config leader for a
+pair is not part of this release); a single candidate already works as a majority of one.
 
 `GET /api/v1/cluster/shared` (admins) shows the sync state of this node, the revision it applied with the manifest
 and the documents (secrets redacted), and per node the shared parts and the scope they come from (`*` for the whole
@@ -960,6 +961,142 @@ what happens (applied per request, so a change takes effect on a reload):
   forwarded to a third node.
 - **Outside a cluster** nothing changes: only the link relay of `dvr.sync.mode: "proxy"` exists.
 
+## The hot-standby pair
+
+Two servers can run as a hot-standby pair instead of a cluster with a controller: both run every stream warm (inputs,
+descrambling, processing, DVR, HLS and the other outputs viewers pull), and the outputs that must not exist twice
+send only on the **active** node. The other node is **passive**: those outputs are built, keep their sockets and
+their state, and send nothing. There is no scheduler and no placement; a pair needs no third server.
+
+```json
+"cluster": {
+  "id": "a",
+  "secret": "${env:GAMMITY_CLUSTER_SECRET}",
+  "nodes": [
+    { "id": "a", "url": "https://10.0.0.11:8100", "roles": ["ingest", "deliver"] },
+    { "id": "b", "url": "https://10.0.0.12:8100", "roles": ["ingest", "deliver"] }
+  ],
+  "standby": { "peer": "b", "priority": 200, "witness": ["tcp://10.0.0.1:53", "tcp://10.0.0.2:53", "http://10.0.0.3/"] }
+}
+```
+
+The other node has the same section with `"id": "b"` and `"peer": "a"` (and usually a lower `priority`). Both need a
+listener with the `cluster` role, like every cluster.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `standby.peer` | | the other node (an id of `cluster.nodes`) |
+| `standby.priority` | 100 | rank when both decide at once: higher wins, equal: the lower node id (0 to 1000) |
+| `standby.preempt` | false | a node that comes back takes the role from a peer that ranks lower (handed over, never two actives) |
+| `standby.dead_after_ms` | 1500 | the peer is down when its heartbeat has not been answered for this long (600 to 60000) |
+| `standby.witness` | none | targets a node must reach before it takes over from a peer it cannot hear: `tcp://host:port` (TCP connect) or an `http://`/`https://` URL (GET answered below 500); at most 8, a majority must answer |
+
+Validation: exactly two nodes, `peer` is the other one, no node has the `controller` role, no stream or transcoder has
+a `placement`, and nothing is shared through `cluster.sync` (a pair has no controller to share through: keep the two
+configs in step yourself, for example by deploying the same file to both nodes). Without witnesses there is a warning.
+Changing `cluster.standby` needs a restart.
+
+### How a node decides
+
+The two nodes exchange a heartbeat every 300 ms (`POST /cluster/v1/standby/heartbeat`, signed like every request
+between nodes; each exchange informs both sides). The rules are a pure state machine
+(`crates/gammity-api/src/cluster/standby_machine.rs`):
+
+- **At start** a node is `init` and waits up to `dead_after_ms` for its peer. Peer active: passive. Peer passive:
+  active. Both deciding: the higher `priority` becomes active, then the lower id. No answer in time: active, but only
+  while a majority of the witnesses answers; without that majority the node stays passive (an isolated node never
+  becomes active on a timeout alone).
+- **Peer lost** (no heartbeat for `dead_after_ms`): a passive node becomes active while the witnesses answer. An
+  active node that loses both its peer and the witnesses becomes passive: it is the isolated one. Without witnesses a
+  node that cannot hear its peer is always active.
+- **Two actives** (a partition healed): the one that ranks lower becomes passive at the first heartbeat.
+- **A node that comes back** stays passive (`preempt: false`). With `preempt` and a higher rank it asks for the role;
+  the active node hands over (becomes passive) and only then the returning node becomes active.
+- The witness check runs every 500 ms (400 ms timeout per target). A majority in the last round counts as up; no
+  majority in the last two rounds counts as down; anything else (one failed round, not probed yet) is unknown and
+  neither promotes nor demotes.
+
+Choose witnesses on the path to the viewers and the sources: the gateway, the multicast router, a DNS server of the
+segment. They decide which node is "on the network" when the two cannot hear each other. When both nodes can reach
+the witnesses but not each other (a broken direct link with a working network around it), both become active until
+the link heals; give the pair a direct path that fails only together with the network (the same switch), or
+several paths. With `dead_after_ms` 1500 a failure is noticed within about 1.6 s.
+
+### What is gated
+
+An output sends only on the active node when its `standby` key says `active_only`, which is the default for the push
+outputs: `udp` (and RTP), `modulator`, `srt` as caller, `rtmp` push, `http_push`, and `hls`/`dash` with `push`. Every
+other output (`http_ts`, HLS and DASH served to viewers, `icecast`, `preview`, `srt` as listener) defaults to
+`always` and runs on both, so viewers can use either node. `outputs[].standby` overrides the default per output:
+`"always"` for a push that should go out from both nodes (two different destinations, a monitoring copy),
+`"active_only"` for a pull output that should be fed on the active node only (on the passive node it gets no new
+data). Multiplexes follow the same rule. Without `cluster.standby` the key has
+no effect (validation warns).
+
+The gate is the same send gate as the fence of placed streams (task 15.7): the output asks it at every flush, and in a
+pair it costs one atomic load. A gated output keeps its socket and its state while passive; it starts sending within
+one flush interval of the switch. Connection-based outputs (an SRT caller, an RTMP publish, an HTTP push, a
+modulator card) end their session after 250 ms of a closed gate and connect again when it opens, so the destination
+never has two publishers. The Simulcrypt channels of `cas[]` connect to the ECMG only on the active node (the ECMG
+link shows `standby` on the passive one); the streams keep their ECM streams registered and get them back as soon as
+the node is active.
+
+### Switching by hand
+
+`POST /api/v1/cluster/standby/switch` (admins; body optional: `{ "force": false }`) moves the active role to the
+other node, on whichever node it is asked: the active node is demoted first (its gates close and settle for 50 ms
+before it answers), and only then the other node is promoted, so there are never two senders. A demoted node does not
+take the role back by rank, also not with `preempt`. While the peer does not answer the switch is refused with
+`409 peer_down`; with `"force": true` a passive node promotes itself anyway (for example one kept passive by its
+witnesses), while an active node with a lost peer refuses to step down (`409 no_active`). The answer is the
+`GET /api/v1/cluster/standby` view of the node that was asked.
+
+### A virtual address with keepalived
+
+gammity has no VRRP of its own (AD-57): a virtual address is keepalived's job, and it follows gammity's decision.
+`gammity cluster status --exit-code` reads the loopback API and exits 0 on the active node, 3 on the passive node,
+4 while it decides (or without `cluster.standby`) and 1 when gammity does not answer. `--token-file` reads the API
+token from a file, so the keepalived config does not carry it. `packaging/keepalived.conf.example` is a complete
+configuration: both nodes have the same VRRP priority, a `vrrp_script` with this command adds a weight on the active
+node only, and preemption moves the address within a second of a gammity switch. Its script line is run by the
+integration tests against a real pair.
+
+Use the virtual address for what is addressed from outside: the API and the dashboard, HTTP pull outputs behind one
+name, and the **source address of multicast**. Receivers that join a source-specific multicast group (SSM, `(S,G)`)
+accept packets only from the source address they joined, and a node sends from the primary address of its
+interface unless told otherwise. Give the `udp` outputs of both nodes the virtual address as `source_address` (the
+socket is bound to it) and set `net.ipv4.ip_nonlocal_bind = 1` (`net.ipv6.ip_nonlocal_bind = 1` for IPv6) on both
+nodes, so the passive node can open its socket while keepalived has not moved the address to it yet. A switch then
+does not change the source and receivers need not join again. With any-source multicast (`(*,G)`) the source address
+does not matter.
+
+### What viewers see at a switch
+
+- **Multicast, SRT caller, RTMP and HTTP push, modulators**: the stream stops on the old node and continues from the
+  new one after detection (up to `dead_after_ms` plus 100 ms on a failure, about one heartbeat on a manual switch).
+  The two nodes run their streams independently, so the continuity counters, the PCR and the PTS jump once at the
+  switch, as after a restart of the output; decoders resynchronise on the next keyframe (typically within one GOP).
+  A connection-based destination sees the old session end and a new one start.
+- **Simulcrypt**: the new active node connects to the ECMG and asks for ECMs; until the first ECM of the new crypto
+  period arrives the stream is scrambled with control words the receivers cannot know yet (a short black picture on
+  CAS receivers, usually below one crypto period). Keep the crypto period short (`cas[].ecmg.cp_s`) where switches
+  must be quick.
+- **HLS, DASH, HTTP-TS and the other pull outputs** run on both nodes and are not interrupted; behind the virtual
+  address an HTTP client reconnects to the new node, and a player continues from the playlist of that node (segment
+  numbers of the two nodes are independent, so a player may skip or repeat a segment).
+- **The DVR** records on both nodes; each keeps its own archive.
+
+### Status, events and metrics
+
+- `GET /api/v1/cluster/standby` (and `standby` in `GET /api/v1/cluster`): this node's `role` (`init`, `active`,
+  `passive`), `since_ms`, the `reason`, `priority`, `preempt`, `dead_after_ms`, `yielded` (demoted by hand), the
+  `peer` (`id`, `up`, its last `role` and `priority`, `heard_ms_ago`), the `witnesses` with whether each answered,
+  the judged `witness` state (`up`, `down`, `unknown`, `unconfigured`) and the number of role changes.
+- Alert events `standby_active` and `standby_passive` (`input`: this node, `from`: the role before, `reason`).
+- Metrics: `gammity_cluster_standby_active` (1 while active), `gammity_cluster_standby_state` (label `state`:
+  `init`, `active`, `passive`), `gammity_cluster_standby_peer_up` and `gammity_cluster_standby_transitions_total`.
+- Every change is logged at `warn` with its reason.
+
 ## API, metrics and the command line
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the
@@ -997,10 +1134,16 @@ what happens (applied per request, so a change takes effect on a reload):
 - DVR replication (see [DVR replication between nodes](#dvr-replication-between-nodes)): `GET /api/v1/cluster/dvr`
   (per stream and node: `mode`, `sync_state`, `provider`, `lag_s`, `holes`, `bytes_behind`, `seconds`, `ranges`);
   `dvr_gen` and `dvr_lag_ms` in every status document.
-- `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
-  sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
-  token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
-  1 when the API could not be asked.
+- The hot-standby pair (see [The hot-standby pair](#the-hot-standby-pair)): `GET /api/v1/cluster/standby` (also
+  `standby` in `GET /api/v1/cluster`), `POST /api/v1/cluster/standby/switch`; metrics
+  `gammity_cluster_standby_active`, `gammity_cluster_standby_state`, `gammity_cluster_standby_peer_up` and
+  `gammity_cluster_standby_transitions_total`; the alert events `standby_active` and `standby_passive`.
+- `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN | --token-file PATH] [--json] [--exit-code]` prints
+  the nodes as the running gammity sees them, from its API (the first api listener of the config, or `--url`, default
+  `http://127.0.0.1:8000`; an API token from `--token`, `--token-file` (first line) or `GAMMITY_TOKEN` when users are
+  configured). Exit code 0 when every node is up, 2 when not, 1 when the API could not be asked. With `--exit-code` the
+  exit code is the hot-standby role instead: 0 active, 3 passive, 4 undecided (or no `cluster.standby`), 1 when the
+  API could not be asked (for keepalived, see [A virtual address with keepalived](#a-virtual-address-with-keepalived)).
 
 ## Testing
 
@@ -1048,3 +1191,17 @@ recording nodes and a delivery node without an archive. The delivery node redire
 playlist, segments and a clip through the cluster link, the programme of its guide, the programme redirect and the
 catch-up attributes of its M3U playlist; with one holder killed the other one serves it, and with both gone it is a
 `404`. The lookup and the loop guard are unit tests (`cluster/dvr_ranges.rs`, `cluster/mod.rs`, `play_dvr.rs`).
+
+The hot-standby pair is tested at three levels. Its state machine is pure: unit tests cover every transition (each
+role against each peer role, witness state and rank) and the rules for preempt, manual switches and two actives, and
+`crates/gammity-api/src/cluster/standby_sim.rs` runs 400 seeded schedules of random partitions of the two nodes and a
+witness with crashes and restarts, checking that two actives that reach each other never last longer than one
+heartbeat round and that a stable network converges (one active when the two are connected, an isolated node
+passive, a node that reaches the witness without its peer active). The UDP output is tested on the active gate (no
+datagram while passive, the first one within 100 ms of the switch, continuity counters without a break after it),
+the ECMG client on it (no connection while passive, its streams open again when active), and
+`crates/gammity/tests/cluster_standby.rs` runs a real pair with a UDP receiver and a witness: both started together
+elect by priority and only the active sends, killing the active node moves the packets within `dead_after_ms` plus
+500 ms, a manual switch never has two senders and is refused while the peer is down, and the `vrrp_script` command of
+`packaging/keepalived.conf.example` answers 0 and 3. Running keepalived itself in a pair of network namespaces is a
+manual check on Linux.

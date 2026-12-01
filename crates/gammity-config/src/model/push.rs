@@ -158,6 +158,12 @@ pub struct HttpPushOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
+    /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
+    /// `always` for the others. Without `cluster.standby` it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<super::OutputStandby>,
     /// The URL to send the stream to (`http://` or `https://`). Redirects are followed only
     /// within the same host.
     pub url: String,

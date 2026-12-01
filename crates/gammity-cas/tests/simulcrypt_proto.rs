@@ -118,6 +118,43 @@ async fn ecmg_client_sets_up_streams_gets_ecms_and_reconnects() {
     assert!(client.stats().ecms.get() >= 2);
 }
 
+/// A client on the active gate of a hot-standby pair (task 15.12) connects only while the
+/// gate is open; it keeps its streams over a passive period and opens them again.
+#[tokio::test]
+async fn a_gated_ecmg_client_connects_only_while_active() {
+    let ecmg = FakeEcmg::start(FakeEcmgConfig::new(SUPER_CAS))
+        .await
+        .unwrap();
+    let (active, gate) = tokio::sync::watch::channel(false);
+    let client = EcmgClient::start_gated(config(ecmg.port()), Some(gate));
+    let mut s = client.stream(Duration::from_secs(1));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(client.link(), EcmgLink::Standby);
+    assert_eq!(ecmg.connections(), 0, "a passive node does not connect");
+    assert!(s.try_event().is_none());
+
+    active.send_replace(true);
+    assert!(matches!(next(&mut s).await, StreamEvent::Open(_)));
+    assert!(matches!(client.link(), EcmgLink::Open(_)));
+    assert!(s.provision(4, cws(4), None, None));
+    assert!(matches!(next(&mut s).await, StreamEvent::Ecm { cp: 4, .. }));
+
+    active.send_replace(false);
+    assert_eq!(next(&mut s).await, StreamEvent::Down);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(client.link(), EcmgLink::Standby);
+    assert_eq!(
+        client.stats().failures.get(),
+        0,
+        "going passive is no failure"
+    );
+    let connections = ecmg.connections();
+
+    active.send_replace(true);
+    assert!(matches!(next(&mut s).await, StreamEvent::Open(_)));
+    assert_eq!(ecmg.connections(), connections + 1);
+}
+
 #[tokio::test]
 async fn a_wrong_super_cas_id_is_refused_and_retried() {
     let ecmg = FakeEcmg::start(FakeEcmgConfig::new(0x1234_0000))

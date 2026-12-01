@@ -8,8 +8,9 @@ use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
     Cluster, ClusterRole, ClusterTransport, Config, DvrFallback, ListenerRole, MAX_CLUSTER_NODES,
-    MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES,
-    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, ZONE_SELECTOR,
+    MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS,
+    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
+    MIN_STANDBY_DEAD_AFTER_MS, WitnessTarget, ZONE_SELECTOR,
 };
 use crate::secret::Secret;
 
@@ -44,6 +45,7 @@ impl Validator {
             .any(|l| l.roles.contains(&ListenerRole::Cluster));
         self.stream_nodes(c);
         self.placements(c);
+        self.output_standby(c);
         let Some(cluster) = &c.cluster else {
             if has_cluster_listener {
                 self.warn(
@@ -66,6 +68,7 @@ impl Validator {
         self.cluster_transport(c, cluster);
         self.transport_rules(c, cluster);
         self.dvr_fallback(c, cluster);
+        self.cluster_standby(c, cluster);
         self.range(
             "cluster.dead_after_ms",
             cluster.dead_after_ms.into(),
@@ -237,6 +240,8 @@ impl Validator {
             .filter(|n| n.has_role(ClusterRole::Controller))
             .count();
         match controllers {
+            // A hot-standby pair has no controller (checked in `cluster_standby`).
+            0 if cluster.is_standby() => {}
             0 => self.warn(
                 "cluster.nodes",
                 "no node has the controller role: placement and shared configuration need 1, 3 or 5 controllers",
@@ -363,6 +368,123 @@ impl Validator {
         }
     }
 
+    /// `cluster.standby` (AD-56, task 15.12): a pair of two nodes without controller and
+    /// without placement, a peer that is the other node, witnesses that parse.
+    fn cluster_standby(&mut self, c: &Config, cluster: &Cluster) {
+        let Some(sb) = &cluster.standby else {
+            return;
+        };
+        let base = "cluster.standby";
+        if sb.peer == cluster.id {
+            self.error(
+                &format!("{base}.peer"),
+                "names this node: the peer is the other node of the pair",
+            );
+        } else if cluster.node(&sb.peer).is_none() {
+            let ids: Vec<&str> = cluster.nodes.iter().map(|n| n.id.as_str()).collect();
+            self.error(
+                &format!("{base}.peer"),
+                super::unknown_reference(&sb.peer, "a cluster node", "cluster.nodes", &ids),
+            );
+        }
+        if cluster.nodes.len() != 2 {
+            self.error(
+                "cluster.nodes",
+                format!(
+                    "a hot-standby pair has exactly two nodes (got {})",
+                    cluster.nodes.len()
+                ),
+            );
+        }
+        for (i, node) in cluster.nodes.iter().enumerate() {
+            if node.has_role(ClusterRole::Controller) {
+                self.error(
+                    &format!("cluster.nodes[{i}].roles"),
+                    "a hot-standby pair has no controller: remove the controller role (a pair cannot keep a majority)",
+                );
+            }
+        }
+        if cluster.shares_config() {
+            self.error(
+                "cluster.sync",
+                "a hot-standby pair has no controller to share configuration through: keep the two configs in step yourself (for example with the same file on both nodes)",
+            );
+        }
+        for (i, stream) in c.streams.iter().enumerate() {
+            if stream.placement.is_some() {
+                self.error(
+                    &format!("streams[{i}].placement"),
+                    "a hot-standby pair runs every stream on both nodes: placement is for clusters with a controller",
+                );
+            }
+        }
+        for (i, t) in c.transcoders.iter().enumerate() {
+            if t.placement.is_some() {
+                self.error(
+                    &format!("transcoders[{i}].placement"),
+                    "a hot-standby pair runs every transcoder on both nodes: placement is for clusters with a controller",
+                );
+            }
+        }
+        self.range(
+            &format!("{base}.priority"),
+            sb.priority.into(),
+            0,
+            MAX_PLACEMENT_PRIORITY.into(),
+        );
+        self.range(
+            &format!("{base}.dead_after_ms"),
+            sb.dead_after_ms.into(),
+            MIN_STANDBY_DEAD_AFTER_MS.into(),
+            MAX_STANDBY_DEAD_AFTER_MS.into(),
+        );
+        if sb.witness.len() > MAX_STANDBY_WITNESSES {
+            self.error(
+                &format!("{base}.witness"),
+                format!(
+                    "at most {MAX_STANDBY_WITNESSES} witnesses (got {})",
+                    sb.witness.len()
+                ),
+            );
+        }
+        for (i, w) in sb.witness.iter().enumerate() {
+            let path = format!("{base}.witness[{i}]");
+            if let Err(e) = WitnessTarget::parse(w) {
+                self.error(&path, e);
+            } else if sb.witness[..i].contains(w) {
+                self.error(&path, format!("{w:?} is listed twice"));
+            }
+        }
+        if sb.witness.is_empty() {
+            self.warn(
+                &format!("{base}.witness"),
+                "no witnesses: a node that cannot hear its peer always becomes active, so a broken link between two healthy nodes gives two actives until it heals; add the gateway or another target on the path to the viewers",
+            );
+        } else if sb.witness.len() % 2 == 0 {
+            self.warn(
+                &format!("{base}.witness"),
+                "an even number of witnesses: a majority needs more than half, so one more witness tolerates the same number of failures",
+            );
+        }
+    }
+
+    /// `outputs[].standby` has no effect without `cluster.standby`.
+    fn output_standby(&mut self, c: &Config) {
+        if c.cluster.as_ref().is_some_and(Cluster::is_standby) {
+            return;
+        }
+        for (i, stream) in c.streams.iter().enumerate() {
+            for (k, o) in stream.outputs.iter().enumerate() {
+                if o.standby_setting().is_some() {
+                    self.warn(
+                        &format!("streams[{i}].outputs[{k}].standby"),
+                        "has no effect without cluster.standby (a hot-standby pair)",
+                    );
+                }
+            }
+        }
+    }
+
     /// `streams[].cluster.nodes`: nodes of the cluster.
     fn stream_nodes(&mut self, c: &Config) {
         for (i, stream) in c.streams.iter().enumerate() {
@@ -408,7 +530,10 @@ impl Validator {
                 }
                 continue;
             };
-            let pushes = m.enabled && m.outputs.iter().any(|o| o.enabled() && o.is_push());
+            // A hot-standby pair sends push outputs only on its active node (AD-56).
+            let pushes = m.enabled
+                && !cluster.is_standby()
+                && m.outputs.iter().any(|o| o.enabled() && o.is_push());
             if pushes && nodes.len() != 1 {
                 self.error(
                     &path,
@@ -447,7 +572,10 @@ impl Validator {
                 .cluster
                 .as_ref()
                 .is_some_and(|sc| sc.nodes.len() == 1);
+            // A hot-standby pair sends push outputs only on its active node (AD-56).
+            let standby = c.cluster.as_ref().is_some_and(Cluster::is_standby);
             if c.cluster.is_some()
+                && !standby
                 && stream.enabled
                 && !one_node
                 && let Some((k, o)) = stream
@@ -1252,6 +1380,118 @@ mod tests {
             e.iter()
                 .any(|m| m.starts_with("streams[0].cluster.nodes[1]")),
             "{e:?}"
+        );
+    }
+
+    fn pair(standby: &str, roles: &str, streams: &str) -> Vec<Issue> {
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "streams": {streams},
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "standby": {standby},
+                  "nodes": [
+                    {{ "id": "a", "url": "http://127.0.0.1:18001", "roles": {roles} }},
+                    {{ "id": "b", "url": "http://127.0.0.1:18011", "roles": {roles} }}
+                  ] }} }}"#
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        crate::validate(&config)
+    }
+
+    #[test]
+    fn a_standby_pair_is_two_nodes_without_controller_or_placement() {
+        let pushes = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 },
+                           { "type": "hls", "id": "h", "standby": "active_only" } ] } ]"#;
+        let ok = pair(
+            r#"{ "peer": "b", "witness": ["tcp://192.0.2.1:22", "http://192.0.2.2/", "tcp://[2001:db8::1]:80"] }"#,
+            r#"["ingest"]"#,
+            pushes,
+        );
+        assert!(errors(&ok).is_empty(), "{ok:?}");
+        assert!(
+            !ok.iter()
+                .any(|i| i.to_string().contains("sent by every node")
+                    || i.to_string().contains("controller role")
+                    || i.to_string().contains("standby")),
+            "{ok:?}"
+        );
+        let bad = errors(&pair(
+            r#"{ "peer": "a", "dead_after_ms": 100, "priority": 2000, "witness": ["ftp://x", "tcp://h:0"] }"#,
+            r#"["controller"]"#,
+            r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                  "placement": { "ingest": "g" } } ]"#,
+        ));
+        for needle in [
+            "cluster.standby.peer",
+            "cluster.nodes[0].roles",
+            "streams[0].placement",
+            "cluster.standby.dead_after_ms",
+            "cluster.standby.priority",
+            "cluster.standby.witness[0]",
+            "cluster.standby.witness[1]",
+        ] {
+            assert!(bad.iter().any(|e| e.contains(needle)), "{needle}: {bad:?}");
+        }
+        let unknown = errors(&pair(r#"{ "peer": "z" }"#, "[]", "[]"));
+        assert!(
+            unknown.iter().any(|e| e.contains("cluster.standby.peer")),
+            "{unknown:?}"
+        );
+        // Without witnesses: a warning, not an error.
+        let bare = pair(r#"{ "peer": "b" }"#, "[]", "[]");
+        assert!(errors(&bare).is_empty(), "{bare:?}");
+        assert!(
+            bare.iter().any(|i| i.to_string().contains("no witnesses")),
+            "{bare:?}"
+        );
+        // Three nodes are not a pair.
+        let three_nodes = placed(
+            r#""standby": { "peer": "b", "witness": ["tcp://192.0.2.1:22"] },"#,
+            "[]",
+            "[]",
+        );
+        assert!(
+            errors(&three_nodes)
+                .iter()
+                .any(|e| e.contains("exactly two nodes")),
+            "{three_nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_udp_source_address_matches_the_family_of_the_destination() {
+        let stream = |source: &str| {
+            format!(
+                r#"[ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ],
+                  "outputs": [ {{ "type": "udp", "id": "mc", "address": "232.1.1.1", "port": 1234,
+                                 "source_address": "{source}" }} ] }} ]"#
+            )
+        };
+        let ok = pair(
+            r#"{ "peer": "b", "witness": ["tcp://192.0.2.1:22"] }"#,
+            "[]",
+            &stream("192.0.2.10"),
+        );
+        assert!(errors(&ok).is_empty(), "{ok:?}");
+        for bad in ["2001:db8::1", "239.1.1.1", "0.0.0.0"] {
+            let e = errors(&pair(r#"{ "peer": "b" }"#, "[]", &stream(bad)));
+            assert!(
+                e.iter().any(|m| m.contains("outputs[0].source_address")),
+                "{bad}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_output_standby_without_a_pair_is_a_warning() {
+        let streams = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+              "outputs": [ { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234, "standby": "always" } ] } ]"#;
+        let issues = placed(GROUPS, streams, "[]");
+        assert!(
+            issues
+                .iter()
+                .any(|i| !i.is_error() && i.to_string().contains("outputs[0].standby")),
+            "{issues:?}"
         );
     }
 

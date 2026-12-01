@@ -209,3 +209,11 @@ On the Linux test VM (4 cores, shared with other jobs), with debug builds:
   (the same as a recording of one input without switching). These two transcoders send different
   audio codecs (AAC and MP2): the PMT then changes on every switch, which a player that rereads
   the PMT handles and a decoder fixed on one codec does not.
+
+## Server failover
+
+Everything above is failover between the inputs of one stream on one server. To survive the loss of a whole server,
+run two servers as a hot-standby pair (`cluster.standby`): both run every stream, and the push outputs (multicast,
+modulators, SRT callers, RTMP and HTTP push, Simulcrypt) send only from the active one; when it fails, the other takes
+over within `dead_after_ms` (default 1.5 s). See [The hot-standby pair](cluster.md#the-hot-standby-pair), including
+what viewers see at a switch and how keepalived moves a virtual address along.

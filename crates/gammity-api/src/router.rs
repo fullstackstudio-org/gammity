@@ -249,6 +249,11 @@ pub fn router_with_api(
                 .route("/cluster/streams/{id}", get(routes::cluster::stream))
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
                 .route("/cluster/rebalance", post(routes::cluster::rebalance))
+                .route("/cluster/standby", get(routes::cluster::standby))
+                .route(
+                    "/cluster/standby/switch",
+                    post(routes::cluster::standby_switch),
+                )
                 .route("/servers", get(routes::servers::list))
                 .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))

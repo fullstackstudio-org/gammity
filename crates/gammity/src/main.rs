@@ -158,11 +158,20 @@ enum ClusterCommand {
         url: Option<String>,
         /// API token (any dashboard role) [env: GAMMITY_TOKEN]; create one with
         /// `gammity token create`.
-        #[arg(long, value_name = "TOKEN")]
+        #[arg(long, value_name = "TOKEN", conflicts_with = "token_file")]
         token: Option<String>,
+        /// Read the API token from this file (first line), for scripts such as a keepalived
+        /// `vrrp_script` that should not carry the token in their own config.
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
+        /// Exit with the role of this node of a hot-standby pair instead (for keepalived's
+        /// `vrrp_script`): 0 active, 3 passive, 4 undecided (deciding at start, or no
+        /// `cluster.standby`), 1 when the API could not be asked.
+        #[arg(long)]
+        exit_code: bool,
     },
 }
 
@@ -481,13 +490,28 @@ fn main() -> ExitCode {
                 config,
                 url,
                 token,
+                token_file,
                 json,
-            } => cli::cluster::status(&cli::cluster::StatusOptions {
-                config,
-                url,
-                token: token.or_else(|| std::env::var("GAMMITY_TOKEN").ok()),
-                json,
-            }),
+                exit_code,
+            } => {
+                let token = match token_file {
+                    Some(path) => match cli::cluster::read_token_file(&path) {
+                        Ok(t) => Some(t),
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            return ExitCode::from(1);
+                        }
+                    },
+                    None => token.or_else(|| std::env::var("GAMMITY_TOKEN").ok()),
+                };
+                cli::cluster::status(&cli::cluster::StatusOptions {
+                    config,
+                    url,
+                    token,
+                    json,
+                    exit_code,
+                })
+            }
         },
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),

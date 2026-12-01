@@ -79,6 +79,10 @@ pub struct WiringCtx<'a> {
     /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
     /// through. `None` for every other stream: its outputs are never gated.
     pub gates: Option<&'a gammity_core::gate::Gates>,
+    /// On a node of a hot-standby pair (task 15.12): the active gate the outputs that send
+    /// only on the active node (`outputs[].standby`, default for push outputs) send through.
+    /// A pair has no placement, so a stream never has both.
+    pub standby: Option<&'a gammity_core::gate::Gates>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -209,7 +213,7 @@ pub fn with_scramble(
 }
 
 /// Mixed into the fingerprint of a gated output.
-const GATED_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
+pub(crate) const GATED_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Fingerprint of an output: a hash of its canonical JSON. A change restarts the output.
 #[must_use]
@@ -657,11 +661,15 @@ pub fn build_stream(
                 // Push outputs of a placed stream send through the cluster's gate (task
                 // 15.7); whether an output is gated is part of its fingerprint, so an output
                 // that becomes gated restarts once with its gate.
-                let gate = match ctx.gates.filter(|_| output.is_push()) {
-                    Some(gates) => {
-                        gates.gate(&gammity_core::gate::Gates::key(&stream.id, output.id()))
-                    }
-                    None => gammity_core::gate::SendGate::open(),
+                // On a node of a hot-standby pair the outputs that send only on the active
+                // node send through the pair's active gate (task 15.12).
+                let key = gammity_core::gate::Gates::key(&stream.id, output.id());
+                let gate = if let Some(gates) = ctx.standby.filter(|_| output.active_only()) {
+                    gates.gate(&key)
+                } else if let Some(gates) = ctx.gates.filter(|_| output.is_push()) {
+                    gates.gate(&key)
+                } else {
+                    gammity_core::gate::SendGate::open()
                 };
                 let fingerprint = if gate.is_gated() {
                     stream_output_fingerprint(output, ctx.play) ^ GATED_SALT
@@ -1086,6 +1094,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             gates: None,
+            standby: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -1124,6 +1133,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             gates: None,
+            standby: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1198,6 +1208,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             gates: None,
+            standby: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1250,6 +1261,7 @@ mod tests {
                 link: None,
                 link_upstreams: &[],
                 gates: None,
+                standby: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1411,6 +1423,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             gates: None,
+            standby: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

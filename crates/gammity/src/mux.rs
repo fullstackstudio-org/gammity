@@ -290,6 +290,7 @@ pub fn build_mux(
     m: &Multiplex,
     config: &Config,
     play: &PlayRegistry,
+    standby: Option<&gammity_core::gate::Gates>,
     live_eit: impl Fn(&StreamId) -> Option<LiveEit>,
 ) -> MuxRunSpec {
     let mut warnings = Vec::new();
@@ -331,16 +332,31 @@ pub fn build_mux(
         .and_then(|f| crate::wiring::with_scramble(output, f))
         .map(|f| gammity_output::filter::with_filter(output, f))
         {
-            Ok(factory) => outputs.push(OutputSpec {
-                id: OutputId::new(output.id()),
+            Ok(factory) => {
+                // On a node of a hot-standby pair the outputs that send only on the active
+                // node send through the pair's active gate (task 15.12).
+                let gate = match standby.filter(|_| output.active_only()) {
+                    Some(gates) => gates.gate(&gammity_core::gate::Gates::key(
+                        &format!("mux:{}", m.id),
+                        output.id(),
+                    )),
+                    None => gammity_core::gate::SendGate::open(),
+                };
                 // A UDP output is paced at the mux bitrate: a new bitrate restarts it.
-                fingerprint: match output {
+                let mut fingerprint = match output {
                     Output::Udp(_) => output_fingerprint(output) ^ spec.bitrate_bps.rotate_left(17),
                     _ => output_fingerprint(output),
-                },
-                factory,
-                gate: gammity_core::gate::SendGate::open(),
-            }),
+                };
+                if gate.is_gated() {
+                    fingerprint ^= crate::wiring::GATED_SALT;
+                }
+                outputs.push(OutputSpec {
+                    id: OutputId::new(output.id()),
+                    fingerprint,
+                    factory,
+                    gate,
+                });
+            }
             Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),
                 reason,
@@ -495,7 +511,7 @@ mod tests {
         let c = config(CONFIG);
         let play = PlayRegistry::new(gammity_core::SessionRegistry::new());
         let handle = LiveEit::new();
-        let run = build_mux(&c.multiplexes[0], &c, &play, |id| {
+        let run = build_mux(&c.multiplexes[0], &c, &play, None, |id| {
             (id.as_str() == "a" || id.as_str() == "b").then(|| handle.clone())
         });
         assert_eq!(run.feeds.keys().collect::<Vec<_>>(), vec!["a"]);

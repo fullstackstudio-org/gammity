@@ -85,6 +85,13 @@ pub struct Engine {
     /// The send gates of the cluster (task 15.7): the push outputs of placed streams send
     /// through them. `None` outside a cluster.
     gates: Option<Arc<gammity_core::gate::Gates>>,
+    /// The active gate of a hot-standby pair (task 15.12): the outputs that send only on the
+    /// active node (`outputs[].standby`) send through it, and the Simulcrypt channels
+    /// connect only while it is active. `None` without `cluster.standby`.
+    standby: Option<(
+        Arc<gammity_core::gate::Gates>,
+        tokio::sync::watch::Receiver<bool>,
+    )>,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -175,6 +182,7 @@ impl Engine {
             config_path: None,
             link: None,
             gates: None,
+            standby: None,
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -263,6 +271,22 @@ impl Engine {
         self.gates = Some(gates);
     }
 
+    /// Sets the active gate of a hot-standby pair (task 15.12): the outputs that send only
+    /// on the active node send through `gates`, the Simulcrypt channels connect only while
+    /// `active` is `true`. Call it before the first [`Engine::apply`].
+    pub fn set_standby(
+        &mut self,
+        gates: Arc<gammity_core::gate::Gates>,
+        active: tokio::sync::watch::Receiver<bool>,
+    ) {
+        self.standby = Some((gates, active));
+    }
+
+    /// The active gate of the hot-standby pair, if any.
+    fn standby_gates(&self) -> Option<&gammity_core::gate::Gates> {
+        self.standby.as_ref().map(|(g, _)| g.as_ref())
+    }
+
     /// The transcoders (for the API and the `transcode` inputs).
     pub fn transcoders(&self) -> &gammity_transcode::TranscoderManager {
         &self.transcoders
@@ -321,6 +345,10 @@ impl Engine {
         match &self.simulcrypt {
             None if !config.cas.is_empty() => {
                 let service = gammity_cas::scramble::SimulcryptService::new();
+                if let Some((_, active)) = &self.standby {
+                    // A passive node of a standby pair keeps its ECMG channels closed.
+                    service.set_active(active.clone());
+                }
                 service.apply(&config.cas).await;
                 self.cas.set_simulcrypt(Some(service.clone()));
                 self.simulcrypt = Some(service);
@@ -526,7 +554,10 @@ impl Engine {
     async fn apply_muxes(&mut self, config: &Config) {
         let mut wanted = Vec::new();
         for m in config.multiplexes.iter().filter(|m| m.enabled) {
-            let mut run = crate::mux::build_mux(m, config, &self.play, |id| self.live_eit(id));
+            let mut run =
+                crate::mux::build_mux(m, config, &self.play, self.standby_gates(), |id| {
+                    self.live_eit(id)
+                });
             let stats = self.mux_ca.entry(m.id.clone()).or_default();
             let shown = crate::mux::apply_scrambling(&mut run, m, self.simulcrypt.as_ref(), stats);
             self.cas.set_mux_scramble(&m.id, shown);
@@ -604,6 +635,7 @@ impl Engine {
                 .gates
                 .as_deref()
                 .filter(|_| gammity_config::effective::is_placed(config, stream)),
+            standby: self.standby.as_ref().map(|(g, _)| g.as_ref()),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);
