@@ -116,6 +116,34 @@ enum Command {
         #[command(subcommand)]
         command: ClusterCommand,
     },
+    /// Read-only diagnostics of the host.
+    Doctor {
+        #[command(subcommand)]
+        command: DoctorCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DoctorCommand {
+    /// Check the host's network settings against what gammity's datapath wants.
+    ///
+    /// Reads /proc and /sys (and the qdiscs over rtnetlink); never changes anything and works
+    /// without root (what cannot be read is reported as skipped). Every finding has a severity,
+    /// the recommended value, the reason and the command that fixes it; see "Tuning guide" in
+    /// docs/perf.md. Exit code 2 when a critical item fails (with `--strict` 1 for warnings), 1
+    /// when the config file is invalid, else 0.
+    Net {
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Configuration file: with `settings.net.txtime` on, a missing fq qdisc is a warning
+        /// instead of information.
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Exit with 1 when there are warnings (critical items always exit 2).
+        #[arg(long)]
+        strict: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -437,6 +465,17 @@ fn main() -> ExitCode {
             report,
             report_format,
         }),
+        Command::Doctor { command } => match command {
+            DoctorCommand::Net {
+                json,
+                config,
+                strict,
+            } => cli::doctor::run_net(&cli::doctor::NetOptions {
+                json,
+                config: config.as_deref(),
+                strict,
+            }),
+        },
         Command::Cluster { command } => match command {
             ClusterCommand::Status {
                 config,

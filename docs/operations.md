@@ -961,3 +961,13 @@ and a NIC driver with NAPI busy polling.
 
 Both settings are read when a socket is opened: a change applies to outputs and inputs that start or restart
 afterwards.
+
+### Checking the host: `gammity doctor net`
+
+`gammity doctor net` (add `--json` for machines, `-c gammity.json` to judge the host against your `settings.net`) reads
+`/proc` and `/sys` and reports which host settings hold delivery back: socket buffer limits, input queues and drops,
+NIC queues, RPS and interrupt spread, the qdisc of every interface (is there an `fq` for `txtime`?), the multicast
+route, `rp_filter`, the IGMP version, CPU governor, clock source and the open-files limit. Each finding has a severity,
+the recommended value, the reason and the command that fixes it. It never changes anything and works without root.
+Exit code 2 when a critical item fails (`--strict`: 1 for warnings). The guide to the checks and to when `fq`,
+busy polling and larger rings help is in [perf.md](perf.md#tuning-guide-gammity-doctor-net-task-173).

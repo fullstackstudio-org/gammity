@@ -84,6 +84,8 @@ pub use icecast::{
     IcecastRegistry, IcyInterleaver, TitleSource,
 };
 pub use modulator::ModulatorFactory;
+#[cfg(target_os = "linux")]
+pub use net::interface_qdiscs;
 pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
     PreviewImage, PreviewParams, PreviewRegistry, PreviewRelay, PreviewReply, PreviewRuntime,

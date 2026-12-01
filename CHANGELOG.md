@@ -9,6 +9,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and
+  the qdiscs over rtnetlink) without root and reports, per check, a severity, what it found, the recommended value, why
+  it matters and the command that fixes it: `rmem_max`/`wmem_max`/`netdev_max_backlog`, packets dropped in the input
+  queues and by the NICs, NIC queues against CPU cores, RPS/XPS, interrupt spread, `fq` or `etf` per interface (a
+  warning when `-c <config>` has `settings.net.txtime` on), multicast route, `rp_filter`, IGMP version, CPU governor,
+  clock source and the open-files limit. `--json` prints the report as JSON, `--strict` also fails on warnings; the exit
+  code is 2 when a critical item fails. On other platforms every check is skipped. The guide to the checks, with the
+  measurements of task 17.1, is "Tuning guide" in docs/perf.md. The same report over the API and in the dashboard
+  (`GET /system/net`) is not part of this change.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups
