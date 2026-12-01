@@ -167,6 +167,9 @@ struct Inner {
     /// The secrets the keys were derived from (raw config values), to see a change.
     secrets_seen: std::sync::Mutex<SecretFields>,
     client: PeerClient,
+    /// The TLS client config of node-to-node requests without mutual TLS (pinned node
+    /// certificates or the system's trust).
+    pinning: Option<rustls::ClientConfig>,
     view: RwLock<ClusterView>,
     local: RwLock<Local>,
     started: Instant,
@@ -332,7 +335,17 @@ impl ClusterService {
             ),
             None => None,
         };
-        let client = PeerClient::new(CLUSTER, &cluster.id, tls)?;
+        // Without mutual TLS, node certificates are trusted by the system or pinned by
+        // their node entry's fingerprint (task 18.6).
+        let pinning = if tls.is_none() {
+            Some(crate::pairing::pin::cluster_config(store)?)
+        } else {
+            None
+        };
+        let client = match &pinning {
+            Some(config) => PeerClient::with_tls_config(CLUSTER, &cluster.id, config.clone())?,
+            None => PeerClient::new(CLUSTER, &cluster.id, tls)?,
+        };
         let endpoint = PeerEndpoint::new(
             PREFIX,
             Verifier::new(CLUSTER, &cluster.id),
@@ -366,6 +379,7 @@ impl ClusterService {
                 sealer,
                 secrets_seen: std::sync::Mutex::new(SecretFields::of(cluster)),
                 client,
+                pinning,
                 view: RwLock::new(view),
                 local: RwLock::new(Local::default()),
                 started: now,
@@ -554,6 +568,12 @@ impl ClusterService {
     #[must_use]
     pub fn client(&self) -> &PeerClient {
         &self.inner.client
+    }
+
+    /// The TLS client config of node-to-node requests without mutual TLS (task 18.6).
+    #[must_use]
+    pub fn pinning(&self) -> Option<&rustls::ClientConfig> {
+        self.inner.pinning.as_ref()
     }
 
     /// A signed request of `path` to node `peer` at `base_url`.

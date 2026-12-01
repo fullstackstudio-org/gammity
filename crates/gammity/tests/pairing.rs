@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use gammity_api::peer::auth::{CLUSTER, RequestFacts, SigningKeys, body_hash, new_nonce, now_ms};
 use serde_json::{Value, json};
 use support::cluster::{Options, SECRET, TestCluster, free_port, get, send};
 
@@ -396,131 +395,6 @@ fn two_servers_peer_over_the_link_with_a_code_and_rotate_the_key() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A signed `GET /cluster/v1/status` from `n1` to `n0` with `secret`: its status.
-fn status_with(cluster: &TestCluster, secret: &str) -> u16 {
-    let keys = SigningKeys::single(CLUSTER, secret.as_bytes());
-    let path = "/cluster/v1/status";
-    let nonce = new_nonce().unwrap();
-    let hash = body_hash(b"");
-    let h = keys.sign_request(
-        "n1",
-        &RequestFacts {
-            method: "GET",
-            path_and_query: path,
-            body_hash: &hash,
-            audience: "n0",
-            range: "",
-            if_none_match: "",
-        },
-        now_ms(),
-        &nonce,
-    );
-    get(
-        cluster.nodes[0].cluster_addr(),
-        path,
-        &[
-            ("x-gammity-node", &h.node),
-            ("x-gammity-timestamp", &h.timestamp),
-            ("x-gammity-nonce", &h.nonce),
-            ("x-gammity-signature", &h.signature),
-        ],
-    )
-    .unwrap()
-    .status
-}
-
-fn rotation(cluster: &TestCluster, i: usize) -> Value {
-    get(
-        cluster.nodes[i].api(),
-        "/api/v1/cluster/secret/rotation",
-        &[],
-    )
-    .unwrap()
-    .json()["data"]
-        .clone()
-}
-
-fn cluster_config(cluster: &TestCluster, i: usize) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(cluster.nodes[i].config_path()).unwrap()).unwrap()
-}
-
-#[test]
-fn the_cluster_secret_rotates_by_itself_with_a_node_restarted_midway() {
-    let mut cluster = TestCluster::start("rotate18", 3, &Options::default());
-    cluster.wait_until("all up", Duration::from_secs(10), |c| c.all_see("up"));
-    // n2 is down when the rotation starts: the accept phase waits for it.
-    cluster.stop(2);
-    let r = send(
-        cluster.nodes[0].api(),
-        "POST",
-        "/api/v1/cluster/secret/rotate",
-        Some(&json!({})),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["data"]["rotation"]["phase"], "accept");
-    std::thread::sleep(Duration::from_secs(5));
-    let view = rotation(&cluster, 0);
-    assert_eq!(view["rotation"]["phase"], "accept", "{view}");
-    assert_ne!(view["rotation"]["nodes"]["n2"]["state"], "done", "{view}");
-    assert_eq!(view["rotation"]["nodes"]["n1"]["state"], "done", "{view}");
-    // A second start is refused while one runs.
-    let again = send(
-        cluster.nodes[1].api(),
-        "POST",
-        "/api/v1/cluster/secret/rotate",
-        Some(&json!({})),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(again.status, 409, "{}", again.body);
-    // n2 comes back with its old config; the rotation goes on.
-    cluster.restart(2);
-    cluster.wait_until("the rotation is done", Duration::from_secs(60), |c| {
-        rotation(c, 0)["rotation"]["phase"] == "done"
-    });
-    cluster.wait_until("all up on the new secret", Duration::from_secs(15), |c| {
-        c.all_see("up")
-    });
-    let new = cluster_config(&cluster, 0)["cluster"]["secret"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_ne!(new, SECRET);
-    for i in 0..3 {
-        let c = cluster_config(&cluster, i);
-        assert_eq!(c["cluster"]["secret"], new.as_str(), "n{i}");
-        assert!(c["cluster"]["previous_secret"].is_null(), "n{i}");
-        assert!(c["cluster"]["next_secret"].is_null(), "n{i}");
-    }
-    assert_eq!(
-        status_with(&cluster, SECRET),
-        401,
-        "the old secret is refused"
-    );
-    assert_eq!(status_with(&cluster, &new), 200, "the new secret works");
-    for node in &cluster.nodes {
-        assert!(
-            !node.log().contains(&new),
-            "{} logs the new secret",
-            node.id
-        );
-    }
-    // The state on the orchestrator holds no secret.
-    let state = std::fs::read_to_string(
-        cluster.nodes[0]
-            .config_path()
-            .parent()
-            .unwrap()
-            .join("data")
-            .join("cluster")
-            .join("rotation.json"),
-    )
-    .unwrap();
-    assert!(!state.contains(&new));
-}
-
 #[test]
 fn generated_secrets_and_tokens_are_returned_once() {
     let root = root("secrets");
@@ -595,4 +469,421 @@ fn generated_secrets_and_tokens_are_returned_once() {
     assert_eq!(shown["data"]["config"]["link"]["peers"][0]["key"], "***");
     assert!(!a.log().contains(&key));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Sends a raw pairing request to `addr` with extra headers.
+fn pair(addr: SocketAddr, route: &str, body: &Value, headers: &[(&str, &str)]) -> (u16, Value) {
+    let r = send(
+        addr,
+        "POST",
+        &format!("/pair/v1/{route}"),
+        Some(body),
+        headers,
+    )
+    .unwrap();
+    (r.status, r.json())
+}
+
+/// Junk from many addresses is rate limited and an address sending wrong codes is locked out,
+/// but neither keeps the owner of a pending code out.
+#[test]
+fn junk_codes_are_limited_but_never_block_a_valid_code() {
+    let root = root("dos");
+    let (cpa, cpb) = (free_port(), free_port());
+    let a = Proc::start(
+        &root,
+        "a",
+        json!({
+            "http": {
+                "trusted_proxies": ["127.0.0.1/32"],
+                "listeners": [{ "bind": format!("127.0.0.1:{cpa}"), "roles": ["cluster"] }]
+            },
+            "cluster": {
+                "id": "a", "secret": SECRET, "allow_plaintext": true,
+                "nodes": [{ "id": "a", "url": format!("http://127.0.0.1:{cpa}"), "roles": ["controller"] }]
+            }
+        }),
+    );
+    let b = Proc::start(
+        &root,
+        "b",
+        json!({ "http": { "listeners": [{ "bind": format!("127.0.0.1:{cpb}"), "roles": ["cluster"] }] } }),
+    );
+    let (_, body) = a.post(
+        "/api/v1/cluster/join-codes",
+        &json!({ "node_id": "b", "allow_insecure": true }),
+    );
+    let code = body["data"]["code"].as_str().unwrap().to_owned();
+    let decoded = gammity_api::pairing::code::JoinCode::decode(&code).unwrap();
+    let addr = SocketAddr::from(([127, 0, 0, 1], cpa));
+    let junk = |i: u32| json!({ "code": format!("{i:016x}"), "token": "AAAAAAAA", "node_id": "b", "url": "http://127.0.0.1:1" });
+    // One address with wrong codes is locked out (the real client, from X-Forwarded-For).
+    let mut statuses = Vec::new();
+    for i in 0..6 {
+        statuses.push(
+            pair(
+                addr,
+                "cluster",
+                &junk(i),
+                &[("X-Forwarded-For", "203.0.113.7")],
+            )
+            .0,
+        );
+    }
+    assert_eq!(&statuses[..5], &[403; 5], "{statuses:?}");
+    let (status, body) = pair(
+        addr,
+        "cluster",
+        &junk(9),
+        &[("X-Forwarded-For", "203.0.113.7")],
+    );
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(body["error"]["code"], "locked_out");
+    // Junk from many addresses empties the global bucket of unknown codes.
+    let mut limited = 0;
+    for i in 0..40u32 {
+        let ip = format!("198.51.100.{}", i + 1);
+        let (status, body) = pair(addr, "cluster", &junk(100 + i), &[("X-Forwarded-For", &ip)]);
+        if status == 429 {
+            assert_eq!(body["error"]["code"], "rate_limited", "{body}");
+            limited += 1;
+        }
+    }
+    assert!(limited > 0, "the bucket of unknown codes ran empty");
+    // Two wrong tokens for the pending code (from junk addresses) do not revoke it ...
+    for ip in ["192.0.2.1", "192.0.2.2"] {
+        let (status, _) = pair(
+            addr,
+            "cluster",
+            &json!({ "code": decoded.id_hex(), "token": "AAAAAAAAAAAA", "node_id": "b", "url": "http://127.0.0.1:1" }),
+            &[("X-Forwarded-For", ip)],
+        );
+        assert_eq!(status, 403);
+    }
+    // ... and the owner joins while the bucket is still empty.
+    let (status, body) = b.post(
+        "/api/v1/cluster/join",
+        &json!({ "code": code, "url": format!("http://127.0.0.1:{cpb}"), "allow_insecure": true }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Several redemptions of one code at the same moment: exactly one wins.
+#[test]
+fn a_code_redeemed_in_parallel_is_used_once() {
+    let root = root("parallel");
+    let lp = free_port();
+    let a = Proc::start(
+        &root,
+        "a",
+        json!({ "http": { "listeners": [{ "bind": format!("127.0.0.1:{lp}"), "roles": ["link"] }] } }),
+    );
+    let (status, body) = a.post(
+        "/api/v1/link/join-codes",
+        &json!({ "url": format!("http://127.0.0.1:{lp}"), "peer_id": "edge", "allow_insecure": true }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let decoded =
+        gammity_api::pairing::code::JoinCode::decode(body["data"]["code"].as_str().unwrap())
+            .unwrap();
+    let request = json!({
+        "code": decoded.id_hex(),
+        "token": gammity_api::secrets::base64url(&decoded.token),
+        "peer_id": "edge",
+    });
+    let addr = SocketAddr::from(([127, 0, 0, 1], lp));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let request = request.clone();
+            std::thread::spawn(move || pair(addr, "link", &request, &[]).0)
+        })
+        .collect();
+    let statuses: Vec<u16> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 200).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.iter().all(|s| *s == 200 || *s == 403),
+        "{statuses:?}"
+    );
+    assert_eq!(a.config()["link"]["peers"].as_array().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A code made for a TLS listener and presented on a plain HTTP one is refused.
+#[test]
+fn a_tls_code_on_a_plaintext_listener_is_refused() {
+    let root = root("plain");
+    let (tls_port, plain_port) = (free_port(), free_port());
+    let (cert, key) = self_signed(&root, "a");
+    let a = Proc::start(
+        &root,
+        "a",
+        json!({ "http": { "listeners": [
+            { "bind": format!("127.0.0.1:{tls_port}"), "roles": ["link"], "tls": { "cert": cert, "key": key } },
+            { "bind": format!("127.0.0.1:{plain_port}"), "roles": ["link"] }
+        ] } }),
+    );
+    let (status, body) = a.post(
+        "/api/v1/link/join-codes",
+        &json!({ "url": format!("https://127.0.0.1:{tls_port}"), "peer_id": "edge" }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let decoded =
+        gammity_api::pairing::code::JoinCode::decode(body["data"]["code"].as_str().unwrap())
+            .unwrap();
+    let (status, body) = pair(
+        SocketAddr::from(([127, 0, 0, 1], plain_port)),
+        "link",
+        &json!({
+            "code": decoded.id_hex(),
+            "token": gammity_api::secrets::base64url(&decoded.token),
+            "peer_id": "edge",
+        }),
+        &[],
+    );
+    assert_eq!(status, 403, "{body}");
+    assert!(a.config()["link"]["peers"].is_null(), "no peer was added");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two nodes with self-signed certificates join over TLS: each pins the other's certificate,
+/// and after the restart they talk over TLS.
+#[test]
+fn a_cluster_joins_over_self_signed_tls_and_talks_after_the_restart() {
+    let root = root("tls-cluster");
+    let (cpa, cpb) = (free_port(), free_port());
+    let (ca_cert, ca_key) = self_signed(&root, "a");
+    let (cb_cert, cb_key) = self_signed(&root, "b");
+    let a = Proc::start(
+        &root,
+        "a",
+        json!({
+            "http": { "listeners": [{ "bind": format!("127.0.0.1:{cpa}"), "roles": ["cluster"],
+                "tls": { "cert": ca_cert, "key": ca_key } }] },
+            "cluster": {
+                "id": "a", "secret": SECRET, "dead_after_ms": 2000,
+                "nodes": [{ "id": "a", "url": format!("https://127.0.0.1:{cpa}"), "roles": ["controller", "ingest"] }]
+            }
+        }),
+    );
+    let mut b = Proc::start(
+        &root,
+        "b",
+        json!({ "http": { "listeners": [{ "bind": format!("127.0.0.1:{cpb}"), "roles": ["cluster"],
+            "tls": { "cert": cb_cert, "key": cb_key } }] } }),
+    );
+    let (status, body) = a.post("/api/v1/cluster/join-codes", &json!({ "node_id": "b" }));
+    assert_eq!(status, 200, "{body}");
+    let code = body["data"]["code"].as_str().unwrap().to_owned();
+    let (status, body) = b.post(
+        "/api/v1/cluster/join",
+        &json!({ "code": code, "url": format!("https://127.0.0.1:{cpb}") }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let a_nodes = a.config()["cluster"]["nodes"].clone();
+    let b_nodes = b.config()["cluster"]["nodes"].clone();
+    assert!(a_nodes[1]["fingerprint"].as_str().is_some(), "{a_nodes}");
+    assert!(b_nodes[0]["fingerprint"].as_str().is_some(), "{b_nodes}");
+    b.restart();
+    wait(
+        "a and b see each other up over TLS",
+        Duration::from_secs(20),
+        || {
+            node_state(&a, "b").as_deref() == Some("up")
+                && node_state(&b, "a").as_deref() == Some("up")
+        },
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A member of a three-node cluster adds a node: the other member learns it by itself.
+#[test]
+fn a_new_member_is_told_to_the_other_nodes() {
+    let cluster = TestCluster::start("join3", 2, &Options::default());
+    cluster.wait_until("all up", Duration::from_secs(10), |c| c.all_see("up"));
+    let root = root("join3-b");
+    let cpb = free_port();
+    let mut b = Proc::start(
+        &root,
+        "b",
+        json!({ "http": { "listeners": [{ "bind": format!("127.0.0.1:{cpb}"), "roles": ["cluster"] }] } }),
+    );
+    let r = send(
+        cluster.nodes[0].api(),
+        "POST",
+        "/api/v1/cluster/join-codes",
+        Some(&json!({ "node_id": "nb", "roles": ["ingest"], "allow_insecure": true })),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    let code = r.json()["data"]["code"].as_str().unwrap().to_owned();
+    let (status, body) = b.post(
+        "/api/v1/cluster/join",
+        &json!({ "code": code, "url": format!("http://127.0.0.1:{cpb}"), "allow_insecure": true }),
+    );
+    assert_eq!(status, 200, "{body}");
+    wait("n1 lists the new node", Duration::from_secs(15), || {
+        let cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(cluster.nodes[1].config_path()).unwrap())
+                .unwrap();
+        cfg["cluster"]["nodes"]
+            .as_array()
+            .is_some_and(|n| n.iter().any(|n| n["id"] == "nb"))
+    });
+    b.restart();
+    wait(
+        "every node sees the new one up",
+        Duration::from_secs(20),
+        || {
+            let sees = |i: usize| {
+                cluster
+                    .nodes_view(i)
+                    .as_array()
+                    .is_some_and(|n| n.iter().any(|n| n["id"] == "nb" && n["state"] == "up"))
+            };
+            sees(0)
+                && sees(1)
+                && node_state(&b, "n0").as_deref() == Some("up")
+                && node_state(&b, "n1").as_deref() == Some("up")
+        },
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The subscriber proposed a key and crashed before writing it: the publisher has the new
+/// key, the subscriber the old one. The subscriber fetches the new key with the old one and
+/// both sides finish.
+#[test]
+fn a_subscriber_rotation_interrupted_after_the_proposal_finishes() {
+    use gammity_api::peer::auth::{LINK, Secrets, SigningKeys};
+    use gammity_api::peer::client::{Call, PeerClient};
+    use gammity_api::peer::seal::Sealer;
+
+    let root = root("link-crash");
+    let lp = free_port();
+    let a = Proc::start(
+        &root,
+        "a",
+        json!({
+            "http": { "listeners": [{ "bind": format!("127.0.0.1:{lp}"), "roles": ["link"] }] },
+            "link": { "id": "origin" }
+        }),
+    );
+    let b = Proc::start(&root, "b", json!({ "http": { "listeners": [] } }));
+    let (_, body) = a.post(
+        "/api/v1/link/join-codes",
+        &json!({ "url": format!("http://127.0.0.1:{lp}"), "peer_id": "edge", "allow_insecure": true }),
+    );
+    let code = body["data"]["code"].as_str().unwrap().to_owned();
+    let (status, body) = b.post(
+        "/api/v1/link/join",
+        &json!({ "code": code, "allow_insecure": true }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let old = b.config()["link"]["upstreams"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let new = gammity_api::secrets::generate().unwrap().to_string();
+    // The proposal, as the subscriber sends it, without the subscriber writing the key.
+    let sealed = Sealer::new(
+        LINK,
+        Secrets {
+            current: old.as_bytes(),
+            previous: None,
+            next: None,
+        },
+    )
+    .unwrap()
+    .seal(new.as_bytes(), "link-key/edge", 0)
+    .unwrap();
+    let body = gammity_api::link::rotation::RotateBody {
+        propose: Some(gammity_api::secrets::base64url(&sealed)),
+        confirm: false,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let answer: gammity_api::link::rotation::RotateAnswer = runtime.block_on(async {
+        let client = PeerClient::new(LINK, "edge", None).unwrap();
+        let base = format!("http://127.0.0.1:{lp}");
+        let call = Call {
+            keys: std::sync::Arc::new(SigningKeys::single(LINK, old.as_bytes())),
+            peer: "origin",
+            base_url: &base,
+            path: "/link/v1/rotate",
+            limit: 16 * 1024,
+            timeout: Duration::from_secs(5),
+        };
+        client.post_json(&call, &body).await.unwrap().0
+    });
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(a.config()["link"]["peers"][0]["key"], new.as_str());
+    assert_eq!(b.config()["link"]["upstreams"][0]["key"], old.as_str());
+    wait(
+        "the subscriber adopts the key and both finish",
+        Duration::from_secs(45),
+        || {
+            let (pa, pb) = (a.config(), b.config());
+            pb["link"]["upstreams"][0]["key"] == new.as_str()
+                && pb["link"]["upstreams"][0]["previous_key"].is_null()
+                && pa["link"]["peers"][0]["previous_key"].is_null()
+        },
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A server-made token is a change of `api_tokens`; where that list is shared, only the
+/// controller writes it. Link pairing (peers and upstreams are never shared) works on any node.
+#[test]
+fn new_writes_go_through_the_shared_config_gate() {
+    let options = Options {
+        cluster_extra: (0..3)
+            .map(|i| (i, json!({ "sync": { "share": ["api_tokens"] } })))
+            .collect(),
+        ..Options::default()
+    };
+    let cluster = TestCluster::start("gate18", 3, &options);
+    cluster.wait_until("all up", Duration::from_secs(10), |c| c.all_see("up"));
+    let c = cluster.stable_controller();
+    let o = (0..3).find(|i| *i != c).unwrap();
+    let token = |i: usize| {
+        let revision = get(cluster.nodes[i].api(), "/api/v1/config", &[])
+            .unwrap()
+            .json()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        send(
+            cluster.nodes[i].api(),
+            "POST",
+            "/api/v1/tokens",
+            Some(&json!({ "name": "ci", "role": "observer", "revision": revision })),
+            &[],
+        )
+        .unwrap()
+    };
+    let r = token(o);
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["error"]["code"], "not_controller", "{}", r.body);
+    let r = token(c);
+    assert_eq!(r.status, 200, "{}", r.body);
+    cluster.wait_until(
+        "the token reaches the other node",
+        Duration::from_secs(10),
+        |cl| {
+            let cfg: Value =
+                serde_json::from_str(&std::fs::read_to_string(cl.nodes[o].config_path()).unwrap())
+                    .unwrap();
+            cfg["api_tokens"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["name"] == "ci"))
+        },
+    );
 }

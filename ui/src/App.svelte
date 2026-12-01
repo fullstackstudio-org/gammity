@@ -13,6 +13,7 @@
   import Banners from './lib/components/Banners.svelte';
   import Rail from './lib/components/Rail.svelte';
   import Toasts from './lib/components/Toasts.svelte';
+  import GeneratedSecrets from './lib/components/GeneratedSecrets.svelte';
   import Epg from './pages/Epg.svelte';
   import Logs from './pages/Logs.svelte';
   import Mosaic from './pages/Mosaic.svelte';
@@ -180,6 +181,7 @@
 {/if}
 
 <Toasts />
+<GeneratedSecrets />
 
 <style>
   .shell {

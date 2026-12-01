@@ -1123,7 +1123,10 @@ Admin. The rotation of the cluster secret run by this node ([cluster.md](cluster
 `rotation` (`null`, or `id`, `hash`, `phase` = `accept` / `sign` / `retire` / `abort` / `done` / `aborted`,
 `started_ms`, `phase_started_ms`, `finished_ms`, `started_by`, `nodes` = per node `{ state, error, at_ms, attempts }`,
 `skipped`), `can_start`, `blocked`, `can_force`, `can_abort`, `local` (`single`, `accepting`, `retiring`). Every
-route answers the view; refusals are `409 rotation_refused` with the reason.
+route answers the view; refusals are `409 rotation_refused` with the reason. The view also has `can_reset` and
+`controller`: a rotation starts only on the controller, and `POST /api/v1/cluster/secret/rotation/reset` drops a leftover
+`next_secret`/`previous_secret` of this node (a lost rotation). A rotation is hygiene, not leak recovery
+([cluster.md](cluster.md#rotating-the-secret)).
 
 `POST /api/v1/link/peers/{id}/rotate`, `POST /api/v1/link/upstreams/{id}/rotate`
 
@@ -1492,7 +1495,9 @@ node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}
 
 `/pair/v1/...` is pairing with a join code, without a signature (the code is the credential): `POST /pair/v1/cluster`
 on listeners with the `cluster` role, `POST /pair/v1/link` on listeners with the `link` role, `GET /pair/v1/hello`.
-Wrong codes are answered `403 invalid_code` and count towards a lockout (`429 locked_out` with `Retry-After`).
+Wrong codes are answered `403 invalid_code` and count towards a lockout of the address (`429 locked_out` with
+`Retry-After`; the address is the real client, after `http.trusted_proxies`). Requests naming no pending code share a
+global rate limit (`429 rate_limited`); a request naming a pending code is never limited globally.
 
 The test and probe routes (`POST /softcams/test`, `POST /epg/sources/test`, `POST /auth/backends/test`,
 `POST /link/peers/test`, `POST /link/upstreams/test`, `POST /monitoring/test`, `POST /inputs/probe`,

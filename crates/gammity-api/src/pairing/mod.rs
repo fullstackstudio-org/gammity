@@ -117,7 +117,7 @@ pub fn now_ms() -> u64 {
 
 /// A new code of `kind` for `target`, stored on this node; the text is returned once.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn make_code(
+pub(crate) async fn make_code(
     api: &ApiState,
     kind: CodeKind,
     target: &str,
@@ -159,7 +159,12 @@ pub(crate) fn make_code(
         note: None,
         failures: 0,
     };
-    api.pairing().store(api).add(entry.clone(), now)?;
+    {
+        let (api2, stored) = (api.clone(), entry.clone());
+        tokio::task::spawn_blocking(move || api2.pairing().store(&api2).add(stored, now))
+            .await
+            .map_err(|_| "the code could not be stored".to_owned())??;
+    }
     api.audit().event(
         "pairing.code_create",
         Some(target),
@@ -284,19 +289,50 @@ where
     for _ in 0..5 {
         let store = api.config().clone();
         let revision = store.revision();
+        let tag = gammity_config::SharedTag::default();
         let meta = MutationMeta {
             actor: crate::routes::mutate::actor_label().or_else(|| Some(name.to_owned())),
             source: VersionSource::Api,
-            shared: gammity_config::SharedTag::default(),
+            shared: tag.clone(),
         };
         let f = Arc::clone(&mutate);
+        let cluster = api.cluster().cloned();
+        let gate_cluster = cluster.clone();
+        let gate_actor = meta.actor.clone();
+        let committed: Arc<std::sync::Mutex<Option<crate::cluster::shared_store::SharedRev>>> =
+            Arc::default();
+        let gate_committed = Arc::clone(&committed);
         let result = tokio::task::spawn_blocking(move || {
-            store.apply_mutation_as(&meta, revision.as_str(), |c| f(c))
+            // The same gate as every API change (task 15.3): a change of shared parts is
+            // refused on a node that is not the controller (`not_controller`), and committed
+            // as a shared revision on the controller.
+            store.apply_mutation_as(&meta, revision.as_str(), |c| {
+                let Some(cluster) = gate_cluster else {
+                    return f(c);
+                };
+                let before = c.clone();
+                let prepared = cluster.shared().prepare(&cluster, c)?;
+                f(c)?;
+                if let Some(rev) = cluster.shared_gate(&before, c, gate_actor, &prepared)? {
+                    tag.set(rev.to_string());
+                    *gate_committed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rev);
+                }
+                Ok(())
+            })
         })
         .await
         .map_err(|_| MutationError::Io("the change could not be carried out".to_owned()))?;
+        let committed = committed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         match result {
             Ok(applied) => {
+                if let (Some(c), Some(rev)) = (&cluster, committed) {
+                    c.shared().mark_applied(rev, applied.revision.clone());
+                }
                 if Arc::ptr_eq(&applied.before, &applied.after) {
                     return Ok(());
                 }
@@ -325,6 +361,11 @@ where
                 }
                 return Ok(());
             }
+            // Committed cluster-wide already: the controller applies it itself; never again.
+            Err(e) if committed.is_some() => {
+                tracing::error!("a change committed cluster-wide could not be written here: {e:?}");
+                return Ok(());
+            }
             Err(MutationError::Conflict { .. }) => {}
             Err(e) => return Err(e),
         }
@@ -334,6 +375,32 @@ where
         "busy",
         "the config kept changing; try again",
     ))
+}
+
+/// Whether `e` says the change touches shared config and this node is not the controller.
+#[must_use]
+pub fn is_not_controller(e: &MutationError) -> bool {
+    matches!(e, MutationError::Rejected { code, .. } if code == "not_controller")
+}
+
+/// The API answer of a failed write: `409 not_controller` naming the controller, else
+/// `status code` with the message.
+pub(crate) fn write_failed(
+    api: &ApiState,
+    e: &MutationError,
+    status: StatusCode,
+    code: &str,
+    prefix: &str,
+) -> Response {
+    if is_not_controller(e) {
+        return crate::routes::mutate::not_controller_response(
+            api,
+            &format!(
+                "{prefix}this part of the config is shared in the cluster: do this on the controller"
+            ),
+        );
+    }
+    crate::router::fail(status, code, &format!("{prefix}{}", describe_error(e)), &[])
 }
 
 /// A mutation error as one line for people.
@@ -410,14 +477,25 @@ impl std::fmt::Debug for PairProof {
     }
 }
 
-fn client_ip(request: &Request) -> Option<IpAddr> {
-    request
+/// The real client of a request: the TCP peer, or the forwarded client when the peer is in
+/// `http.trusted_proxies` (as for the play routes).
+fn client_ip(api: &ApiState, request: &Request) -> Option<IpAddr> {
+    let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip().to_canonical())
+        .map(|c| c.0);
+    api.auth().client_ip(peer, request.headers())
 }
 
-/// Checks the lockout, reads the body, redeems the code. On success: the code entry and the
+fn too_many(code: &str, message: &str, wait: std::time::Duration) -> Response {
+    let mut r = refusal(StatusCode::TOO_MANY_REQUESTS, code, message);
+    if let Ok(v) = axum::http::HeaderValue::from_str(&wait.as_secs().max(1).to_string()) {
+        r.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
+    }
+    r
+}
+
+/// Checks the limits, reads the body, redeems the code. On success: the code entry and the
 /// body; on failure the ready answer.
 pub(crate) async fn admit<T: serde::de::DeserializeOwned>(
     api: &ApiState,
@@ -426,22 +504,18 @@ pub(crate) async fn admit<T: serde::de::DeserializeOwned>(
     proof: impl Fn(&T) -> &PairProof,
     who: impl Fn(&T) -> String,
 ) -> Result<(CodeEntry, T, Option<IpAddr>), Response> {
-    let ip = client_ip(&request);
+    let ip = client_ip(api, &request);
     let tls = request
         .extensions()
         .get::<crate::tls::ListenerTls>()
         .is_some();
     let lockout = api.pairing().lockout();
     if let Err(wait) = lockout.check(ip, Instant::now()) {
-        let mut r = refusal(
-            StatusCode::TOO_MANY_REQUESTS,
+        return Err(too_many(
             "locked_out",
-            "too many wrong join codes: try again later",
-        );
-        if let Ok(v) = axum::http::HeaderValue::from_str(&wait.as_secs().max(1).to_string()) {
-            r.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
-        }
-        return Err(r);
+            "too many wrong join codes from this address: try again later",
+            wait,
+        ));
     }
     let body = axum::body::to_bytes(request.into_body(), BODY_LIMIT)
         .await
@@ -459,6 +533,20 @@ pub(crate) async fn admit<T: serde::de::DeserializeOwned>(
             "malformed pairing request",
         )
     })?;
+    // A request that names a pending code is never limited globally (three wrong tokens
+    // revoke that code); everything else shares one bucket.
+    if !api
+        .pairing()
+        .store(api)
+        .is_pending(&proof(&parsed).code, now_ms())
+        && let Err(wait) = lockout.take_unknown(Instant::now())
+    {
+        return Err(too_many(
+            "rate_limited",
+            "too many pairing requests with unknown codes: try again shortly",
+            wait,
+        ));
+    }
     let p = proof(&parsed);
     let token = crate::secrets::base64url_decode(&p.token).unwrap_or_default();
     let now = now_ms();
@@ -467,10 +555,16 @@ pub(crate) async fn admit<T: serde::de::DeserializeOwned>(
         ip.map_or_else(|| "?".to_owned(), |i| i.to_string()),
         who(&parsed)
     );
-    let result = api
-        .pairing()
-        .store(api)
-        .redeem(&p.code, &token, kind, &who_text, now);
+    let result = {
+        let (api2, id, who2) = (api.clone(), p.code.clone(), who_text.clone());
+        tokio::task::spawn_blocking(move || {
+            api2.pairing()
+                .store(&api2)
+                .redeem(&id, &token, kind, &who2, now)
+        })
+        .await
+        .unwrap_or(Err(RedeemError::Io))
+    };
     let refused = |reason: &str| {
         lockout.fail(ip, Instant::now());
         api.audit().event(
@@ -670,4 +764,43 @@ pub(crate) fn read_code(
         ));
     }
     Ok(code)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn code(expires_s: u64, url: &str, fingerprint: Option<[u8; 32]>) -> String {
+        JoinCode {
+            kind: CodeKind::Link,
+            id: [1; code::ID_BYTES],
+            token: [2; code::TOKEN_BYTES],
+            expires_s,
+            fingerprint,
+            target: "peer-1".to_owned(),
+            url: url.to_owned(),
+        }
+        .encode()
+    }
+
+    #[test]
+    fn the_joining_side_checks_expiry_kind_and_transport() {
+        let later = now_ms() / 1000 + 600;
+        let ok = code(later, "https://a.example:8443", Some([7; 32]));
+        assert!(read_code(&ok, CodeKind::Link, false).is_ok());
+        let expired = code(now_ms() / 1000 - 1, "https://a.example:8443", Some([7; 32]));
+        let r = read_code(&expired, CodeKind::Link, false).unwrap_err();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            read_code(&ok, CodeKind::Cluster, false)
+                .unwrap_err()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let plain = code(later, "http://a.example:8080", None);
+        assert!(read_code(&plain, CodeKind::Link, false).is_err());
+        assert!(read_code(&plain, CodeKind::Link, true).is_ok());
+        assert!(read_code("gmj1-garbage", CodeKind::Link, true).is_err());
+    }
 }

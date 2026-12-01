@@ -270,6 +270,19 @@ impl PeerClient {
     /// A client that accepts only the server certificate with the SHA-256 `fingerprint`
     /// (a link upstream paired with a join code, task 18.6).
     pub fn pinned(domain: Domain, own_id: &str, fingerprint: [u8; 32]) -> Result<Self, String> {
+        Self::with_tls_config(
+            domain,
+            own_id,
+            crate::pairing::pin::pinned_config(fingerprint)?,
+        )
+    }
+
+    /// A client with its own TLS client config (the pinning cluster client, task 18.6).
+    pub fn with_tls_config(
+        domain: Domain,
+        own_id: &str,
+        tls: rustls::ClientConfig,
+    ) -> Result<Self, String> {
         let mut client = Self::with_server_ca(domain, own_id, None, None)?;
         let agent = format!(
             "gammity-{}/{}",
@@ -282,7 +295,7 @@ impl PeerClient {
             .redirect(reqwest::redirect::Policy::none())
             .pool_idle_timeout(Duration::from_secs(30))
             .http1_only()
-            .tls_backend_preconfigured(crate::pairing::pin::pinned_config(fingerprint)?)
+            .tls_backend_preconfigured(tls)
             .build()
             .map_err(|e| format!("cannot build the peer HTTP client: {}", e.without_url()))?;
         Ok(client)

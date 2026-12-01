@@ -137,6 +137,106 @@ pub fn pinned_config(fingerprint: [u8; 32]) -> Result<rustls::ClientConfig, Stri
     Ok(config)
 }
 
+/// The certificate check of the cluster client without mutual TLS (task 18.6): a certificate
+/// whose fingerprint a node entry names (`cluster.nodes[].fingerprint`, read live from the
+/// running config) is accepted, any other must be trusted by the system.
+pub struct ClusterVerifier {
+    store: gammity_config::ConfigStore,
+    system: Arc<dyn ServerCertVerifier>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl std::fmt::Debug for ClusterVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClusterVerifier")
+    }
+}
+
+impl ClusterVerifier {
+    fn pinned(&self, der: &[u8]) -> bool {
+        let fp = der_fingerprint(der);
+        self.store.config().cluster.as_ref().is_some_and(|c| {
+            c.nodes
+                .iter()
+                .filter_map(|n| n.fingerprint.as_deref().and_then(parse_fingerprint))
+                .any(|p| ct_eq(&p, &fp))
+        })
+    }
+}
+
+impl ServerCertVerifier for ClusterVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if self.pinned(end_entity) {
+            return Ok(ServerCertVerified::assertion());
+        }
+        self.system
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// The rustls client config of the cluster client without mutual TLS: pinned node
+/// certificates or the system's trust.
+pub fn cluster_config(store: &gammity_config::ConfigStore) -> Result<rustls::ClientConfig, String> {
+    crate::auth::backend::install_crypto_provider();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let system = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
+        .map_err(|e| format!("cannot set up TLS: {e}"))?;
+    let verifier = ClusterVerifier {
+        store: store.clone(),
+        system: Arc::new(system),
+        provider: Arc::clone(&provider),
+    };
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("cannot set up TLS: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 /// An HTTP client for the pairing request: pinned to `fingerprint` for `https://`, plain for
 /// an `http://` URL (only allowed when both sides said so). No redirects, short timeouts.
 pub fn client(fingerprint: Option<[u8; 32]>, timeout: Duration) -> Result<reqwest::Client, String> {

@@ -532,6 +532,12 @@ export interface ClusterNode {
   api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
+  /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
+   * hex digits, `:` between the bytes allowed). Filled in by joining with a join code
+   * (task 18.6): the cluster client accepts that certificate from any node even when the
+   * system does not trust it (a self-signed one); a certificate the system trusts is
+   * accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`. */
+  fingerprint?: string | null;
   /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
   id: string;
   /** Base URL viewers use to reach the node (redirects of the balancer and of catch-up);

@@ -254,8 +254,15 @@ signed the request, so it is not readable on the wire even over plain HTTP):
   writes it and confirms.
 
 The state of a rotation is the config itself (`previous_key` on either side, shown as `rotating` in
-`GET /api/v1/link`), so a restart of either side in the middle simply goes on. Keys from `${env:NAME}` are rotated by
-hand:
+`GET /api/v1/link`), so a restart of either side in the middle simply goes on. When the subscriber switches to the new
+key its connection to the upstream starts again, so running pulls from that upstream pause for a moment (a reconnect,
+typically under a second) once per rotation.
+
+**A rotation is hygiene, not leak recovery:** whoever holds the old key can fetch the new one (it is sealed with the old
+key). After a leak, remove the peer on the publisher **and** the upstream on the subscriber, then pair again with a new
+join code.
+
+Keys from `${env:NAME}` are rotated by hand:
 
 1. Set the new key as `key` and the old one as `previous_key` on the publisher. Both are accepted; an answer is
    signed with the key that verified its request.

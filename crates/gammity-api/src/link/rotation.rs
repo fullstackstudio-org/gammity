@@ -456,9 +456,13 @@ pub async fn rotate_upstream(api: &ApiState, id: &str) -> Result<(), String> {
         ));
     }
     adopt_key(api, id, &current, &new, "link.upstream_rotate").await?;
-    if let Err(e) = finish(api, id).await {
-        tracing::info!(upstream = %id, "the new key is written; confirming it later: {e}");
-    }
+    // Confirmed in the background (and again by the subscriber's loop until it works).
+    let (api, id) = (api.clone(), id.to_owned());
+    tokio::spawn(async move {
+        if let Err(e) = finish(&api, &id).await {
+            tracing::info!(upstream = %id, "the new key is written; confirming it later: {e}");
+        }
+    });
     Ok(())
 }
 

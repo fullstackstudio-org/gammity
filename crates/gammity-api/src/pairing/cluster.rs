@@ -160,11 +160,24 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
     };
     let roles = body.roles.unwrap_or_else(|| vec![ClusterRole::Deliver]);
     if roles.contains(&ClusterRole::Controller) {
+        // Pending codes for controllers count too: each of them may be used.
+        let pending_controllers = api
+            .pairing()
+            .store(&api)
+            .list(super::now_ms())
+            .iter()
+            .filter(|c| {
+                c.kind == CodeKind::Cluster
+                    && c.state == super::store::CodeState::Pending
+                    && scope_has_controller(&c.scope)
+            })
+            .count();
         let candidates = cluster
             .nodes
             .iter()
             .filter(|n| n.has_role(ClusterRole::Controller))
             .count()
+            + pending_controllers
             + 1;
         if !matches!(candidates, 1 | 3 | 5) {
             return fail(
@@ -207,10 +220,18 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
         body.expires_in_s.unwrap_or(super::DEFAULT_EXPIRES_S),
         body.allow_insecure,
         scope,
-    ) {
+    )
+    .await
+    {
         Ok((code, _)) => no_store(ok(&api, &CodeCreated::of(&code))),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, "code_failed", &e, &[]),
     }
+}
+
+fn scope_has_controller(scope: &Value) -> bool {
+    scope["roles"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|v| v == "controller"))
 }
 
 /// Marks an answer that carries a code or a secret as not to be cached.
@@ -245,6 +266,10 @@ pub(crate) struct JoinRequest {
     play_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_url: Option<String>,
+    /// The SHA-256 of the certificate of the joining node's cluster listener (`AA:BB:...`),
+    /// for an `https://` url: the member pins it (`cluster.nodes[].fingerprint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
     /// gammity version of the joining node.
     #[serde(default)]
     version: String,
@@ -320,6 +345,24 @@ pub(crate) async fn serve_join(api: ApiState, request: Request) -> Response {
             "this server left the cluster",
         );
     };
+    if scope_has_controller(&entry.scope) {
+        let candidates = service
+            .current()
+            .nodes
+            .iter()
+            .filter(|n| n.has_role(ClusterRole::Controller))
+            .count()
+            + 1;
+        if !matches!(candidates, 1 | 3 | 5) {
+            return refuse(
+                StatusCode::CONFLICT,
+                "controller_count",
+                &format!(
+                    "with this node {candidates} nodes would have the controller role: a cluster needs 1, 3 or 5"
+                ),
+            );
+        }
+    }
     let mut node = json!({
         "id": body.node_id,
         "url": body.url.trim_end_matches('/'),
@@ -332,6 +375,14 @@ pub(crate) async fn serve_join(api: ApiState, request: Request) -> Response {
         ),
         ("play_url", body.play_url.clone().map(Value::String)),
         ("api_url", body.api_url.clone().map(Value::String)),
+        (
+            "fingerprint",
+            body.fingerprint
+                .as_deref()
+                .filter(|_| body.url.starts_with("https://"))
+                .and_then(super::pin::parse_fingerprint)
+                .map(|fp| Value::String(super::code::fingerprint_text(&fp))),
+        ),
     ] {
         if let Some(v) = value {
             node[key] = v;
@@ -464,7 +515,7 @@ pub(crate) async fn apply_member_add(
 }
 
 /// `POST /api/v1/cluster/join` (on the joining node B).
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JoinBody {
     /// The join code from A.
@@ -478,6 +529,15 @@ struct JoinBody {
     /// Allow pairing over plain HTTP (both sides must allow it).
     #[serde(default)]
     allow_insecure: bool,
+}
+
+impl std::fmt::Debug for JoinBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinBody")
+            .field("code", &"***")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What `POST /api/v1/cluster/join` answers.
@@ -546,6 +606,12 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
+    // This node's certificate, for the member to pin (so the nodes talk over TLS even with
+    // self-signed certificates).
+    let own_fingerprint = match listener_fingerprint(&config, &body.url, ListenerRole::Cluster) {
+        Ok(f) => f,
+        Err(e) => return fail(StatusCode::BAD_REQUEST, "no_tls_listener", &e, &[]),
+    };
     let request = JoinRequest {
         proof: PairProof {
             code: code.id_hex(),
@@ -555,13 +621,14 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
         url: body.url.trim_end_matches('/').to_owned(),
         play_url: body.play_url.filter(|s| !s.is_empty()),
         api_url: body.api_url.filter(|s| !s.is_empty()),
+        fingerprint: own_fingerprint.as_ref().map(super::code::fingerprint_text),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     };
     let answer: JoinAnswer = match call_a(&code, "cluster", &request).await {
         Ok(a) => a,
         Err(e) => return e.response(),
     };
-    let cluster: Cluster = match serde_json::from_value(answer.cluster) {
+    let mut cluster: Cluster = match serde_json::from_value(answer.cluster) {
         Ok(c) => c,
         Err(e) => {
             return fail(
@@ -579,6 +646,17 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
             "the other server answered for another node id",
             &[],
         );
+    }
+    // The member's certificate is the one of the code: pin it.
+    if let Some(fp) = code
+        .fingerprint
+        .filter(|_| code.url.starts_with("https://"))
+    {
+        for n in &mut cluster.nodes {
+            if n.url.trim_end_matches('/') == code.url && n.fingerprint.is_none() {
+                n.fingerprint = Some(super::code::fingerprint_text(&fp));
+            }
+        }
     }
     let nodes = cluster.nodes.len();
     let node_id = cluster.id.clone();

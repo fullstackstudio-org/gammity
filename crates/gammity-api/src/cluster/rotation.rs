@@ -47,6 +47,19 @@ pub const TICK: Duration = Duration::from_secs(2);
 /// How long a phase must have run before an administrator may skip the nodes that did not
 /// confirm.
 pub const FORCE_AFTER: Duration = Duration::from_secs(60);
+/// [`FORCE_AFTER`]; with the cargo feature `test-faults` the environment variable
+/// `GAMMITY_TEST_ROTATION_FORCE_AFTER_MS` shortens it (integration tests only).
+fn force_after() -> Duration {
+    #[cfg(feature = "test-faults")]
+    if let Some(ms) = std::env::var("GAMMITY_TEST_ROTATION_FORCE_AFTER_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    FORCE_AFTER
+}
+
 /// What the sealed secret is called (associated data of the seal).
 const SEAL_KIND: &str = "cluster-secret";
 
@@ -182,6 +195,12 @@ pub struct RotationView {
     /// What the secrets of this node are now: `"single"`, `"accepting"` (a `next_secret`) or
     /// `"retiring"` (a `previous_secret`).
     pub local: &'static str,
+    /// This node holds a `next_secret` or `previous_secret` that no rotation it runs explains
+    /// (a rotation of another node that was lost): it can be reset here
+    /// (`POST .../rotation/reset`).
+    pub can_reset: bool,
+    /// The controller, where rotations are started (`null` while none is known).
+    pub controller: Option<String>,
 }
 
 /// A step a node is asked to take.
@@ -196,6 +215,8 @@ pub enum Op {
     Retire,
     /// Drop `next_secret`.
     Abort,
+    /// Change nothing: report the state of the secrets (`next_hash`, `previous`).
+    Probe,
 }
 
 /// The body of `POST /cluster/v1/secret`.
@@ -221,6 +242,12 @@ pub struct OpAnswer {
     /// Why not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `probe`: SHA-256 of the node's `next_secret`, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_hash: Option<String>,
+    /// `probe`: the node has a `previous_secret`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previous: bool,
 }
 
 impl OpAnswer {
@@ -230,13 +257,31 @@ impl OpAnswer {
         match r {
             Ok(()) => Self {
                 ok: true,
-                error: None,
+                ..Self::default()
             },
             Err(e) => Self {
                 ok: false,
                 error: Some(e),
+                ..Self::default()
             },
         }
+    }
+}
+
+/// What a node's secrets are, for a probe.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Probed {
+    next_hash: Option<String>,
+    previous: bool,
+}
+
+fn probe_local(cluster: &Cluster) -> Probed {
+    Probed {
+        next_hash: cluster
+            .next_secret
+            .as_ref()
+            .map(|n| hash_of(n).unwrap_or_else(|| "env".to_owned())),
+        previous: cluster.previous_secret.is_some(),
     }
 }
 
@@ -246,7 +291,13 @@ pub struct Rotation {
     path: PathBuf,
     state: Mutex<Option<RotationState>>,
     wake: tokio::sync::Notify,
+    /// Rotations aborted here (newest last, a few): a late `accept` of one is refused.
+    aborted: Mutex<Vec<u64>>,
+    aborted_path: PathBuf,
 }
+
+/// Most aborted rotation ids remembered.
+const ABORTED_KEPT: usize = 16;
 
 fn hash_of(secret: &Secret) -> Option<String> {
     secret.literal().map(|s| sha256_hex(s.as_bytes()))
@@ -264,10 +315,36 @@ impl Rotation {
         let state = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
+        let aborted_path = data_dir.join("cluster").join("rotation-aborted.json");
+        let aborted = std::fs::read(&aborted_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         Self {
             path,
             state: Mutex::new(state),
             wake: tokio::sync::Notify::new(),
+            aborted: Mutex::new(aborted),
+            aborted_path,
+        }
+    }
+
+    fn was_aborted(&self, id: u64) -> bool {
+        self.aborted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&id)
+    }
+
+    fn note_aborted(&self, id: u64) {
+        let mut list = self.aborted.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list.contains(&id) {
+            list.push(id);
+            let excess = list.len().saturating_sub(ABORTED_KEPT);
+            list.drain(..excess);
+            if let Ok(bytes) = serde_json::to_vec(&*list) {
+                let _ = crate::pairing::store::write_private(&self.aborted_path, &bytes);
+            }
         }
     }
 
@@ -277,15 +354,10 @@ impl Rotation {
 
     fn persist(&self, state: &RotationState) {
         let write = || -> std::io::Result<()> {
-            if let Some(dir) = self.path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = self.path.with_extension("json.tmp");
-            std::fs::write(
-                &tmp,
-                serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?,
-            )?;
-            std::fs::rename(&tmp, &self.path)
+            crate::pairing::store::write_private(
+                &self.path,
+                &serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?,
+            )
         };
         if let Err(e) = write() {
             tracing::warn!(file = %self.path.display(), "cannot keep the state of the secret rotation: {e}");
@@ -300,19 +372,25 @@ impl Rotation {
 
     /// What the API shows.
     #[must_use]
-    pub fn view(&self, cluster: &Cluster) -> RotationView {
+    pub fn view(&self, service: &ClusterService) -> RotationView {
+        let cluster = &service.current();
         let state = self.state();
         let active = state.as_ref().is_some_and(|s| s.phase.active());
+        let controller = service.controller().info().id;
         let blocked = if active {
             Some("a rotation is running".to_owned())
+        } else if let Some(why) = controller_blocker(service) {
+            Some(why)
         } else {
             start_blocker(cluster)
         };
+        let can_reset =
+            !active && (cluster.next_secret.is_some() || cluster.previous_secret.is_some());
         let can_force = state.as_ref().is_some_and(|s| {
             s.phase.active()
                 && s.nodes.values().any(|n| !n.finished())
                 && now_ms().saturating_sub(s.phase_started_ms)
-                    >= u64::try_from(FORCE_AFTER.as_millis()).unwrap_or(u64::MAX)
+                    >= u64::try_from(force_after().as_millis()).unwrap_or(u64::MAX)
         });
         let can_abort = state.as_ref().is_some_and(|s| s.phase == Phase::Accept);
         let local = if cluster.next_secret.is_some() {
@@ -329,7 +407,43 @@ impl Rotation {
             can_force,
             can_abort,
             local,
+            can_reset,
+            controller,
         }
+    }
+
+    /// Drops a `next_secret` or `previous_secret` of this node that no running rotation of
+    /// its own explains (a rotation whose orchestrator lost its state). A `previous_secret`
+    /// is only dropped once every other node signs with the current secret, so the caller is
+    /// told to check that first; both are written through the config write path.
+    pub async fn reset_local(
+        &self,
+        api: &ApiState,
+        service: &ClusterService,
+    ) -> Result<(), String> {
+        if self.state().is_some_and(|s| s.phase.active()) {
+            return Err(
+                "a rotation run by this node is going on: abort it or let it finish".to_owned(),
+            );
+        }
+        let own = service.inner.own_id.clone();
+        let result = write_config(
+            api,
+            "rotation",
+            "cluster.secret_reset",
+            json!({ "step": "reset" }),
+            move |c| {
+                let cluster = c.cluster.as_mut().filter(|c| c.id == own).ok_or_else(|| {
+                    MutationError::rejected(409, "no_cluster", "no cluster section")
+                })?;
+                cluster.next_secret = None;
+                cluster.previous_secret = None;
+                Ok(())
+            },
+        )
+        .await;
+        service.reload_keys();
+        result.map_err(|e| describe_error(&e))
     }
 
     /// Starts a rotation run by this node: generates the new secret, accepts it here, and
@@ -343,8 +457,44 @@ impl Rotation {
         if self.state().is_some_and(|s| s.phase.active()) {
             return Err("a rotation is running already".to_owned());
         }
+        if let Some(why) = controller_blocker(service) {
+            return Err(why);
+        }
         if let Some(why) = start_blocker(&cluster) {
             return Err(why);
+        }
+        // Every node that answers must hold a single secret: one with a `next_secret` or a
+        // `previous_secret` is in another rotation (or a lost one, to be reset there first).
+        let others: Vec<String> = cluster
+            .nodes
+            .iter()
+            .filter(|n| n.id != service.inner.own_id)
+            .map(|n| n.id.clone())
+            .collect();
+        let probes = futures_util::future::join_all(
+            others
+                .iter()
+                .map(|id| async move { (id.clone(), probe(service, id).await) }),
+        )
+        .await;
+        for (id, probed) in probes {
+            match probed {
+                Ok(p) if p.next_hash.is_some() || p.previous => {
+                    return Err(format!(
+                        "node {id} is in another secret rotation (it has a {}): let it finish, or reset it on that node",
+                        if p.previous {
+                            "previous_secret"
+                        } else {
+                            "next_secret"
+                        }
+                    ));
+                }
+                Ok(_) => {}
+                // A node that is down takes its steps when it is back; the rotation waits.
+                Err(e) => {
+                    tracing::info!(node = %id, "secret rotation: node not reachable at the start: {e}")
+                }
+            }
         }
         let secret = crate::secrets::generate().ok_or("no random bytes available")?;
         let hash = sha256_hex(secret.as_bytes());
@@ -385,18 +535,43 @@ impl Rotation {
     }
 
     /// Skips the nodes that have not confirmed the current phase (an administrator decided).
-    pub fn force(&self) -> Result<RotationState, String> {
+    pub async fn force(&self, service: &ClusterService) -> Result<RotationState, String> {
+        let pending: Vec<(String, String)> = {
+            let guard = self.lock();
+            let state = guard.as_ref().ok_or("no rotation is running")?;
+            state
+                .nodes
+                .iter()
+                .filter(|(_, s)| !s.finished())
+                .map(|(id, _)| (id.clone(), state.hash.clone()))
+                .collect()
+        };
+        // A node that would be skipped but accepted another rotation's secret is not skipped:
+        // two rotations would split the cluster.
+        for (id, hash) in &pending {
+            if *id == service.inner.own_id {
+                continue;
+            }
+            if let Ok(p) = probe(service, id).await
+                && let Some(next) = p.next_hash
+                && !ct_eq(next.as_bytes(), hash.as_bytes())
+            {
+                return Err(format!(
+                    "node {id} holds the secret of another rotation (next_secret): reset it on that node before skipping it"
+                ));
+            }
+        }
         let mut guard = self.lock();
         let state = guard.as_mut().ok_or("no rotation is running")?;
         if !state.phase.active() {
             return Err("no rotation is running".to_owned());
         }
         if now_ms().saturating_sub(state.phase_started_ms)
-            < u64::try_from(FORCE_AFTER.as_millis()).unwrap_or(u64::MAX)
+            < u64::try_from(force_after().as_millis()).unwrap_or(u64::MAX)
         {
             return Err(format!(
                 "give the nodes at least {} s before skipping them",
-                FORCE_AFTER.as_secs()
+                force_after().as_secs()
             ));
         }
         for (id, step) in &mut state.nodes {
@@ -428,6 +603,7 @@ impl Rotation {
         state.nodes = steps(cluster, None);
         let copy = state.clone();
         drop(guard);
+        self.note_aborted(copy.id);
         self.persist(&copy);
         self.wake.notify_one();
         Ok(copy)
@@ -581,7 +757,18 @@ impl Rotation {
     }
 
     fn store(&self, state: RotationState) {
-        self.persist(&state);
+        // A tick that only counted another try writes nothing (the file is synced to disk).
+        let material = |s: &RotationState| {
+            let mut s = s.clone();
+            for n in s.nodes.values_mut() {
+                n.at_ms = None;
+                n.attempts = 0;
+            }
+            s
+        };
+        if self.state().as_ref().map(material) != Some(material(&state)) {
+            self.persist(&state);
+        }
         *self.lock() = Some(state);
     }
 }
@@ -616,6 +803,54 @@ fn steps(cluster: &Cluster, done: Option<&str>) -> BTreeMap<String, NodeStep> {
             (n.id.clone(), s)
         })
         .collect()
+}
+
+/// Who may start a rotation: the controller; in a cluster without controller candidates
+/// (a hot-standby pair) any node. `None` when this node may.
+fn controller_blocker(service: &ClusterService) -> Option<String> {
+    let cluster = service.current();
+    if !cluster
+        .nodes
+        .iter()
+        .any(|n| n.has_role(gammity_config::model::ClusterRole::Controller))
+    {
+        return None;
+    }
+    if service.controller().controller_term().is_some() {
+        return None;
+    }
+    Some(match service.controller().info().id {
+        Some(id) => {
+            format!("rotations are started on the controller ({id}), so two never run at once")
+        }
+        None => "rotations are started on the controller, and none is elected right now".to_owned(),
+    })
+}
+
+/// The state of the secrets of node `to`.
+async fn probe(service: &ClusterService, to: &str) -> Result<Probed, String> {
+    let cluster = service.current();
+    let url = cluster
+        .node(to)
+        .map(|n| n.url.clone())
+        .ok_or("not in the cluster")?;
+    let body = SecretOp {
+        op: Op::Probe,
+        rotation: 0,
+        hash: String::new(),
+        sealed: None,
+    };
+    let path = format!("{PREFIX}/secret");
+    let call = service.call(to, &url, &path, 4096, Duration::from_secs(3));
+    let (answer, _) = service
+        .client()
+        .post_json::<SecretOp, OpAnswer>(&call, &body)
+        .await
+        .map_err(|e| super::describe_fetch(&e))?;
+    Ok(Probed {
+        next_hash: answer.next_hash,
+        previous: answer.previous,
+    })
 }
 
 /// Asks node `to` to take step `op`.
@@ -668,6 +903,21 @@ pub(crate) async fn serve(
     from: &str,
     body: SecretOp,
 ) -> OpAnswer {
+    if body.op == Op::Probe {
+        let p = probe_local(&service.current());
+        return OpAnswer {
+            ok: true,
+            next_hash: p.next_hash,
+            previous: p.previous,
+            ..OpAnswer::default()
+        };
+    }
+    if body.op == Op::Accept && service.rotation().was_aborted(body.rotation) {
+        return OpAnswer::of(Err("this rotation was aborted".to_owned()));
+    }
+    if body.op == Op::Abort {
+        service.rotation().note_aborted(body.rotation);
+    }
     let secret = match (body.op, body.sealed.as_deref()) {
         (Op::Accept, Some(sealed)) => {
             let Some(bytes) = crate::secrets::base64url_decode(sealed) else {
@@ -721,6 +971,7 @@ async fn apply(
         Op::Promote => "cluster.secret_promote",
         Op::Retire => "cluster.secret_retire",
         Op::Abort => "cluster.secret_abort",
+        Op::Probe => return Ok(()),
     };
     let name = if asked_by == own {
         "rotation".to_owned()
@@ -796,6 +1047,7 @@ fn step(
             }
             cluster.previous_secret = None;
         }
+        Op::Probe => {}
         Op::Abort => {
             if cluster
                 .next_secret

@@ -168,6 +168,20 @@ impl Validator {
                     format!("id {:?} also appears in cluster.nodes[{first}]", node.id),
                 );
             }
+            if let Some(fp) = &node.fingerprint {
+                let hex: String = fp.chars().filter(|c| *c != ':').collect();
+                if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    self.error(
+                        &format!("{base}.fingerprint"),
+                        "the SHA-256 of the certificate: 64 hex digits (pairs may be separated by :)",
+                    );
+                } else if !node.url.starts_with("https://") {
+                    self.error(
+                        &format!("{base}.fingerprint"),
+                        "a certificate fingerprint needs an https:// url",
+                    );
+                }
+            }
             if is_origin_like(&node.url) {
                 let key = node.url.trim_end_matches('/').to_ascii_lowercase();
                 if let Some(first) = urls.insert(key, i) {

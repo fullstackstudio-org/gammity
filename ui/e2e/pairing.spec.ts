@@ -226,6 +226,42 @@ test('a rotation that cannot start says why', async ({ page }) => {
   await expect(panel.getByRole('button', { name: 'Start rotation' })).toBeDisabled();
 });
 
+test('a node with leftover secrets offers a reset; a non-controller names the controller; the advice on leaks is shown', async ({ page }) => {
+  await mockCluster(page);
+  const state: { view: Obj } = {
+    view: {
+      rotation: null,
+      can_start: false,
+      blocked: 'rotations are started on the controller (n1), so two never run at once',
+      can_force: false,
+      can_abort: false,
+      local: 'accepting',
+      can_reset: true,
+      controller: 'n1',
+    },
+  };
+  const calls: string[] = [];
+  await page.route(/\/api\/v1\/cluster\/secret\/rotat/, (route) => {
+    const r = route.request();
+    const path = new URL(r.url()).pathname.replace('/api/v1', '');
+    if (r.method() !== 'GET') calls.push(`${r.method()} ${path}`);
+    if (r.method() === 'POST' && path === '/cluster/secret/rotation/reset') state.view = { ...state.view, can_reset: false, local: 'single' };
+    return route.fulfill(envelope(state.view));
+  });
+  await login(page, 'admin');
+  await page.goto('/#/cluster/settings');
+  const panel = page.getByRole('region', { name: 'Secret rotation' });
+  await expect(panel).toContainText('started on the controller (n1)');
+  await expect(panel.getByRole('button', { name: 'Start rotation' })).toBeDisabled();
+  await expect(panel).toContainText('not a cure for a leak');
+  await panel.getByRole('button', { name: 'Reset this node' }).click();
+  const ask = dialog(page, 'Reset the secrets of this node?');
+  await expect(ask).toContainText('Only do this when no rotation runs anywhere');
+  await ask.getByRole('button', { name: 'Reset this node' }).click();
+  await expect.poll(() => calls).toEqual(['POST /cluster/secret/rotation/reset']);
+  await expect(panel.getByRole('button', { name: 'Reset this node' })).toHaveCount(0);
+});
+
 test('add a peer: a code for another server with the chosen address, id and share; shown once and listed', async ({ page }) => {
   await mockLink(page, { link: { id: 'origin', peers: [{ id: 'edge-1', key: '***' }] } });
   const mock = await mockPairing(page);

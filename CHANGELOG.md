@@ -14,7 +14,12 @@ All notable changes to gammity are documented in this file. The format is based 
   never logged). The joining server accepts only the certificate named in the code, so the cluster secret or the new
   link key travels over a connection that a server without that certificate cannot read or answer; plain HTTP pairing
   is refused unless both sides allow it. The unauthenticated pairing routes lock out an address after 5 wrong codes
-  in 10 minutes (everyone after 30) and revoke a code after 3 wrong tokens.
+  in 10 minutes, rate-limit requests with unknown codes globally (never a pending one), and revoke a code after 3
+  wrong tokens. Pairing, link-key rotation and server-made tokens go through the shared-config gate (`not_controller`
+  for a shared part off the controller); cluster
+  nodes pin each other's certificates from the join (`cluster.nodes[].fingerprint`), so self-signed TLS works; secret
+  rotations start only on the controller after asking every node. A rotation is hygiene, not leak recovery: after a
+  leak remove the node or peer on both sides and pair again (docs/cluster.md).
 
 - Transcoding: `encoder_options` keys are now checked against the way ffmpeg reads them. Every key takes exactly
   one value, so options of the ffmpeg program itself (which ffmpeg reads with their own meaning), container

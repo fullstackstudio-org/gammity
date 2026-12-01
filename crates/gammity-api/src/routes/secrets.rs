@@ -157,11 +157,15 @@ pub(crate) async fn codes(State(api): State<ApiState>) -> Response {
 /// `DELETE /pairing/codes/{id}`.
 pub(crate) async fn revoke_code(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let who = mutate::actor_label().unwrap_or_else(|| "admin".to_owned());
-    match api
-        .pairing()
-        .store(&api)
-        .revoke(&id, &format!("revoked by {who}"), now_ms())
-    {
+    let (api2, id2) = (api.clone(), id.clone());
+    let revoked = tokio::task::spawn_blocking(move || {
+        api2.pairing()
+            .store(&api2)
+            .revoke(&id2, &format!("revoked by {who}"), now_ms())
+    })
+    .await
+    .unwrap_or_else(|_| Err("the code could not be revoked".to_owned()));
+    match revoked {
         Ok(true) => ok(&api, &json!({ "id": id, "state": "revoked" })),
         Ok(false) => fail(
             StatusCode::NOT_FOUND,
@@ -187,7 +191,7 @@ pub(crate) async fn rotation(State(api): State<ApiState>) -> Response {
     let Some(c) = api.cluster() else {
         return no_cluster();
     };
-    ok(&api, &c.rotation().view(&c.current()))
+    ok(&api, &c.rotation().view(c))
 }
 
 /// `POST /cluster/secret/rotate`.
@@ -196,17 +200,17 @@ pub(crate) async fn rotate_cluster(State(api): State<ApiState>) -> Response {
         return no_cluster();
     };
     match c.rotation().start(&api, &c).await {
-        Ok(_) => ok(&api, &c.rotation().view(&c.current())),
+        Ok(_) => ok(&api, &c.rotation().view(&c)),
         Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
     }
 }
 
 /// `POST /cluster/secret/rotation/force`.
 pub(crate) async fn force_rotation(State(api): State<ApiState>) -> Response {
-    let Some(c) = api.cluster() else {
+    let Some(c) = api.cluster().cloned() else {
         return no_cluster();
     };
-    match c.rotation().force() {
+    match c.rotation().force(&c).await {
         Ok(state) => {
             api.audit().event(
                 "cluster.secret_rotation_forced",
@@ -215,8 +219,20 @@ pub(crate) async fn force_rotation(State(api): State<ApiState>) -> Response {
                 false,
                 None,
             );
-            ok(&api, &c.rotation().view(&c.current()))
+            ok(&api, &c.rotation().view(&c))
         }
+        Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
+    }
+}
+
+/// `POST /cluster/secret/rotation/reset`: drops a `next_secret` or `previous_secret` of this
+/// node that no rotation of its own explains.
+pub(crate) async fn reset_rotation(State(api): State<ApiState>) -> Response {
+    let Some(c) = api.cluster().cloned() else {
+        return no_cluster();
+    };
+    match c.rotation().reset_local(&api, &c).await {
+        Ok(()) => ok(&api, &c.rotation().view(&c)),
         Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
     }
 }
@@ -227,7 +243,7 @@ pub(crate) async fn abort_rotation(State(api): State<ApiState>) -> Response {
         return no_cluster();
     };
     match c.rotation().abort(&c.current()) {
-        Ok(_) => ok(&api, &c.rotation().view(&c.current())),
+        Ok(_) => ok(&api, &c.rotation().view(c)),
         Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
     }
 }

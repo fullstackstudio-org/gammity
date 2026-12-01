@@ -141,7 +141,9 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
         body.expires_in_s.unwrap_or(super::DEFAULT_EXPIRES_S),
         body.allow_insecure,
         scope,
-    ) {
+    )
+    .await
+    {
         Ok((code, _)) => no_store(ok(&api, &CodeCreated::of(&code))),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, "code_failed", &e, &[]),
     }
@@ -242,6 +244,13 @@ pub(crate) async fn serve_pair(api: ApiState, request: Request) -> Response {
     )
     .await;
     if let Err(e) = written {
+        if super::is_not_controller(&e) {
+            return refuse(
+                StatusCode::CONFLICT,
+                "not_controller",
+                "this server is not the cluster controller, which keeps the shared link peers: make the code on the controller",
+            );
+        }
         return refuse(StatusCode::CONFLICT, "pair_refused", &describe_error(&e));
     }
     tracing::info!(peer = %id, "a link peer paired with a join code");
@@ -257,7 +266,7 @@ pub(crate) async fn serve_pair(api: ApiState, request: Request) -> Response {
 }
 
 /// `POST /api/v1/link/join` (on the subscriber B).
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JoinBody {
     /// The join code from A.
@@ -268,6 +277,15 @@ struct JoinBody {
     /// Allow pairing over plain HTTP (both sides must allow it).
     #[serde(default)]
     allow_insecure: bool,
+}
+
+impl std::fmt::Debug for JoinBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinBody")
+            .field("code", &"***")
+            .field("upstream_id", &self.upstream_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What `POST /api/v1/link/join` answers.
@@ -393,15 +411,15 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
                 pinned: pinned.is_some(),
             },
         ),
-        Err(e) => fail(
+        Err(e) => super::write_failed(
+            &api,
+            &e,
             StatusCode::UNPROCESSABLE_ENTITY,
             "join_not_written",
             &format!(
-                "the other server added this server as peer '{}', but the upstream cannot be written here: {}",
-                code.target,
-                describe_error(&e)
+                "the other server added this server as peer '{}', but the upstream cannot be written here: ",
+                code.target
             ),
-            &[],
         ),
     }
 }

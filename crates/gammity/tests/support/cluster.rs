@@ -434,6 +434,35 @@ impl TestCluster {
             .unwrap_or(Value::Null)
     }
 
+    /// The index of the controller, once every node names the same one twice in a row a
+    /// second apart (right after the start an election may still change it).
+    pub fn stable_controller(&self) -> usize {
+        let agreed = |c: &Self| -> Option<String> {
+            let ids: Vec<Option<String>> = (0..c.nodes.len())
+                .map(|i| {
+                    get(c.nodes[i].api(), "/api/v1/cluster/controller", &[])
+                        .and_then(|r| r.json()["data"]["id"].as_str().map(str::to_owned))
+                })
+                .collect();
+            let first = ids.first().cloned().flatten()?;
+            ids.iter()
+                .all(|i| i.as_deref() == Some(first.as_str()))
+                .then_some(first)
+        };
+        let found = std::sync::Mutex::new(None);
+        self.wait_until("a stable controller", Duration::from_secs(30), |c| {
+            let Some(id) = agreed(c) else {
+                return false;
+            };
+            std::thread::sleep(Duration::from_secs(1));
+            let stable = agreed(c).as_deref() == Some(id.as_str());
+            *found.lock().unwrap() = Some(id);
+            stable
+        });
+        let id = found.into_inner().unwrap().unwrap();
+        self.nodes.iter().position(|n| n.id == id).unwrap()
+    }
+
     /// The state node `observer` sees for node `target`.
     pub fn state(&self, observer: usize, target: usize) -> Option<String> {
         let id = format!("n{target}");

@@ -13,6 +13,28 @@ use serde::{Deserialize, Serialize};
 use super::code::CodeKind;
 use crate::auth::crypto::{ct_eq, sha256_hex};
 
+/// Writes `bytes` to `path` atomically, readable by the owner only (`0600`), synced to disk
+/// before it replaces the old one. Blocking.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
 /// Most codes that may be pending at once.
 pub const MAX_PENDING: usize = 32;
 /// Wrong tokens for one code id after which it is revoked.
@@ -165,21 +187,7 @@ impl CodeStore {
             codes: codes.to_vec(),
         })
         .map_err(std::io::Error::other)?;
-        let tmp = self.path.with_extension("json.tmp");
-        {
-            use std::io::Write;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut f = options.open(&tmp)?;
-            f.write_all(&text)?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &self.path)
+        write_private(&self.path, &text)
     }
 
     fn prune(codes: &mut Vec<CodeEntry>, now_ms: u64) {
@@ -205,6 +213,28 @@ impl CodeStore {
                 "{MAX_PENDING} join codes are pending already: revoke some or let them expire"
             ));
         }
+        // Checked under the same lock as the insert: two codes never give the same id.
+        if codes.iter().any(|c| {
+            c.kind == entry.kind
+                && c.target == entry.target
+                && c.state_at(now_ms) == CodeState::Pending
+        }) {
+            return Err(format!(
+                "a pending join code gives the id '{}' already",
+                entry.target
+            ));
+        }
+        // Checked under the same lock as the insert: two codes never give the same id.
+        if codes.iter().any(|c| {
+            c.kind == entry.kind
+                && c.target == entry.target
+                && c.state_at(now_ms) == CodeState::Pending
+        }) {
+            return Err(format!(
+                "a pending join code gives the id '{}' already",
+                entry.target
+            ));
+        }
         codes.push(entry);
         self.write(&codes)
             .map_err(|e| format!("cannot store the join code: {e}"))
@@ -224,6 +254,14 @@ impl CodeStore {
             .collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
         out
+    }
+
+    /// Whether `id` names a pending code (cheap; no token is looked at).
+    #[must_use]
+    pub fn is_pending(&self, id: &str, now_ms: u64) -> bool {
+        self.lock()
+            .iter()
+            .any(|c| c.id == id && c.state_at(now_ms) == CodeState::Pending)
     }
 
     /// Revokes a pending code; `Ok(false)` when there is no pending code with that id.
@@ -305,7 +343,7 @@ mod tests {
         CodeEntry {
             id: id.to_owned(),
             kind: CodeKind::Cluster,
-            target: "node-2".to_owned(),
+            target: format!("node-{id}"),
             token_hash: sha256_hex(token),
             created_ms: 1000,
             expires_ms,
@@ -337,7 +375,7 @@ mod tests {
         let used = store
             .redeem("c1", b"tok", CodeKind::Cluster, "10.0.0.2", 2000)
             .unwrap();
-        assert_eq!(used.target, "node-2");
+        assert_eq!(used.target, "node-c1");
         assert_eq!(
             store.redeem("c1", b"tok", CodeKind::Cluster, "x", 2001),
             Err(RedeemError::Used)
@@ -405,6 +443,17 @@ mod tests {
             store.redeem("c", b"right", CodeKind::Cluster, "x", 2000),
             Err(RedeemError::Revoked)
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_pending_codes_never_give_the_same_id() {
+        let d = dir("unique");
+        let store = CodeStore::open(&d);
+        store.add(entry("a", b"t", 50_000), 1000).unwrap();
+        let mut twin = entry("b", b"t", 50_000);
+        twin.target = "node-a".to_owned();
+        assert!(store.add(twin, 1000).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

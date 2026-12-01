@@ -15,7 +15,7 @@
 
   let view = $state.raw<RotationView | null>(null);
   let busy = $state(false);
-  let ask = $state<'start' | 'force' | 'abort' | null>(null);
+  let ask = $state<'start' | 'force' | 'abort' | 'reset' | null>(null);
   let askOpen = $state(false);
   let error = $state<string | null>(null);
   const uid = $props.id();
@@ -46,7 +46,7 @@
     return () => window.clearInterval(timer);
   });
 
-  function open(what: 'start' | 'force' | 'abort') {
+  function open(what: 'start' | 'force' | 'abort' | 'reset') {
     error = null;
     ask = what;
     askOpen = true;
@@ -60,9 +60,13 @@
     try {
       if (what === 'start') view = await api.post<RotationView>('/cluster/secret/rotate');
       else if (what === 'force') view = await api.post<RotationView>('/cluster/secret/rotation/force');
+      else if (what === 'reset') view = await api.post<RotationView>('/cluster/secret/rotation/reset');
       else view = await api.delete<RotationView>('/cluster/secret/rotation');
       askOpen = false;
-      toasts.show('ok', what === 'start' ? 'Rotation started.' : what === 'force' ? 'Unconfirmed nodes are skipped.' : 'Rotation is being stopped.');
+      toasts.show(
+        'ok',
+        what === 'start' ? 'Rotation started.' : what === 'force' ? 'Unconfirmed nodes are skipped.' : what === 'reset' ? 'Leftover secrets removed on this node.' : 'Rotation is being stopped.',
+      );
       await load();
     } catch (e) {
       error = errorText(e);
@@ -84,11 +88,13 @@
       <div class="acts">
         {#if view.can_force}<button type="button" class="btn" onclick={() => open('force')}>Skip unconfirmed nodes</button>{/if}
         {#if view.can_abort}<button type="button" class="btn danger" onclick={() => open('abort')}>Abort rotation</button>{/if}
+        {#if view.can_reset}<button type="button" class="btn" onclick={() => open('reset')}>Reset this node</button>{/if}
         {#if !active}<button type="button" class="btn primary" disabled={!view.can_start} onclick={() => open('start')}>Start rotation</button>{/if}
       </div>
     </header>
 
-    {#if !active && view.blocked}<p class="cl-note" role="note">{view.blocked}</p>{/if}
+    {#if !active && view.blocked}<p class="cl-note" role="note" data-blocked>{view.blocked}{#if view.controller && !view.blocked.includes(view.controller)} The controller is {view.controller}.{/if}</p>{/if}
+    <p class="t-meta advice" role="note">A rotation is routine hygiene, not a cure for a leak: whoever has the old secret can follow it. If the secret leaked or a node is no longer trusted, first remove that node on every node, then set a new secret on every node and add the nodes again with new join codes.</p>
 
     {#if rotation}
       <p class="phase" role="status"><strong>{PHASE_TEXT[rotation.phase]}</strong>
@@ -126,13 +132,17 @@
   </section>
 {/if}
 
-<Modal title={ask === 'start' ? 'Rotate the cluster secret?' : ask === 'force' ? 'Skip the nodes that have not confirmed?' : 'Abort the rotation?'} bind:open={askOpen}>
+<Modal title={ask === 'start' ? 'Rotate the cluster secret?' : ask === 'force' ? 'Skip the nodes that have not confirmed?' : ask === 'reset' ? 'Reset the secrets of this node?' : 'Abort the rotation?'} bind:open={askOpen}>
   {#if ask === 'start'}
     <p>This server makes a new secret and the cluster applies it on every node by itself, in three steps: accept both secrets, sign with the new one, retire the old one. Nothing needs a restart, and no secret is shown or typed.</p>
     <p class="t-meta">A node that is down when it runs catches up when it is back, as long as it is back before the retire step. Keep this page open to follow it.</p>
+    <p class="t-meta">This does not lock out someone who already has the secret. After a leak, remove the affected node on every node first and set a new secret by hand.</p>
   {:else if ask === 'force'}
     <p>The rotation goes on without the nodes that have not confirmed this step.</p>
     <p class="warn"><strong>A skipped node keeps the old secret.</strong> When the old secret is retired it can no longer talk to the cluster, until it is paired again with a join code.</p>
+  {:else if ask === 'reset'}
+    <p>This node keeps a secret from a rotation that no longer runs (its next or previous secret). Resetting drops it here, so this node uses only its current secret.</p>
+    <p class="warn"><strong>Only do this when no rotation runs anywhere.</strong> If other nodes already sign with that secret, this node can no longer talk to them.</p>
   {:else}
     <p>Every node goes back to the old secret. The new secret is dropped. This only works while the rotation is still accepting both secrets.</p>
   {/if}
@@ -140,12 +150,15 @@
   {#snippet footer()}
     <button type="button" class="btn ghost" onclick={() => (askOpen = false)}>Cancel</button>
     <button type="button" class="btn primary" class:danger={ask !== 'start'} disabled={busy} onclick={() => void run()}>
-      {ask === 'start' ? 'Start rotation' : ask === 'force' ? 'Skip those nodes' : 'Abort rotation'}
+      {ask === 'start' ? 'Start rotation' : ask === 'force' ? 'Skip those nodes' : ask === 'reset' ? 'Reset this node' : 'Abort rotation'}
     </button>
   {/snippet}
 </Modal>
 
 <style>
+  .advice {
+    margin: 0;
+  }
   .acts {
     display: flex;
     gap: var(--s-2);

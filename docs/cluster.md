@@ -185,22 +185,37 @@ the secrets, nodes, groups and settings. B writes it through its normal config w
 a restart of gammity (the cluster identity is fixed at start-up). Both sides keep a config version and an audit record.
 
 - The pairing route `POST /pair/v1/cluster` is served on listeners with the `cluster` role without a signature; the
-  code is its only credential. Wrong codes count towards a lockout: 5 per address in 10 minutes lock that address out
-  for 15 minutes, 30 from anywhere lock everyone out, and 3 wrong tokens for one code revoke the code. Every refusal is
+  code is its only credential. Wrong codes count towards a lockout: 5 per address (the real client, after
+  `http.trusted_proxies`) in 10 minutes lock that address out for 15 minutes, and 3 wrong tokens for one code revoke the
+  code. Requests that name no pending code share a global rate limit (30 at once, one more every 2 s; `429
+  rate_limited`); a request that names a pending code is never limited globally, so junk from elsewhere cannot keep a
+  valid code out. Every refusal is
   the same `403 invalid_code`; the precise reason is in the audit log (`pairing.refused`).
 - **Plain HTTP** has no certificate to pin: the code and the secret would cross the network readable. A plain HTTP
   cluster listener therefore refuses to make a code unless `allow_insecure` is set there, **and** the joining node
   refuses such a code unless `allow_insecure` is set there too. Use it only on a private network you trust.
 - A cluster with mutual TLS (`cluster.tls`) is not joined this way: a new node first needs its own certificate of the
-  cluster CA. The cluster client itself verifies node certificates against the system roots (or `cluster.tls.ca`), so
-  for an `https://` cluster without `cluster.tls` use certificates the system trusts; the pinning applies to the join.
+  cluster CA.
+- **Self-signed certificates work.** The join records each side's certificate fingerprint in `cluster.nodes[].fingerprint`
+  (B learns A's from the code, A records B's from the join request, which arrives over the pinned connection, and the
+  other nodes get it with the new member). Without `cluster.tls`, the cluster client accepts a node certificate whose
+  fingerprint a node entry names, or one the system trusts; a certificate renewed by a trusted CA therefore needs no
+  change, a renewed self-signed one needs its new fingerprint in every node's entry (or a new join).
+- Every write of pairing, key rotation and server-made tokens goes through the same shared-config gate as any API
+  change: a change of a shared part on a node that is not the controller answers `409 not_controller` naming it, and on
+  the controller it is committed as a shared revision (for example `POST /api/v1/tokens` when `api_tokens` is shared).
+  Link peers and upstreams are never shared (only `link.mirrors` is), so link pairing and rotation work on any node.
 
 ### Rotating the secret
 
-**Rotate secret** in the dashboard (Cluster, Settings) or `POST /api/v1/cluster/secret/rotate` on any member runs a
-rotation by itself. That node (the orchestrator) generates a new secret, accepts it first, and walks every node through
-the three steps below over the signed transport (`POST /cluster/v1/secret`; the new secret travels sealed with the
-cluster's sealing key, so it stays confidential even on a plaintext link). A phase ends when every node confirmed its
+**Rotate secret** in the dashboard (Cluster, Settings) or `POST /api/v1/cluster/secret/rotate` on the **controller**
+runs a rotation by itself (other nodes refuse and name the controller, so two rotations never run at once; a hot-standby
+pair without controller candidates may start it on either node). Before it starts, every node that answers is asked
+whether it holds a `next_secret` or `previous_secret`; one that does is in another rotation (or a lost one) and the start
+is refused until it is reset there (**Reset** in the panel, `POST .../rotation/reset`). The controller (the
+orchestrator) then generates a new secret, accepts it first, and walks every node through the three steps below over the
+signed transport (`POST /cluster/v1/secret`; the new secret travels sealed with a key derived from the *current* cluster
+secret: unreadable to anyone on the path who lacks that secret, readable to anyone who holds it). A phase ends when every node confirmed its
 step; nodes that are down are tried again every two seconds. Every step goes through the node's config write path (a
 config version and an audit record) and applies at once: the keys are derived again, no restart. The state (phases and
 per node status, never the secret, only its SHA-256) is kept in `<data_dir>/cluster/rotation.json`, so a rotation goes
@@ -210,8 +225,23 @@ on after a restart of any node, the orchestrator included.
 `pending`, `done`, `failed` with the reason, `skipped`), whether one can start (`can_start`, `blocked`), and the two
 interventions: after a phase ran for 60 s an administrator may skip the nodes that did not confirm
 (`POST .../rotation/force`; such a node keeps the old secret and must be fixed by hand or join again), and during the
-accept phase the rotation can be aborted (`DELETE .../rotation`; every node drops `next_secret` again). A rotation
-needs literal secrets: a secret from `${env:NAME}` is rotated in the variable, by hand, as below.
+accept phase the rotation can be aborted (`DELETE .../rotation`; every node drops `next_secret` again, and a late accept
+of the aborted rotation is refused). Skipping is refused while a node to be skipped holds the `next_secret` of another
+rotation. A rotation needs literal secrets: a secret from `${env:NAME}` is rotated in the variable, by hand, as below.
+
+**A rotation is hygiene, not leak recovery.** Whoever holds the old secret can follow the rotation (the new secret is
+sealed with a key derived from the old one, and a holder of the old secret is a full member until the old secret is
+dropped). When the secret has leaked, or a node is lost or not trusted any more:
+
+1. Remove the node from `cluster.nodes` on **every** remaining node (and stop it).
+2. On one node set a new secret by hand: edit `cluster.secret` to a new value made with
+   `POST /api/v1/secrets/generate` (or **Generate**), with no `previous_secret` or `next_secret`, and save.
+3. Do the same on every other remaining node with the same new value (copy it once, over a channel you trust); until a
+   node has it, it is `unauthorized` to the others.
+4. Add nodes again with new join codes.
+
+The same holds for the gammity link ([link.md](link.md#rotating-a-peers-key)): after a leak remove the peer on the
+publisher **and** the upstream on the subscriber, and pair again with a new code.
 
 By hand, a rotation has three steps. Do each step on every node before starting the next; at every moment of it,
 every pair of nodes keeps talking, in both directions.

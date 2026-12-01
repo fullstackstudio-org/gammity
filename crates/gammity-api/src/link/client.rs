@@ -355,6 +355,7 @@ pub trait Connector: Send + Sync + fmt::Debug {
             upstream,
             cluster.link_keys(),
             cluster.client().tls().cloned(),
+            cluster.pinning().cloned(),
         )?))
     }
 }
@@ -458,8 +459,14 @@ impl HttpUpstreamApi {
         upstream: &LinkUpstream,
         keys: Arc<SigningKeys>,
         tls: Option<crate::tls::TlsClientCert>,
+        pinning: Option<rustls::ClientConfig>,
     ) -> Result<Self, String> {
-        let client = PeerClient::new(LINK, &upstream.peer, tls)?;
+        let client = match pinning {
+            Some(config) if tls.is_none() => {
+                PeerClient::with_tls_config(LINK, &upstream.peer, config)?
+            }
+            _ => PeerClient::new(LINK, &upstream.peer, tls)?,
+        };
         Ok(Self {
             client,
             base_url: upstream.url.trim_end_matches('/').to_owned(),

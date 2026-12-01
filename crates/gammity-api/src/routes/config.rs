@@ -65,7 +65,7 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
     if let Err(r) = require_object(&incoming) {
         return r;
     }
-    let generated = match fill_secrets(&api, &mut incoming) {
+    let generated = match fill_secrets(&api, &mut incoming, &renames) {
         Ok(g) => g,
         Err(r) => return r,
     };
@@ -91,7 +91,11 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
 /// empty; task 18.6): the `key` of a link peer that is not in the running config, and the
 /// `secret` of a cluster section when the running config has none. Anything else that is
 /// missing stays an error of the validation.
-fn fill_secrets(api: &ApiState, incoming: &mut Value) -> Result<Vec<GeneratedSecret>, Response> {
+fn fill_secrets(
+    api: &ApiState,
+    incoming: &mut Value,
+    renames: &[gammity_config::IdRename],
+) -> Result<Vec<GeneratedSecret>, Response> {
     let running = api.config().config();
     let mut out = Vec::new();
     let mut make = |path: String| -> Result<String, Response> {
@@ -124,7 +128,13 @@ fn fill_secrets(api: &ApiState, incoming: &mut Value) -> Result<Vec<GeneratedSec
                 continue;
             };
             let id = obj.get("id").and_then(Value::as_str).unwrap_or_default();
-            if running.link.peer(id).is_none() && missing(obj.get("key")) {
+            // A renamed peer is the stored one under its new id: its key is restored, not made.
+            let renamed = renames.iter().any(|r| {
+                r.kind == gammity_config::IdKind::LinkPeer
+                    && r.new == id
+                    && running.link.peer(&r.old).is_some()
+            });
+            if running.link.peer(id).is_none() && !renamed && missing(obj.get("key")) {
                 let key = make(format!("link.peers[{i}].key"))?;
                 obj.insert("key".to_owned(), Value::String(key));
             }
@@ -158,7 +168,7 @@ pub(crate) async fn plan(State(api): State<ApiState>, headers: HeaderMap, body: 
         return r;
     }
     // A plan sees the entries with the secrets a write would generate (values not shown).
-    if let Err(r) = fill_secrets(&api, &mut incoming) {
+    if let Err(r) = fill_secrets(&api, &mut incoming, &renames) {
         return r;
     }
     mutate::plan(&api, revision, move |config| {

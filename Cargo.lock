@@ -893,6 +893,7 @@ dependencies = [
  "rust-embed",
  "rustix",
  "rustls",
+ "rustls-platform-verifier",
  "rustls-webpki",
  "schemars",
  "serde",

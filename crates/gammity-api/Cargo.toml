@@ -41,6 +41,7 @@ qrcode.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
+rustls-platform-verifier.workspace = true
 webpki.workspace = true
 rust-embed.workspace = true
 schemars.workspace = true

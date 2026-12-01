@@ -268,6 +268,10 @@ pub fn router_with_api(
                     "/cluster/secret/rotation/force",
                     post(routes::secrets::force_rotation),
                 )
+                .route(
+                    "/cluster/secret/rotation/reset",
+                    post(routes::secrets::reset_rotation),
+                )
                 .route("/link/join-codes", post(crate::pairing::link::create_code))
                 .route("/link/join", post(crate::pairing::link::join))
                 .route(

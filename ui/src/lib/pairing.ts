@@ -165,6 +165,10 @@ export interface RotationView {
   can_force: boolean;
   can_abort: boolean;
   local: 'single' | 'accepting' | 'retiring';
+  /** A leftover `next_secret`/`previous_secret` here that no rotation of this node explains. */
+  can_reset?: boolean;
+  /** The controller, where rotations are started. */
+  controller?: string | null;
 }
 
 /** The three steps of a rotation, in order. */

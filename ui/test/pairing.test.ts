@@ -1,6 +1,7 @@
 // The pure helpers of pairing and secret rotation. Run with `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { generatedLabel, generatedOf } from '../src/lib/generated.ts';
 import { addressProblem, countdown, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
 
 test('countdown: seconds, minutes, hours, expired', () => {
@@ -76,4 +77,14 @@ test('an address is a base url without a path', () => {
   assert.ok(addressProblem('ftp://n1.example.com'));
   assert.ok(addressProblem('https://user:pw@n1.example.com'));
   assert.ok(addressProblem('https://n1.example.com/link'));
+});
+
+test('generated secrets are read from a write answer and named for people', () => {
+  assert.deepEqual(generatedOf({ revision: 'r', generated: [{ path: 'link.peers[1].key', secret: 'x' }, { path: 1 }] }), [
+    { path: 'link.peers[1].key', secret: 'x' },
+  ]);
+  assert.deepEqual(generatedOf({ revision: 'r' }), []);
+  assert.deepEqual(generatedOf(null), []);
+  assert.equal(generatedLabel('link.peers[1].key'), 'Key of link peer 2');
+  assert.equal(generatedLabel('cluster.secret'), 'Cluster secret');
 });
