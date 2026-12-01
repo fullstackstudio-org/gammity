@@ -411,8 +411,15 @@ pub struct LinkMirror {
     /// Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
     /// every stream it derives.
     pub id: String,
-    /// The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first.
+    /// The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. Inside
+    /// a cluster also nodes and groups of `cluster` (a group stands for its members); a stream
+    /// that several of them offer becomes one derived stream that pulls from all of them.
     pub from: Vec<String>,
+    /// Inside a cluster: the nodes and groups that apply this rule (a node applies it when it
+    /// or one of its groups is named; a node outside the scope ignores the rule). Absent: the
+    /// nodes with the role `deliver`. Only meaningful with a `cluster` section.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<String>,
     /// Only streams that match this selector (by id, category or tag; a stream
     /// matches when any list names it). Absent: every stream of the catalogue.
     #[serde(default, skip_serializing_if = "Option::is_none")]

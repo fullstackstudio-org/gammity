@@ -118,6 +118,9 @@ pub struct Options {
     pub cluster_extra: Vec<(usize, Value)>,
     /// Extra environment variables per node (name, value).
     pub env: Vec<(usize, String, String)>,
+    /// The nodes whose API listener also has the `play` role (HLS, HTTP-TS and the like are
+    /// served on the API port).
+    pub play: Vec<usize>,
 }
 
 /// One gammity process.
@@ -344,7 +347,8 @@ impl TestCluster {
                 "version": 1,
                 "settings": { "data_dir": dir.join("data") },
                 "http": { "listeners": [
-                    { "bind": format!("127.0.0.1:{api_port}"), "roles": ["api"] },
+                    { "bind": format!("127.0.0.1:{api_port}"),
+                      "roles": if options.play.contains(&i) { json!(["api", "play"]) } else { json!(["api"]) } },
                     { "bind": format!("127.0.0.1:{cluster_port}"), "roles": ["cluster"] }
                 ] },
                 "cluster": cluster,

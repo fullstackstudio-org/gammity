@@ -224,7 +224,7 @@ pub struct ClusterSync {
     /// `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
     /// (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
     /// whole cluster shares it), or `"defaults"` (auth, users, api_tokens, epg, monitoring,
-    /// streams, multiplexes, transcoders, transcode_profiles, softcam and cas).
+    /// streams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub share: Vec<String>,
     /// Parts of what `share` names that stay local: a part of a shared section

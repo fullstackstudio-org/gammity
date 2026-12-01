@@ -61,6 +61,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::state::LinkState;
+use crate::cluster::derive::{ClusterContext, rule_applies, rule_providers};
 use crate::dto::{LinkCatalogueEntry, LinkDescriptor, LinkStreamMeta};
 
 /// Shortest time between two derivations caused by the link state.
@@ -140,6 +141,19 @@ pub trait PartDeriver: Send + Sync + fmt::Debug {
 pub struct DeriveExtra {
     /// Derivers of parts, in order.
     pub parts: Vec<Arc<dyn PartDeriver>>,
+    /// Inside a cluster (task 15.5): this node's id, roles and groups, which say whether the
+    /// node applies a mirror rule and what its `from` stands for. [`Deriver`] sets it from
+    /// the config before every derivation.
+    pub cluster: Option<ClusterContext>,
+}
+
+impl DeriveExtra {
+    /// This extra with the cluster context of `file`.
+    #[must_use]
+    pub fn with_cluster_of(mut self, file: &Config) -> Self {
+        self.cluster = ClusterContext::of(file);
+        self
+    }
 }
 
 /// Whether `file` can derive anything at all: a mirror rule, an enabled `gammity` input or a
@@ -175,7 +189,7 @@ fn rule_matches(m: &LinkMirror, e: &LinkCatalogueEntry) -> bool {
 pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overlay {
     let mut overlay = Overlay::default();
     if is_active(file) {
-        mirror_streams(file, link, &mut overlay);
+        mirror_streams(file, link, extra.cluster.as_ref(), &mut overlay);
         meta_parts(file, link, &mut overlay);
         epg_parts(file, link, &mut overlay);
         preview_parts(file, link, &mut overlay);
@@ -187,17 +201,31 @@ pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overla
     overlay
 }
 
-/// The streams of the mirror rules.
-fn mirror_streams(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
+/// The streams of the mirror rules: the rules this node applies, over the catalogues of the
+/// upstreams they stand for (groups and nodes of the cluster included). Linear in the
+/// number of catalogue entries; nothing is copied per entry except for the streams derived.
+fn mirror_streams(
+    file: &Config,
+    link: &LinkSnapshot,
+    cluster: Option<&ClusterContext>,
+    overlay: &mut Overlay,
+) {
     struct Found<'a> {
         rule: &'a LinkMirror,
-        providers: Vec<String>,
+        providers: Vec<&'a str>,
         entry: &'a LinkCatalogueEntry,
     }
-    let mut found: BTreeMap<&str, Found<'_>> = BTreeMap::new();
+    let rules: Vec<(&LinkMirror, Vec<String>)> = file
+        .link
+        .enabled_mirrors()
+        .filter(|r| rule_applies(cluster, r))
+        .map(|r| (r, rule_providers(cluster, r)))
+        .collect();
+    let mut found: HashMap<&str, Found<'_>> = HashMap::new();
     let mut refused: HashSet<&str> = HashSet::new();
-    for rule in file.link.enabled_mirrors() {
-        for upstream in &rule.from {
+    for (rule, from) in &rules {
+        let rule: &LinkMirror = rule;
+        for upstream in from {
             let Some(catalogue) = link
                 .upstreams
                 .get(upstream)
@@ -220,8 +248,10 @@ fn mirror_streams(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
                 }
                 match found.get_mut(entry.id.as_str()) {
                     Some(f) if std::ptr::eq(f.rule, rule) => {
-                        if !f.providers.contains(upstream) {
-                            f.providers.push(upstream.clone());
+                        // `from` has no duplicates, so a provider is new unless its
+                        // catalogue lists the stream twice.
+                        if f.providers.last() != Some(&upstream.as_str()) {
+                            f.providers.push(upstream);
                         }
                     }
                     // An earlier rule derives it.
@@ -231,7 +261,7 @@ fn mirror_streams(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
                             &entry.id,
                             Found {
                                 rule,
-                                providers: vec![upstream.clone()],
+                                providers: vec![upstream.as_str()],
                                 entry,
                             },
                         );
@@ -240,15 +270,18 @@ fn mirror_streams(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
             }
         }
     }
+    let mut found: Vec<(&str, Found<'_>)> = found.into_iter().collect();
+    found.sort_unstable_by(|a, b| a.0.cmp(b.0));
     overlay.streams.reserve(found.len());
     for (id, f) in found {
-        let descriptor = link.descriptor(&f.providers, id).map(|d| &d.stream);
-        let stream = derived_stream(id, f.rule, f.providers.clone(), f.entry, descriptor);
+        let providers: Vec<String> = f.providers.iter().map(|p| (*p).to_owned()).collect();
+        let descriptor = link.descriptor(&providers, id).map(|d| &d.stream);
+        let stream = derived_stream(id, f.rule, providers.clone(), f.entry, descriptor);
         overlay.streams.push(DerivedStream {
             stream,
             origin: Origin::link(
                 format!("mirror rule \"{}\"", f.rule.id),
-                f.providers,
+                providers,
                 Some(f.rule.id.clone()),
             ),
         });
@@ -771,7 +804,7 @@ impl Deriver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let store = &self.inner.store;
-        let extra = self
+        let extra_base = self
             .inner
             .extra
             .lock()
@@ -781,6 +814,9 @@ impl Deriver {
         // file it was derived from (derive again otherwise).
         let (changed, next, streams, parts) = loop {
             let file = store.config();
+            // The cluster part comes from the file the overlay is derived for (the shared
+            // config moves it at run time).
+            let extra = extra_base.clone().with_cluster_of(&file);
             if !is_active(&file) && extra.parts.is_empty() {
                 let current = store.overlay();
                 if current.is_empty() && current.warnings.is_empty() {
@@ -936,6 +972,9 @@ pub fn streams_per_rule(markers: &gammity_config::Markers) -> HashMap<String, us
     out
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod cluster_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod epg_tests;

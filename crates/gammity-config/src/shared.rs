@@ -5,7 +5,7 @@
 //! - `cluster.sync` (every node) and `cluster.groups[].sync` (the members of a group) list
 //!   the shared parts as selectors ([`Selector`]): a section (`"auth"`), a part of a section
 //!   (`"epg.sources"`, `"settings.failover"`), entries of a list (`"streams:tag=news"`,
-//!   `"streams:id=npo-*"`), `"<section>:none"` or `"defaults"`. `exclude` keeps parts of what
+//!   `"streams:id=npo-*"`), `"<section>:none"` or `"defaults"` (which includes `link.mirrors`). `exclude` keeps parts of what
 //!   is shared local. Everything not listed stays local.
 //! - Per node the selectors become [`Piece`]s ([`node_pieces`]): the cluster-wide pieces,
 //!   except for the sections one of the node's groups names; for those the pieces of its
@@ -142,6 +142,10 @@ const DEFAULTS: &[&str] = &[
     "cas",
 ];
 
+/// The parts of a `PartsOnly` section that `"defaults"` also stands for: the mirror rules
+/// (AD-72 point 8; a rule says by itself which nodes apply it).
+const DEFAULT_PARTS: &[(&str, &str)] = &[("link", "mirrors")];
+
 /// Keys of a section that stay local whatever is shared (`settings.data_dir`), and the only
 /// key of `link` that may be shared (AD-72: `link.mirrors`; the peers, upstreams and SRT port
 /// are a node's own trust relations).
@@ -232,6 +236,11 @@ impl Selector {
             return Ok(DEFAULTS
                 .iter()
                 .filter_map(|s| kind_of(s).map(|(s, _)| Self::Section(s)))
+                .chain(
+                    DEFAULT_PARTS.iter().filter_map(|(s, k)| {
+                        kind_of(s).map(|(s, _)| Self::Part(s, (*k).to_owned()))
+                    }),
+                )
                 .collect());
         }
         if let Some((section, rest)) = text.split_once(':') {
@@ -1066,7 +1075,10 @@ mod tests {
             Selector::parse("settings.config_history").unwrap(),
             vec![Selector::Part("settings", "config_history".to_owned())]
         );
-        assert_eq!(Selector::parse("defaults").unwrap().len(), DEFAULTS.len());
+        let defaults = Selector::parse("defaults").unwrap();
+        assert_eq!(defaults.len(), DEFAULTS.len() + DEFAULT_PARTS.len());
+        assert!(defaults.contains(&Selector::Part("link", "mirrors".to_owned())));
+        assert!(!defaults.contains(&Selector::Part("link", "peers".to_owned())));
         assert_eq!(
             Selector::parse("adapters:none").unwrap(),
             vec![Selector::None("adapters")]
@@ -1178,6 +1190,34 @@ mod tests {
         assert_eq!(out.cluster.as_ref().unwrap().sync, manifest.sync);
         // Applying again changes nothing.
         assert_eq!(overlay(&out, &manifest, &docs).unwrap(), out);
+    }
+
+    #[test]
+    fn defaults_share_the_mirror_rules_and_never_the_peers() {
+        let key = "0123456789abcdef0123456789abcdef";
+        let controller = config(
+            "a",
+            json!({
+                "cluster": { "sync": { "share": ["defaults"] } },
+                "link": {
+                    "peers": [{ "id": "edge", "key": key }],
+                    "mirrors": [{ "id": "m", "from": ["b"], "nodes": ["c"] }]
+                }
+            }),
+        );
+        let follower = config(
+            "c",
+            json!({ "link": { "peers": [{ "id": "other", "key": key }] } }),
+        );
+        let manifest = Manifest::of(controller.cluster.as_ref().unwrap());
+        let pieces = node_pieces(controller.cluster.as_ref().unwrap(), "a").unwrap();
+        assert!(pieces.iter().any(|p| p.section == "link"));
+        let out = overlay(&follower, &manifest, &extract(&controller, &pieces)).unwrap();
+        // The rule arrives; the follower keeps its own peers.
+        assert_eq!(out.link.mirrors.len(), 1);
+        assert_eq!(out.link.mirrors[0].nodes, ["c"]);
+        assert_eq!(out.link.peers.len(), 1);
+        assert_eq!(out.link.peers[0].id, "other");
     }
 
     #[test]

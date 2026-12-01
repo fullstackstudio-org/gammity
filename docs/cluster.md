@@ -347,7 +347,7 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 | `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
 | `<section>:none` | nothing: the section stays local, also when `cluster.sync` shares it |
-| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` |
+| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` and `link.mirrors` (never `link.peers`, `link.upstreams` or `link.srt_port`: those are a node's own trust relations) |
 
 Never shared: `version`, `http`, `cluster` (except its `sync` and `groups`, see below), `settings.data_dir`,
 `link.peers`, `link.upstreams` and `link.srt_port` (a node's trust relations with servers outside the cluster are its
@@ -669,6 +669,43 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   stream says the stage it runs as (`state.stage`).
 - **Picking a source.** `GET /api/v1/sources?kind=gammity&q=` merges the catalogues of the other nodes and the link
   upstreams into one searchable list (name, provider, its health, codecs, stage); the new-stream wizard uses it.
+
+### Mirror rules in a cluster
+
+The delivery nodes of a cluster get their streams from other nodes with the mirror rules of the link
+(`link.mirrors[]`, [link.md](link.md)); one rule, shared through the controller, serves every edge. The reference
+case is the plain origin/edge install without groups or a scheduler:
+
+```json
+"cluster": {
+  "id": "edge1",
+  "sync": { "share": ["defaults"] },
+  "nodes": [ { "id": "origin1", ... }, { "id": "origin2", ... }, { "id": "edge1", "roles": ["deliver"], ... } ]
+},
+"link": { "mirrors": [{
+  "id": "origins", "from": ["origin1", "origin2"],
+  "outputs": [{ "type": "hls", "id": "hls" }], "on_demand": { "idle_timeout_s": 30 } }] }
+```
+
+- **`from` names nodes and groups** next to the ids of `link.upstreams`: a group stands for its members (without this
+  node), the order of `from` is the order of preference. The catalogue of a node is the one its heartbeat follows
+  (its `link_generation` per stream), read in full once and again whenever it changes.
+- **One stream, several providers.** A stream that several of the named nodes offer becomes one derived stream whose
+  `gammity` input lists all of them; the cluster ranking of the previous section picks the provider and fails over
+  to the next one (a derived stream is on demand by default: the pull starts with the first play request, and a play
+  request for a stream that is not derived yet reads the catalogues again, at most once a second, before it answers
+  404). A node that stops offering a stream, or leaves the cluster, drops out of that input; when no node offers the
+  stream any more it goes after the usual grace period of 10 s.
+- **Scope: `nodes`.** `nodes` names the nodes and groups that apply the rule; a node outside it ignores the rule and
+  never reads the catalogues the rule names. Without `nodes` a rule is applied by the nodes with the role `deliver`
+  (validation warns when no node has it). `nodes` is only valid with a `cluster` section.
+- **Shared.** `link.mirrors` is part of `"defaults"` (AD-55): enter the rule on the controller and every node gets
+  it; `link.peers`, `link.upstreams` and `link.srt_port` stay local. A configured stream with the id of a derived one
+  wins, as without a cluster.
+- **Cost.** A recomputation is one linear pass over the catalogues of the rules' providers (5,000 streams on 64 nodes
+  is 320,000 entries, tens of milliseconds in a release build), runs at most once a second, and nothing per entry is
+  copied except for the streams that are derived.
+
 
 ## API, metrics and the command line
 
