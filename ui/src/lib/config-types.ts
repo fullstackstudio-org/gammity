@@ -652,8 +652,9 @@ export type Descramble = {
   mode?: CamMode;
   /** What to do with packets that cannot be descrambled. Default: `drop`. */
   on_missing_key?: OnMissingKey;
-  /** Seconds an earlier softcam must be connected and healthy before it takes over again.
-   * Default: 30. */
+  /** Seconds an earlier softcam must be connected and healthy before it takes over again
+   * (also how long a failing softcam is left out). Default: 30; at least 10, so a softcam
+   * that keeps failing cannot flap the input back and forth. */
   return_after_s?: number | null;
   /** Override the softcam's `shift_ms`. */
   shift_ms?: number | null;

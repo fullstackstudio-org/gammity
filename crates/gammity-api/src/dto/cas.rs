@@ -102,8 +102,12 @@ pub struct DescrambleEcmInfo {
     pub ok: u64,
     /// Empty answers.
     pub empty: u64,
-    /// Requests that timed out.
+    /// Requests that timed out (in `parallel` mode: neither softcam answered).
     pub timeouts: u64,
+    /// `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+    /// count against that softcam, not as failed requests).
+    #[serde(default)]
+    pub leg_timeouts: u64,
     /// Requests lost to a connection that went down.
     pub failed: u64,
     /// ECMs without a connected softcam that fits.

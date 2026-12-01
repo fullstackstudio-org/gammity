@@ -37,23 +37,31 @@
 //!   flight is not sent again: whoever asks joins it. Two streams with the same service make
 //!   one request per ECM.
 //! - **Failover** over the input's `cams[]` (the first is the primary softcam, the others are
-//!   backups): requests go to the first connected softcam whose CAID fits; after three
-//!   failures in a row (time-outs or empty answers; `failover_after`) or a lost connection the
-//!   next one takes over, and an earlier one is used again once it has been connected for 30 s
-//!   (`return_after_s`) and not failed in that time. Empty answers count only while no channel
-//!   of the slot can deliver. What the channels learned is kept per softcam over a switch (a
-//!   softcam seen for the first time starts fresh). A switch to a later softcam raises the
-//!   event `softcam_failover`, a switch back to an earlier one `softcam_recovered` (on the
-//!   stream event bus, so the stream's event log, alerts and webhooks get them), and the input
-//!   shows since when it is away from its primary and why ([`CamFailover`]).
+//!   backups): requests go to the first connected softcam whose CAID fits; a softcam that
+//!   fails three times in a row (time-outs or empty answers; `failover_after`, counted per
+//!   softcam) is left out for 30 s (`return_after_s`), and on a lost connection or such a
+//!   failure the next one takes over; an earlier one is used again once it has been connected
+//!   for `return_after_s` and is not left out. Empty answers count only while no channel of
+//!   the slot can deliver. What the channels learned is kept per softcam over a switch (a
+//!   softcam seen for the first time starts fresh). A switch to a later softcam because the
+//!   one in charge failed raises the event `softcam_failover`, a switch back to a softcam the
+//!   input failed over from (or to the primary) `softcam_recovered` (on the stream event bus,
+//!   so the stream's event log, alerts and webhooks get them); a switch only because an ECM
+//!   has another CAID raises nothing. The input shows since when it is away from its primary
+//!   and why ([`CamFailover`]).
 //! - **Parallel mode** (`mode: parallel`): a new ECM is asked of the first two connected
-//!   softcams at once (the pair is chosen by the failover rules above) and the first valid
-//!   control word wins; the answer of the other one only feeds its health (a late time-out
-//!   still counts against it). The scheduler is the same: one request per content and
-//!   channel, the same backoff, demotion and urgent-first queue, and each connection keeps its
-//!   own `max_ecm_per_s` cap, so the pair costs the cap of two connections, never more. Both
-//!   requests count in `requests`; a full queue on the second connection just means the
-//!   first answer is the only one.
+//!   softcams at once (the pair is chosen by the failover rules above; a softcam that answered
+//!   that ECM empty moments ago is left out, so the other goes alone) and the first valid
+//!   control word wins; the answer of the other one only feeds its health (time-outs and lost
+//!   connections count against it whichever leg it is, so a failing partner drops out of the
+//!   pair; they count as `leg_timeouts`, not as failed requests). Without control words the
+//!   request gets one verdict when its last leg is done: an empty answer of either leg makes
+//!   the channel wait as after any empty answer. The scheduler is the same: one request per
+//!   content and channel, the same backoff, demotion and urgent-first queue, and each
+//!   connection keeps its own `max_ecm_per_s` cap, so the pair costs the cap of two
+//!   connections, never more. Both requests count in `requests`; a full queue on one
+//!   connection just means the other answer is the only one. The keys of the pair count as
+//!   one source for the stage (both softcams read the same card).
 //! - **Off air**: an input that left the air (`on_deactivate`) asks nothing, also no retries;
 //!   key slots that leave the routing are forgotten; requests whose connection is gone are
 //!   given up.
@@ -263,6 +271,7 @@ pub struct CamInputStats {
     ok: AtomicU64,
     empty: AtomicU64,
     timeouts: AtomicU64,
+    leg_timeouts: AtomicU64,
     failed: AtomicU64,
     cache_hits: AtomicU64,
     joined: AtomicU64,
@@ -309,8 +318,11 @@ pub struct CamInputSnapshot {
     pub ok: u64,
     /// Empty answers.
     pub empty: u64,
-    /// Requests that timed out.
+    /// Requests that timed out (in `parallel` mode: neither softcam answered).
     pub timeouts: u64,
+    /// `parallel` mode: time-outs of one softcam of a pair whose request the other one
+    /// answered (they count against that softcam, not as a failed request).
+    pub leg_timeouts: u64,
     /// Requests lost to a connection that went down, or refused.
     pub failed: u64,
     /// ECMs answered from the cache.
@@ -362,6 +374,7 @@ impl CamInputStats {
             ok: get(&self.ok),
             empty: get(&self.empty),
             timeouts: get(&self.timeouts),
+            leg_timeouts: get(&self.leg_timeouts),
             failed: get(&self.failed),
             cache_hits: get(&self.cache_hits),
             joined: get(&self.joined),
@@ -1184,8 +1197,12 @@ struct InputState {
     /// The stage taps this input (it is on air); only then is anything asked for it.
     on_air: bool,
     active: usize,
-    fails: u32,
+    /// Failures in a row of each softcam of `cams` (whichever leg it was in `parallel` mode).
+    fails: Vec<u32>,
     benched: Vec<Option<Instant>>,
+    /// The softcams of `cams` the input failed over from (a switch back to one of them, or to
+    /// the primary, is a recovery; a switch for another CAID is not).
+    left: Vec<bool>,
     /// Why each softcam of `cams` last failed (for the event and the status line).
     why: Vec<Option<EcmFailure>>,
     /// When the input left its primary softcam (Unix ms) while a backup is in charge.
@@ -1217,6 +1234,9 @@ struct Inflight {
     /// A leg delivered control words and the waiters have them; the other leg is still out
     /// and only counts for the health of its softcam.
     resolved: bool,
+    /// A leg answered without control words (empty or refused) while the other was still out:
+    /// the verdict of the request (and the softcam that gave it) when no leg delivers.
+    verdict: Option<(EcmFailure, String)>,
 }
 
 /// Why a job could not be handed to a softcam.
@@ -1244,6 +1264,10 @@ struct Task {
     jobs: HashMap<u64, EcmKey>,
     cancel: CancellationToken,
 }
+
+/// The source name of the answers of a `parallel` pair (not a valid softcam id: those are
+/// non-empty words without control characters).
+const PAIR_SOURCE: &str = "\u{0}pair";
 
 /// The identity of a key source: softcam id and ECM PID (FNV-1a; never zero by construction
 /// of the PID marker bit).
@@ -1388,8 +1412,9 @@ impl Task {
                         stats,
                         on_air: true,
                         active: 0,
-                        fails: 0,
+                        fails: vec![0; n],
                         benched: vec![None; n],
+                        left: vec![false; n],
                         why: vec![None; n],
                         away_since: None,
                         groups: HashMap::new(),
@@ -1529,20 +1554,15 @@ impl Task {
             })
     }
 
-    /// Hands `job` to the softcam that takes ECMs of `caid` for input `iid` now. Returns the
-    /// softcam id and the key of its client.
-    fn send_job(
-        &mut self,
-        iid: u64,
-        caid: u16,
-        job: EcmJob,
-        now: Instant,
-    ) -> Result<(String, u64), SendFail> {
-        let registry = Arc::clone(&self.registry);
-        let mut reg = lock(&registry);
-        let i = self.pick(&reg, iid, caid, now).ok_or(SendFail::NoCam)?;
+    /// The index of the softcam that takes ECMs of `caid` for input `iid` now (see
+    /// [`Self::pick`]); it becomes the softcam in charge. A switch away from a softcam that
+    /// failed (benched, or no longer connected) to a later one is a failover, and a switch
+    /// back to one the input failed over from (or to the primary) a recovery; both raise
+    /// their event. A switch only because the ECM has another CAID raises nothing.
+    fn take_charge(&mut self, reg: &Registry, iid: u64, caid: u16, now: Instant) -> Option<usize> {
+        let i = self.pick(reg, iid, caid, now)?;
         let events = self.opts.events.clone();
-        let st = self.inputs.get_mut(&iid).ok_or(SendFail::NoCam)?;
+        let st = self.inputs.get_mut(&iid)?;
         if i != st.active {
             let (from, to) = (st.spec.cams[st.active].clone(), st.spec.cams[i].clone());
             tracing::info!(
@@ -1550,24 +1570,29 @@ impl Task {
                 "softcam switch"
             );
             let was = st.active;
-            // The previous softcam failed (it answered badly, or its connection is gone), as
-            // opposed to a switch because this ECM has another CAID.
-            let failed = st.why[was].take().or_else(|| {
-                (!usable(&reg, iid, &from, None, now, None)).then_some(EcmFailure::ConnectionLost)
-            });
+            let gone = !usable(reg, iid, &from, None, now, None);
+            // The previous softcam failed (it answered badly too often, or its connection is
+            // gone), as opposed to a switch because this ECM has another CAID.
+            let failover = i > was && (st.benched[was].is_some_and(|t| now < t) || gone);
             st.active = i;
-            st.fails = 0;
+            st.fails[i] = 0;
             inc(&st.stats.cam_switches);
             for gs in st.groups.values_mut() {
                 gs.switch_cam(&from, &to);
             }
-            if i > was
-                && let Some(why) = failed
-            {
+            if failover {
+                let why = if gone {
+                    EcmFailure::ConnectionLost
+                } else {
+                    st.why[was].unwrap_or(EcmFailure::ConnectionLost)
+                };
+                st.left[was] = true;
                 let since = *st.away_since.get_or_insert_with(now_ms);
                 let primary = st.spec.cams[0].clone();
                 let primary_why = if was == 0 {
                     why
+                } else if !usable(reg, iid, &primary, None, now, None) {
+                    EcmFailure::ConnectionLost
                 } else {
                     st.why[0].unwrap_or(EcmFailure::ConnectionLost)
                 };
@@ -1583,8 +1608,10 @@ impl Task {
                     &from,
                     format!("Softcam {to} took over: {from} {}", why.phrase()),
                 );
-            } else if i < was && st.away_since.is_some() {
+            } else if i < was && st.away_since.is_some() && (i == 0 || st.left[i]) {
+                st.left[i] = false;
                 if i == 0 {
+                    st.left.fill(false);
                     st.away_since = None;
                     *lock(&st.stats.failover) = None;
                 }
@@ -1597,12 +1624,11 @@ impl Task {
                 );
             }
         }
-        let id = st.spec.cams[i].clone();
-        if st.stats.active.load().as_deref().is_none_or(|a| **a != id) {
+        let id = &st.spec.cams[i];
+        if st.stats.active.load().as_deref().is_none_or(|a| **a != *id) {
             st.stats.active.store(Some(Arc::new(id.clone())));
         }
-        let key = self.hand_over(&mut reg, iid, &id, job)?;
-        Ok((id, key))
+        Some(i)
     }
 
     /// Sends `job` over the connection of softcam `id` for input `iid` (a `split_cam` one is
@@ -1656,34 +1682,37 @@ impl Task {
             .collect();
         loop {
             let i = self.pick_nth(reg, iid, caid, now, &exclude, false)?;
-            let empty = use_cache
-                && self
-                    .negative
-                    .get(&(st.spec.cams[i].clone(), key))
-                    .is_some_and(|t| now < *t);
-            if !empty {
+            if !(use_cache && self.answered_empty(&st.spec.cams[i], key, now)) {
                 return Some(i);
             }
             exclude.push(i);
         }
     }
 
-    /// Hands the second request of a `parallel` input to softcam `other` (see
-    /// [`Self::other_leg`]).
-    fn send_second(&self, iid: u64, other: usize, job: EcmJob) -> Result<(String, u64), SendFail> {
+    /// Hands `job` to softcam `idx` of input `iid`'s `cams`. Returns the key of its client.
+    fn send_to(&self, iid: u64, idx: usize, job: EcmJob) -> Result<u64, SendFail> {
         let registry = Arc::clone(&self.registry);
         let mut reg = lock(&registry);
         let id = self
             .inputs
             .get(&iid)
-            .and_then(|st| st.spec.cams.get(other))
+            .and_then(|st| st.spec.cams.get(idx))
             .cloned()
             .ok_or(SendFail::NoCam)?;
-        let client = self.hand_over(&mut reg, iid, &id, job)?;
-        Ok((id, client))
+        self.hand_over(&mut reg, iid, &id, job)
     }
 
-    /// Forgets a request in flight and the jobs of its legs.
+    /// Whether softcam `cam` answered `key` without control words moments ago (the shared
+    /// negative answers).
+    fn answered_empty(&self, cam: &str, key: EcmKey, now: Instant) -> bool {
+        self.negative
+            .get(&(cam.to_owned(), key))
+            .is_some_and(|t| now < *t)
+    }
+
+    /// Forgets a request in flight and the jobs of its legs. An answer that is still out for
+    /// it (the late leg of a `parallel` request) then finds no job and is ignored: it no
+    /// longer counts for the health of its softcam (a fresh request replaces it).
     fn drop_inflight(&mut self, key: &EcmKey) {
         if let Some(f) = self.inflight.remove(key) {
             for l in &f.legs {
@@ -1747,10 +1776,7 @@ impl Task {
         }
         if use_cache
             && let Some(cam) = cam
-            && self
-                .negative
-                .get(&(cam.clone(), key))
-                .is_some_and(|t| now < *t)
+            && self.answered_empty(&cam, key, now)
             // With two legs the other softcam may still have an answer.
             && (!parallel || {
                 let reg = lock(&self.registry);
@@ -1760,7 +1786,7 @@ impl Task {
         {
             // Another input asked this ECM moments ago: the same answer, without a request.
             self.not_sent(w.input, true);
-            self.answer_failed(w, key, EcmFailure::NotFound, &cam, now);
+            self.answer_failed(w, key, EcmFailure::NotFound, (&cam, &[&cam]), now);
             return;
         }
         if self.inflight.get(&key).is_some_and(|f| f.resolved) {
@@ -1784,83 +1810,113 @@ impl Task {
             .and_then(|st| st.groups.get(&w.group))
             .is_some_and(|gs| gs.preferred == Some(w.chan))
             && self.chan_mut(w).is_some_and(|ch| ch.hist.fails == 0);
-        let job = self.next.fetch_add(1, Ordering::Relaxed);
+        // The softcams to ask: the one in charge, and in `parallel` mode the next one. A
+        // softcam that answered this ECM empty moments ago is not asked again (the other one
+        // then goes alone).
+        let targets: Option<Vec<usize>> = {
+            let registry = Arc::clone(&self.registry);
+            let reg = lock(&registry);
+            self.take_charge(&reg, w.input, route.caid, now)
+                .map(|first| {
+                    let Some(st) = self.inputs.get(&w.input) else {
+                        return Vec::new();
+                    };
+                    let first_id = &st.spec.cams[first];
+                    let mut t = Vec::with_capacity(2);
+                    if !(parallel && use_cache && self.answered_empty(first_id, key, now)) {
+                        t.push(first);
+                    }
+                    if parallel
+                        && let Some(o) = self.other_leg(
+                            &reg,
+                            w.input,
+                            route.caid,
+                            first_id,
+                            (key, use_cache),
+                            now,
+                        )
+                    {
+                        t.push(o);
+                    }
+                    t
+                })
+        };
+        let Some(targets) = targets else {
+            // Nothing went out; the tick asks again once a softcam can take it.
+            let first = self
+                .chan_mut(w)
+                .is_some_and(|ch| !std::mem::replace(&mut ch.stalled, true));
+            if first {
+                inc(&stats.no_cam);
+                self.outage(w, EcmFailure::NoSoftcam, None, now);
+            }
+            return;
+        };
         let ej = EcmJob {
-            id: job,
+            id: 0,
             tag: tag_of(w),
             urgent,
             route,
             section: section.to_vec(),
         };
-        match self.send_job(w.input, route.caid, ej.clone(), now) {
-            Ok((cam, client)) => {
-                if let Some(ch) = self.chan_mut(w) {
-                    ch.stalled = false;
-                    ch.in_flight = Some(key);
+        let mut legs = Vec::with_capacity(targets.len());
+        let mut busy = false;
+        for idx in targets {
+            // Each leg goes through the per-connection cap and queue like any request; a
+            // second leg that cannot go out leaves the first one alone.
+            let job = self.next.fetch_add(1, Ordering::Relaxed);
+            let ej = EcmJob {
+                id: job,
+                ..ej.clone()
+            };
+            match self.send_to(w.input, idx, ej) {
+                Ok(client) => {
+                    inc(&stats.requests);
+                    self.jobs.insert(job, key);
+                    let cam = self
+                        .inputs
+                        .get(&w.input)
+                        .map(|st| st.spec.cams[idx].clone())
+                        .unwrap_or_default();
+                    legs.push(Leg {
+                        job,
+                        cam,
+                        client,
+                        done: false,
+                    });
                 }
-                inc(&stats.requests);
-                self.jobs.insert(job, key);
-                let mut legs = vec![Leg {
-                    job,
-                    cam: cam.clone(),
-                    client,
-                    done: false,
-                }];
-                if parallel {
-                    // The second leg asks the next softcam for the same ECM. It goes through
-                    // the same per-connection cap and queue as any request; when it cannot go
-                    // out, the first leg is all there is.
-                    let other = {
-                        let reg = lock(&self.registry);
-                        self.other_leg(&reg, w.input, route.caid, &cam, (key, use_cache), now)
-                    };
-                    if let Some(other) = other {
-                        let job2 = self.next.fetch_add(1, Ordering::Relaxed);
-                        let ej2 = EcmJob { id: job2, ..ej };
-                        match self.send_second(w.input, other, ej2) {
-                            Ok((cam2, client2)) => {
-                                inc(&stats.requests);
-                                self.jobs.insert(job2, key);
-                                legs.push(Leg {
-                                    job: job2,
-                                    cam: cam2,
-                                    client: client2,
-                                    done: false,
-                                });
-                            }
-                            Err(SendFail::Busy) => inc(&stats.busy),
-                            Err(SendFail::NoCam) => {}
-                        }
-                    }
+                Err(SendFail::Busy) => {
+                    inc(&stats.busy);
+                    busy = true;
                 }
-                self.inflight.insert(
-                    key,
-                    Inflight {
-                        legs,
-                        sent: now,
-                        waiters: vec![w],
-                        resolved: false,
-                    },
-                );
-            }
-            Err(SendFail::Busy) => {
-                // Nothing went out; the tick asks again.
-                if let Some(ch) = self.chan_mut(w) {
-                    ch.stalled = true;
-                }
-                inc(&stats.busy);
-            }
-            Err(SendFail::NoCam) => {
-                // Nothing went out; the tick asks again once a softcam can take it.
-                let first = self
-                    .chan_mut(w)
-                    .is_some_and(|ch| !std::mem::replace(&mut ch.stalled, true));
-                if first {
-                    inc(&stats.no_cam);
-                    self.outage(w, EcmFailure::NoSoftcam, None, now);
-                }
+                Err(SendFail::NoCam) => {}
             }
         }
+        if legs.is_empty() {
+            // Nothing went out; the tick asks again.
+            let first = self
+                .chan_mut(w)
+                .is_some_and(|ch| !std::mem::replace(&mut ch.stalled, true));
+            if first && !busy {
+                inc(&stats.no_cam);
+                self.outage(w, EcmFailure::NoSoftcam, None, now);
+            }
+            return;
+        }
+        if let Some(ch) = self.chan_mut(w) {
+            ch.stalled = false;
+            ch.in_flight = Some(key);
+        }
+        self.inflight.insert(
+            key,
+            Inflight {
+                legs,
+                sent: now,
+                waiters: vec![w],
+                resolved: false,
+                verdict: None,
+            },
+        );
     }
 
     /// Asks for the newest ECM of the channel that group `gid` of input `iid` should ask now,
@@ -2028,7 +2084,15 @@ impl Task {
             (u64::from(key.caid) << 16) | u64::from(w.chan.pid) | (1 << 32),
             Ordering::Relaxed,
         );
+        // In `parallel` mode the two softcams of the pair read the same card: their answers
+        // are one source (per ECM PID), so the stage does not treat the half the other leg
+        // won as a stranger's key at the next parity change.
+        let parallel = st.spec.mode == CamMode::Parallel;
         match cam {
+            Some(_) if parallel => gs
+                .group
+                .slot
+                .set_from(key_pair(cw), source_id(PAIR_SOURCE, w.chan.pid)),
             Some(cam) => gs
                 .group
                 .slot
@@ -2048,16 +2112,16 @@ impl Task {
         }
     }
 
-    /// Whether another softcam of input `iid` than `cam` could take a request now (connected,
-    /// not benched): then a timed-out ECM is asked again at once, so the failover over `cams`
-    /// takes a few ECM timeouts, not a backoff.
-    fn other_cam(&self, iid: u64, cam: &str, caid: u16, now: Instant) -> bool {
+    /// Whether a softcam of input `iid` other than those in `tried` (every leg of the request)
+    /// could take a request now (connected, not benched): then a timed-out ECM is asked again
+    /// at once, so the failover over `cams` takes a few ECM timeouts, not a backoff.
+    fn other_cam(&self, iid: u64, tried: &[&str], caid: u16, now: Instant) -> bool {
         let Some(st) = self.inputs.get(&iid) else {
             return false;
         };
         let reg = lock(&self.registry);
         st.spec.cams.iter().enumerate().any(|(i, id)| {
-            id != cam
+            !tried.contains(&id.as_str())
                 && !st.benched[i].is_some_and(|t| now < t)
                 && usable(&reg, iid, id, Some(caid), now, None)
         })
@@ -2065,16 +2129,17 @@ impl Task {
 
     /// An answer without control words for `key` (an empty answer, or one taken from the
     /// shared negative answers): handled like a failed answer, and it counts as a failure of
-    /// the softcam only when no channel of the slot can deliver.
+    /// softcam `cam` (the one that gave it) only when no channel of the slot can deliver.
+    /// `tried`: the softcams the request went to.
     fn answer_failed(
         &mut self,
         w: Waiter,
         key: EcmKey,
         failure: EcmFailure,
-        cam: &str,
+        (cam, tried): (&str, &[&str]),
         now: Instant,
     ) {
-        if self.failed(w, key, failure, cam, now) {
+        if self.failed(w, key, failure, (cam, tried), now) {
             self.fail(w.input, cam, failure, now);
         }
     }
@@ -2090,16 +2155,17 @@ impl Task {
     ///   `demote_for` when another channel the softcams accept may deliver and this one has
     ///   not delivered lately, else a backoff that doubles from `backoff_first` up to
     ///   `backoff_max`.
-    /// - A timeout while another softcam can take over does not wait (softcam failover).
+    /// - A timeout while a softcam the request did not go to (`tried`: its legs) can take
+    ///   over does not wait (softcam failover).
     fn failed(
         &mut self,
         w: Waiter,
         key: EcmKey,
         failure: EcmFailure,
-        cam: &str,
+        (cam, tried): (&str, &[&str]),
         now: Instant,
     ) -> bool {
-        if failure == EcmFailure::Timeout && self.other_cam(w.input, cam, key.caid, now) {
+        if failure == EcmFailure::Timeout && self.other_cam(w.input, tried, key.caid, now) {
             if let Some(ch) = self.chan_mut(w)
                 && ch.in_flight == Some(key)
             {
@@ -2467,8 +2533,9 @@ impl Task {
         }
     }
 
-    /// Counts a failure of softcam `cam` for input `iid`; `fails_to_switch` in a row bench it,
-    /// so the next softcam of `cams` takes over. `why` is kept for the failover event and the
+    /// Counts a failure of softcam `cam` for input `iid` (whichever leg it was in `parallel`
+    /// mode); `fails_to_switch` in a row bench it for `return_after`, so the next softcam of
+    /// `cams` takes over (or joins the pair). `why` is kept for the failover event and the
     /// status line of the input.
     fn fail(&mut self, iid: u64, cam: &str, why: EcmFailure, now: Instant) {
         let limit = self.opts.fails_to_switch;
@@ -2476,28 +2543,44 @@ impl Task {
         let Some(st) = self.inputs.get_mut(&iid) else {
             return;
         };
-        if st.spec.cams.get(st.active).map(String::as_str) != Some(cam) {
+        let Some(i) = st.spec.cams.iter().position(|c| c == cam) else {
             return;
-        }
-        st.why[st.active] = Some(why);
-        st.fails += 1;
-        if st.fails >= st.spec.fails_to_switch.unwrap_or(limit).max(1) {
+        };
+        st.why[i] = Some(why);
+        st.fails[i] += 1;
+        let n = st.fails[i];
+        if n >= st.spec.fails_to_switch.unwrap_or(limit).max(1) {
             if st.spec.cams.len() > 1 {
                 tracing::warn!(
                     stream = %st.spec.stream, input = %st.spec.input, softcam = %cam,
-                    "softcam failed {} times in a row: trying the next one", st.fails
+                    "softcam failed {n} times in a row: {}",
+                    if i == st.active { "trying the next one" } else { "left out for now" }
                 );
             } else {
                 tracing::debug!(
                     stream = %st.spec.stream, input = %st.spec.input, softcam = %cam,
-                    "softcam failed {} times in a row", st.fails
+                    "softcam failed {n} times in a row"
                 );
             }
-            st.benched[st.active] = Some(now + st.spec.return_after.unwrap_or(return_after));
-            st.fails = 0;
+            st.benched[i] = Some(now + st.spec.return_after.unwrap_or(return_after));
+            st.fails[i] = 0;
         }
     }
 
+    /// Softcam `cam` delivered control words for input `iid`: its run of failures ends.
+    fn healthy(&mut self, iid: u64, cam: &str) {
+        if let Some(st) = self.inputs.get_mut(&iid)
+            && let Some(i) = st.spec.cams.iter().position(|c| c == cam)
+        {
+            st.fails[i] = 0;
+            st.why[i] = None;
+        }
+    }
+
+    /// The answer of one leg of a request. A request gets one verdict, when its first leg
+    /// delivers control words or its last leg is done: with control words every waiter has
+    /// them; otherwise an empty or refused answer of any leg is the verdict (the channel then
+    /// waits as after any answer without control words), else the last leg's outcome.
     fn on_reply(&mut self, r: EcmReply) {
         let now = Instant::now();
         let Some(key) = self.jobs.remove(&r.id) else {
@@ -2511,10 +2594,11 @@ impl Task {
         };
         f.legs[leg].done = true;
         let cam = f.legs[leg].cam.clone();
+        let tried: Vec<String> = f.legs.iter().map(|l| l.cam.clone()).collect();
         let waiters = f.waiters.clone();
         let resolved = f.resolved;
+        let prior = f.verdict.clone();
         let others = f.legs.iter().any(|l| !l.done);
-        let ms = u64::try_from(r.elapsed.as_millis()).unwrap_or(u64::MAX - 1);
         if !others {
             self.inflight.remove(&key);
         }
@@ -2523,103 +2607,119 @@ impl Task {
             self.late_leg(&waiters, key, &cam, &r.outcome, now);
             return;
         }
-        let mut drive = false;
-        match r.outcome {
-            EcmOutcome::Cw(cw) => {
-                if others && let Some(f) = self.inflight.get_mut(&key) {
-                    // The first valid control word wins; the other leg is counted when it
-                    // answers.
-                    f.resolved = true;
+        let tried: Vec<&str> = tried.iter().map(String::as_str).collect();
+        let ms = u64::try_from(r.elapsed.as_millis()).unwrap_or(u64::MAX - 1);
+        if let EcmOutcome::Cw(cw) = r.outcome {
+            if others && let Some(f) = self.inflight.get_mut(&key) {
+                // The first valid control word wins; the other leg is counted when it
+                // answers.
+                f.resolved = true;
+            }
+            self.cache.insert(key, cw, now);
+            self.negative.remove(&(cam.clone(), key));
+            for &w in &waiters {
+                self.healthy(w.input, &cam);
+                self.found(w, key, &cw, Some(ms), Some(&cam), now);
+            }
+            self.drive_groups(&waiters, now);
+            return;
+        }
+        // What this leg's answer says about its softcam (and the counters).
+        let empty = match r.outcome {
+            EcmOutcome::Empty => Some(EcmFailure::NotFound),
+            EcmOutcome::Superseded | EcmOutcome::Busy | EcmOutcome::Down | EcmOutcome::Timeout => {
+                None
+            }
+            _ => Some(EcmFailure::Rejected),
+        };
+        if empty.is_some() {
+            self.negative
+                .insert((cam.clone(), key), now + self.opts.demote_for);
+        }
+        for &w in &waiters {
+            let Some(st) = self.inputs.get(&w.input) else {
+                continue;
+            };
+            match r.outcome {
+                EcmOutcome::Down => inc(&st.stats.failed),
+                // A time-out with the other leg still out (or with its empty answer as the
+                // verdict) is that softcam's failure, not a failed request.
+                EcmOutcome::Timeout if others || prior.is_some() => {
+                    inc(&st.stats.leg_timeouts);
                 }
-                self.cache.insert(key, cw, now);
-                self.negative.remove(&(cam.clone(), key));
+                EcmOutcome::Timeout => inc(&st.stats.timeouts),
+                EcmOutcome::Empty => inc(&st.stats.empty),
+                EcmOutcome::Superseded | EcmOutcome::Busy => {}
+                _ => inc(&st.stats.failed),
+            }
+            match r.outcome {
+                // No answer is the softcam's failure, whatever the channel.
+                EcmOutcome::Timeout => self.fail(w.input, &cam, EcmFailure::Timeout, now),
+                EcmOutcome::Down => self.fail(w.input, &cam, EcmFailure::ConnectionLost, now),
+                _ => {}
+            }
+        }
+        if others {
+            // The other leg is still out: no verdict yet (an empty answer may be a channel
+            // this softcam has no subscription for). An empty answer becomes the verdict if
+            // the other leg does not deliver.
+            if let Some(failure) = empty
+                && let Some(f) = self.inflight.get_mut(&key)
+                && f.verdict.is_none()
+            {
+                f.verdict = Some((failure, cam));
+            }
+            return;
+        }
+        // The last leg is done and no leg delivered: the verdict of the request.
+        let verdict = prior.or_else(|| empty.map(|e| (e, cam.clone())));
+        let mut drive = false;
+        match (verdict, r.outcome) {
+            (Some((failure, by)), _) => {
                 for &w in &waiters {
-                    if let Some(st) = self.inputs.get_mut(&w.input) {
-                        if st.spec.cams.get(st.active) == Some(&cam) {
-                            st.fails = 0;
-                        }
-                        if let Some(i) = st.spec.cams.iter().position(|c| *c == cam) {
-                            st.why[i] = None;
-                        }
-                    }
-                    self.found(w, key, &cw, Some(ms), Some(&cam), now);
+                    self.answer_failed(w, key, failure, (&by, &tried), now);
                 }
                 drive = true;
             }
-            EcmOutcome::Superseded | EcmOutcome::Busy => {
-                if !others {
-                    // A newer ECM of the channel took the place, or the queue was full;
-                    // nothing was sent. The tick asks again (no re-drive here: a full queue
-                    // would only turn it into a loop).
-                    for &w in &waiters {
-                        if let Some(ch) = self.chan_mut(w)
-                            && ch.in_flight == Some(key)
-                        {
-                            ch.in_flight = None;
-                            ch.stalled = true;
-                        }
+            (None, EcmOutcome::Timeout) => {
+                for &w in &waiters {
+                    self.failed(w, key, EcmFailure::Timeout, (&cam, &tried), now);
+                }
+                drive = true;
+            }
+            (None, EcmOutcome::Down) => {
+                for &w in &waiters {
+                    // Not the channel's fault: asked again once a softcam can take it.
+                    if let Some(ch) = self.chan_mut(w)
+                        && ch.in_flight == Some(key)
+                    {
+                        ch.in_flight = None;
+                        ch.stalled = true;
                     }
+                    self.outage(w, EcmFailure::ConnectionLost, Some(&cam), now);
                 }
             }
-            EcmOutcome::Down => {
+            (None, _) => {
+                // A newer ECM of the channel took the place, or the queue was full; nothing
+                // was sent. The tick asks again (no re-drive here: a full queue would only
+                // turn it into a loop).
                 for &w in &waiters {
-                    if let Some(st) = self.inputs.get(&w.input) {
-                        inc(&st.stats.failed);
-                    }
-                    self.fail(w.input, &cam, EcmFailure::ConnectionLost, now);
-                    if !others {
-                        // Not the channel's fault: asked again once a softcam can take it.
-                        if let Some(ch) = self.chan_mut(w)
-                            && ch.in_flight == Some(key)
-                        {
-                            ch.in_flight = None;
-                            ch.stalled = true;
-                        }
-                        self.outage(w, EcmFailure::ConnectionLost, Some(&cam), now);
+                    if let Some(ch) = self.chan_mut(w)
+                        && ch.in_flight == Some(key)
+                    {
+                        ch.in_flight = None;
+                        ch.stalled = true;
                     }
                 }
-            }
-            EcmOutcome::Timeout => {
-                for &w in &waiters {
-                    if let Some(st) = self.inputs.get(&w.input) {
-                        inc(&st.stats.timeouts);
-                    }
-                    // No answer is the softcam's failure, whatever the channel.
-                    self.fail(w.input, &cam, EcmFailure::Timeout, now);
-                    if !others {
-                        self.failed(w, key, EcmFailure::Timeout, &cam, now);
-                    }
-                }
-                drive = !others;
-            }
-            outcome => {
-                let failure = if outcome == EcmOutcome::Empty {
-                    EcmFailure::NotFound
-                } else {
-                    EcmFailure::Rejected
-                };
-                self.negative
-                    .insert((cam.clone(), key), now + self.opts.demote_for);
-                for &w in &waiters {
-                    if let Some(st) = self.inputs.get(&w.input) {
-                        inc(if failure == EcmFailure::NotFound {
-                            &st.stats.empty
-                        } else {
-                            &st.stats.failed
-                        });
-                    }
-                    // With the other leg still out an empty answer is no verdict yet (the
-                    // channel may be one this softcam has no subscription for).
-                    if !others {
-                        self.answer_failed(w, key, failure, &cam, now);
-                    }
-                }
-                drive = !others;
             }
         }
-        if !drive {
-            return;
+        if drive {
+            self.drive_groups(&waiters, now);
         }
+    }
+
+    /// Asks again for the groups of `waiters` (once per group).
+    fn drive_groups(&mut self, waiters: &[Waiter], now: Instant) {
         let mut groups: Vec<(u64, u64)> = waiters.iter().map(|w| (w.input, w.group)).collect();
         groups.sort_unstable();
         groups.dedup();
@@ -2631,7 +2731,7 @@ impl Task {
     /// The answer of the second leg of a request that the first leg delivered already: it
     /// feeds the counters and the health of its softcam (a time-out or a lost connection
     /// counts against it, so a softcam that keeps losing the race to a faster one still drops
-    /// out of the pair), nothing else.
+    /// out of the pair; control words end its run of failures), nothing else.
     fn late_leg(
         &mut self,
         waiters: &[Waiter],
@@ -2647,11 +2747,13 @@ impl Task {
             v
         };
         match outcome {
-            EcmOutcome::Cw(_) | EcmOutcome::Superseded | EcmOutcome::Busy => {
-                if matches!(outcome, EcmOutcome::Cw(_)) {
-                    self.negative.remove(&(cam.to_owned(), key));
+            EcmOutcome::Cw(_) => {
+                self.negative.remove(&(cam.to_owned(), key));
+                for &i in &inputs {
+                    self.healthy(i, cam);
                 }
             }
+            EcmOutcome::Superseded | EcmOutcome::Busy => {}
             EcmOutcome::Timeout | EcmOutcome::Down => {
                 let (why, timeout) = if matches!(outcome, EcmOutcome::Timeout) {
                     (EcmFailure::Timeout, true)
@@ -2661,7 +2763,7 @@ impl Task {
                 for &i in &inputs {
                     if let Some(st) = self.inputs.get(&i) {
                         inc(if timeout {
-                            &st.stats.timeouts
+                            &st.stats.leg_timeouts
                         } else {
                             &st.stats.failed
                         });

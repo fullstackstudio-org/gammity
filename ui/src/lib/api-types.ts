@@ -1035,6 +1035,9 @@ export interface DescrambleEcmInfo {
   joined: number;
   /** Response time of the last answer, in ms. */
   last_ms?: number | null;
+  /** `parallel` mode: time-outs of one softcam of the pair while the other answered (they
+   * count against that softcam, not as failed requests). */
+  leg_timeouts?: number;
   /** ECMs without a connected softcam that fits. */
   no_cam: number;
   /** Answers with control words (cache hits included). */
@@ -1046,7 +1049,7 @@ export interface DescrambleEcmInfo {
   /** ECMs not sent (yet) because their channel waited (backoff or demotion) or another
    * channel delivered. */
   suppressed: number;
-  /** Requests that timed out. */
+  /** Requests that timed out (in `parallel` mode: neither softcam answered). */
   timeouts: number;
 }
 
@@ -4393,8 +4396,9 @@ export interface StreamDvrInfo {
 /** Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and
  * events only; control words, ECM content and credentials never appear. */
 export interface StreamEcm {
-  /** The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,
-   * `cam_down`, ...), oldest first, at most 50. */
+  /** The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+   * most 50. */
   events: StreamEventInfo[];
   /** The inputs of the stream that descramble, in config order. */
   inputs: StreamEcmInput[];
@@ -4422,8 +4426,8 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
-   * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
-   * `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+   * `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
+   * `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
    * `rtmp_publish_end`. */

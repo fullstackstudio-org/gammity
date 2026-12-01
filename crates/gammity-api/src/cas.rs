@@ -30,6 +30,7 @@ use gammity_config::ConfigStore;
 use gammity_config::model::{
     CasFail, Config, DescrambleSource, EmmgProtocol, Scramble, SoftcamType,
 };
+use gammity_core::{StreamEvent, StreamEventKind, StreamEvents};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -156,6 +157,7 @@ pub fn descramble_info(input: &InputCas, before: bool, after: bool) -> Descrambl
             ok: c.ok,
             empty: c.empty,
             timeouts: c.timeouts,
+            leg_timeouts: c.leg_timeouts,
             failed: c.failed,
             no_cam: c.no_cam,
             cache_hits: c.cache_hits,
@@ -659,23 +661,51 @@ impl CasHub {
         list
     }
 
-    /// Runs the sampling task until `cancel`.
-    pub fn spawn(&self, cancel: CancellationToken) {
+    /// Runs the sampling task until `cancel`. The softcam events of the stream event bus
+    /// `events` (`softcam_failover`, `softcam_recovered`, raised by the softcam service) are
+    /// kept with the descrambling events for `GET /streams/{id}/ecm`.
+    pub fn spawn(&self, events: &StreamEvents, cancel: CancellationToken) {
         let hub = self.clone();
+        let mut bus = events.subscribe();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut open = true;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
                     _ = tick.tick() => hub.sample(),
+                    e = bus.recv(), if open => match e {
+                        Ok(e) => hub.keep_softcam_event(&e),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => open = false,
+                    },
                 }
             }
         });
     }
 
-    /// The latest descrambling events of `stream` (`bad_key`, `cw_timeout`,
-    /// `cam_down`, `ecmg_down`, `cp_extended`), oldest first, at most `limit`.
+    /// Keeps a softcam event of the stream event bus in the event history. It is not relayed
+    /// again: the stream event bus reaches the clients itself.
+    fn keep_softcam_event(&self, e: &StreamEvent) {
+        if !matches!(
+            e.kind,
+            StreamEventKind::SoftcamFailover | StreamEventKind::SoftcamRecovered
+        ) {
+            return;
+        }
+        let mut state = self.state();
+        if state.events.len() >= EVENT_HISTORY {
+            state.events.pop_front();
+        }
+        state
+            .events
+            .push_back(Arc::new(crate::convert::stream_event(e)));
+    }
+
+    /// The latest descrambling events of `stream` (`bad_key`, `cw_timeout`, `cam_down`,
+    /// `softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at
+    /// most `limit`.
     #[must_use]
     pub fn recent_events(&self, stream: &str, limit: usize) -> Vec<StreamEventInfo> {
         let state = self.state();

@@ -2230,10 +2230,10 @@
               "description": "What to do with packets that cannot be descrambled. Default: `drop`."
             },
             "return_after_s": {
-              "description": "Seconds an earlier softcam must be connected and healthy before it takes over again.\nDefault: 30.",
+              "description": "Seconds an earlier softcam must be connected and healthy before it takes over again\n(also how long a failing softcam is left out). Default: 30; at least 10, so a softcam\nthat keeps failing cannot flap the input back and forth.",
               "format": "uint32",
               "maximum": 3600,
-              "minimum": 1,
+              "minimum": 10,
               "type": [
                 "integer",
                 "null"

@@ -254,6 +254,12 @@ fn validation_errors() {
             "between 0 and 100",
         ),
         (
+            "cam return_after_s too short",
+            |c| c["streams"][0]["inputs"][0]["descramble"]["return_after_s"] = json!(5),
+            "streams[0].inputs[0].descramble.return_after_s",
+            "between 10 and 3600",
+        ),
+        (
             "ci on a non-dvb input",
             |c| c["streams"][0]["inputs"][0]["descramble"] = json!({ "type": "ci" }),
             "streams[0].inputs[0].descramble.type",

@@ -541,3 +541,170 @@ async fn parallel_a_silent_partner_costs_nothing_and_drops_out() {
         Some(EcmFailure::Timeout)
     );
 }
+
+/// Parallel mode, the primary answers empty first and the backup is silent: the request gets
+/// one verdict when its last leg is done (not found: the channel waits), so the same ECM is
+/// not sent again and again. Each softcam sees the content once within `retry_for`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_empty_primary_and_silent_backup_do_not_loop() {
+    let empty = server(10).await;
+    let silent = server(10).await;
+    let events = StreamEvents::new();
+    let svc = CamService::start(
+        &[
+            softcam("empty", empty.addr().port(), 400, 20),
+            softcam("silent", silent.addr().port(), 150, 20),
+        ],
+        options(&events),
+    );
+    wait_connected(&svc).await;
+    empty.set_mode(FakeMode::Empty);
+    silent.set_mode(FakeMode::Silent);
+    let (p, ecm) = input(
+        &svc,
+        spec("in", &["empty", "silent"], CamMode::Parallel),
+        SID,
+    );
+    p.on_ecm(&ecm, &ecm_section(SID, 0));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(empty.ecm_requests(), 1, "empty asked once");
+    assert_eq!(silent.ecm_requests(), 1, "silent asked once");
+    let s = p.stats().snapshot();
+    assert_eq!(s.requests, 2, "{s:?}");
+    assert_eq!(s.failure, Some(EcmFailure::NotFound), "{s:?}");
+}
+
+/// A backup that is silent as the second leg drops out too: its time-outs count against it
+/// whichever leg it is, and after `failover_after` of them it is not asked any more. The
+/// primary stays in charge (no failover event), and losing-leg time-outs are not request
+/// time-outs of the input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_a_silent_backup_drops_out() {
+    let fast = server(10).await;
+    let silent = server(10).await;
+    let events = StreamEvents::new();
+    let mut rx = events.subscribe();
+    let svc = CamService::start(
+        &[
+            softcam("fast", fast.addr().port(), 400, 20),
+            softcam("silent", silent.addr().port(), 150, 20),
+        ],
+        options(&events),
+    );
+    wait_connected(&svc).await;
+    silent.set_mode(FakeMode::Silent);
+    let (p, ecm) = input(
+        &svc,
+        CamInputSpec {
+            fails_to_switch: Some(2),
+            return_after: Some(Duration::from_secs(60)),
+            ..spec("in", &["fast", "silent"], CamMode::Parallel)
+        },
+        SID,
+    );
+    for k in 0..6u64 {
+        p.on_ecm(&ecm, &ecm_section(SID, k));
+        wait_for("the key", Duration::from_secs(2), || holds(&p, SID, k)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(fast.ecm_requests(), 6);
+    assert_eq!(silent.ecm_requests(), 2, "benched after two time-outs");
+    let mut seen = Vec::new();
+    drain(&mut rx, &mut seen);
+    assert!(seen.is_empty(), "{seen:?}");
+    let s = p.stats().snapshot();
+    assert_eq!(s.active_cam.as_deref(), Some("fast"), "{s:?}");
+    assert_eq!(
+        s.timeouts, 0,
+        "losing legs are not request time-outs: {s:?}"
+    );
+    assert_eq!(s.leg_timeouts, 2, "{s:?}");
+    assert_eq!(s.failover, None, "{s:?}");
+}
+
+/// Parallel mode: whichever softcam of the pair wins, the keys carry the same source (the
+/// pair reads one card), so the stage keeps trusting the changed half at a parity change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_keys_keep_one_source_whichever_softcam_wins() {
+    let a = server(10).await;
+    let b = server(10).await;
+    let events = StreamEvents::new();
+    let svc = CamService::start(
+        &[
+            softcam("a", a.addr().port(), 400, 20),
+            softcam("b", b.addr().port(), 400, 20),
+        ],
+        options(&events),
+    );
+    wait_connected(&svc).await;
+    let (p, ecm) = input(&svc, spec("in", &["a", "b"], CamMode::Parallel), SID);
+    // Period 0: b is silent, so a delivers.
+    b.set_mode(FakeMode::Silent);
+    p.on_ecm(&ecm, &ecm_section(SID, 0));
+    wait_for("key 0", Duration::from_secs(2), || holds(&p, SID, 0)).await;
+    let first = p.slots()[0].load().and_then(|k| k.source);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Period 1: a is silent, so b delivers.
+    b.set_mode(FakeMode::Normal);
+    a.set_mode(FakeMode::Silent);
+    p.on_ecm(&ecm, &ecm_section(SID, 1));
+    wait_for("key 1", Duration::from_secs(2), || holds(&p, SID, 1)).await;
+    let second = p.slots()[0].load().and_then(|k| k.source);
+    assert!(first.is_some());
+    assert_eq!(first, second, "one source for the pair");
+}
+
+/// A program with two ECM streams of different CAIDs for the same video PID.
+fn plan_two_caids(sid: u16) -> (ProgramPlan, EcmStream, EcmStream) {
+    let (mut pl, mut first) = plan(sid);
+    first.caid = 0x0500;
+    let second = EcmStream {
+        pid: 0x601,
+        caid: CAID,
+        private: Vec::new(),
+        es_pids: vec![0x101],
+    };
+    if let Some(ca) = pl.ca.as_mut() {
+        ca.ecm = vec![first.clone(), second.clone()];
+    }
+    pl.ca_pids = vec![0x600, 0x601];
+    (pl, first, second)
+}
+
+/// One failure of the softcam in charge followed by a switch because the next ECM has a
+/// CAID it does not take is no failover: no event, no failover status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caid_switch_after_one_failure_is_no_failover() {
+    let one = server(10).await;
+    let two = server(10).await;
+    let events = StreamEvents::new();
+    let mut rx = events.subscribe();
+    let mut c1 = softcam("cam1", one.addr().port(), 400, 20);
+    c1.caid = Some(gammity_config::model::Caid(0x0500));
+    let svc = CamService::start(
+        &[c1, softcam("cam2", two.addr().port(), 400, 20)],
+        options(&events),
+    );
+    wait_connected(&svc).await;
+    one.set_mode(FakeMode::Empty);
+    let p = svc.provider(spec("in", &["cam1", "cam2"], CamMode::Failover));
+    let (pl, e0500, e0604) = plan_two_caids(SID);
+    p.routing(Some(&pl));
+    p.on_activate();
+    p.on_ecm(&e0500, &ecm_section(SID, 0));
+    wait_for("the empty answer", Duration::from_secs(2), || {
+        p.stats().snapshot().empty == 1
+    })
+    .await;
+    p.on_ecm(&e0604, &ecm_section(SID, 0));
+    wait_for("the key from cam2", Duration::from_secs(2), || {
+        holds(&p, SID, 0)
+    })
+    .await;
+    let s = p.stats().snapshot();
+    assert!(s.cam_switches >= 1, "the 0604 ECM went to cam2: {s:?}");
+    assert_eq!(s.failover, None, "{s:?}");
+    let mut seen = Vec::new();
+    drain(&mut rx, &mut seen);
+    assert!(seen.is_empty(), "{seen:?}");
+}

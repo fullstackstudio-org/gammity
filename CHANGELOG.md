@@ -18,7 +18,12 @@ All notable changes to gammity are documented in this file. The format is based 
   the old `cam_switch` event is replaced by them. New optional keys of `descramble.type = "cam"`: `mode` (`failover`
   or `parallel`: ask the first two connected softcams at once and use the first valid control word, within the
   per-connection `max_ecm_per_s` cap of each), `failover_after` (failures before a backup takes over, default 3) and
-  `return_after_s` (seconds an earlier softcam must be healthy before it takes over again, default 30).
+  `return_after_s` (seconds an earlier softcam must be healthy before it takes over again, default 30, at least 10).
+  In parallel mode a request without control words gets one verdict when both softcams are done (an empty answer
+  of either makes the channel wait, and a softcam is not asked again for an ECM it answered empty), a failing
+  partner drops out of the pair whichever softcam it is, its time-outs count as `leg_timeouts` (no `cw_timeout`
+  event while the other softcam answers), and the keys of the pair count as one source. The softcam events are also
+  listed in `GET /streams/{id}/ecm`.
 
 - DVR: catch-up by programme (task 10.5). `GET /streams/{id}/dvr/programmes` lists the programmes of the stream's
   guide channel that overlap a window, each with how much of it is recorded (`full`, `partial`, `none`) and the URLs

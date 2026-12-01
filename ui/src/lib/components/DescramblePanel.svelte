@@ -72,6 +72,25 @@
   const tone = $derived(
     d.state === 'descrambling' ? 'ok' : d.state === 'bad_key' || d.state === 'ci_limit' ? 'bad' : d.state === 'off' ? 'muted' : 'warn',
   );
+  // The softcam in charge and how many of the other softcams are connected (from the live `cas`
+  // topic, watched while this panel shows a softcam input).
+  const isCam = $derived(d.mode === 'cam');
+  $effect(() => {
+    if (!isCam) return;
+    live.watchCas();
+    return () => live.unwatchCas();
+  });
+  const cams = $derived(d.cams ?? []);
+  const inCharge = $derived(d.active_cam ?? cams[0]);
+  const others = $derived(cams.filter((c) => c !== inCharge));
+  const connected = $derived(
+    live.softcamsLoaded ? others.filter((c) => live.softcams.find((s) => s.id === c)?.state === 'connected').length : null,
+  );
+  const othersText = $derived(
+    connected === null
+      ? `${others.length} other${others.length === 1 ? '' : 's'} configured`
+      : `${connected} of ${others.length} other${others.length === 1 ? '' : 's'} connected`,
+  );
   const missingShare = $derived(
     d.scrambled_packets > 0 ? Math.round((d.missing_key_packets / d.scrambled_packets) * 1000) / 10 : 0,
   );
@@ -100,12 +119,14 @@
         Using backup <strong class="mono">{d.active_cam ?? 'none'}</strong> since {clockShort(d.failover.since_ms)}
         &mdash; primary <span class="mono">{d.failover.primary}</span>: {awayText[d.failover.reason]}
       </p>
-    {:else if d.mode === 'cam' && (d.cams ?? []).length > 1}
+    {:else if d.mode === 'cam' && cams.length > 1}
       <p class="t-small">
         {#if d.parallel}
-          Asking the first two connected softcams at once; the first answer wins.
+          Asking two softcams at once, the first answer wins: <span class="mono">{inCharge}</span> first, {othersText}.
+        {:else if inCharge === cams[0]}
+          Primary softcam <span class="mono">{inCharge}</span> is in charge; {othersText}.
         {:else}
-          Primary softcam <span class="mono">{d.cams?.[0]}</span> is in charge; {(d.cams ?? []).length - 1} backup{(d.cams ?? []).length > 2 ? 's' : ''} ready.
+          Softcam <span class="mono">{inCharge}</span> is in charge (primary <span class="mono">{cams[0]}</span>); {othersText}.
         {/if}
       </p>
     {/if}

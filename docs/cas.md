@@ -91,7 +91,7 @@ its own list ends that.
 
 - `failover` (default): only the softcam in charge is asked (the rules above). After `failover_after` failures in a
   row (default 3; 1..100) or a lost connection the next backup takes over; an earlier softcam is used again once it
-  has been connected and healthy for `return_after_s` (default 30; 1..3600).
+  has been connected and healthy for `return_after_s` (default 30; 10..3600).
 - `parallel`: every new ECM is asked of the first two connected softcams at once (the pair follows the failover
   rules: a softcam that keeps failing drops out and the next one joins). The first valid control word wins, so a
   zap is as fast as the fastest of the two and a slow or silent server costs nothing. The scheduler is unchanged: one
@@ -99,8 +99,14 @@ its own list ends that.
   negative answers. Each connection still sends at most `max_ecm_per_s` requests per second, so asking two
   softcams costs each of them what failover mode would have cost the one: the card of the second softcam does see
   the load of the input, which is the price of the speed. Both requests count in the `requests` of the input. The
-  answer of the slower softcam is not used, but it still counts for its health: a time-out of it counts as a
-  failure like any other. With one softcam the mode works like `failover` (the validation warns).
+  answer of the slower softcam is not used, but it still counts for its health: a time-out or lost connection of
+  either softcam of the pair counts as a failure of that softcam, so a partner that keeps failing drops out after
+  `failover_after` failures for `return_after_s` (counted as `leg_timeouts`, not as failed requests: `timeouts`
+  then means neither softcam answered). When neither answers with control words the request gets one verdict
+  when the slower one is done: an empty answer of either makes the channel wait as after any empty answer, and a
+  softcam that answered an ECM empty is not asked that ECM again (the other one goes alone). The control words of
+  the pair count as one source for the trust in a changed key. With one softcam the mode works like `failover`
+  (the validation warns).
 
 What the dashboard and the API show:
 
@@ -110,7 +116,8 @@ What the dashboard and the API show:
   the primary, and `parallel` for the parallel mode; both are absent otherwise.
 - The events `softcam_failover` (a later softcam took over because the one in charge failed: `from` is the softcam
   that failed, the `reason` names the new one and what happened) and `softcam_recovered` (an earlier softcam is in
-  charge again) appear in the stream's event log and are sent to alerts and webhooks. A change of softcam because an
+  charge again) appear in the stream's event log and in `GET /streams/{id}/ecm`, and are sent to alerts and
+  webhooks. A change of softcam because an
   ECM has another CAID than the softcam in charge accepts is not a failover and raises no event.
 
 ### BISS mode E (not verified against hardware)

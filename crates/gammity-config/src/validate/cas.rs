@@ -268,7 +268,7 @@ impl Validator {
             self.range(&format!("{base}.failover_after"), v.into(), 1, 100);
         }
         if let Some(v) = cam.return_after_s {
-            self.range(&format!("{base}.return_after_s"), v.into(), 1, 3600);
+            self.range(&format!("{base}.return_after_s"), v.into(), 10, 3600);
         }
         if cam.mode == CamMode::Parallel && cam.cams.len() < 2 {
             self.warn(

@@ -3265,6 +3265,13 @@
             "null"
           ]
         },
+        "leg_timeouts": {
+          "default": 0,
+          "description": "`parallel` mode: time-outs of one softcam of the pair while the other answered (they\ncount against that softcam, not as failed requests).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "no_cam": {
           "description": "ECMs without a connected softcam that fits.",
           "format": "uint64",
@@ -3296,7 +3303,7 @@
           "type": "integer"
         },
         "timeouts": {
-          "description": "Requests that timed out.",
+          "description": "Requests that timed out (in `parallel` mode: neither softcam answered).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -14404,7 +14411,7 @@
       "description": "Answer of `GET /streams/{id}/ecm`: the ECM and control word side of a stream. Counters and\nevents only; control words, ECM content and credentials never appear.",
       "properties": {
         "events": {
-          "description": "The latest descrambling events of the stream (`bad_key`, `cam_switch`, `cw_timeout`,\n`cam_down`, ...), oldest first, at most 50.",
+          "description": "The latest descrambling events of the stream (`bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover`, `softcam_recovered`, `ecmg_down`, `cp_extended`), oldest first, at\nmost 50.",
           "items": {
             "$ref": "#/$defs/StreamEventInfo"
           },
@@ -14479,7 +14486,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
         "reason": {
