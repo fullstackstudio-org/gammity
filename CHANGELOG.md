@@ -198,6 +198,18 @@ All notable changes to gammity are documented in this file. The format is based 
   over two GPUs), skipped without NVIDIA GPUs and ffmpeg NVENC unless `E2E_REQUIRE` names `nvenc`.
 
 ### Fixed
+
+- Values you write stay written. A setting written down in the config file (also one equal to its default, such as
+  a pinned `settings.flush_ms: 5` or a new entry prefilled with the defaults) is kept through every change: `PUT
+  /config`, the entity routes (`PUT`, `PATCH`, `POST`, `DELETE`), bulk edit, renames, restoring a version, user
+  changes, the shared cluster config and the `gammity user` command. Before, the file was written back from the
+  parsed config, which leaves out every value equal to its default, so pinning a default (task 18.7) was lost on
+  the next save and its "changed default" finding never cleared. The file is now kept as the document you wrote:
+  a change replaces, adds or removes only the keys it touches, key order included, and a save that changes nothing
+  leaves the file byte for byte as it is. `GET /config` shows the file's own values. In a cluster that shares
+  config, each node applies a shared change to its own file the same way (the documents the controller distributes
+  still carry the parsed values, so a value pinned on the controller that equals the default does not travel as
+  written).
 - A stream with an on-demand HLS or DASH output (`on_demand: true`) showed as degraded ("1 of 3 outputs not running") while nobody watched: an on-demand output that waits for viewers now counts as running.
 
 - `ffmpeg` installed after gammity started is found without a restart: while it is missing, the preview outputs

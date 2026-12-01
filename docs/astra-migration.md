@@ -14,7 +14,7 @@ The big picture is the same: both work at the MPEG-TS level (no transcoding), bo
 configuration, and both restart only the stream that changed. Differences in principle:
 
 - **The file is the source of truth.** gammity reloads it when it changes on disk (hot reload) and writes every
-  API change back to it in canonical form, atomically, with a `.bak` copy. There is no separate database.
+  API change back to it, atomically, touching only what the change touches (values you write stay written), with a `.bak` copy. There is no separate database.
 - **Changes name a revision.** Every API mutation carries the revision it is based on (`If-Match`); two
   conflicting changes cannot overwrite each other silently (409).
 - **One REST API** (`/api/v1`, [api.md](api.md)) with a JSON envelope and a WebSocket for live data, instead of

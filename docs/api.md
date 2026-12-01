@@ -1483,12 +1483,16 @@ curl -X POST https://gammity.example:8000/api/v1/streams/news/enable \
   unchanged (query values are matched by parameter name), so a changed address never receives the old
   credentials. A placeholder without a stored value is a 422 with its path, and a placeholder is never written to
   the file; `"***"` therefore cannot be used as an actual secret.
-- **Writing.** The file is written in canonical form (fixed key order, two-space indentation, defaults left out),
-  atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
+- **Writing.** Values you write stay written. The file is kept as the document you wrote: a change replaces,
+  adds or removes only the keys it touches, so a value written down stays in the file even when it equals the
+  default ("pinned"), keys keep their order, and a key you remove (`null` in a merge patch, left out of a `PUT`) is
+  gone. `GET /config` and `GET /streams/{id}` show the file's own values (pinned defaults included; Astra-style
+  URL options expanded into their fields). A change made on the typed config (users, the shared cluster config) is
+  applied to the file as such a patch as well. The file is written with two-space indentation, atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
   old file), `fsync`, `rename`, `fsync` of the directory. A symlinked config path stays a symlink. The previous
   version is kept as `<name>.bak`. When writing fails (500 `config_write_failed`) nothing changes: the running
-  config and the old file stay. Writing back an unchanged, already canonical config does not touch the file (same
-  revision). The file watcher ignores the store's own writes.
+  config and the old file stay. Writing back an unchanged config does not touch the file (same revision), whatever
+  its layout. The file watcher ignores the store's own writes.
 - **Passwords** are hashed with argon2id on the server; plain passwords are never stored or logged.
 - **Shared cluster config** (see [cluster.md](cluster.md#shared-configuration)). On a cluster node that shares config,
   a change that touches shared parts is accepted only by the controller. Any other node answers
