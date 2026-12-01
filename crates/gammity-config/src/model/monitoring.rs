@@ -266,6 +266,17 @@ pub enum WebhookEvent {
     /// keeps running its last good config. The stream is empty, `input` names the shared
     /// revision, `reason` why.
     ClusterConfigOutOfSync,
+    /// The cluster controller cannot place a job: no member of its group can take it (down,
+    /// draining, a missing adapter or no capacity). The stream is the job's (empty for a
+    /// transcoder), `reason` names the job and why. Raised once per job until it is placed.
+    ClusterJobUnplaced,
+    /// The cluster controller moved a job to another node (failover, drain, rebalance or a
+    /// manual move). The stream is the job's (empty for a transcoder), `input` names the new
+    /// node, `from` the old one, `reason` the job and why.
+    ClusterJobMoved,
+    /// A cluster node that runs jobs stopped answering the controller; its jobs are placed
+    /// again. The stream is empty, `input` names the node.
+    ClusterNodeDown,
     /// A stable input delivered nothing for longer than its `hold_s`; the normal failover
     /// takes over. `input` names the input.
     InputStalled,
@@ -310,6 +321,9 @@ impl WebhookEvent {
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
             Self::ClusterConfigOutOfSync => "cluster_config_out_of_sync",
+            Self::ClusterJobUnplaced => "cluster_job_unplaced",
+            Self::ClusterJobMoved => "cluster_job_moved",
+            Self::ClusterNodeDown => "cluster_node_down",
             Self::InputStalled => "input_stalled",
             Self::MirrorDown => "mirror_down",
             Self::BufferUnderrun => "buffer_underrun",
@@ -333,7 +347,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 34] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -362,6 +376,9 @@ impl WebhookEvent {
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
         Self::ClusterConfigOutOfSync,
+        Self::ClusterJobUnplaced,
+        Self::ClusterJobMoved,
+        Self::ClusterNodeDown,
         Self::InputStalled,
         Self::MirrorDown,
         Self::BufferUnderrun,

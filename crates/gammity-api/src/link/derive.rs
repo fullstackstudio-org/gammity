@@ -287,6 +287,7 @@ fn derived_stream(
         scramble: None,
         play: rule.play.clone(),
         cluster: None,
+        placement: None,
     }
 }
 

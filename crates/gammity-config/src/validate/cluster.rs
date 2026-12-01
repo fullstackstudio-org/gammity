@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES, MAX_LEASE_MS,
-    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
+    Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
+    MAX_PLACEMENT_PRIORITY, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
 };
 use crate::secret::Secret;
 
@@ -23,6 +23,7 @@ impl Validator {
             .iter()
             .any(|l| l.roles.contains(&ListenerRole::Cluster));
         self.stream_nodes(c);
+        self.placements(c);
         let Some(cluster) = &c.cluster else {
             if has_cluster_listener {
                 self.warn(
@@ -363,6 +364,156 @@ impl Validator {
         }
     }
 
+    /// `streams[].placement` and `transcoders[].placement` (AD-48, task 15.6): every group
+    /// exists and shares the role of its stage, DVR replicas fit the group, a zone names a
+    /// zone of a member.
+    fn placements(&mut self, c: &Config) {
+        for (i, stream) in c.streams.iter().enumerate() {
+            let Some(p) = &stream.placement else {
+                continue;
+            };
+            let base = format!("streams[{i}].placement");
+            let Some(cluster) = &c.cluster else {
+                self.warn(&base, "has no effect without a cluster section");
+                continue;
+            };
+            let ingest = self.placement_group(
+                cluster,
+                &format!("{base}.ingest"),
+                &p.ingest,
+                ClusterRole::Ingest,
+            );
+            for (k, group) in p.deliver.iter().enumerate() {
+                let path = format!("{base}.deliver[{k}]");
+                if p.deliver[..k].contains(group) {
+                    self.error(&path, format!("group {group:?} is listed twice"));
+                } else {
+                    self.placement_group(cluster, &path, group, ClusterRole::Deliver);
+                }
+            }
+            let mut members: Vec<&str> = ingest.clone();
+            if let Some(dvr) = &p.dvr {
+                let group = self.placement_group(
+                    cluster,
+                    &format!("{base}.dvr.group"),
+                    &dvr.group,
+                    ClusterRole::Dvr,
+                );
+                self.range(
+                    &format!("{base}.dvr.replicas"),
+                    dvr.replicas.into(),
+                    1,
+                    MAX_DVR_REPLICAS.into(),
+                );
+                if !group.is_empty() && dvr.replicas as usize > group.len() {
+                    self.error(
+                        &format!("{base}.dvr.replicas"),
+                        format!(
+                            "{} replicas need as many nodes, but group {:?} has {}: each replica records on another node",
+                            dvr.replicas,
+                            dvr.group,
+                            group.len()
+                        ),
+                    );
+                }
+                members.extend(group);
+            }
+            self.range(
+                &format!("{base}.priority"),
+                p.priority.into(),
+                0,
+                MAX_PLACEMENT_PRIORITY.into(),
+            );
+            if let Some(b) = p.bitrate_mbps
+                && !(b.is_finite() && b > 0.0 && b <= 10_000.0)
+            {
+                self.error(
+                    &format!("{base}.bitrate_mbps"),
+                    "must be above 0 and at most 10000",
+                );
+            }
+            if let Some(zone) = &p.zone {
+                self.placement_zone(cluster, &format!("{base}.zone"), zone, &members);
+            }
+        }
+        for (i, tc) in c.transcoders.iter().enumerate() {
+            let Some(p) = &tc.placement else {
+                continue;
+            };
+            let base = format!("transcoders[{i}].placement");
+            let Some(cluster) = &c.cluster else {
+                self.warn(&base, "has no effect without a cluster section");
+                continue;
+            };
+            let members = self.placement_group(
+                cluster,
+                &format!("{base}.group"),
+                &p.group,
+                ClusterRole::Transcode,
+            );
+            self.range(
+                &format!("{base}.priority"),
+                p.priority.into(),
+                0,
+                MAX_PLACEMENT_PRIORITY.into(),
+            );
+            if let Some(cpu) = p.cpu
+                && !(cpu.is_finite() && (0.0..=1024.0).contains(&cpu))
+            {
+                self.error(&format!("{base}.cpu"), "must be between 0 and 1024");
+            }
+            if let Some(zone) = &p.zone {
+                self.placement_zone(cluster, &format!("{base}.zone"), zone, &members);
+            }
+        }
+    }
+
+    /// Checks that `group` exists and shares `role`; returns its members (empty when it
+    /// does not exist).
+    fn placement_group<'c>(
+        &mut self,
+        cluster: &'c Cluster,
+        path: &str,
+        group: &str,
+        role: ClusterRole,
+    ) -> Vec<&'c str> {
+        let Some(g) = cluster.groups.iter().find(|g| g.id == group) else {
+            let ids: Vec<&str> = cluster.groups.iter().map(|g| g.id.as_str()).collect();
+            self.error(
+                path,
+                super::unknown_reference(group, "a cluster group", "cluster.groups", &ids),
+            );
+            return Vec::new();
+        };
+        if !g.roles.contains(&role) {
+            self.error(
+                path,
+                format!(
+                    "group {group:?} does not share the role {}: add it to the group's roles (every member must hold it)",
+                    role.as_str()
+                ),
+            );
+        }
+        g.nodes.iter().map(String::as_str).collect()
+    }
+
+    /// Checks that some node of `members` is in `zone`.
+    fn placement_zone(&mut self, cluster: &Cluster, path: &str, zone: &str, members: &[&str]) {
+        if members.is_empty() {
+            return;
+        }
+        let found = members
+            .iter()
+            .filter_map(|m| cluster.node(m))
+            .any(|n| n.zone.as_deref() == Some(zone));
+        if !found {
+            self.error(
+                path,
+                format!("no node of the placement's groups is in zone {zone:?}: the jobs could never be placed"),
+            );
+        }
+    }
+
     fn cluster_transport(&mut self, c: &Config, cluster: &Cluster) {
         if let Some(tls) = &cluster.tls {
             for (name, value) in [("ca", &tls.ca), ("cert", &tls.cert), ("key", &tls.key)] {
@@ -442,6 +593,94 @@ mod tests {
             .filter(|i| i.is_error())
             .map(ToString::to_string)
             .collect()
+    }
+
+    fn placed(cluster_extra: &str, streams: &str, transcoders: &str) -> Vec<Issue> {
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                "streams": {streams}, "transcoders": {transcoders},
+                "cluster": {} }}"#,
+            three(cluster_extra)
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        crate::validate(&config)
+    }
+
+    const GROUPS: &str = r#""groups": [
+          { "id": "in", "nodes": ["a"], "roles": ["ingest"] },
+          { "id": "edge", "nodes": ["c"], "roles": ["deliver"] },
+          { "id": "all", "nodes": ["a", "b", "c"] } ],"#;
+
+    fn placed_stream(placement: &str) -> String {
+        format!(
+            r#"[ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ],
+                  "placement": {placement} }} ]"#
+        )
+    }
+
+    #[test]
+    fn placements_name_groups_that_share_the_stage_role() {
+        let ok = placed(
+            GROUPS,
+            &placed_stream(r#"{ "ingest": "in", "deliver": ["edge"], "priority": 5 }"#),
+            "[]",
+        );
+        assert!(errors(&ok).is_empty(), "{ok:?}");
+        let bad = placed(
+            GROUPS,
+            &placed_stream(
+                r#"{ "ingest": "edge", "deliver": ["edge", "edge", "nope"], "priority": 2000,
+                     "dvr": { "group": "all", "replicas": 4 }, "zone": "mars", "bitrate_mbps": 0 }"#,
+            ),
+            "[]",
+        );
+        let e = errors(&bad).join("\n");
+        assert!(
+            e.contains("streams[0].placement.ingest") && e.contains("role ingest"),
+            "{e}"
+        );
+        assert!(
+            e.contains("streams[0].placement.deliver[1]") && e.contains("twice"),
+            "{e}"
+        );
+        assert!(e.contains("streams[0].placement.deliver[2]"), "{e}");
+        assert!(
+            e.contains("streams[0].placement.dvr.group") && e.contains("role dvr"),
+            "{e}"
+        );
+        assert!(
+            e.contains("streams[0].placement.dvr.replicas") && e.contains("has 3"),
+            "{e}"
+        );
+        assert!(e.contains("streams[0].placement.priority"), "{e}");
+        assert!(e.contains("streams[0].placement.zone"), "{e}");
+        assert!(e.contains("streams[0].placement.bitrate_mbps"), "{e}");
+    }
+
+    #[test]
+    fn transcoder_placement_and_placement_without_cluster() {
+        let t = r#"[ { "id": "t1", "source": "s1", "placement": { "group": "in", "cpu": -1 } } ]"#;
+        let s = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ] } ]"#;
+        let e = errors(&placed(GROUPS, s, t)).join("\n");
+        assert!(
+            e.contains("transcoders[0].placement.group") && e.contains("role transcode"),
+            "{e}"
+        );
+        assert!(e.contains("transcoders[0].placement.cpu"), "{e}");
+        let text = format!(
+            r#"{{ "version": 1, "streams": {} }}"#,
+            placed_stream(r#"{ "ingest": "in" }"#)
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        let issues = crate::validate(&config);
+        assert!(errors(&issues).is_empty(), "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.to_string().contains("streams[0].placement")
+                    && i.to_string().contains("without a cluster")),
+            "{issues:?}"
+        );
     }
 
     #[test]

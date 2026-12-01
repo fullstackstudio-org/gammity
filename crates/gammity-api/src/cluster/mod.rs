@@ -9,6 +9,9 @@
 //! - [`catalogue`]: this node's stream catalogue and its generation.
 //! - [`election`], [`term`] and [`controller`]: the controller election by lease (task 15.2,
 //!   AD-44): the pure state machine, the persisted term and the fence, and the driver.
+//! - [`jobs`], [`capacity`], [`scheduler`], [`table`] and [`assignments`]: placement (task
+//!   15.6, AD-48, AD-49): the job model, the node facts, the pure scheduler, the assignment
+//!   table, and the driver that runs the scheduler on the controller and follows it elsewhere.
 //!
 //! [`ClusterService`] ties them together: once a second it polls `GET /cluster/v1/status` of
 //! every other node and records the answers in the view; a second loop fetches the catalogue
@@ -21,17 +24,24 @@
 //! Nothing here runs without a `cluster` section. The secrets and the derived keys never
 //! appear in logs, the API or the audit log.
 
+pub mod assignments;
+pub mod capacity;
 pub mod catalogue;
 pub mod clock;
 pub mod controller;
 pub mod election;
 #[cfg(test)]
 mod election_sim;
+pub mod jobs;
+#[cfg(test)]
+mod placement_sim;
+pub mod scheduler;
 pub mod shared_config;
 #[cfg(test)]
 mod shared_sim;
 pub mod shared_store;
 pub mod status;
+pub mod table;
 pub mod term;
 pub mod view;
 
@@ -104,6 +114,7 @@ struct Inner {
     started_ms: u64,
     controller: controller::Controller,
     shared: shared_config::SharedConfig,
+    placement: assignments::Placement,
 }
 
 /// The cluster membership of this node. Cheap to clone; clones share state.
@@ -238,6 +249,7 @@ impl ClusterService {
                 started_ms: now_ms(),
                 controller,
                 shared,
+                placement: assignments::Placement::default(),
             }),
         })
     }
@@ -273,6 +285,12 @@ impl ClusterService {
         &self.inner.shared
     }
 
+    /// Placement on this node (task 15.6): the assignment table, draining, fencing.
+    #[must_use]
+    pub fn placement(&self) -> &assignments::Placement {
+        &self.inner.placement
+    }
+
     /// The controller this node knows and its URLs: the id, and for the dashboard the
     /// `api_url` of its node entry (else its cluster `url`).
     #[must_use]
@@ -305,8 +323,8 @@ impl ClusterService {
         &self.inner.client
     }
 
-    /// A signed GET of `path` to node `peer` at `base_url`.
-    fn call<'a>(
+    /// A signed request of `path` to node `peer` at `base_url`.
+    pub(crate) fn call<'a>(
         &'a self,
         peer: &'a str,
         base_url: &'a str,
@@ -372,11 +390,30 @@ impl ClusterService {
         let token = cancel.clone();
         tokio::spawn(async move { this.shared_loop(&shared_api, token).await });
         let this = self.clone();
+        let placement_api = api.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move { this.placement_loop(&placement_api, token).await });
+        let this = self.clone();
         let api = api.clone();
         tokio::spawn(async move {
             let controller = this.inner.controller.clone();
             controller.run(this, api, cancel).await;
         });
+    }
+
+    async fn placement_loop(&self, api: &ApiState, cancel: CancellationToken) {
+        let mut tick = tokio::time::interval(assignments::TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                _ = tick.tick() => {}
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = self.inner.placement.tick(self, api) => {}
+            }
+        }
     }
 
     async fn shared_loop(&self, api: &ApiState, cancel: CancellationToken) {
@@ -426,7 +463,7 @@ impl ClusterService {
             .unwrap_or_else(PoisonError::into_inner);
         let catalogue_gen = local.catalogue.update(entries);
         let dvr_gen = local.dvr.generation;
-        local.status = Arc::new(status::build(&status::LocalFacts {
+        let mut built = status::build(&status::LocalFacts {
             config: &config,
             cluster: &cluster,
             rows: &rows,
@@ -438,7 +475,12 @@ impl ClusterService {
             catalogue_gen,
             dvr_gen,
             revision: revision.short(),
-        }));
+        });
+        built.jobs = self
+            .inner
+            .placement
+            .report(&self.inner.own_id, &rows, Instant::now());
+        local.status = Arc::new(built);
     }
 
     /// The status document to send now.
@@ -454,6 +496,8 @@ impl ClusterService {
         let mut status = status::stamp(base, now_ms(), self.inner.started.elapsed().as_secs());
         status.controller = self.inner.controller.info();
         status.shared = self.inner.shared.status(&self.inner.store.config());
+        status.draining = self.inner.placement.draining();
+        status.assignments = self.inner.placement.assignments_ref(self);
         if status.node.is_empty() {
             // Polled before the first tick: identity at least.
             status.node.clone_from(&self.inner.own_id);
@@ -756,6 +800,8 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/shared/commit", post(shared_commit))
         .route("/shared/adopt", post(shared_adopt))
         .route("/shared/fetch", post(shared_fetch))
+        .route("/assignments", get(peer_assignments))
+        .route("/drain", post(peer_drain))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -803,6 +849,57 @@ async fn peer_dvr(State(api): State<ApiState>) -> Response {
         }
         None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
     }
+}
+
+/// `GET /cluster/v1/assignments`: the controller's assignment table (task 15.6). Only the
+/// controller answers: a table from anyone else could be stale.
+async fn peer_assignments(State(api): State<ApiState>) -> Response {
+    let Some(c) = api.cluster() else {
+        return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
+    };
+    let table = c.inner.placement.table();
+    if c.inner.controller.controller_term() != Some(table.term) {
+        return refuse(
+            StatusCode::CONFLICT,
+            "not_controller",
+            "this node is not the controller of the table's term",
+        );
+    }
+    json_answer(&*table)
+}
+
+/// `POST /cluster/v1/drain`: another node forwards an operator's drain or undrain of this
+/// node (task 15.6).
+async fn peer_drain(State(api): State<ApiState>, body: Bytes) -> Response {
+    let Some(c) = api.cluster() else {
+        return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
+    };
+    let Ok(body) = serde_json::from_slice::<assignments::DrainBody>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid drain request");
+    };
+    c.inner.placement.set_draining(body.draining);
+    json_answer(&serde_json::json!({ "ok": true, "draining": body.draining }))
+}
+
+/// Starts or ends draining node `id` (task 15.6): this node itself, or another node through
+/// a signed `POST /cluster/v1/drain`. The error is a message for people.
+pub async fn drain_node(svc: &ClusterService, id: &str, draining: bool) -> Result<(), String> {
+    if id == svc.inner.own_id {
+        svc.inner.placement.set_draining(draining);
+        return Ok(());
+    }
+    let cluster = svc.current();
+    let Some(node) = cluster.node(id) else {
+        return Err(format!("no cluster node {id:?}"));
+    };
+    let path = format!("{PREFIX}/drain");
+    let call = svc.call(id, &node.url, &path, 64 * 1024, POLL_TIMEOUT * 3);
+    svc.inner
+        .client
+        .post_json::<_, serde_json::Value>(&call, &assignments::DrainBody { draining })
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("node {id} did not take it: {e:?}"))
 }
 
 async fn election_ask(

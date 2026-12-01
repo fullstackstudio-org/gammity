@@ -4,13 +4,17 @@
 //! browser-to-peer calls). Without a `cluster` section `GET /cluster` says `enabled: false`
 //! and the node list is empty. No secret or key appears in any answer.
 
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use serde::Deserialize;
 
 use crate::ApiState;
+use crate::cluster::assignments::{self, StepError};
+use crate::cluster::scheduler::{MoveRequest, Requests};
 use crate::cluster::view::PROTOCOL;
-use crate::dto::{ClusterNodeView, ClusterOverview};
+use crate::dto::{ClusterJobs, ClusterNodeView, ClusterOverview};
 use crate::router::{fail, ok};
 
 /// `GET /cluster`.
@@ -108,4 +112,186 @@ pub(crate) async fn shared(State(api): State<ApiState>) -> Response {
         "storage_error": c.shared().storage_error(),
     });
     ok(&api, &value)
+}
+
+fn no_cluster() -> Response {
+    fail(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "this node has no cluster section",
+        &[],
+    )
+}
+
+/// `GET /cluster/jobs` (task 15.6): every job of the placed streams and transcoders, where
+/// it runs or why it waits, and the share of each node.
+pub(crate) async fn jobs(State(api): State<ApiState>) -> Response {
+    let Some(c) = api.cluster() else {
+        return ok(
+            &api,
+            &ClusterJobs {
+                enabled: false,
+                controller: None,
+                is_controller: false,
+                term: 0,
+                generation: 0,
+                rebalance: "manual".to_owned(),
+                jobs: Vec::new(),
+                nodes: Vec::new(),
+            },
+        );
+    };
+    let config = api.config().config();
+    ok(&api, &assignments::jobs_view(c, &config))
+}
+
+async fn set_drain(api: &ApiState, id: &str, draining: bool) -> Response {
+    let Some(c) = api.cluster() else {
+        return no_cluster();
+    };
+    if c.current().node(id).is_none() {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            &format!("no cluster node {id:?}"),
+            &[],
+        );
+    }
+    match crate::cluster::drain_node(c, id, draining).await {
+        Ok(()) => ok(api, &serde_json::json!({ "id": id, "draining": draining })),
+        Err(message) => fail(StatusCode::BAD_GATEWAY, "unreachable", &message, &[]),
+    }
+}
+
+/// `POST /cluster/nodes/{id}/drain`: the controller moves the node's jobs away one by one
+/// (make-before-break for non-exclusive jobs, break-before-make for exclusive ones).
+pub(crate) async fn drain(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    set_drain(&api, &id, true).await
+}
+
+/// `POST /cluster/nodes/{id}/undrain`: the node takes jobs again (nothing moves back by
+/// itself).
+pub(crate) async fn undrain(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    set_drain(&api, &id, false).await
+}
+
+/// `?preview=1`.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct PreviewQuery {
+    #[serde(default)]
+    preview: Option<String>,
+}
+
+impl PreviewQuery {
+    fn on(&self) -> bool {
+        self.preview
+            .as_deref()
+            .is_some_and(|v| matches!(v, "1" | "true" | "yes"))
+    }
+}
+
+fn step_failed(api: &ApiState, e: &StepError) -> Response {
+    match e {
+        StepError::NotController => crate::routes::mutate::not_controller_response(
+            api,
+            "only the cluster controller moves jobs",
+        ),
+        StepError::Adopting => fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "adopting",
+            "the controller is collecting the reports of the nodes (a new term began); try again in a few seconds",
+            &[],
+        ),
+    }
+}
+
+/// `POST /cluster/rebalance?preview=1` (task 15.6): moves jobs from the most to the least
+/// loaded members of their groups (non-exclusive jobs only, make-before-break, at most 32).
+/// With `preview` nothing changes and the answer lists what would move. Controller only.
+pub(crate) async fn rebalance(
+    State(api): State<ApiState>,
+    Query(q): Query<PreviewQuery>,
+) -> Response {
+    let Some(c) = api.cluster() else {
+        return no_cluster();
+    };
+    let requests = Requests {
+        moves: Vec::new(),
+        rebalance: true,
+    };
+    let preview = q.on();
+    match c.placement().step(c, &api, &requests, !preview) {
+        Ok(out) => ok(&api, &assignments::moves_view(&out, preview)),
+        Err(e) => step_failed(&api, &e),
+    }
+}
+
+/// The body of `POST /cluster/jobs/{id}/move`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveBody {
+    /// The node to move to; absent: the best other candidate.
+    #[serde(default)]
+    to: Option<String>,
+}
+
+/// `POST /cluster/jobs/{id}/move` (task 15.6), body `{ "to": "<node>" }` (optional): moves
+/// one job (`#` in the id as `%23`). A non-exclusive job moves make-before-break, an
+/// exclusive one break-before-make. Controller only; `?preview=1` changes nothing.
+pub(crate) async fn move_job(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<PreviewQuery>,
+    body: Bytes,
+) -> Response {
+    let Some(c) = api.cluster() else {
+        return no_cluster();
+    };
+    let body: MoveBody = if body.iter().all(u8::is_ascii_whitespace) {
+        MoveBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(e) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    &format!("invalid body: {e}"),
+                    &[],
+                );
+            }
+        }
+    };
+    let requests = Requests {
+        moves: vec![MoveRequest {
+            job: id,
+            to: body.to,
+        }],
+        rebalance: false,
+    };
+    let preview = q.on();
+    // Refused requests change nothing: check them on a preview first.
+    match c.placement().step(c, &api, &requests, false) {
+        Ok(out) => {
+            if let Some(r) = out.refused.first() {
+                let status = if r.reason == "no such job" {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::CONFLICT
+                };
+                return fail(status, "move_refused", &r.reason, &[]);
+            }
+            if preview {
+                return ok(&api, &assignments::moves_view(&out, true));
+            }
+        }
+        Err(e) => return step_failed(&api, &e),
+    }
+    match c.placement().step(c, &api, &requests, true) {
+        Ok(out) => match out.refused.first() {
+            Some(r) => fail(StatusCode::CONFLICT, "move_refused", &r.reason, &[]),
+            None => ok(&api, &assignments::moves_view(&out, false)),
+        },
+        Err(e) => step_failed(&api, &e),
+    }
 }

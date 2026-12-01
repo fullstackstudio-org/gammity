@@ -48,8 +48,10 @@ pub use cas::{
     effective_descramble, hex_bytes,
 };
 pub use cluster::{
-    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, MAX_CLUSTER_NODES,
-    MAX_LEASE_MS, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity,
+    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, DvrPlacement,
+    MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY,
+    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, NodeCapacity, RebalanceMode, SchedulerSettings,
+    StreamPlacement, TranscoderPlacement,
 };
 pub use dvr::{
     DvrOnFull, DvrSettings, DvrSync, DvrSyncFrom, DvrSyncKeyword, DvrSyncMode, StreamDvr,

@@ -9,6 +9,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Cluster placement and the scheduler (task 15.6, AD-48/AD-49). `streams[].placement { ingest, deliver, dvr: { group,
+  replicas }, priority, bitrate_mbps, zone }` and `transcoders[].placement { group, priority, cpu, zone }` name the
+  groups (which must share the stage's role) where a stream's stages and a transcoder run; `cluster.scheduler.rebalance`
+  is `manual` (default) or `auto`. The controller turns them into jobs (`ingest:<stream>`, `transcode:<id>`,
+  `dvr:<stream>#<n>`) with a demand per resource and hard constraints (group, adapters, zone, replicas on different
+  nodes; ingest jobs with a tuner, a push output or Simulcrypt are exclusive) and assigns them once a second with a
+  pure, deterministic scheduler: adoption of the reported jobs at the start of a term, sticky placement, the most free
+  capacity in the scarcest resource, priority order, failover of `down` nodes, drain (make-before-break,
+  break-before-make for exclusive jobs), manual moves and guarded rebalancing; every job is assigned or pending with
+  a reason. Nodes fetch the table when its generation moves, report the jobs they run in their status, and fence
+  exclusive jobs: a node runs them only while it hears from a controller that sees it, and the controller re-places
+  them only after `lease_ms` plus a margin, so a partition never gives two senders. API: `GET /cluster/jobs`,
+  `POST /cluster/nodes/{id}/drain|undrain`, `POST /cluster/rebalance?preview=1`, `POST /cluster/jobs/{id}/move`;
+  metrics `gammity_cluster_jobs` and `gammity_cluster_job_moves_total`; alert events `cluster_job_unplaced`,
+  `cluster_job_moved` and `cluster_node_down`. Until stage derivation (task 15.7) the assignments do not yet change
+  which streams a node runs. See docs/cluster.md.
+
 - Fallback picture and video through the transcoder (task 13.12). A slate (`image` input) or a looping `file` as the
   last input of a transcoder's source stream now goes through the transcoder without changing the renditions: the
   feeder maps whatever the source carries onto a fixed track layout (the main input's PAT/PMT) by role (video by

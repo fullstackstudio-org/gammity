@@ -398,6 +398,7 @@ pub fn render(api: &ApiState) -> String {
         render_cluster(&cluster.view(), &mut out);
         render_controller(&cluster.controller().view(), &mut out);
         render_shared(&cluster.shared().status(&api.config().config()), &mut out);
+        render_jobs(cluster.placement(), &mut out);
     }
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
@@ -532,6 +533,41 @@ fn render_controller(view: &crate::dto::ControllerView, out: &mut String) {
     for family in [&controller, &term] {
         family.render(out);
     }
+}
+
+/// Placement families (task 15.6), from the assignment table this node has. Label `state`:
+/// `assigned`, `moving` and the pending reasons (bounded).
+fn render_jobs(placement: &crate::cluster::assignments::Placement, out: &mut String) {
+    let table = placement.table();
+    let mut jobs = gauge(
+        "gammity_cluster_jobs",
+        "Jobs of the cluster's assignment table on this node, by state.",
+    );
+    let assigned = table
+        .entries
+        .values()
+        .filter(|e| e.handover_from.is_none())
+        .count();
+    let moving = table.entries.len() - assigned;
+    jobs.add(&[("state", "assigned")], assigned as u64);
+    jobs.add(&[("state", "moving")], moving as u64);
+    for code in [
+        crate::cluster::table::PendingCode::NoGroup,
+        crate::cluster::table::PendingCode::NoCandidates,
+        crate::cluster::table::PendingCode::NoCapacity,
+        crate::cluster::table::PendingCode::Stopping,
+        crate::cluster::table::PendingCode::Fencing,
+    ] {
+        let n = table.pending.values().filter(|p| p.code == code).count();
+        jobs.add(&[("state", code.as_str())], n as u64);
+    }
+    jobs.render(out);
+    let mut moves = counter(
+        "gammity_cluster_job_moves_total",
+        "Jobs this node moved between cluster nodes as controller.",
+    );
+    moves.add(&[], placement.moves_total());
+    moves.render(out);
 }
 
 /// Shared config families (task 15.3).

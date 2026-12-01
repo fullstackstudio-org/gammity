@@ -3542,6 +3542,8 @@ struct ApiTypes {
     net_interfaces: NetInterfaces,
     transcoding_capabilities: TranscodingCapabilities,
     cluster: ClusterOverview,
+    cluster_jobs: ClusterJobs,
+    cluster_moves: ClusterMoves,
     link: LinkOverview,
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,

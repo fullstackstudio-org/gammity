@@ -1457,6 +1457,10 @@
           ],
           "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with it), so nodes can be switched one by one. Step 2 of a rotation: the new\nsecret becomes `secret`, the old one moves here. Changing it needs a restart."
         },
+        "scheduler": {
+          "$ref": "#/$defs/SchedulerSettings",
+          "description": "The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and\ntranscoders are moved between nodes."
+        },
         "secret": {
           "$ref": "#/$defs/Secret",
           "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. Changing it needs a restart."
@@ -2347,6 +2351,28 @@
           "type": "string"
         }
       ]
+    },
+    "DvrPlacement": {
+      "additionalProperties": false,
+      "description": "The DVR stage of a placed stream.",
+      "properties": {
+        "group": {
+          "description": "The group whose nodes record the stream; it must share the role `dvr`.",
+          "type": "string"
+        },
+        "replicas": {
+          "default": 1,
+          "description": "How many members record it, each on another node (1 to 8). Default: 1.",
+          "format": "uint32",
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "group"
+      ],
+      "type": "object"
     },
     "DvrSettings": {
       "additionalProperties": false,
@@ -9194,6 +9220,21 @@
         }
       ]
     },
+    "RebalanceMode": {
+      "description": "When the scheduler rebalances (`cluster.scheduler.rebalance`).",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "Only when asked (`POST /api/v1/cluster/rebalance`).",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Also by itself, guarded (one job per 30 s, a node above 85% and another below 50%).",
+          "type": "string"
+        }
+      ]
+    },
     "Rendition": {
       "additionalProperties": false,
       "description": "One output of a transcoder: a rendition of the ladder.",
@@ -9621,6 +9662,17 @@
           "type": "string"
         }
       ]
+    },
+    "SchedulerSettings": {
+      "additionalProperties": false,
+      "description": "The scheduler of the controller (`cluster.scheduler`, AD-49).",
+      "properties": {
+        "rebalance": {
+          "$ref": "#/$defs/RebalanceMode",
+          "description": "When jobs move to even out the load of a group. `manual` (default): only on\n`POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and\nonly while a node of a group is above 85% of a resource and another member below 50%.\nExclusive jobs (tuners, push outputs, Simulcrypt) never move for balance."
+        }
+      },
+      "type": "object"
     },
     "Scramble": {
       "additionalProperties": false,
@@ -10382,6 +10434,17 @@
           },
           "type": "array"
         },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the stages of this stream run in a cluster (AD-48): the group that ingests it,\nthe groups that deliver it and its DVR replicas. The controller's scheduler assigns\neach job to a node (task 15.6). Absent: the stream runs on every node that has it."
+        },
         "play": {
           "anyOf": [
             {
@@ -10621,6 +10684,62 @@
       "required": [
         "source",
         "channel"
+      ],
+      "type": "object"
+    },
+    "StreamPlacement": {
+      "additionalProperties": false,
+      "description": "Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
+      "properties": {
+        "bitrate_mbps": {
+          "description": "The bitrate the scheduler counts for the stream until its job reports a measured one,\nMbit/s. Default: 8.",
+          "format": "double",
+          "maximum": 10000.0,
+          "minimum": 0.01,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "deliver": {
+          "description": "The groups whose nodes serve the stream to viewers (not a job: every member serves it,\npulling it on demand). Each must share the role `deliver`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Recording on `replicas` nodes of a group that shares the role `dvr`."
+        },
+        "ingest": {
+          "description": "The group whose nodes may ingest the stream (inputs, descrambling, processing and push\noutputs); exactly one member runs it. The group must share the role `ingest`.",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Higher is placed first when capacity is short (0 to 1000). Default: 0.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "zone": {
+          "description": "Only nodes with this `zone` may run the stream's jobs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ingest"
       ],
       "type": "object"
     },
@@ -11674,6 +11793,17 @@
             "null"
           ]
         },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscoderPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the transcoder runs in a cluster (AD-48): one node of a group that shares\nthe role `transcode`, chosen by the controller's scheduler (task 15.6)."
+        },
         "profile": {
           "description": "Id of a `transcode_profiles[]` entry that supplies every field this transcoder\ndoes not set itself.",
           "type": [
@@ -11707,6 +11837,44 @@
       "required": [
         "id",
         "source"
+      ],
+      "type": "object"
+    },
+    "TranscoderPlacement": {
+      "additionalProperties": false,
+      "description": "Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48): the whole ladder\non one node of `group`.",
+      "properties": {
+        "cpu": {
+          "description": "CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition\nfrom its resolution.",
+          "format": "double",
+          "maximum": 1024.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "The group whose nodes may run the transcoder; it must share the role `transcode`.",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Higher is placed first when capacity is short (0 to 1000). Default: 0.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "zone": {
+          "description": "Only nodes with this `zone` may run the transcoder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "group"
       ],
       "type": "object"
     },
@@ -12710,6 +12878,21 @@
         {
           "const": "cluster_config_out_of_sync",
           "description": "This node refused the shared config of the cluster (it does not validate here) and\nkeeps running its last good config. The stream is empty, `input` names the shared\nrevision, `reason` why.",
+          "type": "string"
+        },
+        {
+          "const": "cluster_job_unplaced",
+          "description": "The cluster controller cannot place a job: no member of its group can take it (down,\ndraining, a missing adapter or no capacity). The stream is the job's (empty for a\ntranscoder), `reason` names the job and why. Raised once per job until it is placed.",
+          "type": "string"
+        },
+        {
+          "const": "cluster_job_moved",
+          "description": "The cluster controller moved a job to another node (failover, drain, rebalance or a\nmanual move). The stream is the job's (empty for a transcoder), `input` names the new\nnode, `from` the old one, `reason` the job and why.",
+          "type": "string"
+        },
+        {
+          "const": "cluster_node_down",
+          "description": "A cluster node that runs jobs stopped answering the controller; its jobs are placed\nagain. The stream is empty, `input` names the node.",
           "type": "string"
         },
         {
