@@ -53,6 +53,30 @@ All notable changes to gammity are documented in this file. The format is based 
   new cookie and CSRF token; a locked account answers like a wrong password. See `docs/api.md`
   (Authentication).
 
+- Shared configuration through the controller (task 15.3, AD-55 with per-group sync): `cluster.sync` and
+  `cluster.groups[].sync` (`{ "share": [...], "exclude": [...] }`) choose what the nodes share, by section
+  (`auth`, `softcam`, ...), part (`epg.sources`, `settings.failover`, `link.mirrors`), list entries (`streams:tag=news`,
+  `streams:id=npo-*`), `<section>:none` or `defaults`; everything else stays local, and without `sync` nothing is
+  shared. A group's `sync` wins for its members per section; a node in several groups gets all their parts, and two
+  groups sharing the same part for one node is a validation error. Only the controller accepts changes of shared
+  parts (other nodes answer `409 not_controller` with the controller's `id`, `api_url` (new
+  `cluster.nodes[].api_url`) and `url`); it stores each revision `(term, seq)` on a majority of the candidates in two
+  steps (put, commit; `<data_dir>/cluster/shared*.json`, `0600`) before it writes its own file and answers
+  (`503 shared_write_failed` / `shared_write_unknown` otherwise), and a new controller adopts the newest committed
+  revision of a majority before it accepts changes, so an acknowledged change survives a controller change. Every node
+  fetches a new revision (sealed with the cluster secret), writes the shared parts over its own config, validates and
+  applies it as a config version with source `cluster` and an audit record `cluster:<controller>`; a node on which
+  the result does not validate keeps its last good config and reports `config_out_of_sync` (status, alert event
+  `cluster_config_out_of_sync`, metric `gammity_cluster_config_out_of_sync`). Candidates store only for a candidate with the same candidate list, in a
+  term they know, and one node per term; a change committed but not written on the controller answers
+  `503 shared_committed_local_failed`, and a controller that refuses the newest state takes a change that fixes it
+  (`422 shared_base_refused` otherwise). A restore on the controller restores
+  shared parts cluster-wide, elsewhere only local parts (`plan.cluster` says which). `streams[].cluster.nodes` limits
+  a stream to named nodes. `GET /api/v1/cluster/shared` shows the state; the dashboard follows `not_controller`,
+  marks cluster versions and has a Cluster page with the shared parts per group. Property tests for overlay and
+  extract, a deterministic simulation of writes through controller failovers, and multi-node tests. See
+  `docs/cluster.md` (Shared configuration).
+
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
   working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
   that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on

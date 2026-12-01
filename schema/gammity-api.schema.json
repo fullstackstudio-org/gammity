@@ -1372,6 +1372,11 @@
           "const": "system",
           "description": "gammity itself.",
           "type": "string"
+        },
+        {
+          "const": "cluster",
+          "description": "The shared config of the cluster, applied on this node (AD-55); `actor_name` is\n`cluster:<controller id>`, the original actor is in `detail`.",
+          "type": "string"
         }
       ]
     },
@@ -2068,6 +2073,17 @@
           "description": "The short revision the plan was computed against (for a write: the revision before it).",
           "type": "string"
         },
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanCluster"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the change means for the shared config of the cluster (task 15.3); absent on a\nnode that shares no config."
+        },
         "items": {
           "description": "What happens, most severe first.",
           "items": {
@@ -2686,8 +2702,15 @@
           "description": "The short revision of the version (the id in the paths of the version routes).",
           "type": "string"
         },
+        "shared": {
+          "description": "The revision of the shared cluster config (`<term>.<seq>`) the version carries.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
-          "description": "What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file\nwithout index line).",
+          "description": "What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file\nwithout index line).",
           "type": "string"
         },
         "summary": {
@@ -9281,6 +9304,14 @@
           },
           "type": "array"
         },
+        "shared": {
+          "$ref": "#/$defs/SharedSync",
+          "default": {
+            "enabled": false,
+            "out_of_sync": false
+          },
+          "description": "The shared config of the cluster on this node (task 15.3)."
+        },
         "uptime_s": {
           "default": 0,
           "description": "Seconds since the node started.",
@@ -9974,6 +10005,36 @@
           "type": "string"
         }
       ]
+    },
+    "PlanCluster": {
+      "description": "What a change means for the shared config of the cluster.",
+      "properties": {
+        "controller": {
+          "description": "The controller this node knows, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "not_controller": {
+          "description": "Refused on this node: shared config is changed on the controller.",
+          "type": "boolean"
+        },
+        "scope": {
+          "description": "Where it takes effect: `cluster` (the controller distributes it to every node that\nshares the parts) or `local` (this node only).",
+          "type": "string"
+        },
+        "shared": {
+          "description": "The change touches shared config.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "shared",
+        "scope",
+        "not_controller"
+      ],
+      "type": "object"
     },
     "PlanItem": {
       "description": "One thing a config change does at runtime.",
@@ -13341,6 +13402,84 @@
       "required": [
         "password"
       ],
+      "type": "object"
+    },
+    "SharedRev": {
+      "description": "A revision of the shared config of the cluster: the term of the controller that wrote it\nand a counter within that term. Revisions are ordered by term, then counter.",
+      "properties": {
+        "seq": {
+          "description": "The counter within the term (from 1).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "term": {
+          "description": "The term of the controller that wrote it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "term",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "SharedSync": {
+      "description": "The shared config of the cluster as one node has it (AD-55, task 15.3).",
+      "properties": {
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedRev"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision this node applied last."
+        },
+        "committed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedRev"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On the controller: the newest revision a majority of the candidates committed; the\nother nodes fetch it when it differs from theirs."
+        },
+        "enabled": {
+          "default": false,
+          "description": "Whether this node's cluster section shares any config (`cluster.sync` or a group's).",
+          "type": "boolean"
+        },
+        "out_of_sync": {
+          "default": false,
+          "description": "This node refused the newest revision (it does not validate here) and runs its last\ngood config (`config_out_of_sync`).",
+          "type": "boolean"
+        },
+        "problems": {
+          "description": "Why, while `out_of_sync`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SharedRev"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision that was refused, while `out_of_sync`."
+        }
+      },
       "type": "object"
     },
     "SoftcamEcmStats": {

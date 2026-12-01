@@ -73,6 +73,7 @@ pub fn ensure_default_admin(store: &ConfigStore) -> FirstStart {
     let meta = MutationMeta {
         actor: Some("gammity".to_owned()),
         source: VersionSource::Api,
+        shared: gammity_config::SharedTag::default(),
     };
     let revision = store.revision().as_str().to_owned();
     let result = store.apply_mutation_as(&meta, &revision, move |config| {

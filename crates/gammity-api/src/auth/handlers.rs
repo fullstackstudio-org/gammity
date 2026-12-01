@@ -151,6 +151,7 @@ pub(crate) async fn consume_recovery_code(
         let meta = MutationMeta {
             actor: Some(name.clone()),
             source: VersionSource::Api,
+            shared: gammity_config::SharedTag::default(),
         };
         let mut last = MutationError::Io("not attempted".to_owned());
         for _ in 0..3 {

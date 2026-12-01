@@ -77,6 +77,7 @@ pub fn build(
         summary,
         items,
         validation,
+        cluster: None,
     }
 }
 
@@ -89,6 +90,7 @@ pub fn invalid(base: &Revision, validation: ValidationResult) -> ChangePlan {
         summary: "The change is not valid; nothing would be applied.".to_owned(),
         items: Vec::new(),
         validation,
+        cluster: None,
     }
 }
 

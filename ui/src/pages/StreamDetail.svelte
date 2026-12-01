@@ -314,6 +314,7 @@
     gpu_degraded: 'GPU degraded',
     link_peer_refused: 'Link peer refused',
     cluster_controller_changed: 'Cluster controller changed',
+    cluster_config_out_of_sync: 'Cluster config out of sync',
   };
 
   /** Microseconds as milliseconds with one decimal. */

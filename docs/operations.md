@@ -708,6 +708,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager-task-136)) | `input` (the transcoder), `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
+| `cluster_config_out_of_sync` | this node refused the shared config of the cluster (it does not validate here) and keeps running its last good config; reported once per refused revision; the stream is empty (see [cluster.md](cluster.md#shared-configuration)) | `input` (the refused shared revision), `from` (the controller), `reason` (the problems) |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body
@@ -808,7 +809,7 @@ as it is (it only ever holds the one version before the last write).
 - Where: `<data_dir>/config-history/` (`data_dir` is `settings.data_dir`, default `data` next to the config file).
   One file per version, `<unix_ms>-<revision>.json` (the exact bytes of the config file; `<revision>` is the short
   revision, 16 characters), and `index.jsonl` with one line per version: `time`, `revision`, `source` (`start`,
-  `api`, `file`, `restore`), `actor` and a `summary` (how many streams, multiplexes, adapters and sections the
+  `api`, `file`, `restore`, `cluster`), `actor`, `shared` (cluster only) and a `summary` (how many streams, multiplexes, adapters and sections the
   change touched). A missing or damaged index is rebuilt from the files the next time the history is read (versions
   without an index line show as source `unknown`).
 - Retention: `keep` (default 50) is the number of versions that stay; the oldest are deleted as new ones come in.
@@ -830,6 +831,15 @@ as it is (it only ever holds the one version before the last write).
 - In the dashboard: Config, Versions lists the versions (time, who, source, what changed) and compares each with the
   running config or with the version before it. "Restore this version" opens the usual review with the diff and
   the plan. A record in the audit log links its revisions to their versions as long as those are kept.
+- In a cluster that shares config ([cluster.md](cluster.md#shared-configuration)): applying the shared config is a
+  version with source `cluster`, actor `cluster:<controller>` and the shared revision (`shared`), plus an audit
+  record with actor `cluster` (the original actor in `detail`). A restore on the controller restores the shared
+  parts for the whole cluster; on any other node it restores the local parts only and keeps the shared ones (the
+  plan's `cluster.scope` says `cluster` or `local`). The candidates keep the shared state in
+  `<data_dir>/cluster/shared.json` and `shared-<term>-<seq>.json` (`0600`, they hold secrets like the config file);
+  back them up with the data directory and never copy them between nodes. A node that refuses the shared config
+  (`config_out_of_sync`, alert event `cluster_config_out_of_sync`, metric `gammity_cluster_config_out_of_sync`)
+  runs its last good config until its local config or the shared config is fixed.
 
 ## Logging
 

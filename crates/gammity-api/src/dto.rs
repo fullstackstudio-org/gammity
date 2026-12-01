@@ -1517,7 +1517,7 @@ pub struct ConfigVersion {
     pub time: String,
     /// The short revision of the version (the id in the paths of the version routes).
     pub revision: String,
-    /// What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file
+    /// What caused it: `start`, `api`, `file`, `restore`, `cluster`, or `unknown` (found as a file
     /// without index line).
     pub source: String,
     /// Who: a user or token name, `loopback`, `file` or `system`.
@@ -1526,6 +1526,9 @@ pub struct ConfigVersion {
     /// What changed compared with the version before it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub summary: Option<ConfigVersionSummary>,
+    /// The revision of the shared cluster config (`<term>.<seq>`) the version carries.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub shared: Option<String>,
     /// This version is the running config.
     pub current: bool,
 }
@@ -2605,6 +2608,25 @@ pub struct ChangePlan {
     /// Validation of the changed config, like `POST /config/validate`. When it is not valid
     /// there are no items and nothing could be applied.
     pub validation: ValidationResult,
+    /// What the change means for the shared config of the cluster (task 15.3); absent on a
+    /// node that shares no config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<PlanCluster>,
+}
+
+/// What a change means for the shared config of the cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanCluster {
+    /// The change touches shared config.
+    pub shared: bool,
+    /// Where it takes effect: `cluster` (the controller distributes it to every node that
+    /// shares the parts) or `local` (this node only).
+    pub scope: String,
+    /// Refused on this node: shared config is changed on the controller.
+    pub not_controller: bool,
+    /// The controller this node knows, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
 }
 
 /// Result of `POST /import/{platform}`. Nothing is saved.

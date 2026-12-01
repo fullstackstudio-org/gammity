@@ -107,6 +107,7 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         zone: own.and_then(|n| n.zone.clone()),
         draining: false,
         controller: ControllerInfo::default(),
+        shared: crate::dto::SharedSync::default(),
         load: NodeLoad {
             cpu_percent: f.cpu_percent,
             host_cpu_percent: f.host_cpu_percent,

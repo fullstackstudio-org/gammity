@@ -151,6 +151,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Converting another platform's config writes nothing, but the body and the answer are
     // a whole config with its secrets: admin only, like editing the config.
     (On::Post, "/import/*", Level::Admin),
+    // The shared config of the cluster is config (redacted): admins only.
+    (On::Get, "/cluster/shared", Level::Admin),
     (On::Get, "/users", Level::Admin),
     (On::Get, "/users/*", Level::Admin),
 ];

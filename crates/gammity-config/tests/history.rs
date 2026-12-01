@@ -78,6 +78,7 @@ fn every_accepted_change_saves_a_version() {
     let meta = MutationMeta {
         actor: Some("ann".to_owned()),
         source: VersionSource::Api,
+        shared: gammity_config::store::SharedTag::default(),
     };
     let applied = store
         .apply_mutation_as(&meta, store.revision().short(), rename("Renamed"))

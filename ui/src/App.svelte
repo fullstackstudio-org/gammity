@@ -94,6 +94,12 @@
             <page.default />
           {/await}
         {/if}
+      {:else if router.path === '/cluster'}
+        {#await import('./pages/Cluster.svelte')}
+          <div class="loading" aria-busy="true">Loading the cluster.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/servers'}
         {#await import('./pages/Servers.svelte')}
           <div class="loading" aria-busy="true">Loading the servers.</div>
@@ -162,8 +168,6 @@
         <Logs />
       {:else if router.path === '/transcoders'}
         <Transcoders />
-      {:else if router.path === '/cluster'}
-        <Cluster />
       {:else if router.path === '/settings'}
         <SettingsShell />
       {/if}

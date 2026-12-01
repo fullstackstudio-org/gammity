@@ -227,6 +227,51 @@ pub fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Option<Rep
     })
 }
 
+/// A plain-HTTP request with a JSON body (`None`: no body) and extra headers.
+pub fn send(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    headers: &[(&str, &str)],
+) -> Option<Reply> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .ok()?;
+    let bytes = body
+        .map(|b| serde_json::to_vec(b).unwrap())
+        .unwrap_or_default();
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n",
+        bytes.len()
+    );
+    if body.is_some() {
+        head.push_str("Content-Type: application/json\r\n");
+    }
+    for (n, v) in headers {
+        head.push_str(&format!("{n}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).ok()?;
+    stream.write_all(&bytes).ok()?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).ok()?;
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let mut lines = head.lines();
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    Some(Reply {
+        status,
+        headers,
+        body: body.to_owned(),
+    })
+}
+
 impl TestCluster {
     /// Starts `n` nodes (`n0`..) that all have the controller role and wait until every API
     /// answers. `tag` names the directory.
@@ -243,10 +288,11 @@ impl TestCluster {
         let nodes_json: Vec<Value> = ports
             .iter()
             .enumerate()
-            .map(|(i, (_, cp))| {
+            .map(|(i, (ap, cp))| {
                 json!({
                     "id": format!("n{i}"),
                     "url": format!("{scheme}://127.0.0.1:{cp}"),
+                    "api_url": format!("http://127.0.0.1:{ap}"),
                     "roles": if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
                 })
             })

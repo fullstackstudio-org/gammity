@@ -33,6 +33,7 @@ fn edit(path: &Path, change: impl FnOnce(&mut Config) -> Result<(), MutationErro
     let meta = MutationMeta {
         actor: Some("cli".to_owned()),
         source: VersionSource::Api,
+        shared: gammity_config::SharedTag::default(),
     };
     let revision = store.revision().as_str().to_owned();
     store
