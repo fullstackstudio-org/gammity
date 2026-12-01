@@ -28,6 +28,10 @@ const WAIT: Duration = Duration::from_secs(5);
 struct Card {
     opened_with: Mutex<Option<ModulatorParams>>,
     written: Mutex<Vec<u8>>,
+    /// Times the device was opened, muted and closed.
+    opens: std::sync::atomic::AtomicUsize,
+    mutes: std::sync::atomic::AtomicUsize,
+    closes: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -73,6 +77,23 @@ impl ModulatorDevice for FakeDevice {
     fn status(&mut self) -> Result<ModulatorStatus, ModulatorError> {
         Ok(ModulatorStatus::default())
     }
+
+    fn mute(&mut self, on: bool) -> Result<bool, ModulatorError> {
+        if on {
+            self.card
+                .mutes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for FakeDevice {
+    fn drop(&mut self) {
+        self.card
+            .closes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl ModulatorBackend for FakeBackend {
@@ -88,6 +109,9 @@ impl ModulatorBackend for FakeBackend {
             ))),
             Behaviour::Works | Behaviour::WriteFails => {
                 *self.card.opened_with.lock().unwrap() = Some(params.clone());
+                self.card
+                    .opens
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(Box::new(FakeDevice {
                     card: Arc::clone(&self.card),
                     fails: matches!(self.behaviour, Behaviour::WriteFails),
@@ -296,31 +320,49 @@ fn gate_now() -> u64 {
     GATE_NOW.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Task 15.7: the writer asks the gate right before every write to the card.
+/// Task 15.7: the card is opened only while the gate is open; once the gate has been closed
+/// for the stop budget it is muted and closed, and opened again when the gate opens.
 #[tokio::test]
-async fn a_closed_gate_writes_nothing_to_the_card() {
+async fn the_card_is_open_only_while_the_gate_is_open() {
+    use std::sync::atomic::Ordering::SeqCst;
     let gates = gammity_core::gate::Gates::new(gate_now);
     let cell = gates.cell("news/qam");
     let (run, card) = start_gated(Behaviour::Works, gates.gate("news/qam"));
-    assert!(wait_until(WAIT, || *run.status.borrow() == OutputStatus::Running).await);
-    for seed in 1..=5u8 {
-        run.bus
-            .send(TsChunk::new_unchecked(packets(seed, 7), Instant::now()));
-    }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(card.written.lock().unwrap().is_empty(), "closed");
+    assert_eq!(
+        card.opens.load(SeqCst),
+        0,
+        "closed gate: the card stays closed"
+    );
+    assert_eq!(*run.status.borrow(), OutputStatus::Idle);
     cell.set_until(gate_now() + 60_000);
+    assert!(wait_until(WAIT, || *run.status.borrow() == OutputStatus::Running).await);
     let chunk = packets(9, 7);
     let len = chunk.len();
     run.bus.send(TsChunk::new_unchecked(chunk, Instant::now()));
     assert!(wait_until(WAIT, || card.written.lock().unwrap().len() == len).await);
-    GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(card.opens.load(SeqCst), 1);
+    GATE_NOW.fetch_add(120_000, SeqCst);
     for seed in 10..=15u8 {
         run.bus
             .send(TsChunk::new_unchecked(packets(seed, 7), Instant::now()));
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(card.written.lock().unwrap().len(), len, "lapsed");
+    assert!(
+        wait_until(WAIT, || card.closes.load(SeqCst) == 1).await,
+        "closed after the stop budget"
+    );
+    assert_eq!(card.mutes.load(SeqCst), 1, "muted before it was closed");
+    assert_eq!(
+        card.written.lock().unwrap().len(),
+        len,
+        "nothing written after the deadline"
+    );
+    assert!(wait_until(WAIT, || *run.status.borrow() == OutputStatus::Idle).await);
+    cell.set_until(gate_now() + 60_000);
+    assert!(
+        wait_until(WAIT, || card.opens.load(SeqCst) == 2).await,
+        "opened again"
+    );
     run.cancel.cancel();
     run.task.await.unwrap().unwrap();
 }

@@ -487,22 +487,3 @@ fn a_dvr_replica_moving_off_a_deliver_node_does_not_flip_on_demand() {
         gammity_config::StreamChange::ReconcileOutputs
     );
 }
-
-#[test]
-fn a_multiplex_pinned_to_this_node_is_gated_on_the_fence() {
-    let mut file = config(serde_json::json!([]), serde_json::json!([]));
-    let mux: gammity_config::model::Multiplex = serde_json::from_value(serde_json::json!({
-        "id": "mux1", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
-        "services": [{ "stream": "x", "service_id": 1 }],
-        "outputs": [{ "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 }],
-        "cluster": { "nodes": ["a"] }
-    }))
-    .unwrap();
-    file.multiplexes.push(mux);
-    let t = table(&[]);
-    assert_eq!(
-        run(&file, "a", &t, true).gate_rules.get("mux1/mc"),
-        Some(&GateRule::Fenced)
-    );
-    assert!(run(&file, "b", &t, true).gate_rules.is_empty());
-}

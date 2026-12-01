@@ -166,6 +166,18 @@ pub trait ModulatorDevice: Send {
     ///
     /// The driver cannot report a status (not an error of the stream).
     fn status(&mut self) -> Result<ModulatorStatus, ModulatorError>;
+
+    /// Takes the RF carrier off (`true`) or puts it back, when the driver can. Returns
+    /// whether it did; the default can not (the carrier then follows what the driver does
+    /// when the device is closed).
+    ///
+    /// # Errors
+    ///
+    /// The driver refused.
+    fn mute(&mut self, on: bool) -> Result<bool, ModulatorError> {
+        let _ = on;
+        Ok(false)
+    }
 }
 
 /// One modulator driver family.

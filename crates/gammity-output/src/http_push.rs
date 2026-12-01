@@ -230,6 +230,9 @@ impl HttpPushTask {
             .send(),
         );
         let gate = ctx.gate.clone();
+        // Made once: the other branches of the loop must not restart its clock.
+        let gated = gate.closed_for(SESSION_STOP);
+        tokio::pin!(gated);
         tracing::info!(stream = %f.stream, output = %f.output, "HTTP push sending to {}", display_target(&url));
         ctx.set_status(OutputStatus::Running);
 
@@ -258,7 +261,7 @@ impl HttpPushTask {
                     };
                     return End::Lost { reason, carried };
                 }
-                () = gate.closed_for(SESSION_STOP) => return End::Gated,
+                () = &mut gated => return End::Gated,
                 _ = tick.tick() => {
                     f.stats.success(pending_bytes);
                     pending_bytes = 0;

@@ -7,6 +7,12 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Breaking
+
+- Cluster configs (task 15.7): a multiplex with a push output (`udp`, an `srt` caller) must now name exactly one
+  node in `multiplexes[].cluster.nodes`; a cluster config without it is refused by validation. Placed streams (with
+  `placement`) no longer run on every node: only where the scheduler's table puts them.
+
 ### Added
 
 - Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
@@ -38,7 +44,8 @@ All notable changes to gammity are documented in this file. The format is based 
   - DVR replicas (two or more) repair their archives from each other (`sync: { from: [<dvr group>], mode:
     "repair" }`, unless the stream sets `dvr.sync`).
   - In a cluster a multiplex with a `udp` or `srt` caller output must name exactly one node in the new
-    `multiplexes[].cluster.nodes`; it runs there only and its push outputs are gated on that node's fence.
+    `multiplexes[].cluster.nodes`; it runs there only (its outputs are not fenced: move it only while the old node is
+    reachable, or stop it first).
   - The output list shows `gate_open` for gated outputs (dashboard: "Cluster: held, sends nothing").
 
 - `gammity doctor net` (task 17.3): a read-only check of the host's network settings. It reads `/proc` and `/sys` (and

@@ -494,10 +494,13 @@ impl RtmpOutputTask {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let gate = ctx.gate.clone();
+        // Made once: the other branches of the loop must not restart its clock.
+        let gated = gate.closed_for(SESSION_STOP);
+        tokio::pin!(gated);
         let end = 'conn: loop {
             tokio::select! {
                 biased;
-                () = gate.closed_for(SESSION_STOP) => break End::Gated,
+                () = &mut gated => break End::Gated,
                 r = rd.read(&mut rbuf) => match r {
                     Ok(0) => break End::Lost { reason: "connection closed by the server".into(), carried },
                     Ok(n) => {

@@ -209,7 +209,7 @@ pub fn with_scramble(
 }
 
 /// Mixed into the fingerprint of a gated output.
-pub(crate) const GATED_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
+const GATED_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Fingerprint of an output: a hash of its canonical JSON. A change restarts the output.
 #[must_use]

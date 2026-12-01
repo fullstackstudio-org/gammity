@@ -330,13 +330,16 @@ impl SrtOutputTask {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let gate = ctx.gate.clone();
+        // Made once: the other branches of the loop must not restart its clock.
+        let gated = gate.closed_for(SESSION_STOP);
+        tokio::pin!(gated);
         let end = loop {
             tokio::select! {
                 biased;
                 () = conn.closed() => break CallerEnd::Lost { reason: "connection closed".into(), carried },
                 // Closed longer than the stop budget: end the session (what libsrt still
                 // holds would otherwise be sent, and the destination keeps this caller).
-                () = gate.closed_for(SESSION_STOP) => break CallerEnd::Gated,
+                () = &mut gated => break CallerEnd::Gated,
                 ev = ctx.next() => match ev {
                     OutputEvent::Chunk(_) if !gate.is_open() => {}
                     OutputEvent::Chunk(chunk) => match send(conn, &chunk, stats) {

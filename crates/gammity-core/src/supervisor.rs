@@ -288,9 +288,21 @@ impl Supervisor {
         self.streams.keys().cloned().collect()
     }
 
-    /// Applies several plans in order.
+    /// Applies several plans in order; the removals first and all at once (their streams
+    /// and outputs are cancelled together and given one stop timeout in all).
     pub async fn apply_all(&mut self, plans: impl IntoIterator<Item = ApplyPlan>) {
-        for plan in plans {
+        let (removals, rest): (Vec<ApplyPlan>, Vec<ApplyPlan>) = plans
+            .into_iter()
+            .partition(|p| matches!(p, ApplyPlan::Remove(_)));
+        let ids: Vec<StreamId> = removals
+            .into_iter()
+            .filter_map(|p| match p {
+                ApplyPlan::Remove(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        self.remove_many(&ids).await;
+        for plan in rest {
             self.apply_inner(plan).await;
         }
         self.publish_view();
@@ -305,9 +317,7 @@ impl Supervisor {
     /// Stops every stream and output; returns when all their tasks ended.
     pub async fn shutdown(&mut self) {
         let ids: Vec<StreamId> = self.streams.keys().cloned().collect();
-        for id in ids {
-            self.remove(&id).await;
-        }
+        self.remove_many(&ids).await;
         self.cancel.cancel();
         self.publish_view();
     }
@@ -384,16 +394,26 @@ impl Supervisor {
     }
 
     async fn remove(&mut self, id: &StreamId) {
-        let Some(mut slot) = self.streams.remove(id) else {
-            return;
-        };
-        tracing::info!(stream = %id, "stopping stream");
-        let timeout = self.config.stop_timeout;
-        // Cancel everything of this stream at once, then wait for each task.
-        slot.cancel.cancel();
-        slot.outputs.stop_all(timeout).await;
-        if let Some(runner) = slot.runner.take() {
-            runner.stop(timeout).await;
+        self.remove_many(std::slice::from_ref(id)).await;
+    }
+
+    /// Stops the streams `ids` together: every stream task and output is cancelled at once,
+    /// then all of them get one stop timeout in all (aborted after it). So removing many
+    /// streams (the jobs of a node whose fence ended) takes about one stop timeout, not two
+    /// per stream.
+    async fn remove_many(&mut self, ids: &[StreamId]) {
+        let mut handles = Vec::new();
+        for id in ids {
+            let Some(mut slot) = self.streams.remove(id) else {
+                continue;
+            };
+            tracing::info!(stream = %id, "stopping stream");
+            slot.cancel.cancel();
+            handles.extend(slot.outputs.take_handles());
+            handles.extend(slot.runner.take());
+        }
+        if !handles.is_empty() {
+            crate::restart::stop_all(handles, self.config.stop_timeout).await;
         }
     }
 

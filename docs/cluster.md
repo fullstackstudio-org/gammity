@@ -656,7 +656,9 @@ closed:
 
 - UDP: for every batch of the direct path and every datagram of the CBR pacer (which keeps clocking padding);
   announcements of SAP are not sent (and a deletion only for a session that was announced);
-- a modulator: right before every write to the card, in its writer thread;
+- a modulator: right before every write to the card, in its writer thread; and the card is open only while the gate is
+  open: once the gate has been closed for 250 ms the output mutes the card (when the driver supports muting) and closes
+  the device, and opens it again when the gate opens ([modulators.md](modulators.md#in-a-cluster));
 - HTTP push (`http_push`): for every frame of the request body; a closed gate fails the body, which abandons the
   upload;
 - HLS and DASH with `push`: before every upload, and an upload in progress is abandoned when the gate closes;
@@ -679,7 +681,8 @@ scheduled ahead with kernel pacing).
 **Tuner and Simulcrypt jobs stop more slowly.** A job that is exclusive for more than its push outputs (it reads a
 tuner or scrambles with Simulcrypt, also through a rendition stream) is not derived while the node is not fenced in: the
 stage loop looks at the fence on the cluster clock every 250 ms and derives again when it lapsed, the run loop applies
-it (behind a config change that is being applied, if any), the stream task stops (within 1 s, else it is aborted) and
+it (behind a config change that is being applied, if any), and every stream that stops is cancelled at the same time,
+with its outputs, and gets one deadline in all (1.5 s, then the rest is aborted: many tuner jobs stop as fast as one) and
 the stream's Simulcrypt session ends with it. What is released then: the stream's read of the tuner (its source
 subscription, which lingers up to 5 s in the source registry before the source stops), its descrambling and its ECMG
 session. The DVB adapter itself is node configuration: it stays tuned as configured. The node keeps reporting such a
@@ -700,8 +703,11 @@ exclusive jobs close when the fence ends (and tuner and Simulcrypt jobs stop).
 **Multiplexes are not placed (yet).** A multiplex is shared config like a stream but has no `placement`: every node
 would build it and send its multicast. In a cluster a multiplex with a push output (`udp`, an `srt` caller) must
 therefore name exactly one node in `multiplexes[].cluster.nodes` (validation refuses it otherwise); it runs only on
-that node, and its push outputs are gated like an exclusive job there: they send only while the node is fenced in.
-Placement of multiplexes by the scheduler is a later task.
+that node. Its outputs are not gated on a fence (there is no job to fence), so it keeps sending while that node is cut
+off from the controller. **Moving a multiplex** (changing `cluster.nodes`) while the old node is partitioned can send
+it twice: the old node does not get the new shared config until the partition heals. Move it while the old node is
+reachable, or disable the multiplex first and enable it on the new node afterwards. Placement of multiplexes by the
+scheduler is a later task.
 
 `GET /api/v1/cluster/streams/{id}` shows a placed stream as this node sees it: the ingest job (node, handover, pending
 reason), the DVR replicas and transcoders, the deliver nodes, every involved node with its stage, state and bitrate

@@ -98,10 +98,10 @@ pub struct Multiplex {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
     /// In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on
-    /// every other node it is kept but not started). A multiplex with a `udp` output (or an
-    /// `srt` caller) needs it in a cluster, or every node would send the same multicast; its
-    /// push outputs send only while that node is fenced in (they are gated like an exclusive
-    /// job, task 15.7). Placement by the scheduler is a later step.
+    /// every other node it is kept but not started). A multiplex with a push output (`udp`,
+    /// an `srt` caller) needs it in a cluster, or every node would send the same multicast.
+    /// Its outputs are not fenced (placement by the scheduler is a later step): move it to
+    /// another node only while the old node is reachable, or stop it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<super::StreamCluster>,
 }

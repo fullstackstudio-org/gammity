@@ -30,6 +30,7 @@ pub(crate) fn job(id: &str, group: &[&str]) -> Job {
         zone: None,
         exclusive: Vec::new(),
         spread: None,
+        slow_stop: false,
     }
 }
 
@@ -1160,6 +1161,7 @@ fn a_tuner_job_of_a_silent_node_waits_the_longer_fence() {
     let s = settings();
     let mut tuner = job("dvb", &["a", "b"]);
     tuner.exclusive = vec!["tuner".to_owned()];
+    tuner.slow_stop = true;
     assert!(tuner.stops_slowly());
     let jobs = [tuner, exclusive(job("tv", &["a", "b"]))];
     let mut nodes = vec![NodeFacts::up("a"), NodeFacts::up("b")];

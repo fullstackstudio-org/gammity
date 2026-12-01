@@ -125,6 +125,17 @@ for it (find the device, set frequency, bandwidth or symbol rate, modulation and
 `crates/gammity-dvb/src/modulator/` and mapping the kind in `backend_for`. No public, verifiable description of their
 Linux interfaces has been implemented yet; this needs a card on the bench.
 
+## In a cluster
+
+A modulator output of a placed stream (task 15.7) is a push output of the ingest job: it runs on the node that ingests
+the stream and sends through the job's send gate. The card is opened only while the gate is open (this node runs the
+job and hears from the cluster controller). Once the gate has been closed for 250 ms the output asks the driver to
+mute the RF carrier, when the driver can (`ModulatorDevice::mute`; none of the drivers here implements it yet), and
+closes the device; while the device is closed the output shows `idle`. What the card transmits after the device is
+closed depends on its driver: check that the carrier goes off (or that the card's output is switched downstream)
+before you rely on failover between two nodes with modulators on the same frequency. When the gate opens again the
+device is opened again with the configured settings.
+
 ## Not done
 
 - A modulator as an output of a multiplex (the natural source of a constant bitrate stream): `factory_for_mux` refuses

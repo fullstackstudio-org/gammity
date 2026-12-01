@@ -242,4 +242,34 @@ mod tests {
         assert!(!g.is_open());
         assert_eq!(gates.snapshot(), [("tv/mc".to_owned(), CLOSED)]);
     }
+
+    /// A `closed_for` made once completes after its budget even while other branches of a
+    /// select loop keep firing (a fresh one per iteration would never complete).
+    #[tokio::test]
+    async fn closed_for_completes_while_other_branches_fire() {
+        static CLOSED_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        fn now() -> u64 {
+            CLOSED_NOW.load(Ordering::SeqCst)
+        }
+        let gates = Gates::new(now);
+        let gate = gates.gate("s/o");
+        let budget = std::time::Duration::from_millis(200);
+        let gated = gate.closed_for(budget);
+        tokio::pin!(gated);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(5));
+        let started = tokio::time::Instant::now();
+        let mut ticks = 0u32;
+        loop {
+            tokio::select! {
+                () = &mut gated => break,
+                _ = tick.tick() => ticks += 1,
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "never completed"
+            );
+        }
+        assert!(started.elapsed() >= budget);
+        assert!(ticks > 10, "the ticks kept firing");
+    }
 }
