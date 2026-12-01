@@ -201,7 +201,11 @@ fn an_edge_without_ffmpeg_shows_the_picture_of_the_origin() {
         reconnects,
         "the pull of the stream was not restarted"
     );
-    assert!(b.on_air("explicit") && b.on_air("auto"));
+    // Removing an output reconciles the outputs only; the status row is a snapshot of the last
+    // second, so give it a moment under load.
+    wait_until("both streams stay on air", Duration::from_secs(5), || {
+        b.on_air("explicit") && b.on_air("auto")
+    });
     // The origin kept running too.
     assert!(a.on_air("cam"));
 
