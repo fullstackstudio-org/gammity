@@ -37,6 +37,8 @@ pub use hw::{
     SelectError, Selection, SplitDevice, SwHop, candidates, no_gpu_note, select,
 };
 
+pub use video::encoder_name as software_encoder;
+
 use crate::probe::Capabilities;
 use crate::profile::ResolvedTranscoder;
 

@@ -487,9 +487,10 @@ the placed streams and transcoders into **jobs** and assigns each to one node wi
 - `dvr` records the stream on `replicas` (1 to 8) members of a group with the role `dvr`, each on another node.
 - `priority` (0 to 1000, default 0): higher is placed first when capacity is short. `bitrate_mbps` (default 8) is
   what the scheduler counts until the job reports a measured bitrate. `zone`: only nodes of that zone.
-- `transcoders[].placement.group` (role `transcode`) runs the whole ladder on one member; `cpu` overrides the
-  estimate per rendition (1 core up to 480p, 1.5 up to 720p, 3 up to 1080p, 6 above, 0.25 for `copy`). GPU sessions
-  and memory are counted from task 15.8 on.
+- `transcoders[].placement.group` (role `transcode`) runs the whole ladder on one member, chosen by what its GPUs
+  and ffmpeg can really do ([Transcode ladders](#transcode-ladders)); `cpu` overrides the cores the scheduler counts
+  for it (without it: 0.5 for the worker, plus per CPU-encoded rendition 1 core up to 480p, 1.5 up to 720p, 3 up to
+  1080p, 6 above, and 0.25 for a rendition that is copied or encoded on a GPU).
 - Changing `placement` never restarts a stream; it only changes where the controller places it.
 
 **Placed streams run only where the table says** ([Stage derivation](#stage-derivation), task 15.7): a node runs a
@@ -604,8 +605,71 @@ lower term than it has seen. Each node reports the jobs of its table in its stat
 job on air) together with `assignments`, the version of the table they were read from (one snapshot).
 
 **Limits.** A round looks at each job once against each member of its group; 5,000 jobs over 64 nodes take a few
-milliseconds in a release build (the test bounds it at 50 ms). A transcode job is reported `starting` until task 15.8
-reports its state, so its moves end on the 30 s handover timeout.
+milliseconds in a release build (the test bounds it at 50 ms). A transcode job is reported `running` once its worker
+runs and delivers (so a make-before-break move of a ladder ends when the new worker is up, not on the 30 s handover
+timeout), and `starting` before that and while its transcoder has no demand.
+
+### Transcode ladders
+
+A transcoder with `placement` is one job, `transcode:<id>`, for the whole ladder (AD-48, task 15.8). The scheduler
+places it by what the nodes of its group really have, not by CPU alone.
+
+**What a node reports** (in its status, `capacity` and `usage`; a node only reports it once its capability probe has
+run, which a node with the role `transcode` starts at once):
+
+- `capacity.gpus[]`: per GPU `id` (`nvidia:<index>` or a render node), `vendor`, `enabled` and `degraded`,
+  `max_sessions` and `sessions` (reserved by the running workers), `memory_max_mb` and `memory_used_mb`, and the
+  `encoders`, `decoders` and `filters` that passed their test on it. These are the numbers of the node's own GPU
+  manager ([transcoding.md](transcoding.md#gpu-manager-task-136)), so what the scheduler counts is what the node
+  enforces.
+- `capacity.transcode`: the video `encoders` that work on the CPU (`libx264`, ...) and the `filters` (of `scale`,
+  `overlay`, `drawtext`, `yadif`, `bwdif` and the device filters) that ffmpeg lists; `usage.transcode.cores`: the CPU
+  cores the transcoder workers take (software renditions by resolution, 0.5 per worker).
+- Per transcode job in `jobs[]`: `gpu[]` (the sessions and memory its worker holds on each GPU), `cpu_cores` and
+  `gpu_degraded`.
+
+**What a ladder asks for.** From the resolved transcoder (its profile and defaults count): the hardware pipeline
+(`hw`) and the GPU it is pinned to (`device`), whether the source is decoded on the GPU (one decode session), one
+encode session per rendition that is encoded (video memory by frame size, as the GPU manager estimates it), the
+filters it needs (`scale` for any encoded video, `overlay` for a logo, `drawtext` for a burn-in, `yadif` for forced
+deinterlacing), `on_full`, and the cores of the renditions the CPU encodes.
+
+**Constraints** (checked every round, also for a job that is placed already): the node has the filters; for `hw: "none"`
+the software encoder of every codec; for `hw: "nvenc"` (or another family) a GPU that has the family's encoder for every
+codec, so a ladder with `hevc_nvenc` never lands on a node whose GPUs lack it, and a pinned `device` must exist;
+for `hw: "auto"` either. A node that has not reported its capabilities is not checked. A job that waits says why per
+node (`no_candidates`: `n2: no GPU with hevc_nvenc (hw: nvenc)`; `no_capacity`: `n1: no GPU has room for the whole
+ladder (on_full: fail)`).
+
+**Placement** mirrors the node's own GPU manager, per GPU, on top of what the node carries that the controller does
+not place (the node's sessions minus what its jobs report holding):
+
+1. A GPU that fits the whole ladder (decode and every encode session, with their memory) takes it: the one with the
+   most free sessions, then the most free memory, so ladders spread over the GPUs of a node.
+2. Else `on_full`: `fail` does not fit; `cpu` puts as many renditions as fit on the best GPU and the rest on the CPU;
+   `split` tries a second NVIDIA GPU for the rest before the CPU.
+3. Without a usable GPU (none, or all degraded) a ladder with `hw: "auto"` (or `on_full` other than `fail`) is encoded
+   in software.
+
+Nodes are ranked by how well the ladder fits (whole ladder on GPUs, then some renditions on the CPU, then all of it on
+the CPU), and only then by free capacity. The **CPU is a last resort**: it is chosen only when no node of the group has
+a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved when a better fit appears.
+
+**Measured replaces estimated.** Once a node reports a ladder running, the scheduler counts what its worker holds
+(`jobs[].gpu`, `cpu_cores`) instead of the estimate, on the CPU as on every GPU.
+
+**Failover and `gpu_degraded`.** A ladder of a dead node is placed again at once (ladders are not exclusive unless
+their rendition streams push or scramble) and lands on a GPU node when one has room, else on the CPU of a node. When
+the node reports `gpu_degraded` for a ladder (a GPU is degraded, so a rendition that wants a GPU runs on the CPU, or
+the ladder waits for a GPU), the controller moves it, make-before-break, to a node where the whole ladder fits on GPUs
+(`cause: gpu_degraded`), at most one ladder per node per round. **No oscillation:** a job that got a node (by a move,
+a failover or a placement) is not moved for a degraded GPU within 10 minutes of it, so two nodes whose GPUs fail in
+turn do not pass a ladder back and forth, and ladders that want a GPU are never moved by rebalancing.
+
+**Derivation.** The node of the job runs the transcoder and its rendition streams; the source is pulled there from the
+ingest node when the node does not ingest it; the deliver nodes of the source pull the renditions from the transcode
+group, and follow the job to its new node at once ([Stage derivation](#stage-derivation)). An ABR master on a deliver
+node (an HLS output with `variants`) keeps serving while the ladder restarts elsewhere.
 
 ## Stage derivation
 
@@ -987,7 +1051,7 @@ what happens (applied per request, so a change takes effect on a reload):
 - Placement (see [Placement and the scheduler](#placement-and-the-scheduler)): `GET /api/v1/cluster/jobs` (every
   job with its kind, group, priority, why it is exclusive, `state` `assigned`, `moving` or `pending`, its node,
   generation, the old node of a handover, what the node reports, and why it waits; per node its jobs, draining and the
-  share of its scarcest resource), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
+  share of its scarcest resource; the move cause `gpu_degraded` of task 15.8 shows in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
   `POST /api/v1/cluster/rebalance?preview=1`, `POST /api/v1/cluster/jobs/{id}/move`; every status document carries
   `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
   `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
@@ -1009,7 +1073,10 @@ generated configs, data directories and ports, and cut the network between them 
 the environment variable `GAMMITY_CLUSTER_FAULTS` names a file, the cluster client drops its requests to the node ids
 listed in that file, and `GAMMITY_TEST_CLOCK_OFFSET_MS` shifts the node's wall clock (for the clock skew tests). The
 hooks exist only in builds with the cargo feature `test-faults` of `gammity-api`, which only the integration tests
-enable; a release build ignores both variables.
+enable; a release build ignores both variables. The environment variable `GAMMITY_TRANSCODE_BACKEND=fake:<json>`
+(like `GAMMITY_DVB_BACKEND`, not part of the config or the API) gives a node fake transcoding: capabilities without
+ffmpeg (`{"gpus": 2, "memory_mb": 11264}` adds NVIDIA GPUs whose NVENC tests pass) and workers that echo their source to
+every rendition.
 
 The election has two more layers of tests. The state machine is pure (messages and timer ticks in, messages and
 "persist this" out), and a deterministic simulation (`crates/gammity-api/src/cluster/election_sim.rs`) runs thousands
@@ -1034,6 +1101,14 @@ exclusive push from two nodes within 200 ms. `crates/gammity/tests/cluster_place
 processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.
+
+Transcode ladders (task 15.8) are tested in the scheduler with fake node reports (`scheduler_ladder_tests.rs`, and
+`ladder.rs` for the fit of one ladder on one node): GPU sessions are never exceeded across nodes, a missing encoder or
+filter is a constraint, the CPU is chosen only when no node has a GPU with room, what a running ladder holds replaces
+the estimate, a degraded GPU moves a ladder once and not again within the hold. `crates/gammity/tests/cluster_transcode.rs`
+runs four real processes with the fake transcoding backend: the ladder goes to the node with the GPU, the report shows
+the GPU and its sessions, the ABR master of a deliver node plays; when the GPU node is killed the ladder starts on the
+other node (in software) and the master keeps advancing.
 
 `crates/gammity/tests/cluster_dvr.rs` covers DVR replication with three processes (slow set): a mirror node keeps
 byte-identical sealed extents of the recording node's archive, a third node shows both archives with the mirror's

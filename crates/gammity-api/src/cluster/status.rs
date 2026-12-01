@@ -5,8 +5,12 @@
 
 use gammity_config::model::{Cluster, Config, Input};
 
+use gammity_transcode::GpuVendor;
+use gammity_transcode::report::NodeReport;
+
 use crate::dto::{
-    ControllerInfo, NodeLoad, NodeResources, NodeStatus, SessionInfo, StreamRow, StreamState,
+    ControllerInfo, GpuReport, NodeLoad, NodeResources, NodeStatus, SessionInfo, StreamRow,
+    StreamState, TranscodeReport,
 };
 
 use super::view::PROTOCOL;
@@ -36,6 +40,58 @@ pub struct LocalFacts<'a> {
     pub dvr_gen: u64,
     /// Revision of the running config (short form).
     pub revision: &'a str,
+    /// What the transcoders of this node can do and take (task 15.8); `None` before the
+    /// capability probe ran or without a transcoder manager.
+    pub transcode: Option<&'a NodeReport>,
+}
+
+/// The GPU list and the transcode report of capacity and usage, from the manager's report.
+fn transcode_parts(
+    report: Option<&NodeReport>,
+) -> (
+    Vec<GpuReport>,
+    Option<TranscodeReport>,
+    Option<TranscodeReport>,
+) {
+    let Some(r) = report else {
+        return (Vec::new(), None, None);
+    };
+    let gpus = r
+        .gpus
+        .iter()
+        .map(|g| GpuReport {
+            id: g.id.clone(),
+            index: g.index.unwrap_or(0),
+            name: g.name.clone().unwrap_or_default(),
+            vendor: match g.vendor {
+                GpuVendor::Nvidia => "nvidia",
+                GpuVendor::Intel => "intel",
+                GpuVendor::Amd => "amd",
+                GpuVendor::Other => "other",
+            }
+            .to_owned(),
+            enabled: g.enabled,
+            degraded: g.degraded,
+            max_sessions: g.max_sessions,
+            sessions: g.sessions,
+            memory_max_mb: g.memory_max_mb,
+            memory_used_mb: g.memory_used_mb,
+            encoders: g.encoders.clone(),
+            decoders: g.decoders.clone(),
+            filters: g.filters.clone(),
+        })
+        .collect();
+    let capacity = TranscodeReport {
+        encoders: r.encoders.clone(),
+        filters: r.filters.clone(),
+        cores: None,
+    };
+    let usage = TranscodeReport {
+        encoders: Vec::new(),
+        filters: Vec::new(),
+        cores: Some((r.cores * 100.0).round() / 100.0),
+    };
+    (gpus, Some(capacity), Some(usage))
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -96,6 +152,7 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
             .count(),
     )
     .unwrap_or(u32::MAX);
+    let (gpus, transcode_capacity, transcode_usage) = transcode_parts(f.transcode);
     NodeStatus {
         protocol: PROTOCOL.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -124,7 +181,8 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
             sessions: declared.sessions,
             dvr_gb: declared.dvr_gb.map(f64::from).or(f.dvr_free_gb),
             tuners: enabled_adapters,
-            gpus: Vec::new(),
+            gpus,
+            transcode: transcode_capacity,
         },
         usage: NodeResources {
             cpu: f
@@ -136,6 +194,7 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
             dvr_gb: None,
             tuners: tuners_in_use,
             gpus: Vec::new(),
+            transcode: transcode_usage,
         },
         jobs: Vec::new(),
         assignments: None,
@@ -205,6 +264,7 @@ mod tests {
             catalogue_gen: 3,
             dvr_gen: 0,
             revision: "abc",
+            transcode: None,
         });
         assert_eq!(s.node, "n1");
         assert_eq!(s.protocol, PROTOCOL);

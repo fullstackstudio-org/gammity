@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_core::{BusTx, TsChunk};
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
@@ -523,6 +524,57 @@ pub fn nvidia_capabilities(n: u32, memory_mb: u64) -> Capabilities {
         });
     }
     caps
+}
+
+/// The fake transcoding backend of a process (`GAMMITY_TRANSCODE_BACKEND=fake:<json>`, tests
+/// only): capabilities that need no ffmpeg (software encoders and `gpus` NVIDIA GPUs with
+/// NVENC) and workers that echo their input to every rendition.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FakeBackend {
+    /// NVIDIA GPUs (`nvidia:0`..) whose NVENC tests pass.
+    pub gpus: u32,
+    /// Video memory of each, MiB (default 8192).
+    pub memory_mb: Option<u64>,
+}
+
+impl FakeBackend {
+    /// Parses the text after `fake:` (a JSON object, `{}` for software only).
+    ///
+    /// # Errors
+    /// A message for people when the text is not a valid scenario.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|e| format!("not a valid fake transcoding backend: {e}"))
+    }
+
+    /// The capabilities of the fake node.
+    #[must_use]
+    pub fn capabilities(&self) -> Capabilities {
+        let mut caps = if self.gpus == 0 {
+            capabilities()
+        } else {
+            nvidia_capabilities(self.gpus, self.memory_mb.unwrap_or(8192))
+        };
+        // The software encoders pass their test on the CPU.
+        for (encoder, codec) in [("libx264", "h264"), ("libx265", "hevc")] {
+            caps.tests.push(crate::probe::EncodeTest {
+                device: "cpu".into(),
+                family: crate::probe::EncoderFamily::Software,
+                codec: codec.into(),
+                encoder: encoder.into(),
+                ok: true,
+                error: None,
+                took_ms: 1,
+            });
+        }
+        caps
+    }
+
+    /// The launcher: every worker echoes.
+    #[must_use]
+    pub fn launcher(&self) -> FakeLauncher {
+        FakeLauncher::new(FakeMode::Echo)
+    }
 }
 
 /// Facts of a simple source: video on PID 256, one audio track on 257.

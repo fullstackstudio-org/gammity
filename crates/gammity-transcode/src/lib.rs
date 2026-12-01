@@ -20,6 +20,7 @@ pub mod normalize;
 pub mod overlay;
 pub mod probe;
 pub mod profile;
+pub mod report;
 mod scte35;
 pub mod source;
 pub mod stats;
@@ -34,8 +35,8 @@ pub use command::{
     select,
 };
 pub use gpu::{
-    FaultKind, GpuManager, GpuStatus, GpuUsage, PlaceError, Placement, Reservation, UsageSources,
-    classify_failure,
+    FaultKind, GpuHold, GpuManager, GpuStatus, GpuUsage, PlaceError, Placement, Reservation,
+    UsageSources, classify_failure,
 };
 pub use manager::{
     BurnTextError, ManagerOptions, RenditionLease, SubscribeError, Timing, TranscoderManager,

@@ -32,7 +32,19 @@
 //!    [`Settings::handover_timeout_ms`]), break-before-make for an exclusive one.
 //! 7. **Rebalance.** On request, or by itself in `auto` mode (one job per
 //!    [`Settings::auto_interval_ms`], only when a node is above 85% and another member of
-//!    the group below 50%). Exclusive jobs never move for balance.
+//!    the group below 50%). Exclusive jobs never move for balance, nor do ladders that want a
+//!    GPU.
+//!
+//! **Transcode ladders** (AD-48, task 15.8) are placed by what a node really has: the
+//! capabilities of its probe are a constraint (a ladder that needs `hevc_nvenc` never lands on
+//! a node without it), GPU sessions and memory are counted per GPU on top of what the node
+//! already carries ([`super::ladder`]), and the best fit wins: a node where the whole ladder
+//! runs on GPUs comes before one that must encode part of it on the CPU, which comes before
+//! one that encodes all of it there. The CPU is a last resort, not a tie-breaker. What the
+//! node reports a running ladder to hold replaces the estimate. A ladder that runs with a
+//! degraded GPU moves to a node where it fits on GPUs (rule 5b), and a job that has moved is
+//! not moved again for [`TRANSCODE_HOLD_MS`] for such a reason, so ladders do not hop
+//! between nodes when two of them keep failing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +52,8 @@ use gammity_config::model::RebalanceMode;
 use serde::{Deserialize, Serialize};
 
 use super::capacity::{self, Amount, Health, JobState, NodeFacts};
-use super::jobs::{Demand, Job};
+use super::jobs::{Demand, Job, TranscodeDemand};
+use super::ladder::{self, GpuLoad, Plan, Tier};
 use super::table::{Entry, Pending, PendingCode, Table, same_pending};
 
 /// Most jobs one rebalance moves.
@@ -51,6 +64,11 @@ pub const AUTO_HIGH: f64 = 0.85;
 
 /// Utilisation below which `auto` rebalancing may move a job to a node.
 pub const AUTO_LOW: f64 = 0.5;
+
+/// How long a job stays where it is after it got a node, before a ladder moves for a degraded
+/// GPU (10 minutes): a ladder is not moved back and forth between two nodes whose GPUs keep
+/// failing in turn.
+pub const TRANSCODE_HOLD_MS: u64 = 600_000;
 
 /// The tunables of the scheduler.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +178,8 @@ pub enum MoveCause {
     Rebalance,
     /// A manual move.
     Manual,
+    /// A transcode ladder runs with a degraded GPU and another node has room for it on GPUs.
+    GpuDegraded,
 }
 
 impl MoveCause {
@@ -173,6 +193,7 @@ impl MoveCause {
             Self::Drain => "drain",
             Self::Rebalance => "rebalance",
             Self::Manual => "manual",
+            Self::GpuDegraded => "gpu_degraded",
         }
     }
 }
@@ -339,6 +360,9 @@ struct Round<'a> {
     /// The generation of anything this round changes.
     next_gen: u64,
     load: BTreeMap<String, Amount>,
+    /// What is taken on the GPUs of each node that reported its transcoding: what the node
+    /// carries that this controller does not place, plus the ladders charged so far.
+    gpu_load: BTreeMap<String, Vec<GpuLoad>>,
     count: BTreeMap<String, usize>,
     /// `(spread key, node)` pairs taken.
     spread: BTreeSet<(String, String)>,
@@ -386,6 +410,11 @@ pub fn schedule(input: Input<'_>) -> Output {
             .iter()
             .map(|n| (n.id.clone(), [0.0; 4]))
             .collect(),
+        gpu_load: input
+            .nodes
+            .iter()
+            .filter_map(|n| Some((n.id.clone(), ladder::baseline(n.transcode.as_ref()?))))
+            .collect(),
         count: input.nodes.iter().map(|n| (n.id.clone(), 0)).collect(),
         spread: BTreeSet::new(),
         entries: BTreeMap::new(),
@@ -412,6 +441,7 @@ pub fn schedule(input: Input<'_>) -> Output {
         round.place(job, from, cause);
     }
     round.requests();
+    round.gpu_degraded();
     round.drain();
     let auto_moved = round.rebalance();
     let mut table = Table {
@@ -449,20 +479,80 @@ impl<'a> Round<'a> {
         jobs
     }
 
-    /// The demand of `job`, measured on `node` when it reports a bitrate.
+    /// The demand of `job`, measured on `node` when it reports a bitrate. A ladder takes the
+    /// cores its plan on the node needs (what the node reports once it runs).
     fn demand(&self, job: &Job, node: &str) -> Demand {
         let measured = self
             .nodes
             .get(node)
             .and_then(|n| n.jobs.get(&job.id))
             .and_then(|r| r.mbps);
-        match measured {
+        let mut d = match measured {
             Some(m) => job.demand.with_measured(job.kind, m),
             None => job.demand,
+        };
+        if let Some(Ok(plan)) = self.nodes.get(node).and_then(|n| self.plan_on(job, n)) {
+            d.cpu = plan.cores;
+        }
+        d
+    }
+
+    /// Where the ladder of `job` would run on `node` given what is taken now: `None` for a job
+    /// that is not a ladder or a node that has not reported its capabilities (they are not
+    /// checked then). Once the node reports the job running, its plan is what the worker
+    /// holds.
+    fn plan_on(&self, job: &Job, node: &NodeFacts) -> Option<Result<Plan, String>> {
+        let t = job.transcode.as_ref()?;
+        let nt = node.transcode.as_ref()?;
+        let running = node
+            .jobs
+            .get(&job.id)
+            .is_some_and(capacity::Reported::active);
+        if running
+            && let Some(plan) = nt
+                .jobs
+                .get(&job.id)
+                .and_then(|u| ladder::measured(t, nt, u))
+        {
+            return Some(Ok(plan));
+        }
+        let load = self.gpu_load.get(&node.id).map_or(&[][..], Vec::as_slice);
+        Some(ladder::plan(t, nt, load))
+    }
+
+    /// How well the ladder of `job` fits `node`, and the free share of the scarcest GPU after
+    /// it (1 when it uses none). A ladder on a node whose capabilities are unknown fits
+    /// partly: a node that is known to have a GPU for it is better.
+    fn fit_of(&self, job: &Job, node: &NodeFacts) -> Result<(Tier, f64), String> {
+        match self.plan_on(job, node) {
+            Some(Ok(plan)) => {
+                let head = node.transcode.as_ref().map_or(1.0, |nt| {
+                    let load = self.gpu_load.get(&node.id).map_or(&[][..], Vec::as_slice);
+                    plan.gpu_headroom(nt, load)
+                });
+                Ok((plan.tier, head))
+            }
+            Some(Err(why)) => Err(why),
+            None if job
+                .transcode
+                .as_ref()
+                .is_some_and(TranscodeDemand::wants_gpu) =>
+            {
+                Ok((Tier::Partial, 1.0))
+            }
+            None => Ok((Tier::Full, 1.0)),
         }
     }
 
     fn charge(&mut self, job: &Job, node: &str) {
+        let plan = self
+            .nodes
+            .get(node)
+            .and_then(|n| self.plan_on(job, n))
+            .and_then(Result::ok);
+        if let (Some(plan), Some(load)) = (plan, self.gpu_load.get_mut(node)) {
+            ladder::apply(load, &plan);
+        }
         let d = self.demand(job, node);
         if let Some(l) = self.load.get_mut(node) {
             *l = capacity::add(*l, &d);
@@ -490,6 +580,16 @@ impl<'a> Round<'a> {
                 .zone
                 .as_ref()
                 .is_none_or(|z| node.zone.as_ref() == Some(z))
+            && Self::capable(job, node).is_ok()
+    }
+
+    /// Whether the node has what a ladder needs of ffmpeg and its GPUs (a node that has not
+    /// reported its capabilities is not checked).
+    fn capable(job: &Job, node: &NodeFacts) -> Result<(), String> {
+        match (&job.transcode, &node.transcode) {
+            (Some(t), Some(nt)) => ladder::supports(t, nt),
+            _ => Ok(()),
+        }
     }
 
     /// Rule 2 and 3 for one job.
@@ -638,6 +738,8 @@ impl<'a> Round<'a> {
                 .is_some_and(|z| node.zone.as_ref() != Some(z))
             {
                 reasons.insert(format!("{id}: other zone"));
+            } else if let Err(why) = Self::capable(job, node) {
+                reasons.insert(format!("{id}: {why}"));
             } else if job
                 .spread
                 .as_ref()
@@ -665,32 +767,48 @@ impl<'a> Round<'a> {
                 ),
             ));
         }
-        let mut fitting: Vec<(f64, usize, &'a NodeFacts)> = eligible
-            .into_iter()
-            .filter_map(|n| {
-                let load = self.load.get(&n.id).copied().unwrap_or([0.0; 4]);
-                let d = self.demand(job, &n.id);
-                capacity::fits(&n.capacity, &load, &d).then(|| {
-                    (
-                        capacity::headroom(&n.capacity, &load, &d),
-                        self.count.get(&n.id).copied().unwrap_or(0),
-                        n,
-                    )
-                })
-            })
-            .collect();
+        let mut full: Vec<String> = Vec::new();
+        let mut fitting: Vec<(Tier, f64, usize, &'a NodeFacts)> = Vec::new();
+        for n in eligible {
+            // A ladder: the best fit on the GPUs of the node, the CPU only as a last resort.
+            let (tier, gpu_head) = match self.fit_of(job, n) {
+                Ok(fit) => fit,
+                Err(why) => {
+                    full.push(format!("{}: {why}", n.id));
+                    continue;
+                }
+            };
+            let load = self.load.get(&n.id).copied().unwrap_or([0.0; 4]);
+            let d = self.demand(job, &n.id);
+            if !capacity::fits(&n.capacity, &load, &d) {
+                full.push(format!("{}: no room", n.id));
+                continue;
+            }
+            fitting.push((
+                tier,
+                capacity::headroom(&n.capacity, &load, &d).min(gpu_head),
+                self.count.get(&n.id).copied().unwrap_or(0),
+                n,
+            ));
+        }
         if fitting.is_empty() {
+            let detail = if job.transcode.is_some() && !full.is_empty() {
+                format!(" ({})", full.join(", "))
+            } else {
+                String::new()
+            };
             return Err((
                 PendingCode::NoCapacity,
-                format!("no member of group {:?} has room for it", job.group),
+                format!("no member of group {:?} has room for it{detail}", job.group),
             ));
         }
         fitting.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.id.cmp(&b.2.id))
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.id.cmp(&b.3.id))
         });
-        Ok(fitting.into_iter().map(|(_, _, n)| n).collect())
+        Ok(fitting.into_iter().map(|(_, _, _, n)| n).collect())
     }
 
     /// The node that may still run exclusive `job` besides `target` (`None`: a node this
@@ -976,6 +1094,53 @@ impl<'a> Round<'a> {
         }
     }
 
+    /// Rule 5b: a ladder whose node reports a degraded GPU (a rendition that wants a GPU runs
+    /// on the CPU, or the ladder waits) moves to a node where the whole ladder fits on GPUs.
+    /// One ladder per node per round, and not within [`TRANSCODE_HOLD_MS`] of the job's last
+    /// move: the old node's GPU may recover, and a ladder is never worth hopping for.
+    fn gpu_degraded(&mut self) {
+        let mut left: BTreeSet<String> = BTreeSet::new();
+        for job in self.order() {
+            if !job
+                .transcode
+                .as_ref()
+                .is_some_and(TranscodeDemand::wants_gpu)
+            {
+                continue;
+            }
+            let Some(entry) = self.entries.get(&job.id).cloned() else {
+                continue;
+            };
+            if entry.handover_from.is_some()
+                || self.touched.contains(&job.id)
+                || left.contains(&entry.node)
+                || self.input.now_ms.saturating_sub(entry.since_ms) < TRANSCODE_HOLD_MS
+            {
+                continue;
+            }
+            let degraded = self
+                .nodes
+                .get(entry.node.as_str())
+                .and_then(|n| n.transcode.as_ref())
+                .and_then(|nt| nt.jobs.get(&job.id))
+                .is_some_and(|u| u.gpu_degraded);
+            if !degraded {
+                continue;
+            }
+            let Ok(targets) = self.candidates(job, Some(&entry.node)) else {
+                continue;
+            };
+            let best = targets
+                .first()
+                .copied()
+                .filter(|n| matches!(self.plan_on(job, n), Some(Ok(p)) if p.tier == Tier::Full));
+            if let Some(to) = best {
+                left.insert(entry.node.clone());
+                self.relocate(job, &to.id.clone(), MoveCause::GpuDegraded);
+            }
+        }
+    }
+
     /// Rule 6: one job per draining node, when no move off it is in flight.
     fn drain(&mut self) {
         let draining: Vec<String> = self
@@ -1075,6 +1240,7 @@ impl<'a> Round<'a> {
                     })
                     .filter_map(|(id, _)| self.jobs.get(id.as_str()).copied())
                     .filter(|j| !j.is_exclusive())
+                    .filter(|j| !j.transcode.as_ref().is_some_and(TranscodeDemand::wants_gpu))
                     .collect();
                 movable.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
                 for job in movable {
@@ -1133,3 +1299,7 @@ impl<'a> Round<'a> {
 #[cfg(test)]
 #[path = "scheduler_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "scheduler_ladder_tests.rs"]
+mod ladder_tests;

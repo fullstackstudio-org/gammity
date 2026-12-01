@@ -1,5 +1,8 @@
 //! The VAAPI pipeline against the real ffmpeg and the real render node of this machine (task
-//! 13.5). Skipped with a message when there is no ffmpeg or no `/dev/dri/renderD*` (macOS, CI).
+//! 13.5). Skipped with a message when there is no ffmpeg or no render node with a VAAPI driver
+//! (macOS, CI, a host whose only GPUs are NVIDIA: its `renderD128` belongs to the NVIDIA driver
+//! and VAAPI does not run on it); `E2E_REQUIRE` naming `ffmpeg` or `vaapi` (or `all`) makes the
+//! skip a failure.
 //!
 //! On a node whose VAAPI works (an Intel or AMD GPU) the test runs the built command end to end
 //! and checks that every rendition delivers MPEG-TS. On a node whose VAAPI does not work (the
@@ -30,15 +33,70 @@ use gammity_transcode::{
 };
 use serde_json::json;
 
-fn render_node() -> Option<String> {
-    let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
-        .ok()?
+/// Kernel drivers whose render nodes can run VAAPI (Intel, AMD).
+const VAAPI_DRIVERS: [&str; 4] = ["i915", "xe", "amdgpu", "radeon"];
+
+/// Drivers of virtual or software GPUs: VAAPI does not work on them, which is what the failure
+/// path of the test checks for real (the test VM's `vmwgfx` node).
+const FAILURE_PATH_DRIVERS: [&str; 5] = ["vmwgfx", "virtio_gpu", "vkms", "vgem", "bochs-drm"];
+
+/// The kernel driver behind a render node, from `/sys/class/drm/<node>/device/driver`.
+fn driver_of(node_name: &str) -> Option<String> {
+    let link = std::fs::read_link(format!("/sys/class/drm/{node_name}/device/driver")).ok()?;
+    Some(link.file_name()?.to_str()?.to_owned())
+}
+
+/// The first render node whose driver is a VAAPI driver (or a virtual one that exercises the
+/// failure path). A host with an NVIDIA GPU lists its render node first, and VAAPI is not
+/// served by it, so the nodes are chosen by driver and not by name.
+fn render_node() -> Result<String, String> {
+    let mut names: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map_err(|_| "no DRM render node (/dev/dri/renderD*)".to_owned())?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| n.starts_with("renderD"))
-        .map(|n| format!("/dev/dri/{n}"))
         .collect();
-    nodes.sort();
-    nodes.into_iter().next()
+    names.sort();
+    if names.is_empty() {
+        return Err("no DRM render node (/dev/dri/renderD*)".to_owned());
+    }
+    let mut passed_over = Vec::new();
+    for name in &names {
+        let driver = driver_of(name);
+        let usable = driver
+            .as_deref()
+            .is_some_and(|d| VAAPI_DRIVERS.contains(&d) || FAILURE_PATH_DRIVERS.contains(&d));
+        if usable {
+            return Ok(format!("/dev/dri/{name}"));
+        }
+        passed_over.push(format!(
+            "{name} ({})",
+            driver.as_deref().unwrap_or("unknown driver")
+        ));
+    }
+    Err(format!(
+        "no render node with a VAAPI driver ({}); found {}",
+        VAAPI_DRIVERS.join(", "),
+        passed_over.join(", ")
+    ))
+}
+
+/// Whether `E2E_REQUIRE` names `tool` (or `all`): a missing prerequisite is then a failure.
+fn required(tool: &str) -> bool {
+    std::env::var("E2E_REQUIRE")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .any(|r| r == "all" || r == tool)
+}
+
+/// Skips the test with `why`, or fails it when `E2E_REQUIRE` names `tool`.
+fn skip(tool: &str, why: &str) {
+    assert!(
+        !required(tool),
+        "required tool {tool:?} is not usable: {why} (E2E_REQUIRE={})",
+        std::env::var("E2E_REQUIRE").unwrap_or_default()
+    );
+    eprintln!("SKIPPED: {why}");
 }
 
 fn resolved(fields: serde_json::Value) -> gammity_transcode::ResolvedTranscoder {
@@ -164,16 +222,31 @@ fn run(
 fn vaapi_on_the_real_render_node() {
     let opts = ProbeOptions::detect(None);
     let Some(ffmpeg) = opts.ffmpeg.clone() else {
-        eprintln!("skipped: no ffmpeg in PATH");
+        skip("ffmpeg", "no ffmpeg in PATH");
         return;
     };
-    let Some(node) = render_node() else {
-        eprintln!("skipped: no DRM render node (/dev/dri/renderD*)");
-        return;
+    let node = match render_node() {
+        Ok(node) => node,
+        Err(why) => {
+            skip("vaapi", &why);
+            return;
+        }
     };
     let caps = probe(&opts);
     if !caps.has_encoder("h264_vaapi") || !caps.has_filter("scale_vaapi") {
-        eprintln!("skipped: this ffmpeg has no VAAPI support");
+        skip("vaapi", "this ffmpeg has no VAAPI support");
+        return;
+    }
+    // The probe lists the render nodes it found; a node it did not test cannot be checked.
+    if !caps
+        .tests
+        .iter()
+        .any(|t| t.device == node && t.encoder == "h264_vaapi")
+    {
+        skip(
+            "vaapi",
+            &format!("the probe recorded no h264_vaapi test for {node}"),
+        );
         return;
     }
     let works = caps.encoder_works(&node, "h264_vaapi")

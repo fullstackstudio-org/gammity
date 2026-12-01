@@ -1172,9 +1172,24 @@ fn device_plans(
     plans
 }
 
+/// How many times longer a CUDA device test may take the second time it runs after it timed
+/// out. The first use of a CUDA filter on a GPU compiles its kernels for the architecture
+/// (PTX JIT, about 7 s for `scale_cuda` on a GTX 1080 Ti) and caches them in
+/// `~/.nv/ComputeCache`; that is far above the normal timeout once, and never again.
+const CUDA_COLD_START_FACTOR: u32 = 6;
+
 fn run_device_plan(ffmpeg: &Path, plan: DevicePlan, timeout: Duration) -> DeviceTest {
     let started = Instant::now();
-    let outcome = match run_with_input(ffmpeg, &plan.args, plan.input, timeout) {
+    let mut result = run_with_input(ffmpeg, &plan.args, plan.input.clone(), timeout);
+    if plan.family == EncoderFamily::Nvenc && matches!(result, Err(RunError::Timeout(_))) {
+        result = run_with_input(
+            ffmpeg,
+            &plan.args,
+            plan.input.clone(),
+            timeout * CUDA_COLD_START_FACTOR,
+        );
+    }
+    let outcome = match result {
         Ok(done) if done.success => Ok(()),
         Ok(done) => Err(reason_line(&done.stderr, "ffmpeg failed")),
         Err(e) => Err(e.to_string()),
@@ -1304,6 +1319,17 @@ impl ProbeCache {
     /// The cached result, if a probe has run.
     pub async fn cached(&self) -> Option<Arc<Capabilities>> {
         self.inner.lock().await.as_ref().map(|(_, c)| Arc::clone(c))
+    }
+
+    /// Like [`ProbeCache::cached`] without waiting: `None` while a probe is running (the
+    /// cache is locked for its whole duration) and when none has run.
+    #[must_use]
+    pub fn try_cached(&self) -> Option<Arc<Capabilities>> {
+        self.inner
+            .try_lock()
+            .ok()?
+            .as_ref()
+            .map(|(_, c)| Arc::clone(c))
     }
 
     async fn fill(slot: &mut Slot, opts: ProbeOptions) -> Arc<Capabilities> {

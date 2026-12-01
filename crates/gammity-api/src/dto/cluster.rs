@@ -201,22 +201,76 @@ pub struct NodeResources {
     /// Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
     /// enabled streams use).
     pub tuners: Vec<String>,
-    /// GPUs (filled by the GPU manager where it runs).
+    /// GPUs, with their limits, what is reserved on them and what they can run (task 15.8).
+    /// Only in `capacity`; `usage.gpus` stays empty.
     pub gpus: Vec<GpuReport>,
+    /// What this node's ffmpeg can do and the cores its transcoders take (task 15.8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcode: Option<TranscodeReport>,
 }
 
-/// Sessions and memory of one GPU.
+/// The transcoding part of a node's status (AD-48, task 15.8): the capability set of the
+/// probe, as the scheduler constrains placement with it, and the software cores in use.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct TranscodeReport {
+    /// Video encoders that passed their test on the CPU (`libx264`, `libx265`, ...). Empty
+    /// without a working ffmpeg: no ladder is placed on the node.
+    pub encoders: Vec<String>,
+    /// The filters the scheduler cares about (`scale`, `overlay`, `drawtext`, `yadif`, ...)
+    /// that ffmpeg lists.
+    pub filters: Vec<String>,
+    /// In `usage`: the CPU cores the transcoder workers take (software renditions by
+    /// resolution, a base per worker).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cores: Option<f64>,
+}
+
+/// One GPU of a node: its limits, what is reserved on it and what it can run (task 15.8).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct GpuReport {
-    /// Index of the GPU on the node.
+    /// `nvidia:<index>` or the render node path.
+    pub id: String,
+    /// Index of the GPU on the node (NVIDIA; 0 for a render node).
     pub index: u32,
     /// Model name.
     pub name: String,
-    /// Encoder/decoder sessions.
+    /// Vendor (`nvidia`, `intel`, `amd`, `other`).
+    pub vendor: String,
+    /// Switched on in `settings.transcoding.gpus[]`.
+    pub enabled: bool,
+    /// Avoided after a device error: the node places no new ladder on it for a while.
+    pub degraded: bool,
+    /// Most encoder and decoder sessions gammity starts on it.
+    pub max_sessions: u32,
+    /// Sessions reserved by the running workers of the node.
     pub sessions: u32,
-    /// Memory in bytes.
-    pub memory_bytes: u64,
+    /// Most video memory gammity reserves on it, MiB (absent: not limited).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_max_mb: Option<u64>,
+    /// Video memory reserved by the running workers, MiB.
+    pub memory_used_mb: u64,
+    /// Video encoders that passed their test on it (`h264_nvenc`, `hevc_nvenc`, ...).
+    pub encoders: Vec<String>,
+    /// Source codecs it decodes on the device.
+    pub decoders: Vec<String>,
+    /// Device filters that passed their test on it (`scale_cuda`, ...).
+    pub filters: Vec<String>,
+}
+
+/// What a transcode job holds on one GPU (measured: the reservation of its running worker).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct JobGpu {
+    /// The GPU (`nvidia:<index>` or a render node path).
+    pub device: String,
+    /// Decode sessions.
+    pub decode_sessions: u32,
+    /// Encode sessions.
+    pub encode_sessions: u32,
+    /// Video memory, MiB.
+    pub memory_mb: u64,
 }
 
 /// A job a node runs: one assigned to it by the controller's table (task 15.6).
@@ -241,6 +295,18 @@ pub struct JobReport {
     /// Why the node cannot run it (`failed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// A transcode job: what its worker holds on each GPU right now. The scheduler counts
+    /// this instead of its estimate once the ladder runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu: Vec<JobGpu>,
+    /// A transcode job: the CPU cores its worker takes right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<f64>,
+    /// A transcode job: a rendition that wants a GPU runs on the CPU, or the ladder waits,
+    /// because a GPU of the node is degraded. The scheduler places the job on another node
+    /// when one has the room.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_degraded: bool,
 }
 
 /// An assignment table (task 15.6): `(term, generation)` orders tables; in

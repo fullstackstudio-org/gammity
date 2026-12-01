@@ -14,6 +14,33 @@ use gammity_config::model::Config;
 use gammity_core::{RuntimeRegistry, StreamId};
 use gammity_transcode::{SourceLookup, SourceView, facts_from_psi};
 
+/// The environment variable that replaces ffmpeg with fake workers: `fake:<json>` (see
+/// [`gammity_transcode::testing::FakeBackend`]). Like `GAMMITY_DVB_BACKEND` it is deliberately
+/// not part of the config or the API: the cluster tests use it to give a node GPUs and
+/// workers without ffmpeg.
+pub const BACKEND_ENV: &str = "GAMMITY_TRANSCODE_BACKEND";
+
+/// The fake backend the environment asks for, if any.
+///
+/// # Errors
+///
+/// A message for people when the value is not `fake:<json>` with a valid scenario.
+pub fn fake_backend_from_env() -> Result<Option<gammity_transcode::testing::FakeBackend>, String> {
+    let Ok(spec) = std::env::var(BACKEND_ENV) else {
+        return Ok(None);
+    };
+    let Some(json) = spec.trim().strip_prefix("fake:") else {
+        return Err(format!("{BACKEND_ENV}: expected `fake:<json>`"));
+    };
+    let backend = gammity_transcode::testing::FakeBackend::parse(json)
+        .map_err(|e| format!("{BACKEND_ENV}: {e}"))?;
+    tracing::warn!(
+        backend = %spec.trim(),
+        "the fake transcoding backend is active: transcoders echo their source instead of running ffmpeg"
+    );
+    Ok(Some(backend))
+}
+
 /// Service identity of a stream, as its SDT carries it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Identity {

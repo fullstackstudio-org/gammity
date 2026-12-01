@@ -31,6 +31,7 @@ pub(crate) fn job(id: &str, group: &[&str]) -> Job {
         exclusive: Vec::new(),
         spread: None,
         slow_stop: false,
+        transcode: None,
     }
 }
 

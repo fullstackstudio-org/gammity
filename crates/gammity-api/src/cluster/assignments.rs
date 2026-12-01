@@ -591,6 +591,9 @@ impl Placement {
                     handover,
                     mbps,
                     reason: failed.cloned(),
+                    gpu: Vec::new(),
+                    cpu_cores: None,
+                    gpu_degraded: false,
                 }
             })
             .collect();
