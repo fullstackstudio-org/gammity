@@ -106,9 +106,17 @@ fn without_link_state_nothing_is_derived_for_any_repo_config() {
         );
         let config = Arc::new(config);
         let e = effective::merge(&config, &overlay);
-        assert!(Arc::ptr_eq(&e.config, &config), "{name}");
+        // Inline transcoding (AD-75) is lowered also without an overlay.
+        let lowered = gammity_config::inline::lower(&config).config;
         assert!(
-            gammity_config::diff(&config, &e.config).is_empty(),
+            Arc::ptr_eq(&e.config, &lowered) || *e.config == *lowered,
+            "{name}"
+        );
+        if Arc::ptr_eq(&lowered, &config) {
+            assert!(Arc::ptr_eq(&e.config, &config), "{name}");
+        }
+        assert!(
+            gammity_config::diff(&lowered, &e.config).is_empty(),
             "{name}"
         );
         // Without a link or cluster section nothing would even be looked at.

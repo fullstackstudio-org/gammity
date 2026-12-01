@@ -117,6 +117,7 @@ fn rename_one(config: &mut Value, kind: &IdKind, old: &str, new: &str, own: bool
         old,
         new,
         own,
+        parts: *kind == IdKind::Stream,
         out: &mut out,
     };
     match kind {
@@ -278,14 +279,32 @@ struct Ctx<'a> {
     new: &'a str,
     /// Whether the entry itself changes its id (not when the config already carries the new id).
     own: bool,
+    /// Whether references to the parts of an inline stream (`<old>~<part>`, AD-75) follow too:
+    /// a stream rename.
+    parts: bool,
     out: &'a mut Vec<String>,
 }
 
 impl Ctx<'_> {
-    /// Changes `value` when it is the string `old`; records `path`.
+    /// Changes `value` when it is the string `old` (or, for a stream, the address of one of
+    /// its inline parts, `<old>~<part>`); records `path`.
     fn hit(&mut self, value: &mut Value, path: impl FnOnce() -> String) {
-        if value.as_str() == Some(self.old) {
-            *value = Value::String(self.new.to_owned());
+        let Some(text) = value.as_str() else {
+            return;
+        };
+        let renamed = if text == self.old {
+            Some(self.new.to_owned())
+        } else if self.parts
+            && let Some(part) = text
+                .strip_prefix(self.old)
+                .and_then(|rest| rest.strip_prefix(crate::inline::SEPARATOR))
+        {
+            Some(crate::inline::part_id(self.new, part))
+        } else {
+            None
+        };
+        if let Some(renamed) = renamed {
+            *value = Value::String(renamed);
             self.out.push(path());
         }
     }

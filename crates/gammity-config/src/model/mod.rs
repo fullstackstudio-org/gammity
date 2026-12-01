@@ -126,7 +126,8 @@ pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
     Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition, Resize,
-    TranscodeProfile, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
+    StreamTranscode, TranscodeProfile, TranscodeRecord, Transcoder, TranscodingSettings, Video,
+    VideoCodec, VideoEncode,
 };
 pub use ui::{UiConfig, UiServer};
 

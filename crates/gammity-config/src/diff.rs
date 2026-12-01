@@ -38,7 +38,11 @@
 //!
 //! `transcoders`, `transcode_profiles` and `settings.transcoding` are applied live as far as the
 //! config goes (the process supervision is the transcoder manager's); a changed `transcode` input
-//! restarts its stream like any input.
+//! restarts its stream like any input. A stream transcoded inline (`streams[].transcode`,
+//! AD-75) is diffed as what it lowers to: a change of only the transcoding settings changes its
+//! internal transcoder `<stream>~transcode`, which the section names on the parent as the field
+//! `streams[<stream>].transcode` (and a diff of two file configs names a changed `transcode`
+//! section the same way).
 //!
 //! `cas` entries work the same way with [`SectionAction::ReconnectCas`] (`cas[cas1]`); a
 //! changed `scramble` of a stream restarts that stream.
@@ -546,6 +550,28 @@ fn datapath(s: &Stream) -> Stream {
     }
 }
 
+/// The configured transcoders of `c`, and the internal transcoders of a lowered config by the
+/// stream they belong to (AD-75).
+fn split_inline_transcoders(
+    c: &Config,
+) -> (
+    Vec<&crate::model::Transcoder>,
+    std::collections::BTreeMap<&str, &crate::model::Transcoder>,
+) {
+    let suffix = crate::inline::part_id("", crate::inline::TRANSCODE);
+    let mut own = Vec::new();
+    let mut inline = std::collections::BTreeMap::new();
+    for t in &c.transcoders {
+        match t.id.strip_suffix(suffix.as_str()) {
+            Some(parent) => {
+                inline.insert(parent, t);
+            }
+            None => own.push(t),
+        }
+    }
+    (own, inline)
+}
+
 fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
     let mut out = Vec::new();
     settings(&old.settings, &new.settings, &mut out);
@@ -607,9 +633,33 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
     }
     // The transcoder manager applies these live (a changed transcoder restarts its worker).
     let mut transcoding = Vec::new();
-    if old.transcoders != new.transcoders {
+    let (old_own, old_inline) = split_inline_transcoders(old);
+    let (new_own, new_inline) = split_inline_transcoders(new);
+    if old_own != new_own {
         transcoding.push("transcoders".to_owned());
     }
+    // Inline transcoding, on the parent stream: lowered (an internal transcoder) or as
+    // written (a `transcode` section of a file config).
+    let mut parents: Vec<&str> = old_inline
+        .keys()
+        .chain(new_inline.keys())
+        .copied()
+        .filter(|p| old_inline.get(p) != new_inline.get(p))
+        .collect();
+    for n in &new.streams {
+        let before = old.stream(&n.id).and_then(|o| o.transcode.as_ref());
+        if before != n.transcode.as_ref() {
+            parents.push(&n.id);
+        }
+    }
+    for o in old.streams.iter().filter(|o| o.transcode.is_some()) {
+        if new.stream(&o.id).is_none() {
+            parents.push(&o.id);
+        }
+    }
+    parents.sort_unstable();
+    parents.dedup();
+    transcoding.extend(parents.iter().map(|p| format!("streams[{p}].transcode")));
     if old.transcode_profiles != new.transcode_profiles {
         transcoding.push("transcode_profiles".to_owned());
     }

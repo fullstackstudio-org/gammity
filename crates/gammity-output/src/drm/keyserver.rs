@@ -17,11 +17,13 @@ use super::http::{FetchError, KeyClient, TlsMaterial};
 use super::source::{KeyFetcher, KeyRequest, ProviderSource, SourceConfig};
 use super::status::ProviderStatus;
 
-/// `template` with `{stream}`, `{output}` and `{period}` replaced.
+/// `template` with `{stream}`, `{output}` and `{period}` replaced. `{stream}` of a part of a
+/// stream transcoded inline is the stream itself (AD-75): the key server never sees an
+/// internal id, and every rendition of the ladder asks for the keys of the stream.
 #[must_use]
 pub fn fill(template: &str, stream: &str, output: &str, period: u64) -> String {
     template
-        .replace("{stream}", stream)
+        .replace("{stream}", gammity_config::inline::owner_id(stream))
         .replace("{output}", output)
         .replace("{period}", &period.to_string())
 }

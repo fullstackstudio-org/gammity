@@ -383,7 +383,8 @@ ordinary stream with analyzer, failover, outputs, DVR and access.
 **On demand.** A transcoder runs while at least one of its renditions is read: a running stream with a `transcode`
 input reads it (on air or as a standby input). 5 s after the last reader stopped (an on-demand rendition stream that
 went idle, a removed input) the worker stops. A source stream with `on_demand` is kept running while its transcoder
-needs it, as if the transcoder were a viewer.
+needs it, as if the transcoder were a viewer. A player of an ABR ladder is a viewer of the ladder's master only: when
+an on-demand master starts, the on-demand streams in its `variants` start with it and keep running while it runs.
 
 **States.** `idle` (no reader), `queued` (`settings.transcoding.max_processes` workers run already, the GPU is
 full, or other workers are starting on the same device: see [Cold starts](#cold-starts-start-grace-and-start-pacing)), `starting`

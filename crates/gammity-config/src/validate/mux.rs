@@ -280,11 +280,8 @@ impl Validator {
             }
             match c.streams.iter().find(|st| st.id == s.stream) {
                 None => {
-                    let ids: Vec<&str> = c.streams.iter().map(|st| st.id.as_str()).collect();
-                    self.error(
-                        &format!("{sbase}.stream"),
-                        super::unknown_reference(&s.stream, "a stream", "Streams", &ids),
-                    );
+                    let message = self.unknown_stream(&s.stream);
+                    self.error(&format!("{sbase}.stream"), message);
                 }
                 Some(st) => {
                     if !st.enabled {

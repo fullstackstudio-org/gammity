@@ -65,6 +65,12 @@ pub struct Stream {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Processing>)]
     pub processing: Processing,
+    /// Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries
+    /// the first rendition; with two or more renditions its HLS and DASH outputs become ABR
+    /// ladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded
+    /// `source`. See "Two ways to transcode" in docs/transcoding.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcode: Option<super::StreamTranscode>,
     /// EPG for this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epg: Option<StreamEpg>,
@@ -100,6 +106,12 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// The `transcode` section when it is enabled (the stream is transcoded inline, AD-75).
+    #[must_use]
+    pub fn inline_transcode(&self) -> Option<&super::StreamTranscode> {
+        self.transcode.as_ref().filter(|t| t.enabled)
+    }
+
     /// The enabled `link` output of the stream, if any.
     #[must_use]
     pub fn link_output(&self) -> Option<&super::LinkOutput> {

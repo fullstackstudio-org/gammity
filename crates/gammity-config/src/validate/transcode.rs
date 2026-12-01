@@ -7,8 +7,8 @@ use super::{ID_RULE, Validator, is_lang, valid_id};
 use crate::extra_args::{self, Family, Track};
 use crate::model::{
     AudioCodec, AudioProfile, AudioTrack, Burn, BurnKind, Config, Crop, Fps, HwKind, Input, Logo,
-    MAX_PID, PixFmt, RateControl, Rendition, Resize, TranscodeInput, TranscodeProfile, Transcoder,
-    Video, VideoCodec, VideoEncode,
+    MAX_PID, PixFmt, RateControl, Rendition, Resize, StreamTranscode, TranscodeInput,
+    TranscodeProfile, Transcoder, Video, VideoCodec, VideoEncode,
 };
 
 /// Longest value of an `encoder_options` entry.
@@ -72,6 +72,23 @@ struct Params<'a> {
 
 impl<'a> From<&'a Transcoder> for Params<'a> {
     fn from(t: &'a Transcoder) -> Self {
+        Self {
+            device: t.device.as_deref(),
+            crop: t.crop.as_ref(),
+            gop_s: t.gop_s,
+            gop_frames: t.gop_frames,
+            fps: t.fps,
+            logo: t.logo.as_ref(),
+            burn: &t.burn,
+            audio: t.audio.as_ref(),
+            audio_tracks: &t.audio_tracks,
+            renditions: &t.renditions,
+        }
+    }
+}
+
+impl<'a> From<&'a StreamTranscode> for Params<'a> {
+    fn from(t: &'a StreamTranscode) -> Self {
         Self {
             device: t.device.as_deref(),
             crop: t.crop.as_ref(),
@@ -322,7 +339,7 @@ impl Validator {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, t) in c.transcoders.iter().enumerate() {
             let base = format!("transcoders[{i}]");
-            if !valid_id(&t.id) {
+            if !valid_id(&t.id) && !self.internal_ids.contains(&t.id) {
                 self.error(&format!("{base}.id"), ID_RULE);
             } else if let Some(first) = seen.insert(&t.id, i) {
                 self.error(
@@ -546,6 +563,13 @@ impl Validator {
                 self.min(&format!("{base}.max_memory_mb"), n, 1);
             }
         }
+    }
+
+    /// The `transcode_params!` fields of a `streams[].transcode` section at `base` (checked on
+    /// the file while the section is disabled; an enabled one is checked as its lowered
+    /// transcoder).
+    pub(super) fn stream_transcode_params(&mut self, base: &str, t: &StreamTranscode) {
+        self.params(base, &Params::from(t));
     }
 
     /// The fields shared by transcoders and profiles.

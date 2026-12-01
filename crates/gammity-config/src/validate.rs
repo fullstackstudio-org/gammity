@@ -28,6 +28,7 @@ mod cluster;
 mod drm;
 mod dvr;
 mod filter;
+mod inline;
 mod ladder;
 mod link;
 mod modulator;
@@ -150,11 +151,39 @@ pub fn has_errors(issues: &[Issue]) -> bool {
 }
 
 /// Validate a parsed config. Returns errors and warnings in file order.
+///
+/// A config with inline transcoding (`streams[].transcode`, AD-75) is checked twice: the rules
+/// of the inline sections on the file itself, then every other rule on the lowered config
+/// ([`crate::inline::lower`]), with each path and message mapped back to the file (no issue
+/// names an internal `~` id or path). The one allowance for the lowered config is the id rule
+/// for the internal ids.
 #[must_use]
 pub fn validate(config: &Config) -> Vec<Issue> {
-    let mut v = Validator::default();
-    v.config(config);
-    v.issues
+    let mut file = Validator::default();
+    file.inline_transcoding(config);
+    let Some((lowered, map)) = crate::inline::lower_config(config) else {
+        let mut v = Validator::default();
+        v.config(config);
+        v.issues.append(&mut file.issues);
+        return v.issues;
+    };
+    let mut v = Validator {
+        internal_ids: map.hidden_ids().into_iter().map(str::to_owned).collect(),
+        ..Validator::default()
+    };
+    v.config(&lowered);
+    let mut out: Vec<Issue> = Vec::with_capacity(v.issues.len() + file.issues.len());
+    let lowered_issues = v
+        .issues
+        .into_iter()
+        .filter_map(|issue| inline::file_issue(&map, issue));
+    // The issues of the file rules have file paths already.
+    for issue in lowered_issues.chain(file.issues) {
+        if !out.contains(&issue) {
+            out.push(issue);
+        }
+    }
+    out
 }
 
 mod mux;
@@ -179,6 +208,9 @@ struct Validator {
     /// The cluster names a `gammity` input may pull from (task 15.4): this node's id, the
     /// other nodes and the groups. Empty without a `cluster` section.
     cluster_names: ClusterNames,
+    /// The internal ids of a lowered config (AD-75): stream and transcoder ids that do not
+    /// follow the id rule because they are made of a stream id, `~` and a part name.
+    internal_ids: std::collections::HashSet<String>,
 }
 
 /// The names of the cluster, for the `from` of `gammity` inputs.
@@ -198,7 +230,13 @@ impl ClusterNames {
 impl Validator {
     /// The problem of a reference to a stream that is not in `streams`.
     fn unknown_stream(&self, id: &str) -> String {
-        let ids: Vec<&str> = self.stream_ids.iter().map(String::as_str).collect();
+        // The internal parts of inline streams are no choice to offer (AD-75).
+        let ids: Vec<&str> = self
+            .stream_ids
+            .iter()
+            .filter(|s| !self.internal_ids.contains(*s))
+            .map(String::as_str)
+            .collect();
         unknown_reference(id, "a stream", "Streams", &ids)
     }
 
@@ -891,11 +929,8 @@ impl Validator {
             },
             (Some(stream_id), None) => match c.stream(stream_id) {
                 None => {
-                    let ids: Vec<&str> = c.streams.iter().map(|s| s.id.as_str()).collect();
-                    self.error(
-                        &format!("{base}.stream"),
-                        unknown_reference(stream_id, "a stream", "Streams", &ids),
-                    );
+                    let message = self.unknown_stream(stream_id);
+                    self.error(&format!("{base}.stream"), message);
                 }
                 Some(stream) => {
                     if !stream.enabled {
@@ -904,8 +939,13 @@ impl Validator {
                             format!("stream {stream_id:?} is disabled; the source stays empty"),
                         );
                     }
+                    // The inputs of a stream transcoded inline are those of its source part
+                    // (AD-75), where the EIT is collected.
+                    let inputs = c
+                        .stream(&crate::inline::part_id(stream_id, crate::inline::SOURCE))
+                        .unwrap_or(stream);
                     if let Some(input) = &s.input
-                        && !stream.inputs.iter().any(|i| i.id() == input)
+                        && !inputs.inputs.iter().any(|i| i.id() == input)
                     {
                         self.error(
                             &format!("{base}.input"),
@@ -1040,7 +1080,7 @@ impl Validator {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, s) in c.streams.iter().enumerate() {
             let base = format!("streams[{i}]");
-            if !valid_id(&s.id) {
+            if !valid_id(&s.id) && !self.internal_ids.contains(&s.id) {
                 self.error(&format!("{base}.id"), ID_RULE);
             } else if let Some(first) = seen.insert(&s.id, i) {
                 self.error(

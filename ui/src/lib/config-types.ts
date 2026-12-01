@@ -2589,6 +2589,10 @@ export type Output = {
   port: number;
   /** Re-create the output socket every day at this local time, `HH:MM` (24 hours). */
   reload?: string | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** Wrap the packets in RTP. */
   rtp?: boolean;
   /** Announce the stream with SAP/SDP (RFC 2974) on 224.2.127.254:9875 (IPv4) or
@@ -2640,6 +2644,10 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -2692,6 +2700,10 @@ export type Output = {
   /** Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
    * `docs/push.md`. Default: off. */
   push?: HttpPush | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within
@@ -2749,6 +2761,10 @@ export type Output = {
   /** Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
    * `docs/push.md`. Default: off. */
   push?: HttpPush | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
@@ -2798,6 +2814,10 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -2853,6 +2873,10 @@ export type Output = {
   play?: PlayPolicy | null;
   /** Remote port (caller) or local port (listener). */
   port: number;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
@@ -2893,6 +2917,10 @@ export type Output = {
   path?: string | null;
   /** JPEG quality as an ffmpeg `-q:v` value (1 best, 31 worst). */
   quality?: number;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** Where the picture comes from: decoded here (`decode`) or relayed from the gammity
    * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
    * viewer asks for it). */
@@ -2942,6 +2970,10 @@ export type Output = {
    * wait doubles up to 30 seconds (or this value, if larger) while the server stays
    * unavailable. Default: 5. */
   reconnect_s?: number;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -2989,6 +3021,10 @@ export type Output = {
   input_bitrate_kbps?: number | null;
   /** Constellation. */
   modulation?: ModulatorModulation;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3025,6 +3061,10 @@ export type Output = {
   /** Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this
    * value, if larger) while the server stays unavailable. Default: 5. */
   reconnect_s?: number;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3053,6 +3093,10 @@ export type Output = {
   /** Only these peers (ids of `link.peers`) may see the stream; empty: every peer whose
    * grant covers it. */
   peers?: string[];
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the whole ABR
+   * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
+  rendition?: string | null;
   /** Narrows what peers may read of this stream (intersected with each peer's `share`).
    * Default: no narrowing. */
   share?: LinkShare[] | null;
@@ -3782,6 +3826,11 @@ export interface Stream {
   scramble?: Scramble | null;
   /** Free-form tags for grouping and filtering. */
   tags?: string[];
+  /** Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries
+   * the first rendition; with two or more renditions its HLS and DASH outputs become ABR
+   * ladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded
+   * `source`. See "Two ways to transcode" in docs/transcoding.md. */
+  transcode?: StreamTranscode | null;
   /** Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
    * the stream id. */
   tvg_id?: string | null;
@@ -3936,6 +3985,64 @@ export interface StreamTot {
   /** IANA time zone, for example `Europe/Amsterdam`. Required with `offset: "auto"`, not
    * allowed with a fixed offset. */
   timezone?: string | null;
+}
+
+/** Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is
+ * converted. The operator keeps one stream (one id, the same play URLs); the first
+ * rendition is what the stream carries, and with two or more renditions its HLS and
+ * DASH outputs become ABR ladders. See "Two ways to transcode" in docs/transcoding.md. */
+export interface StreamTranscode {
+  /** Default audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
+  audio?: AudioProfile | null;
+  /** Explicit mapping of audio tracks. Default: every source track with `audio`. */
+  audio_tracks?: AudioTrack[];
+  /** Burn-ins for every rendition that does not set its own. */
+  burn?: Burn[];
+  /** Crop after decoding. */
+  crop?: Crop | null;
+  /** Data tracks such as SCTE-35. Default: `copy`. */
+  data?: PassThrough | null;
+  /** Where the source is decoded. Default: `auto`. */
+  decode?: DecodeMode | null;
+  /** Deinterlacing. Default: `auto`. */
+  deinterlace?: Deinterlace | null;
+  /** Output rate of the deinterlacer. Default: `frame`. */
+  deinterlace_rate?: DeinterlaceRate | null;
+  /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
+  device?: string | null;
+  /** `false` keeps the section but runs the stream untranscoded. Default: true. */
+  enabled?: boolean;
+  /** Frame rate for every rendition that does not set its own. */
+  fps?: Fps | null;
+  /** Keyframe interval in frames; exclusive with `gop_s`. */
+  gop_frames?: number | null;
+  /** Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.
+   * Default: 2. */
+  gop_s?: number | null;
+  /** Hardware pipeline. Default: `auto`. */
+  hw?: HwKind | null;
+  /** Logo for every rendition that does not set its own. */
+  logo?: Logo | null;
+  /** What to do with renditions that do not fit on the GPUs. Default: `cpu`. */
+  on_full?: OnFull | null;
+  /** Open GOPs (software encoders only, not in a ladder that feeds `variants`).
+   * Default: closed. */
+  open_gop?: boolean | null;
+  /** Where the transcoding runs in a cluster: one node of a group with the role
+   * `transcode`. Default for a stream with `placement`: the group of
+   * `placement.ingest`. */
+  placement?: TranscoderPlacement | null;
+  /** Id of a `transcode_profiles[]` entry that supplies every field this section does
+   * not set itself. */
+  profile?: string | null;
+  /** What the stream's archive (`dvr`) records: `output` (the primary rendition) or
+   * `source` (the stream before transcoding). The archive keeps the stream's name
+   * either way. Default: `output`. */
+  record?: TranscodeRecord;
+  /** The ladder. When set it replaces the renditions of the profile. */
+  renditions?: Rendition[];
+  /** Teletext and DVB subtitle tracks. Default: `copy`. */
+  subtitles?: PassThrough | null;
 }
 
 /** The long form of [`Subtitles`]. */
@@ -4124,6 +4231,9 @@ export interface TranscodeProfile {
   subtitles?: PassThrough | null;
 }
 
+/** What the archive of a stream with `transcode` records (`streams[].transcode.record`). */
+export type TranscodeRecord = "output" | "source";
+
 /** A transcoder: one ffmpeg process that decodes a stream once and encodes all its
  * renditions (AD-34). Each rendition becomes a normal stream through a `transcode`
  * input. */
@@ -4206,6 +4316,12 @@ export interface TranscodingSettings {
   max_processes?: number;
   /** Nice value of the ffmpeg processes (0 to 19; higher gives way to other work). */
   nice?: number;
+  /** Offer the separate-streams model of transcoding (`transcoders[]`, where the source
+   * and every rendition are streams of their own) next to transcoding a stream itself
+   * (`streams[].transcode`). Off: the dashboard offers only `streams[].transcode`. A
+   * config that already has `transcoders[]` keeps them working and shown, as if this
+   * were on. Default: false. */
+  separate_streams?: boolean;
   /** How long a hardware worker may take to start, in seconds: until its first output (at
    * most this long) the stdin stall and the other watchdogs do not fire, so a slow GPU
    * initialisation is not taken for a hang. Software workers get 5 s. */

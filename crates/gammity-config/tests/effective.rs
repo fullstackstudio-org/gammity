@@ -88,6 +88,19 @@ fn without_an_overlay_the_effective_config_is_the_file_config_itself() {
         };
         let changes = store.overlay_changes();
         let file = store.config();
+        if file.streams.iter().any(|s| s.inline_transcode().is_some()) {
+            // Inline transcoding (AD-75): the effective config is the lowering of the file,
+            // also without an overlay.
+            let lowered = gammity_config::inline::lower(&file).config;
+            assert_eq!(*store.effective(), *lowered, "{name}");
+            assert_eq!(*store.effective_of(&file), *lowered, "{name}");
+            assert!(
+                gammity_config::diff(&lowered, &store.effective()).is_empty(),
+                "{name}"
+            );
+            assert!(store.effective_state().markers.parts.is_empty(), "{name}");
+            continue;
+        }
         assert!(Arc::ptr_eq(&store.effective(), &file), "{name}");
         assert!(Arc::ptr_eq(&store.effective_of(&file), &file), "{name}");
         let state = store.effective_state();

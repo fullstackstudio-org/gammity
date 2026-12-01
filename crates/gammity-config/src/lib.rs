@@ -15,6 +15,7 @@ pub mod effective;
 pub mod extra_args;
 pub mod history;
 pub mod ids;
+pub mod inline;
 pub mod load;
 pub mod model;
 pub mod redact;

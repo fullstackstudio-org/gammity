@@ -326,6 +326,7 @@ mod tests {
                     enabled: output_enabled,
                     filter: Default::default(),
                     stage: None,
+                    rendition: None,
                     share: output_share.clone(),
                     peers: Vec::new(),
                     transports: Vec::new(),

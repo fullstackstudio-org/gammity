@@ -21,6 +21,22 @@ All notable changes to gammity are documented in this file. The format is based 
   catch-up segments, also when relayed from another server. Indexes count over the programme the output sends.
   RTMP play refuses a selection with an error instead of sending every track. `http.embed_origins` takes
   `https://*.example.net` for every subdomain and refuses a value the player policy cannot carry.
+- Transcode a stream itself: a `transcode` section on a stream (`streams[].transcode`, the fields of a transcoder
+  plus `enabled`, `profile`, `record` and `placement`) converts the stream while it keeps its id and play URLs. The
+  first rendition is what the stream carries; with two or more renditions its HLS and DASH outputs become ABR
+  ladders by themselves. `outputs[].rendition` binds an output to one rendition or to the untranscoded `source`.
+  `transcoders[]` with separate rendition streams stays as the alternative; `settings.transcoding.separate_streams`
+  (default off) offers it for new setups, and configs that already have `transcoders[]` keep working. Example:
+  `examples/transcode-inline.json`. A config that uses these fields does not load on an older release.
+  A transcoded stream records into its own archive whether `transcode.record` is `output` or `source`, so switching
+  transcoding on or off continues the same archive; its EIT is collected from the input in front of the transcoder
+  and generated on every rendition; DRM content ids and key server URLs of every rendition use the stream id, so the
+  whole ladder asks for the keys of the stream. `GET /transcoders/{id}` of such a transcoder names its `stream`.
+
+### Fixed
+
+- An ABR ladder of an on-demand stream now wakes its on-demand variant streams with it and keeps them running while
+  the ladder is watched; before, a player of the ladder only saw the master's own variant.
 
 ## [0.6.0] - 2026-12-01
 

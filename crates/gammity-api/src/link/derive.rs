@@ -368,6 +368,7 @@ fn derived_stream(
         inputs: vec![Input::Gammity(input)],
         backup: Default::default(),
         processing: Default::default(),
+        transcode: None,
         epg: None,
         dvr: rule.dvr.clone(),
         quality: Default::default(),

@@ -514,6 +514,11 @@ pub struct LinkOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// Narrows what peers may read of this stream (intersected with each peer's `share`).
     /// Default: no narrowing.
     #[serde(default, skip_serializing_if = "Option::is_none")]

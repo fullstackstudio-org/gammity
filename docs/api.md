@@ -935,7 +935,8 @@ Any dashboard role. Every transcoder of `transcoders[]` with its state (see `GET
 
 `GET /api/v1/transcoders/{id}`
 
-Any dashboard role. One transcoder: `id`, `source`, `enabled`, `state` (`idle`, `queued`, `starting`, `running`,
+Any dashboard role. One transcoder: `id`, `source`, `stream` (only for the transcoder of a stream that is
+transcoded itself, `streams[].transcode`: that stream's id), `enabled`, `state` (`idle`, `queued`, `starting`, `running`,
 `backoff`, `failed`, `unavailable`, `disabled`), `reason`, `since_ms`, `pid`, `started_ms`, `restarts`, `retry_at_ms`,
 `progress` (`frame`, `fps`, `speed`, `bitrate_kbps`, `drop_frames`, `dup_frames`, `at_ms`), `renditions` (`id`,
 `subscribers`, `chunks`, `bytes`, `dropped_bytes`, `last_output_ms`, `encoder`, `notes`), `stats` (`starts`,

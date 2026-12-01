@@ -1,0 +1,59 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" },
+      { "bind": "0.0.0.0:8080", "roles": ["play"] }
+    ]
+  },
+  "settings": {
+    "transcoding": { "max_processes": 4, "nice": 5 }
+  },
+  "transcode_profiles": [
+    {
+      "id": "ladder",
+      "description": "A three-step H.264 ladder with AAC audio",
+      "hw": "auto",
+      "deinterlace": "auto",
+      "gop_s": 2,
+      "audio": { "codec": "aac", "bitrate_kbps": 128, "sample_rate": 48000, "layout": "stereo" },
+      "renditions": [
+        {
+          "id": "hd",
+          "video": { "codec": "h264", "width": 1920, "height": 1080, "bitrate_kbps": 5000, "profile": "high" }
+        },
+        {
+          "id": "md",
+          "video": { "codec": "h264", "width": 1280, "height": 720, "bitrate_kbps": 2800 }
+        },
+        {
+          "id": "sd",
+          "video": { "codec": "h264", "width": 640, "bitrate_kbps": 900, "profile": "main" },
+          "audio": { "codec": "aac", "bitrate_kbps": 64 }
+        }
+      ]
+    }
+  ],
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "inputs": [
+        { "type": "udp", "id": "in", "address": "239.255.10.1", "port": 5000 }
+      ],
+      "transcode": {
+        "profile": "ladder",
+        "logo": { "file": "brand/logo.png", "position": "top_right", "offset": { "x": 24, "y": 24 }, "opacity": 0.85 },
+        "burn": [
+          { "type": "time", "name": "clock", "format": "%H:%M:%S", "timezone": "Europe/Amsterdam", "position": "bottom_right" }
+        ]
+      },
+      "outputs": [
+        { "type": "hls", "id": "hls" },
+        { "type": "http_ts", "id": "http" },
+        { "type": "http_ts", "id": "orig", "rendition": "source", "path": "/play/news-orig" }
+      ]
+    }
+  ]
+}

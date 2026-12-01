@@ -28,18 +28,28 @@
 //! **Without an overlay the effective config is the file config itself** (the same `Arc`):
 //! nothing is cloned or compared, so a server without a `link` or `cluster` section behaves
 //! byte for byte as before.
+//!
+//! The first step of all of it is the lowering of inline transcoding (AD-75,
+//! [`crate::inline::lower`]): `streams[].transcode` becomes a hidden source stream, a
+//! transcoder and rendition streams, so everything after it (placement, the stage, the
+//! overlay, the runtime) sees only entities it already knows. The hidden parts are marked as
+//! derived streams with the origin `inline`; [`Effective::inline`] says which part belongs to
+//! which stream. Without a `transcode` section the lowering is the file itself.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::inline::{self, InlineMap};
 use crate::model::{Config, EpgSource, Output, Stream, StreamDvr, StreamEpg};
 
 /// The `origin` of everything the gammity link derives.
 pub const ORIGIN_LINK: &str = "link";
 /// The `origin` of the placed streams the cluster derives (task 15.7).
 pub const ORIGIN_CLUSTER: &str = "cluster";
+/// The `origin` of the hidden parts of a stream that is transcoded inline (AD-75).
+pub const ORIGIN_INLINE: &str = "inline";
 
 /// Where a derived thing comes from, for the API marker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -75,6 +85,17 @@ impl Origin {
             origin: ORIGIN_CLUSTER.to_owned(),
             reason: reason.into(),
             providers,
+            rule: None,
+        }
+    }
+
+    /// The origin of a hidden part of stream `parent`, which is transcoded inline.
+    #[must_use]
+    pub fn inline(parent: &str) -> Self {
+        Self {
+            origin: ORIGIN_INLINE.to_owned(),
+            reason: format!("transcoding of stream \"{parent}\""),
+            providers: Vec::new(),
             rule: None,
         }
     }
@@ -312,16 +333,34 @@ pub struct Effective {
     pub config: Arc<Config>,
     /// What is derived.
     pub markers: Arc<Markers>,
+    /// The streams that are transcoded inline and their lowered parts (AD-75).
+    pub inline: Arc<InlineMap>,
 }
 
 impl Effective {
-    /// The effective config of a file without an overlay: the file itself.
+    /// The effective config of a file without an overlay: the file itself, with inline
+    /// transcoding lowered.
     #[must_use]
     pub fn of_file(file: Arc<Config>) -> Self {
+        let lowered = inline::lower(&file);
+        let mut markers = Markers::default();
+        mark_inline(&mut markers, &lowered.map);
         Self {
-            config: Arc::clone(&file),
+            config: lowered.config,
             file,
-            markers: Arc::new(Markers::default()),
+            markers: Arc::new(markers),
+            inline: lowered.map,
+        }
+    }
+}
+
+/// Marks the hidden parts of the inline streams as derived streams.
+fn mark_inline(markers: &mut Markers, map: &InlineMap) {
+    for s in map.streams() {
+        for part in s.parts().into_iter().filter(|p| *p != s.parent) {
+            markers
+                .streams
+                .insert(part.to_owned(), Origin::inline(&s.parent));
         }
     }
 }
@@ -374,9 +413,16 @@ pub fn is_mux_placed(config: &Config, m: &crate::model::Multiplex) -> bool {
 /// whose `nodes` does not name this node (`cluster.id`) is kept but disabled, so references
 /// to it stay valid and it does not run here. Placed streams and transcoders ([`is_placed`],
 /// task 15.7) are disabled the same way: they run only where the stage derivation of the
-/// cluster says so ([`Stage`]), never by default. Without such a stream: `file` itself.
+/// cluster says so ([`Stage`]), never by default. Inline transcoding is lowered first
+/// ([`inline::lower`]), so the parts of an inline stream are placed like the streams and
+/// transcoder they are. Without such a stream: `file` itself.
 #[must_use]
 pub fn placed(file: &Arc<Config>) -> Arc<Config> {
+    placed_lowered(&inline::lower(file).config)
+}
+
+/// [`placed`] of a config that is lowered already.
+fn placed_lowered(file: &Arc<Config>) -> Arc<Config> {
     let Some(own) = file.cluster.as_ref().map(|c| c.id.as_str()) else {
         return Arc::clone(file);
     };
@@ -449,11 +495,25 @@ pub fn apply_stage(base: &Arc<Config>, stage: &Stage) -> Arc<Config> {
     Arc::new(config)
 }
 
-/// Merges `overlay` into `file`. Pure. Without derived streams or parts the result is `file`
-/// itself (the same `Arc`, nothing cloned).
+/// Merges `overlay` into `file`: `apply_stage(placed(lower(file)), stage)` plus the derived
+/// streams and parts. Pure. Without inline transcoding and without derived streams or parts
+/// the result is `file` itself (the same `Arc`, nothing cloned).
 #[must_use]
 pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
-    let base = apply_stage(&placed(file), &overlay.stage);
+    let lowered = inline::lower(file);
+    let (config, mut markers) = merge_lowered(&lowered.config, overlay);
+    mark_inline(&mut markers, &lowered.map);
+    Effective {
+        file: Arc::clone(file),
+        config,
+        markers: Arc::new(markers),
+        inline: lowered.map,
+    }
+}
+
+/// [`merge`] of a lowered config.
+fn merge_lowered(lowered: &Arc<Config>, overlay: &Overlay) -> (Arc<Config>, Markers) {
+    let base = apply_stage(&placed_lowered(lowered), &overlay.stage);
     let staged: BTreeMap<String, StageMarker> = overlay
         .stage
         .streams
@@ -493,11 +553,7 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
         ..Markers::default()
     };
     if overlay.is_empty() {
-        return Effective {
-            file: Arc::clone(file),
-            config: Arc::clone(&base),
-            markers: Arc::new(markers),
-        };
+        return (Arc::clone(&base), markers);
     }
     let mut config = (*base).clone();
     // Streams and multiplexes share one id space (MUX-AD-2).
@@ -628,17 +684,9 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
         && overlay.stage == Stage::default()
     {
         // Everything derived is shadowed by local config.
-        return Effective {
-            file: Arc::clone(file),
-            config: Arc::clone(&base),
-            markers: Arc::new(markers),
-        };
+        return (Arc::clone(&base), markers);
     }
-    Effective {
-        file: Arc::clone(file),
-        config: Arc::new(config),
-        markers: Arc::new(markers),
-    }
+    (Arc::new(config), markers)
 }
 
 #[cfg(test)]

@@ -130,7 +130,8 @@ FairPlay from one CPIX answer.
 - `content_id` (default `{stream}`) is what the key server sees as the content (its licence policies are usually set
   per content id); `{stream}` and `{output}` are replaced. Two outputs of **different streams** with the same content
   id at one provider would share keys (one licence would open both): the validation refuses that, and warns about a
-  template without `{stream}`.
+  template without `{stream}`. For a stream that is transcoded itself (`streams[].transcode`) `{stream}` is the
+  stream's id for every rendition, so the whole ladder is one content with the keys of the stream.
 - **Ahead of time**: a background task asks for the key of the first key period before the output's first segment,
   and with `rotate_s` for the next two periods as soon as a period starts, so the packager never waits on the network.
   Outputs with the same provider, content id, scheme, systems and `rotate_s` share one cache and one request. Keys

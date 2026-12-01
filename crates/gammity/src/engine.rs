@@ -98,6 +98,9 @@ pub struct Engine {
     standby_hold: gammity_core::gate::StandbyHold,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
+    /// The members of the ABR ladders of running on-demand streams, held watched while their
+    /// ladder runs (the viewers of a ladder are sessions of its master only, AD-36).
+    ladder_holds: HashMap<StreamId, Vec<gammity_core::DemandHold>>,
     /// Whether the loop that looks for a missing `ffmpeg` again was started.
     ffmpeg_watch: bool,
 }
@@ -201,6 +204,7 @@ impl Engine {
             standby_hold: gammity_core::gate::StandbyHold::none(),
             cancel: CancellationToken::new(),
             wake_rx,
+            ladder_holds: HashMap::new(),
             ffmpeg_watch: false,
         }
     }
@@ -244,12 +248,58 @@ impl Engine {
             tracing::info!(stream = %id, "on-demand stream started: a client asked for it");
         }
         self.runtime.on_demand().set_running(id, true);
+        self.hold_ladder(id);
+    }
+
+    /// Wakes the on-demand members of the ABR ladders of `id` (the `variants` of its HLS and
+    /// DASH outputs, also the renditions of a stream transcoded inline) and keeps them watched
+    /// while `id` runs: a player of the ladder only ever is a session of its master.
+    fn hold_ladder(&mut self, id: &StreamId) {
+        if self.ladder_holds.contains_key(id) {
+            return;
+        }
+        let Some(stream) = self.applied.stream(id.as_str()) else {
+            return;
+        };
+        let on_demand = self.runtime.on_demand().clone();
+        let mut members: Vec<StreamId> = Vec::new();
+        for o in &stream.outputs {
+            let variants = match o {
+                gammity_config::model::Output::Hls(h) if h.enabled => &h.variants,
+                gammity_config::model::Output::Dash(d) if d.enabled => &d.variants,
+                _ => continue,
+            };
+            for v in variants {
+                let member = StreamId::new(v);
+                if member != *id && on_demand.is_on_demand(&member) && !members.contains(&member) {
+                    members.push(member);
+                }
+            }
+        }
+        if members.is_empty() {
+            return;
+        }
+        let holds = members
+            .into_iter()
+            .map(|member| {
+                let hold = on_demand.hold(&member);
+                let od = on_demand.clone();
+                // `ensure` returns at once for a running member and starts an idle one.
+                tokio::spawn(async move {
+                    od.ensure(&member).await;
+                });
+                hold
+            })
+            .collect();
+        self.ladder_holds.insert(id.clone(), holds);
     }
 
     /// Stops the on-demand streams that had no viewer for their idle timeout. Call about
     /// once per second.
     pub async fn on_demand_tick(&mut self) {
         for id in self.runtime.on_demand().sweep() {
+            // The members of its ladder are no longer held: they stop after their own timeout.
+            self.ladder_holds.remove(&id);
             if self.supervisor.stop_stream(&id).await {
                 tracing::info!(stream = %id, "on-demand stream stopped: no viewers");
                 // The stopped task cannot publish that its inputs stopped.
@@ -456,25 +506,28 @@ impl Engine {
                 d.change = StreamChange::ReconcileOutputs;
             }
         }
+        // The hidden parts of a stream transcoded inline go by its name (AD-75): a new name of
+        // the stream reaches their SDT live, like its own.
+        let renamed: std::collections::HashSet<String> = diff
+            .streams
+            .iter()
+            .filter(|d| d.change == StreamChange::UpdateMeta)
+            .map(|d| d.id.clone())
+            .collect();
+        for d in &mut diff.streams {
+            if d.change == StreamChange::Unchanged
+                && gammity_config::inline::split_part(&d.id)
+                    .is_some_and(|(parent, _)| renamed.contains(parent))
+            {
+                d.change = StreamChange::UpdateMeta;
+            }
+        }
         // Adapters that appear or change first: a stream finds its adapter running.
         self.dvb.apply_before_streams(&diff, &config).await;
         self.apply_cam(&config);
         self.apply_simulcrypt(&config).await;
         // A passive node of a standby pair refuses pulls of Simulcrypt-scrambled streams.
-        self.standby_hold.set_streams(
-            config
-                .streams
-                .iter()
-                .filter(|s| s.scramble.is_some())
-                .map(|s| s.id.clone())
-                .chain(
-                    config
-                        .multiplexes
-                        .iter()
-                        .filter(|m| m.services.iter().any(|s| s.scramble.is_some()))
-                        .map(|m| m.id.clone()),
-                ),
-        );
+        self.standby_hold.set_streams(held_streams(&config));
         // The DVR manager builds (and recovers the archives) in the background; recorders
         // pick it up when it is ready.
         self.dvr.apply(&config);
@@ -583,6 +636,7 @@ impl Engine {
         for runtime in built {
             self.runtime.insert(runtime);
         }
+        self.alias_inline_cues(&config);
         // `settings.failover` applies live: streams that were not rebuilt get the new policy.
         for stream in config.streams.iter().filter(|s| s.enabled) {
             let id = StreamId::new(&stream.id);
@@ -611,7 +665,40 @@ impl Engine {
         }
         self.apply_ci(&config);
         self.applied = config;
+        // The ladders of the running on-demand streams follow the config.
+        let held: Vec<StreamId> = self.ladder_holds.keys().cloned().collect();
+        self.ladder_holds.clear();
+        for id in held {
+            if self.supervisor.is_started(&id) {
+                self.hold_ladder(&id);
+            }
+        }
         diff
+    }
+
+    /// The manual cue insertion (`POST /streams/{id}/scte35`) of a stream transcoded inline
+    /// (AD-75) is that of its source part: `processing.scte35` is lowered there, so a cue goes
+    /// in in front of the transcoder and comes out of every rendition. The runtime record of
+    /// the stream gets the injector of its source part after every apply (either may have been
+    /// rebuilt).
+    fn alias_inline_cues(&self, config: &Config) {
+        use gammity_config::inline::{SOURCE, part_id, split_part};
+        for part in config.streams.iter().filter_map(|s| split_part(&s.id)) {
+            let (parent, name) = part;
+            if name != SOURCE {
+                continue;
+            }
+            let parent_id = StreamId::new(parent);
+            let (Some(primary), Some(source)) = (
+                self.runtime.get(&parent_id),
+                self.runtime.get(&StreamId::new(part_id(parent, SOURCE))),
+            ) else {
+                continue;
+            };
+            let mut record = StreamRuntime::clone(&primary);
+            record.scte35.clone_from(&source.scte35);
+            self.runtime.insert(record);
+        }
     }
 
     /// Brings the running multiplexes in line with `config` (after the streams, so every
@@ -708,6 +795,18 @@ impl Engine {
                 .filter(|_| gammity_config::effective::is_placed(config, stream)),
             standby: self.standby.as_ref().map(|(g, _)| g.as_ref()),
         };
+        // A hidden part of a stream transcoded inline goes by its parent's name (AD-75).
+        let named;
+        let stream = match wiring::inline_part_name(config, stream) {
+            Some(name) => {
+                named = Stream {
+                    name: Some(name),
+                    ..stream.clone()
+                };
+                &named
+            }
+            None => stream,
+        };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);
         self.cas.set_scramble(&stream.id, b.scramble);
@@ -745,12 +844,14 @@ impl Engine {
         let (plan, runtime) = self.prepare(stream, &sid, settings, &config, StreamChange::Restart);
         self.supervisor.apply(plan).await;
         self.runtime.insert(runtime);
+        self.alias_inline_cues(&config);
         Ok(())
     }
 
     /// Stops every stream and output, then the sources.
     pub async fn shutdown(&mut self) {
         self.cancel.cancel();
+        self.ladder_holds.clear();
         // Every client ends with the same reason, whatever it is attached to; the records
         // of the sessions that are still open are written by the caller (`finish_sessions`).
         self.sessions.close_all(REASON_SHUTDOWN);
@@ -789,4 +890,58 @@ impl Engine {
 
 fn empty_config() -> Config {
     Config::default()
+}
+
+/// What a passive node of a standby pair refuses to serve (task 15.12): the streams and
+/// multiplexes scrambled with Simulcrypt, and every part of a scrambled stream that is
+/// transcoded inline (AD-75).
+fn held_streams(config: &Config) -> Vec<String> {
+    let scrambled: std::collections::HashSet<&str> = config
+        .streams
+        .iter()
+        .filter(|s| s.scramble.is_some())
+        .map(|s| s.id.as_str())
+        .collect();
+    config
+        .streams
+        .iter()
+        .filter(|s| {
+            scrambled.contains(gammity_config::inline::owner_id(&s.id)) || s.scramble.is_some()
+        })
+        .map(|s| s.id.clone())
+        .chain(
+            config
+                .multiplexes
+                .iter()
+                .filter(|m| m.services.iter().any(|s| s.scramble.is_some()))
+                .map(|m| m.id.clone()),
+        )
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_stream_holds_every_part_of_its_inline_transcoding() {
+        let file = gammity_config::parse_str(
+            r#"{ "version": 1,
+              "streams": [
+                { "id": "tv", "inputs": [{ "type": "file", "id": "f", "path": "/a.ts" }],
+                  "scramble": { "cas": [{ "id": "c" }] },
+                  "transcode": { "renditions": [
+                    { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": 2000 } },
+                    { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 800 } }
+                  ] },
+                  "outputs": [{ "type": "hls", "id": "hls" }] },
+                { "id": "clear", "inputs": [{ "type": "file", "id": "f", "path": "/b.ts" }] }
+              ] }"#,
+        )
+        .expect("parses");
+        let lowered = gammity_config::Effective::of_file(Arc::new(file)).config;
+        let mut held = held_streams(&lowered);
+        held.sort();
+        assert_eq!(held, ["tv", "tv~sd", "tv~source"]);
+    }
 }

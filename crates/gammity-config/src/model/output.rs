@@ -181,6 +181,72 @@ impl Output {
         }
     }
 
+    /// The `rendition` key as written (AD-75).
+    #[must_use]
+    pub fn rendition_setting(&self) -> Option<&str> {
+        self.rendition_slot().as_deref()
+    }
+
+    /// Sets (or clears) the `rendition` key.
+    pub fn set_rendition(&mut self, rendition: Option<String>) {
+        *self.rendition_slot_mut() = rendition;
+    }
+
+    fn rendition_slot(&self) -> &Option<String> {
+        match self {
+            Self::Udp(o) => &o.rendition,
+            Self::HttpTs(o) => &o.rendition,
+            Self::Hls(o) => &o.rendition,
+            Self::Dash(o) => &o.rendition,
+            Self::Icecast(o) => &o.rendition,
+            Self::Srt(o) => &o.rendition,
+            Self::Preview(o) => &o.rendition,
+            Self::Rtmp(o) => &o.rendition,
+            Self::Modulator(o) => &o.rendition,
+            Self::HttpPush(o) => &o.rendition,
+            Self::Link(o) => &o.rendition,
+        }
+    }
+
+    fn rendition_slot_mut(&mut self) -> &mut Option<String> {
+        match self {
+            Self::Udp(o) => &mut o.rendition,
+            Self::HttpTs(o) => &mut o.rendition,
+            Self::Hls(o) => &mut o.rendition,
+            Self::Dash(o) => &mut o.rendition,
+            Self::Icecast(o) => &mut o.rendition,
+            Self::Srt(o) => &mut o.rendition,
+            Self::Preview(o) => &mut o.rendition,
+            Self::Rtmp(o) => &mut o.rendition,
+            Self::Modulator(o) => &mut o.rendition,
+            Self::HttpPush(o) => &mut o.rendition,
+            Self::Link(o) => &mut o.rendition,
+        }
+    }
+
+    /// The `variants` of an `hls` or `dash` output (empty for the other types).
+    #[must_use]
+    pub fn variants(&self) -> &[String] {
+        match self {
+            Self::Hls(o) => &o.variants,
+            Self::Dash(o) => &o.variants,
+            _ => &[],
+        }
+    }
+
+    /// The `path` key as written, for the output types that have one.
+    #[must_use]
+    pub fn path_setting(&self) -> Option<&str> {
+        match self {
+            Self::HttpTs(o) => o.path.as_deref(),
+            Self::Hls(o) => o.path.as_deref(),
+            Self::Dash(o) => o.path.as_deref(),
+            Self::Icecast(o) => o.path.as_deref(),
+            Self::Preview(o) => o.path.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The stage of a placed stream this output runs with (AD-48): the `stage` key, else
     /// `ingest` for push outputs and previews (the picture is made once, where the stream is
     /// ingested; deliver nodes relay it over the link), `deliver` for the others.
@@ -292,6 +358,11 @@ pub struct UdpOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -449,6 +520,11 @@ pub struct HttpTsOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -502,6 +578,11 @@ pub struct IcecastOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -831,6 +912,11 @@ pub struct HlsOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -1054,6 +1140,11 @@ pub struct DashOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -1173,6 +1264,11 @@ pub struct RtmpOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -1254,6 +1350,11 @@ pub struct SrtOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -1383,6 +1484,11 @@ pub struct PreviewOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
@@ -1503,6 +1609,11 @@ pub struct ModulatorOutput {
     /// streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<super::OutputStage>,
+    /// Only for a stream with `transcode`: which part of the stream this output carries, a
+    /// rendition id or `source` (the stream before transcoding). Default: the whole ABR
+    /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
     /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),

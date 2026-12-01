@@ -94,9 +94,13 @@ fn extent_seconds_override() -> Option<i64> {
 
 /// The archive of a stream. Stream ids are 1 to 64 characters of `a-z`, `0-9`, `_` and `-`,
 /// which the archive engine accepts as they are (a test in `gammity-config` keeps it so).
+///
+/// Every part of a stream that is transcoded inline (AD-75) records into the archive of its
+/// parent: `npo1~source` (with `transcode.record: "source"`) writes the archive `npo1`, like
+/// the primary rendition does, so switching transcoding on or off continues one archive.
 #[must_use]
 pub fn archive_name(stream_id: &str) -> &str {
-    stream_id
+    gammity_config::inline::owner_id(stream_id)
 }
 
 /// The retention of a stream's archive.
@@ -272,6 +276,32 @@ mod tests {
 
     fn config(json: &str) -> Config {
         gammity_config::load_str(json).unwrap().config
+    }
+
+    #[test]
+    fn every_part_of_an_inline_stream_records_into_the_archive_of_its_parent() {
+        assert_eq!(archive_name("npo1"), "npo1");
+        assert_eq!(archive_name("npo1~source"), "npo1");
+        assert_eq!(archive_name("npo1~sd"), "npo1");
+        for record in ["output", "source"] {
+            let c = gammity_config::load_str(&format!(
+                r#"{{ "version": 1, "streams": [{{ "id": "tv",
+                    "inputs": [{{ "type": "file", "id": "f", "path": "/a.ts" }}],
+                    "dvr": {{ "retention_h": 2 }},
+                    "transcode": {{ "record": "{record}", "renditions": [
+                      {{ "id": "hd", "video": {{ "codec": "h264", "height": 720, "bitrate_kbps": 2000 }} }}
+                    ] }} }}] }}"#
+            ))
+            .unwrap()
+            .config;
+            let lowered = gammity_config::Effective::of_file(std::sync::Arc::new(c)).config;
+            let recorders: Vec<String> = lowered
+                .streams
+                .iter()
+                .filter_map(|s| s.dvr.as_ref().map(|d| recorder_config(s, d).archive))
+                .collect();
+            assert_eq!(recorders, ["tv"], "record {record}");
+        }
     }
 
     #[test]
