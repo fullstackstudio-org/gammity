@@ -1105,6 +1105,56 @@ mod tests {
     }
 
     #[test]
+    fn a_stable_input_is_wrapped_with_its_redundant_partner() {
+        let (play, versions) = ctx_parts();
+        let failover = Failover::default();
+        let ctx = WiringCtx {
+            rtmp: None,
+            play: &play,
+            versions: &versions,
+            settings: StreamSettings::default(),
+            failover: &failover,
+            adapters: &[],
+            descramble: None,
+            softcams: &[],
+            dvb: None,
+            cam: None,
+            simulcrypt: None,
+            ffmpeg: None,
+            dvr: None,
+            transcode: None,
+            link: None,
+            link_upstreams: &[],
+        };
+        let s = stream(
+            r#"{ "id": "a",
+                 "inputs": [
+                   { "type": "hls", "id": "a", "url": "http://cdn-a.test/live.m3u8",
+                     "stable": { "delay_s": 20, "hold_s": 8, "redundant": ["b"] } },
+                   { "type": "hls", "id": "b", "url": "http://cdn-b.test/live.m3u8", "enabled": false },
+                   { "type": "hls", "id": "c", "url": "http://cdn-c.test/live.m3u8" }
+                 ] }"#,
+        );
+        let built = build_stream(&s, ctx, &mut StreamAnalyzers::default());
+        let ids: Vec<&str> = built.spec.inputs.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+        let stable = &built.spec.inputs[0];
+        let report = stable.source.stable_report().expect("a stable source");
+        assert_eq!(report.members.len(), 2);
+        assert_eq!(report.delay, Duration::from_secs(20));
+        assert!(stable.source.key().display().contains("cdn-b.test"));
+        assert!(stable.source.fetch_report().is_some());
+        // The buffer fills before anything comes out; the hold time widens no_data.
+        let plain = &built.spec.inputs[1];
+        assert_eq!(
+            stable.initial_delay,
+            plain.initial_delay + Duration::from_secs(20)
+        );
+        assert_eq!(stable.no_data_after, Duration::from_secs(8));
+        assert!(plain.source.stable_report().is_none());
+    }
+
+    #[test]
     fn descrambling_inputs_fail_on_scrambled_unless_fail_on_is_explicit() {
         let (play, versions) = ctx_parts();
         let global = Failover::default();
