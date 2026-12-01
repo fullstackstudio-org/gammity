@@ -533,6 +533,7 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
     let client = api.auth().client_ip(peer, request.headers());
+    api.auth().note_forwarding(peer, request.headers());
     let loopback = loopback_only(api.config().config().users.len());
     if loopback {
         if let Some(denied) = loopback_only_violation(&api, client) {

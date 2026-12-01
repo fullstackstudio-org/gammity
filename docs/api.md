@@ -37,8 +37,9 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
 - Sessions end when the credentials of their user change: a session remembers a fingerprint of the password
   hash, the TOTP secret and `must_change_password` from its login, and once any of them changed (the user, an
   admin, `gammity user reset-password`/`reset-2fa`, an edit of the file, a restore) it answers 401. The session
-  that changed its own password or second factor stays logged in; every other session of the user ends. (So a
-  second login with the default password cannot wait until the owner set a new one.)
+  that changed its own password or second factor stays logged in, with a new cookie value and CSRF token (read
+  the new token from `GET /auth/me`); every other session of the user ends. (So a second login with the default
+  password cannot wait until the owner set a new one.)
 - Two-factor authentication (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, one step of clock drift either
   way), optional per user: `POST /auth/2fa/setup` (dashboard session) answers `TwoFactorSetupInfo` (`secret` in
   base32, `otpauth_uri`, `qr_svg`, the QR code rendered by the server as SVG); nothing is stored until
@@ -52,9 +53,13 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
   used (403 `config_read_only` while the config is read-only). A code is refused for the rest of its window once it
   was used (the last step per user is kept in memory, so right after a restart a code of the last minute could be
   used once more). Wrong codes count towards the login rate limit like wrong passwords; a missing code does not. After 10
-  wrong codes in a row for one account (from any addresses) its codes are refused for 5 minutes (429
-  `rate_limited`, an `auth.2fa_locked` audit record and a warning in the log). A restore of an older config
-  version keeps the current `users[].totp` (no used recovery codes come back).
+  wrong codes in a row for one account (from any addresses) its codes are refused for 5 minutes: a login
+  then answers like a wrong password (401 `invalid_credentials`, counted towards the rate limit, so the lock
+  does not reveal that the password was right), turning 2FA off answers `invalid_code`, and the lock is
+  recorded (`auth.2fa_locked` in the audit log, a warning in the log). A restore of an older config
+  version keeps the current `password_hash`, `must_change_password` and `totp` of existing users (no old
+  password or used recovery code comes back); a restored user that no longer exists must change its password at
+  the next login and has no second factor.
   `auth.require_2fa` (`false`, `"admins"` or `"all"`; the stream role has no dashboard and is never concerned)
   makes it mandatory: a session of a concerned user without 2FA may only set it up (403
   `two_factor_setup_required` otherwise) and cannot turn it off (409 `two_factor_required`). The secret and the

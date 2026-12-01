@@ -27,7 +27,12 @@ use gammity_config::{MutationError, Revision};
 
 use super::mutate;
 use crate::ApiState;
-use crate::auth::{ClientIp, Principal, Via, password};
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+
+use crate::auth::handlers::{OwnSession, complete_own_change};
+use crate::auth::{AuthState, ClientIp, Principal, Via, password};
 use crate::dto::{
     ChangePasswordRequest, CreateUserRequest, SetPasswordRequest, UpdateUserRequest, UserInfo,
     UserWrite,
@@ -231,6 +236,8 @@ pub(crate) async fn create(
 pub(crate) async fn update(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -251,6 +258,15 @@ pub(crate) async fn update(
         }
         None => None,
     };
+    let own = own_session_of(
+        &api,
+        principal.as_deref(),
+        &name,
+        tls.is_some(),
+        connect,
+        &headers,
+    );
+    let expect = expectation(&api, own.as_ref());
     let target = name.clone();
     let response = mutate::run(
         &api,
@@ -272,23 +288,41 @@ pub(crate) async fn update(
             if let Some(flag) = req.must_change_password {
                 user.must_change_password = flag;
             }
+            if let Some((auth, token)) = &expect {
+                auth.expect_own_change(token, user);
+            }
             keeps_an_admin(config)
         },
         user_write(name.clone()),
     )
     .await;
-    refresh_if_own(&api, principal.as_deref(), &name, &response);
-    response
+    finish_own(&api, own, response)
 }
 
-/// An admin who changed their own credentials through the user routes stays logged in in
-/// this session (every other session of the user ends).
-fn refresh_if_own(api: &ApiState, principal: Option<&Principal>, name: &str, response: &Response) {
-    if let Some(p) = principal
-        && response.status().is_success()
-        && p.user.as_deref() == Some(name)
-    {
-        api.auth().refresh_own_session(p);
+/// The own session of the caller when an admin changes their own user through the user
+/// routes: that session stays logged in (rotated), every other session of the user ends.
+fn own_session_of(
+    api: &ApiState,
+    principal: Option<&Principal>,
+    name: &str,
+    tls: bool,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+) -> Option<OwnSession> {
+    principal
+        .filter(|p| p.user.as_deref() == Some(name))
+        .and_then(|p| OwnSession::of(api, p, tls, connect.map(|c| c.0.0), headers))
+}
+
+/// What the mutation needs to expect an own change.
+fn expectation(api: &ApiState, own: Option<&OwnSession>) -> Option<(AuthState, String)> {
+    own.map(|o| (api.auth().clone(), o.token.clone()))
+}
+
+fn finish_own(api: &ApiState, own: Option<OwnSession>, response: Response) -> Response {
+    match own {
+        Some(o) => complete_own_change(api, &o.token, o.secure, response),
+        None => response,
     }
 }
 
@@ -328,6 +362,8 @@ pub(crate) async fn delete(
 pub(crate) async fn set_password(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -343,6 +379,15 @@ pub(crate) async fn set_password(
         Ok(h) => h,
         Err(r) => return r,
     };
+    let own = own_session_of(
+        &api,
+        principal.as_deref(),
+        &name,
+        tls.is_some(),
+        connect,
+        &headers,
+    );
+    let expect = expectation(&api, own.as_ref());
     let target = name.clone();
     let response = mutate::run(
         &api,
@@ -351,13 +396,15 @@ pub(crate) async fn set_password(
             let user = find(config, &target)?;
             user.password_hash = password_hash;
             user.must_change_password = req.must_change_password.unwrap_or(false);
+            if let Some((auth, token)) = &expect {
+                auth.expect_own_change(token, user);
+            }
             Ok(())
         },
         user_write(name.clone()),
     )
     .await;
-    refresh_if_own(&api, principal.as_deref(), &name, &response);
-    response
+    finish_own(&api, own, response)
 }
 
 /// `POST /auth/password`: a logged-in user changes their own password, proving the current
@@ -369,6 +416,8 @@ pub(crate) async fn change_own(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
     Extension(ClientIp(ip)): Extension<ClientIp>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -431,6 +480,14 @@ pub(crate) async fn change_own(
         Ok(h) => h,
         Err(r) => return r,
     };
+    let own = OwnSession::of(
+        &api,
+        &caller,
+        tls.is_some(),
+        connect.map(|c| c.0.0),
+        &headers,
+    );
+    let expect = expectation(&api, own.as_ref());
     let name = user.clone();
     let response = mutate::run(
         &api,
@@ -447,14 +504,14 @@ pub(crate) async fn change_own(
             }
             entry.password_hash = new_hash;
             entry.must_change_password = false;
+            // This session stays logged in (with a new cookie); every other one ends.
+            if let Some((auth, token)) = &expect {
+                auth.expect_own_change(token, entry);
+            }
             Ok(())
         },
         user_write(name),
     )
     .await;
-    // This session stays logged in; every other session of the user ends.
-    if response.status().is_success() {
-        api.auth().refresh_own_session(&caller);
-    }
-    response
+    finish_own(&api, own, response)
 }

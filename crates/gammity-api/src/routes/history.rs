@@ -11,8 +11,9 @@
 //! running config is replaced through the one path every change takes
 //! ([`gammity_config::ConfigStore::apply_mutation_as`]): checked against `If-Match`, hot
 //! applied with a change plan, audited (`config.restore`, with the revision it restores) and
-//! saved as a new version. The two-factor authentication of the users (`users[].totp`) is
-//! not rolled back: users keep their current one (see `restoring`). A version that no longer
+//! saved as a new version. Credentials are not rolled back: existing users keep their current
+//! `password_hash`, `must_change_password` and `totp`, a restored user that no longer exists
+//! must change its password at the next login (see `restoring`). A version that no longer
 //! validates (an older schema) can be viewed and compared as JSON; restoring it answers with
 //! the validation problems.
 
@@ -283,16 +284,23 @@ fn restoring(
 ) -> impl FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static {
     move |config| match loaded {
         Ok(mut restored) => {
-            // Second factors are not rolled back: a restore must not bring back recovery
-            // codes that were used or a secret that was replaced. Users of the running config
-            // keep their current `totp`; a restored user that no longer exists comes back
-            // without one.
+            // Credentials are not rolled back: a restore must not bring back an old password,
+            // recovery codes that were used or a replaced secret. Users of the running config
+            // keep their current password hash, `must_change_password` and `totp`; a restored
+            // user that no longer exists comes back with its stored password, which it must
+            // change at the next login, and without a second factor.
             for user in &mut restored.users {
-                user.totp = config
-                    .users
-                    .iter()
-                    .find(|u| u.name == user.name)
-                    .and_then(|u| u.totp.clone());
+                match config.users.iter().find(|u| u.name == user.name) {
+                    Some(current) => {
+                        user.password_hash.clone_from(&current.password_hash);
+                        user.must_change_password = current.must_change_password;
+                        user.totp.clone_from(&current.totp);
+                    }
+                    None => {
+                        user.must_change_password = true;
+                        user.totp = None;
+                    }
+                }
             }
             *config = restored;
             Ok(())

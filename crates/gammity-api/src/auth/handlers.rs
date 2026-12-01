@@ -315,13 +315,25 @@ pub(crate) async fn login(
         );
     };
     drop(config);
+    // A locked account answers like a wrong password (no hint that the password was right);
+    // the lock is only logged.
     if let Some(retry) = auth.codes_locked(&user.name)
         && user.totp.is_some()
     {
-        auth.limiter().release(&key, reserved);
-        return rate_limited_with(
-            retry,
-            "too many wrong codes for this account; try again later",
+        auth.limiter().failure(key, limit, reserved, Instant::now());
+        tracing::warn!(
+            user = %user.name,
+            client = ?ip,
+            retry_s = retry.as_secs(),
+            "failed login: the second-factor codes of the account are locked after too many \
+             wrong ones"
+        );
+        api.audit().login_failed(&user.name, ip);
+        return fail(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "invalid user name or password",
+            &[],
         );
     }
     match second_factor(&api, &user, request.code.as_deref()).await {
@@ -398,22 +410,81 @@ pub(crate) async fn login(
         },
         pending,
     };
-    // `Secure` when the listener speaks TLS itself or a trusted proxy says it did.
-    let secure = if tls.is_some() || auth.forwarded_https(connect.map(|c| c.0.0), &headers) {
-        "; Secure"
-    } else {
-        ""
-    };
+    let secure = cookie_secure(&api, tls.is_some(), connect.map(|c| c.0.0), &headers);
     let mut response = ok(&api, &me_info(&api, &principal).await);
     set_cookie(
         &mut response,
-        &format!(
-            "{SESSION_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
-            login.token,
-            ttl.as_secs()
-        ),
+        &session_cookie_value(&login.token, ttl, secure),
     );
     response
+}
+
+/// Whether the session cookie gets `Secure`: the listener speaks TLS itself or a trusted proxy
+/// says it did.
+pub(crate) fn cookie_secure(
+    api: &ApiState,
+    tls: bool,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    tls || api.auth().forwarded_https(peer, headers)
+}
+
+fn session_cookie_value(token: &str, ttl: std::time::Duration, secure: bool) -> String {
+    format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
+        ttl.as_secs(),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// Completes an own credential change of the session `token` (prepared with
+/// [`super::AuthState::expect_own_change`] inside the mutation): after a successful write the
+/// session is rotated and `response` carries the new cookie (the client reads the new CSRF
+/// token from `GET /auth/me`); after a failure the expectation is dropped.
+pub(crate) fn complete_own_change(
+    api: &ApiState,
+    token: &str,
+    secure: bool,
+    mut response: Response,
+) -> Response {
+    let written = response.status().is_success();
+    if let Some(login) = api.auth().finish_own_change(token, written) {
+        set_cookie(
+            &mut response,
+            &session_cookie_value(&login.token, api.auth().session_ttl(), secure),
+        );
+    }
+    response
+}
+
+/// The facts an own credential change needs from its request: the session token and whether
+/// the new cookie is `Secure`.
+pub(crate) struct OwnSession {
+    /// The cookie value of the calling session.
+    pub(crate) token: String,
+    /// Whether a new cookie gets `Secure`.
+    pub(crate) secure: bool,
+}
+
+impl OwnSession {
+    /// The own session of `principal` (a dashboard session), with the cookie flags of the
+    /// request.
+    pub(crate) fn of(
+        api: &ApiState,
+        principal: &Principal,
+        tls: bool,
+        peer: Option<SocketAddr>,
+        headers: &HeaderMap,
+    ) -> Option<Self> {
+        match &principal.via {
+            Via::Session { token, .. } => Some(Self {
+                token: token.clone(),
+                secure: cookie_secure(api, tls, peer, headers),
+            }),
+            Via::ApiToken => None,
+        }
+    }
 }
 
 pub(crate) async fn logout(

@@ -53,6 +53,7 @@ pub(crate) mod two_factor;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -268,6 +269,8 @@ struct Inner {
     /// Whether a password hash is one of [`DEFAULT_PASSWORD`] (argon2 is slow, so every
     /// hash is checked once).
     default_hashes: Mutex<HashMap<String, bool>>,
+    /// [`AuthState::note_forwarding`] warned already.
+    forwarding_warned: AtomicBool,
 }
 
 /// Login sessions, the login rate limit and credential checks. Cheap to clone; clones share
@@ -293,6 +296,7 @@ impl AuthState {
                 password_limiter: rate_limit::LoginLimiter::default(),
                 two_factor: Mutex::new(TwoFactorState::default()),
                 default_hashes: Mutex::new(HashMap::new()),
+                forwarding_warned: AtomicBool::new(false),
             }),
         }
     }
@@ -387,7 +391,7 @@ impl AuthState {
             return Ok(None);
         };
         match active_user(&config, &session.user) {
-            Some(user) if credential_fingerprint(user) != session.fingerprint => {
+            Some(user) if !accepts(&session, &credential_fingerprint(user)) => {
                 self.inner.sessions.remove(token);
                 Ok(None)
             }
@@ -440,7 +444,7 @@ impl AuthState {
                         active_user(&config, &s.user).is_some_and(|u| {
                             u.role == principal.role
                                 && pending_of(&config, u).is_none()
-                                && credential_fingerprint(u) == s.fingerprint
+                                && accepts(&s, &credential_fingerprint(u))
                         })
                     })
             }
@@ -556,18 +560,65 @@ impl AuthState {
         lock(&self.inner.two_factor).failed_codes.remove(user);
     }
 
-    /// After the caller changed their own credentials (and the change is stored), their
-    /// session gets the new fingerprint so it stays logged in; every other session of the
-    /// user ends.
-    pub(crate) fn refresh_own_session(&self, principal: &Principal) {
-        let (Via::Session { token, .. }, Some(name)) = (&principal.via, &principal.user) else {
+    /// An own change of the credentials of `user` is about to be written from the session
+    /// `token`: the session accepts the fingerprint of the changed `user` too (call inside the
+    /// mutation, with the user as the mutation leaves it).
+    pub(crate) fn expect_own_change(&self, token: &str, user: &User) {
+        self.inner
+            .sessions
+            .set_next(token, credential_fingerprint(user));
+    }
+
+    /// Ends an own change: when it was `written` the session is replaced by a new one with the
+    /// expected fingerprint (the new cookie value and CSRF token are returned), otherwise the
+    /// expectation is dropped. Every other session of the user ends with the change.
+    pub(crate) fn finish_own_change(
+        &self,
+        token: &str,
+        written: bool,
+    ) -> Option<session::NewLogin> {
+        if written {
+            self.inner
+                .sessions
+                .rotate(token, self.session_ttl(), Instant::now())
+        } else {
+            self.inner.sessions.clear_next(token);
+            None
+        }
+    }
+
+    /// Warns once when a request comes from a loopback peer that is not a trusted proxy but
+    /// carries `X-Forwarded-For` while an account still has to change its initial password: a
+    /// reverse proxy on the same host makes every client look local, so the "default password
+    /// only from local networks" rule does not hold until the proxy is in
+    /// `http.trusted_proxies`.
+    pub fn note_forwarding(&self, peer: Option<SocketAddr>, headers: &HeaderMap) {
+        if self.inner.forwarding_warned.load(Ordering::Relaxed)
+            || !headers.contains_key("x-forwarded-for")
+        {
+            return;
+        }
+        let Some(peer) = peer.map(|p| p.ip().to_canonical()) else {
             return;
         };
         let config = self.inner.config.config();
-        if let Some(user) = active_user(&config, name) {
-            self.inner
-                .sessions
-                .set_fingerprint(token, credential_fingerprint(user));
+        let trusted = config.http.trusted_proxies.iter().any(|c| c.contains(peer));
+        let flagged = config
+            .users
+            .iter()
+            .any(|u| u.enabled && u.must_change_password);
+        if peer.is_loopback()
+            && !trusted
+            && flagged
+            && !self.inner.forwarding_warned.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(
+                %peer,
+                "a request through a local reverse proxy (X-Forwarded-For from a loopback peer \
+                 that is not in http.trusted_proxies) while an account still has its initial \
+                 password: every client looks local, so the default password is accepted from \
+                 anywhere; add the proxy to http.trusted_proxies and change the password"
+            );
         }
     }
 
@@ -626,6 +677,12 @@ impl AuthState {
         }
         found
     }
+}
+
+/// Whether a session counts for a user with credential fingerprint `fingerprint`: its own,
+/// or the one an own change in progress is about to produce.
+fn accepts(session: &session::LoginSession, fingerprint: &[u8; 32]) -> bool {
+    session.fingerprint == *fingerprint || session.next_fingerprint == Some(*fingerprint)
 }
 
 fn record_step(state: &mut TwoFactorState, user: &str, step: u64) {

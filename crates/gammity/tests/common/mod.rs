@@ -121,6 +121,7 @@ impl Server {
             app.clone(),
         ));
         let loop_store = store.clone();
+        let loop_api = api.clone();
         let loop_cancel = cancel.clone();
         let mut wakes = engine.take_wake_receiver().expect("wake receiver");
         tokio::spawn(async move {
@@ -132,6 +133,8 @@ impl Server {
                     _ = idle_tick.tick() => engine.on_demand_tick().await,
                     event = events.recv() => {
                         if matches!(event, Ok(ConfigEvent::Changed { .. }) | Err(_)) {
+                            // Like `gammity run`: sessions of changed users end first.
+                            loop_api.auth().prune();
                             engine.apply(loop_store.config()).await;
                             monitoring.apply(&loop_store.config().monitoring.exporters);
                         }

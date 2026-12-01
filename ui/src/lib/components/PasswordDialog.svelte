@@ -81,6 +81,8 @@
     try {
       const body: ChangePasswordRequest = { current_password: current, new_password: next };
       await api.post('/auth/password', body);
+      // The server replaced the session (new cookie): fetch its new CSRF token.
+      await auth.check();
       toasts.show('ok', 'Password changed.');
       open = false;
       onchanged?.();
@@ -99,6 +101,7 @@
     busy = true;
     try {
       await api.post('/auth/2fa/disable', { password: disablePassword, code: disableCode.trim() });
+      await auth.check();
       toasts.show('ok', 'Two-factor authentication is off.');
       disablePassword = '';
       disableCode = '';

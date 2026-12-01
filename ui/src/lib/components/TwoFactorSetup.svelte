@@ -4,6 +4,7 @@
   // recovery codes are shown once.
   import type { TwoFactorConfirmed, TwoFactorSetupInfo } from '../api-types';
   import { api, ApiFailure, errorText } from '../api';
+  import { auth } from '../auth.svelte';
 
   let { ondone, oncancel }: { ondone: () => void; oncancel?: () => void } = $props();
 
@@ -41,6 +42,8 @@
     try {
       const done = await api.post<TwoFactorConfirmed>('/auth/2fa/confirm', { code: code.replace(/\s/g, '') });
       codes = done.recovery_codes;
+      // The server replaced the session (new cookie): fetch its new CSRF token.
+      await auth.check();
     } catch (e) {
       if (e instanceof ApiFailure && e.code === 'invalid_code') {
         error = 'The code is not correct. Check that the time on the phone is right and try the next code.';

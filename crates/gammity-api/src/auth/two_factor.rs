@@ -30,7 +30,13 @@ use axum::response::Response;
 use gammity_config::model::UserTotp;
 use gammity_config::{MutationError, Secret, base32};
 
-use super::handlers::{finish_password_check, now_step, reserve_password_check};
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+
+use super::handlers::{
+    OwnSession, complete_own_change, finish_password_check, now_step, reserve_password_check,
+};
 use super::{ClientIp, Principal, Via, password, totp};
 use crate::ApiState;
 use crate::dto::{
@@ -141,12 +147,23 @@ pub(crate) async fn setup(
 pub(crate) async fn confirm(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let (user, caller) = match session_user(principal) {
         Ok(v) => v,
         Err(r) => return r,
+    };
+    let Some(own) = OwnSession::of(
+        &api,
+        &caller,
+        tls.is_some(),
+        connect.map(|c| c.0.0),
+        &headers,
+    ) else {
+        return bad_request("only a dashboard session can set up two-factor authentication");
     };
     let (req, revision) = match parse::<TwoFactorConfirmRequest>(&api, &headers, &body) {
         Ok(v) => v,
@@ -183,6 +200,8 @@ pub(crate) async fn confirm(
     let encoded = base32::encode(&secret);
     let name = user.clone();
     let finished = user.clone();
+    let auth = api.auth().clone();
+    let token = own.token.clone();
     let response = mutate::run(
         &api,
         revision,
@@ -203,6 +222,8 @@ pub(crate) async fn confirm(
                 secret: Secret::new(encoded),
                 recovery_codes: hashes,
             });
+            // This session stays logged in with the new credentials (every other one ends).
+            auth.expect_own_change(&token, entry);
             Ok(())
         },
         move |revision| TwoFactorConfirmed {
@@ -214,9 +235,8 @@ pub(crate) async fn confirm(
     .await;
     if response.status().is_success() {
         api.auth().finish_enrolment(&finished, step);
-        api.auth().refresh_own_session(&caller);
     }
-    response
+    complete_own_change(&api, &own.token, own.secure, response)
 }
 
 /// `POST /auth/2fa/disable`.
@@ -224,12 +244,23 @@ pub(crate) async fn disable(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
     Extension(ClientIp(ip)): Extension<ClientIp>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let (user, caller) = match session_user(principal) {
         Ok(v) => v,
         Err(r) => return r,
+    };
+    let Some(own) = OwnSession::of(
+        &api,
+        &caller,
+        tls.is_some(),
+        connect.map(|c| c.0.0),
+        &headers,
+    ) else {
+        return bad_request("only a dashboard session can turn off two-factor authentication");
     };
     let (req, revision) = match parse::<TwoFactorDisableRequest>(&api, &headers, &body) {
         Ok(v) => v,
@@ -282,17 +313,31 @@ pub(crate) async fn disable(
     }
     // A current code (or a recovery code) proves the second factor too.
     let code = req.code.trim();
-    let code_ok = if totp::looks_like_code(code) {
-        totp_stored
-            .secret
-            .resolve()
-            .ok()
-            .and_then(|s| base32::decode(&s))
-            .is_some_and(|k| api.auth().accept_totp(&user, &k, code, now_step()))
-    } else {
-        code.len() <= 64 && totp::find_recovery_code(&totp_stored.recovery_codes, code).is_some()
-    };
+    // While the codes of the account are locked every code counts as wrong.
+    let locked = api.auth().codes_locked(&user).is_some();
+    let code_ok = !locked
+        && if totp::looks_like_code(code) {
+            totp_stored
+                .secret
+                .resolve()
+                .ok()
+                .and_then(|s| base32::decode(&s))
+                .is_some_and(|k| api.auth().accept_totp(&user, &k, code, now_step()))
+        } else {
+            code.len() <= 64
+                && totp::find_recovery_code(&totp_stored.recovery_codes, code).is_some()
+        };
     finish_password_check(&api, key, reserved, code_ok);
+    if code_ok {
+        api.auth().code_passed(&user);
+    } else if !locked && api.auth().code_failed(&user) {
+        tracing::warn!(
+            user = %user,
+            client = ?ip,
+            "too many wrong second-factor codes: the codes of the account are refused for a while"
+        );
+        api.audit().two_factor_locked(&user, ip);
+    }
     if !code_ok {
         return fail(
             StatusCode::FORBIDDEN,
@@ -303,16 +348,19 @@ pub(crate) async fn disable(
     }
     let name = user.clone();
     let forget = user.clone();
+    let auth = api.auth().clone();
+    let token = own.token.clone();
     let response = mutate::run(
         &api,
         revision,
         move |config| {
-            config
+            let entry = config
                 .users
                 .iter_mut()
                 .find(|u| u.name == user)
-                .ok_or_else(|| not_found(&user))?
-                .totp = None;
+                .ok_or_else(|| not_found(&user))?;
+            entry.totp = None;
+            auth.expect_own_change(&token, entry);
             Ok(())
         },
         move |revision| UserWrite {
@@ -323,9 +371,8 @@ pub(crate) async fn disable(
     .await;
     if response.status().is_success() {
         api.auth().forget_two_factor(&forget);
-        api.auth().refresh_own_session(&caller);
     }
-    response
+    complete_own_change(&api, &own.token, own.secure, response)
 }
 
 /// `POST /users/{name}/2fa/reset`: an admin removes the second factor of a user.

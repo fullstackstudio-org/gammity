@@ -196,8 +196,33 @@ fn now_step() -> u64 {
     )
 }
 
-/// Sets up two-factor authentication for a session; the secret and the recovery codes.
-async fn enrol(s: &Server, session: &Session) -> (Vec<u8>, Vec<String>, u64) {
+/// The session after an own credential change answered `r`: the server rotated it (new
+/// cookie, new CSRF token from `GET /auth/me`) and the old cookie no longer works.
+async fn renewed(s: &Server, old: &Session, r: &Reply) -> Session {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let cookie = r.cookie.clone().expect("a new session cookie");
+    assert_ne!(cookie, old.cookie);
+    let probe = Session {
+        cookie,
+        csrf: String::new(),
+    };
+    let me = get(s, "/api/v1/auth/me", &probe).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    let csrf = me.body["data"]["csrf_token"].as_str().unwrap().to_owned();
+    assert_ne!(csrf, old.csrf);
+    assert_eq!(
+        get(s, "/api/v1/auth/me", old).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    Session {
+        cookie: probe.cookie,
+        csrf,
+    }
+}
+
+/// Sets up two-factor authentication for a session (which is rotated); the secret and the
+/// recovery codes.
+async fn enrol(s: &Server, session: &mut Session) -> (Vec<u8>, Vec<String>, u64) {
     let r = post(s, "/api/v1/auth/2fa/setup", session, json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let secret = r.body["data"]["secret"].as_str().unwrap().to_owned();
@@ -231,6 +256,7 @@ async fn enrol(s: &Server, session: &Session) -> (Vec<u8>, Vec<String>, u64) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    *session = renewed(s, session, &r).await;
     let codes: Vec<String> = r.body["data"]["recovery_codes"]
         .as_array()
         .unwrap()
@@ -267,7 +293,7 @@ async fn a_flagged_session_may_only_change_its_password() {
     let ann = login(&s, "ann", ANN_PASSWORD, None).await;
     assert_eq!(ann.body["data"]["default_password"], true);
     let r = login(&s, "admin", "gammity", None).await;
-    let admin = session_of(&r);
+    let mut admin = session_of(&r);
     assert_eq!(r.body["data"]["must_change_password"], true);
     assert_eq!(r.body["data"]["default_password"], true);
 
@@ -330,7 +356,10 @@ async fn a_flagged_session_may_only_change_its_password() {
         json!({ "current_password": "gammity", "new_password": "a much better passphrase" }),
     )
     .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The session went from pending to full: it was rotated (new cookie and CSRF token).
+    admin = renewed(&s, &admin, &r).await;
+    // A prune right after the change (as on a config reload) keeps it.
+    s.api.auth().prune();
 
     // The flag is gone: the same session may use the dashboard now.
     let user = s.store.config().users[0].clone();
@@ -358,8 +387,8 @@ async fn a_flagged_session_may_only_change_its_password() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn totp_setup_login_replay_and_recovery_codes() {
     let s = Server::start("fs-totp", &config(&json!({ "login_rate_limit": 20 }))).await;
-    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
-    let (key, codes, step) = enrol(&s, &ann).await;
+    let mut ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (key, codes, step) = enrol(&s, &mut ann).await;
     let me = get(&s, "/api/v1/auth/me", &ann).await;
     assert_eq!(me.body["data"]["two_factor_enabled"], true);
     // Set up already: a second setup is refused.
@@ -447,7 +476,12 @@ async fn totp_setup_login_replay_and_recovery_codes() {
         json!({ "password": ANN_PASSWORD, "code": codes[6] }),
     )
     .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    ann = renewed(&s, &ann, &r).await;
+    s.api.auth().prune();
+    assert_eq!(
+        get(&s, "/api/v1/streams", &ann).await.status,
+        StatusCode::OK
+    );
     assert!(s.store.config().users[1].totp.is_none());
     let r = login(&s, "ann", ANN_PASSWORD, None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -456,8 +490,8 @@ async fn totp_setup_login_replay_and_recovery_codes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_codes_count_towards_the_login_rate_limit() {
     let s = Server::start("fs-rate", &config(&json!({}))).await;
-    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
-    let (_key, _codes, _) = enrol(&s, &ann).await;
+    let mut ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (_key, _codes, _) = enrol(&s, &mut ann).await;
     // A missing code is no failed attempt.
     for _ in 0..5 {
         let r = login(&s, "ann", ANN_PASSWORD, None).await;
@@ -477,7 +511,7 @@ async fn require_2fa_forces_the_setup_and_admins_can_reset_it() {
     let s = Server::start("fs-require", &config(&json!({ "require_2fa": "admins" }))).await;
     // An admin without 2FA can only set it up.
     let r = login(&s, "ann", ANN_PASSWORD, None).await;
-    let ann = session_of(&r);
+    let mut ann = session_of(&r);
     assert_eq!(r.body["data"]["two_factor_setup_required"], true);
     let r = get(&s, "/api/v1/streams", &ann).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
@@ -488,7 +522,7 @@ async fn require_2fa_forces_the_setup_and_admins_can_reset_it() {
         get(&s, "/api/v1/streams", &otto).await.status,
         StatusCode::OK
     );
-    let (_key, _codes, _) = enrol(&s, &ann).await;
+    let (_key, _codes, _) = enrol(&s, &mut ann).await;
     assert_eq!(
         get(&s, "/api/v1/streams", &ann).await.status,
         StatusCode::OK
@@ -715,7 +749,7 @@ async fn other_sessions_end_when_the_credentials_change() {
     .await;
     // Two logins with the default password: the second one (an attacker) keeps its pending
     // cookie while the owner sets a new password in the first.
-    let owner = session_of(&login(&s, "admin", "gammity", None).await);
+    let mut owner = session_of(&login(&s, "admin", "gammity", None).await);
     let attacker = session_of(&login(&s, "admin", "gammity", None).await);
     let r = post(
         &s,
@@ -724,7 +758,8 @@ async fn other_sessions_end_when_the_credentials_change() {
         json!({ "current_password": "gammity", "new_password": "the owner's own passphrase" }),
     )
     .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    owner = renewed(&s, &owner, &r).await;
+    s.api.auth().prune();
     assert_eq!(
         get(&s, "/api/v1/streams", &owner).await.status,
         StatusCode::OK
@@ -754,9 +789,9 @@ async fn other_sessions_end_when_the_credentials_change() {
     }
 
     // 2FA: confirming it in one session ends the other, and so does an admin reset.
-    let first = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let mut first = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
     let second = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
-    let (_key, codes, _) = enrol(&s, &first).await;
+    let (_key, codes, _) = enrol(&s, &mut first).await;
     assert_eq!(
         get(&s, "/api/v1/streams", &first).await.status,
         StatusCode::OK
@@ -793,15 +828,16 @@ async fn other_sessions_end_when_the_credentials_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_codes_from_rotating_addresses_lock_the_account_for_a_while() {
     let s = Server::start("fs-rotate", &config(&json!({}))).await;
-    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
-    let (key, _codes, step) = enrol(&s, &ann).await;
+    let mut ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (key, _codes, step) = enrol(&s, &mut ann).await;
     // Ten wrong codes, each from another address (the per-address limit is 3).
     for i in 0..10 {
         let peer = format!("10.1.{i}.1");
         let r = login_from(&s, &peer, "ann", ANN_PASSWORD, Some("000000")).await;
         assert_eq!(r.body["error"]["code"], "invalid_code", "{i}: {}", r.body);
     }
-    // Now even the right code from a fresh address is refused for a while.
+    // Now even the right code from a fresh address is refused for a while, answered like a
+    // wrong password (no hint that the password was right).
     let r = login_from(
         &s,
         "10.2.0.1",
@@ -810,7 +846,19 @@ async fn wrong_codes_from_rotating_addresses_lock_the_account_for_a_while() {
         Some(&totp::code_at(&key, step + 1)),
     )
     .await;
-    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "invalid_credentials");
+    let r = login_from(&s, "10.2.0.2", "ann", "wrong", None).await;
+    assert_eq!(r.body["error"]["code"], "invalid_credentials");
+    // Turning 2FA off counts as locked too.
+    let r = post(
+        &s,
+        "/api/v1/auth/2fa/disable",
+        &ann,
+        json!({ "password": ANN_PASSWORD, "code": totp::code_at(&key, step + 1) }),
+    )
+    .await;
+    assert_eq!(r.body["error"]["code"], "invalid_code", "{}", r.body);
     let bearer = format!("Bearer {TOKEN}");
     let audit = request(
         &s,
@@ -828,7 +876,8 @@ async fn wrong_codes_from_rotating_addresses_lock_the_account_for_a_while() {
     );
 
     // Password checks inside a session are limited too (per user and address).
-    for _ in 0..3 {
+    // (the wrong code above was the first of three attempts)
+    for _ in 0..2 {
         let r = post(
             &s,
             "/api/v1/auth/password",
@@ -885,8 +934,8 @@ async fn play_routes_and_the_playlist_treat_a_pending_session_as_anonymous() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recovery_code_works_once_even_in_parallel() {
     let s = Server::start("fs-parallel", &config(&json!({ "login_rate_limit": 20 }))).await;
-    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
-    let (_key, codes, _) = enrol(&s, &ann).await;
+    let mut ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (_key, codes, _) = enrol(&s, &mut ann).await;
     let (a, b) = tokio::join!(
         login(&s, "ann", ANN_PASSWORD, Some(&codes[2])),
         login(&s, "ann", ANN_PASSWORD, Some(&codes[2])),
@@ -958,11 +1007,31 @@ async fn placeholders_cannot_move_a_second_factor_to_another_user() {
 async fn a_restore_keeps_the_current_second_factors() {
     let s = Server::start("fs-restore", &config(&json!({}))).await;
     let start = s.revision();
-    let ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
-    let (_key, _codes, _) = enrol(&s, &ann).await;
+    let mut ann = session_of(&login(&s, "ann", ANN_PASSWORD, None).await);
+    let (_key, _codes, _) = enrol(&s, &mut ann).await;
     let before = s.store.config().users[1].totp.clone();
     assert!(before.is_some());
+    // ann changes her password, otto is deleted.
+    let r = post(
+        &s,
+        "/api/v1/auth/password",
+        &ann,
+        json!({ "current_password": ANN_PASSWORD, "new_password": "ann's newer passphrase" }),
+    )
+    .await;
+    let ann = renewed(&s, &ann, &r).await;
     let bearer = format!("Bearer {TOKEN}");
+    let r = request(
+        &s,
+        Method::DELETE,
+        "/api/v1/users/otto",
+        None,
+        &[("authorization", &bearer), ("if-match", &s.revision())],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let hash_before = s.store.config().users[1].password_hash.clone();
     let r = request(
         &s,
         Method::POST,
@@ -975,5 +1044,17 @@ async fn a_restore_keeps_the_current_second_factors() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     // The version had no 2FA for ann; the restore did not take it away (nor would it bring
     // back used recovery codes).
-    assert_eq!(s.store.config().users[1].totp, before);
+    let config = s.store.config();
+    assert_eq!(config.users[1].totp, before);
+    // Nor the old password: ann keeps the current one and stays logged in.
+    assert_eq!(config.users[1].password_hash, hash_before);
+    assert!(!config.users[1].must_change_password);
+    assert_eq!(
+        get(&s, "/api/v1/streams", &ann).await.status,
+        StatusCode::OK
+    );
+    // otto comes back with his stored password, which he must change at the next login.
+    let otto = config.users.iter().find(|u| u.name == "otto").unwrap();
+    assert!(otto.must_change_password);
+    assert!(otto.totp.is_none());
 }

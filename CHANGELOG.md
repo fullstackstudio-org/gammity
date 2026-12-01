@@ -27,7 +27,9 @@ All notable changes to gammity are documented in this file. The format is based 
   is only accepted from local networks. Sessions end when the password, the second factor or the forced change of
   their user changes (the session that made the change stays). After 10 wrong codes in a row an account's codes
   are refused for 5 minutes; in-session password checks are rate limited; IPv6 clients count per /64 for the
-  login limit. Turning 2FA off needs a code; a config restore keeps the current second factors. See `docs/api.md`
+  login limit. Turning 2FA off needs a code; a config restore keeps the current credentials of existing users (a
+  restored user that was deleted must change its password). The session that changes its own credentials gets a
+  new cookie and CSRF token; a locked account answers like a wrong password. See `docs/api.md`
   (Authentication).
 
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps

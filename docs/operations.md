@@ -201,7 +201,11 @@ config that has **no users at all**, it writes the account `admin` with the pass
 While an account still has the password `gammity`, every start logs a warning and the dashboard shows a banner.
 The default password is only accepted from local networks (loopback, private IPv4 such as 10.x, 172.16-31.x and
 192.168.x, link-local and IPv6 unique local addresses); from anywhere else the login fails like a wrong password
-and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0.1`, for the first time. Anybody
+and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0.1`, for the first time. Behind a
+reverse proxy on the same host every client looks local (the proxy connects from `127.0.0.1`) unless the proxy is
+listed in `http.trusted_proxies`: then gammity takes the client address from `X-Forwarded-For`. gammity warns
+once in the log when a request with `X-Forwarded-For` arrives from an untrusted loopback peer while an account
+still has its initial password. Anybody
 on that network who reaches the dashboard before you can use it too, so change it right after the first start.
 A password change ends every other session of the account.
 
