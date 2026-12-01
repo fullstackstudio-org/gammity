@@ -6,13 +6,16 @@
 //! - `POST /auth/2fa/confirm` `{ "code" }`: a code of the authenticator app proves the setup;
 //!   the secret and the hashes of ten new recovery codes are written to the user's entry in
 //!   the config (`users[].totp`) and the recovery codes are answered once.
-//! - `POST /auth/2fa/disable` `{ "password" }`: the user turns it off again (refused with
-//!   `409 two_factor_required` while `auth.require_2fa` applies to them).
+//! - `POST /auth/2fa/disable` `{ "password", "code" }`: the user turns it off again with the
+//!   password and a current code (or a recovery code); refused with `409 two_factor_required`
+//!   while `auth.require_2fa` applies to them. Limited like logins, per user and address.
 //! - `POST /users/{name}/2fa/reset` (admin): removes the second factor of another user, for
 //!   example after a lost phone. Locally, `gammity user reset-2fa <name>` does the same.
 //!
 //! The own-account routes are for dashboard sessions only (API tokens have no second factor);
-//! the revision is optional there, like for `POST /auth/password`.
+//! the revision is optional there, like for `POST /auth/password`. A change of the second
+//! factor ends every other session of the user (see [`super::credential_fingerprint`]); the
+//! session that made it stays logged in.
 
 #![allow(
     clippy::result_large_err,
@@ -27,8 +30,8 @@ use axum::response::Response;
 use gammity_config::model::UserTotp;
 use gammity_config::{MutationError, Secret, base32};
 
-use super::handlers::now_step;
-use super::{Principal, Via, password, totp};
+use super::handlers::{finish_password_check, now_step, reserve_password_check};
+use super::{ClientIp, Principal, Via, password, totp};
 use crate::ApiState;
 use crate::dto::{
     TwoFactorConfirmRequest, TwoFactorConfirmed, TwoFactorDisableRequest, TwoFactorSetupInfo,
@@ -41,14 +44,16 @@ fn bad_request(message: &str) -> Response {
     fail(StatusCode::BAD_REQUEST, "bad_request", message, &[])
 }
 
-/// The user name of a dashboard session, or the ready refusal.
-fn session_user(principal: Option<Extension<Principal>>) -> Result<String, Response> {
+/// The user name and principal of a dashboard session, or the ready refusal.
+fn session_user(principal: Option<Extension<Principal>>) -> Result<(String, Principal), Response> {
     match principal {
-        Some(Extension(Principal {
-            user: Some(user),
-            via: Via::Session { .. },
-            ..
-        })) => Ok(user),
+        Some(Extension(
+            p @ Principal {
+                user: Some(_),
+                via: Via::Session { .. },
+                ..
+            },
+        )) => Ok((p.user.clone().unwrap_or_default(), p)),
         _ => Err(bad_request(
             "only a user logged in to the dashboard can manage their two-factor authentication",
         )),
@@ -83,7 +88,7 @@ pub(crate) async fn setup(
     principal: Option<Extension<Principal>>,
 ) -> Response {
     let user = match session_user(principal) {
-        Ok(u) => u,
+        Ok((u, _)) => u,
         Err(r) => return r,
     };
     if !api.config().is_writable() {
@@ -139,15 +144,16 @@ pub(crate) async fn confirm(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let user = match session_user(principal) {
-        Ok(u) => u,
+    let (user, caller) = match session_user(principal) {
+        Ok(v) => v,
         Err(r) => return r,
     };
     let (req, revision) = match parse::<TwoFactorConfirmRequest>(&api, &headers, &body) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let secret = match api.auth().confirm_enrolment(&user, &req.code, now_step()) {
+    // The setup stays open until the secret is stored, so a failed write can be retried.
+    let (secret, step) = match api.auth().check_enrolment(&user, &req.code, now_step()) {
         Ok(s) => s,
         Err(true) => {
             return fail(
@@ -176,7 +182,8 @@ pub(crate) async fn confirm(
     };
     let encoded = base32::encode(&secret);
     let name = user.clone();
-    mutate::run(
+    let finished = user.clone();
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -204,25 +211,31 @@ pub(crate) async fn confirm(
             recovery_codes: codes,
         },
     )
-    .await
+    .await;
+    if response.status().is_success() {
+        api.auth().finish_enrolment(&finished, step);
+        api.auth().refresh_own_session(&caller);
+    }
+    response
 }
 
 /// `POST /auth/2fa/disable`.
 pub(crate) async fn disable(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let user = match session_user(principal) {
-        Ok(u) => u,
+    let (user, caller) = match session_user(principal) {
+        Ok(v) => v,
         Err(r) => return r,
     };
     let (req, revision) = match parse::<TwoFactorDisableRequest>(&api, &headers, &body) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (stored, required) = {
+    let (stored, required, totp_stored) = {
         let config = api.config().config();
         let Some(entry) = config.users.iter().find(|u| u.name == user && u.enabled) else {
             return fail(
@@ -235,7 +248,16 @@ pub(crate) async fn disable(
         (
             entry.password_hash.clone(),
             config.auth.require_2fa.applies_to(entry.role),
+            entry.totp.clone(),
         )
+    };
+    let Some(totp_stored) = totp_stored else {
+        return fail(
+            StatusCode::CONFLICT,
+            "two_factor_disabled",
+            "two-factor authentication is not set up",
+            &[],
+        );
     };
     if required {
         return fail(
@@ -245,11 +267,37 @@ pub(crate) async fn disable(
             &[],
         );
     }
+    let (key, reserved) = match reserve_password_check(&api, &user, ip) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if req.password.len() > 1024 || !password::verify(req.password, Some(stored)).await {
+        finish_password_check(&api, key, reserved, false);
         return fail(
             StatusCode::FORBIDDEN,
             "wrong_password",
             "the password is not correct",
+            &[],
+        );
+    }
+    // A current code (or a recovery code) proves the second factor too.
+    let code = req.code.trim();
+    let code_ok = if totp::looks_like_code(code) {
+        totp_stored
+            .secret
+            .resolve()
+            .ok()
+            .and_then(|s| base32::decode(&s))
+            .is_some_and(|k| api.auth().accept_totp(&user, &k, code, now_step()))
+    } else {
+        code.len() <= 64 && totp::find_recovery_code(&totp_stored.recovery_codes, code).is_some()
+    };
+    finish_password_check(&api, key, reserved, code_ok);
+    if !code_ok {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "invalid_code",
+            "the code is not correct or was used already",
             &[],
         );
     }
@@ -275,6 +323,7 @@ pub(crate) async fn disable(
     .await;
     if response.status().is_success() {
         api.auth().forget_two_factor(&forget);
+        api.auth().refresh_own_session(&caller);
     }
     response
 }

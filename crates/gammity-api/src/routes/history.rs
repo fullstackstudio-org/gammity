@@ -11,8 +11,10 @@
 //! running config is replaced through the one path every change takes
 //! ([`gammity_config::ConfigStore::apply_mutation_as`]): checked against `If-Match`, hot
 //! applied with a change plan, audited (`config.restore`, with the revision it restores) and
-//! saved as a new version. A version that no longer validates (an older schema) can be viewed
-//! and compared as JSON; restoring it answers with the validation problems.
+//! saved as a new version. The two-factor authentication of the users (`users[].totp`) is
+//! not rolled back: users keep their current one (see `restoring`). A version that no longer
+//! validates (an older schema) can be viewed and compared as JSON; restoring it answers with
+//! the validation problems.
 
 #![allow(
     clippy::result_large_err,
@@ -280,7 +282,18 @@ fn restoring(
     loaded: Result<Config, Vec<ConfigProblem>>,
 ) -> impl FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static {
     move |config| match loaded {
-        Ok(restored) => {
+        Ok(mut restored) => {
+            // Second factors are not rolled back: a restore must not bring back recovery
+            // codes that were used or a secret that was replaced. Users of the running config
+            // keep their current `totp`; a restored user that no longer exists comes back
+            // without one.
+            for user in &mut restored.users {
+                user.totp = config
+                    .users
+                    .iter()
+                    .find(|u| u.name == user.name)
+                    .and_then(|u| u.totp.clone());
+            }
             *config = restored;
             Ok(())
         }

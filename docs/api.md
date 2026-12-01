@@ -19,7 +19,8 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
   every request, and they end at the next request once the user is removed, disabled or no longer allowed from the
   client address (after a config reload).
 - Wrong logins: after `auth.login_rate_limit` (5) failures within a minute, one client address gets 429 (with
-  `Retry-After`) for 60 seconds. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
+  `Retry-After`) for 60 seconds; IPv6 addresses count per /64. The password checks inside a session (`POST
+  /auth/password`, `POST /auth/2fa/disable`) have the same limit per user and address. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
   of failed logins are logged.
 - Initial passwords: a user with `must_change_password: true` (the default `admin` account, and a password set by
   an admin or by `gammity user reset-password` as temporary) logs in normally, but the session may only call
@@ -28,21 +29,32 @@ another address. Mutating requests and the WebSocket upgrade check `Origin` (sam
   as not logged in. The dashboard shows a "Set a new password" page. A password a user chooses for themselves
   must have at least 12 characters (a passphrase of a few words qualifies), must differ from the current one and
   must not be `gammity`, `admin` or the user name, case-insensitive (400 `weak_password` / `same_password`).
-  `MeInfo.default_password` is true while an account still has the password `gammity`; the dashboard shows a
-  banner and the log warns at every start. API tokens are never restricted.
+  `MeInfo.default_password` is true while an account still has the password `gammity` (shown to admins, and to
+  that account itself); the dashboard shows a banner and the log warns at every start. The default password is
+  only accepted from local networks (loopback, 10/8, 172.16/12, 192.168/16, link-local, IPv6 ULA `fc00::/7`); from
+  any other address it is answered like a wrong password and logged as a warning. API tokens are never
+  restricted.
+- Sessions end when the credentials of their user change: a session remembers a fingerprint of the password
+  hash, the TOTP secret and `must_change_password` from its login, and once any of them changed (the user, an
+  admin, `gammity user reset-password`/`reset-2fa`, an edit of the file, a restore) it answers 401. The session
+  that changed its own password or second factor stays logged in; every other session of the user ends. (So a
+  second login with the default password cannot wait until the owner set a new one.)
 - Two-factor authentication (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, one step of clock drift either
   way), optional per user: `POST /auth/2fa/setup` (dashboard session) answers `TwoFactorSetupInfo` (`secret` in
   base32, `otpauth_uri`, `qr_svg`, the QR code rendered by the server as SVG); nothing is stored until
   `POST /auth/2fa/confirm` `{ "code" }` proves it, which writes `users[].totp` (the secret and the SHA-256 of ten
   recovery codes) and answers the recovery codes once (`TwoFactorConfirmed`). `POST /auth/2fa/disable`
-  `{ "password" }` turns it off; an admin turns it off for another user with `POST /users/{name}/2fa/reset`
+  `{ "password", "code" }` (a current code or a recovery code) turns it off; an admin turns it off for another user with `POST /users/{name}/2fa/reset`
   (revision required), locally `gammity user reset-2fa <name>`. With 2FA, a login without `code` answers 401
   `two_factor_required` once the password is right (the usual two-step pattern: only somebody who knows the
   password learns that it is right), a wrong or used code 401 `invalid_code`. `code` is the 6-digit code of the
   app or a recovery code (`xxxx-xxxx-xxxx-xxxx`, any case, dashes optional), which is removed from the config when
   used (403 `config_read_only` while the config is read-only). A code is refused for the rest of its window once it
   was used (the last step per user is kept in memory, so right after a restart a code of the last minute could be
-  used once more). Wrong codes count towards the login rate limit like wrong passwords; a missing code does not.
+  used once more). Wrong codes count towards the login rate limit like wrong passwords; a missing code does not. After 10
+  wrong codes in a row for one account (from any addresses) its codes are refused for 5 minutes (429
+  `rate_limited`, an `auth.2fa_locked` audit record and a warning in the log). A restore of an older config
+  version keeps the current `users[].totp` (no used recovery codes come back).
   `auth.require_2fa` (`false`, `"admins"` or `"all"`; the stream role has no dashboard and is never concerned)
   makes it mandatory: a session of a concerned user without 2FA may only set it up (403
   `two_factor_setup_required` otherwise) and cannot turn it off (409 `two_factor_required`). The secret and the

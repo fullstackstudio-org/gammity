@@ -23,7 +23,11 @@ All notable changes to gammity are documented in this file. The format is based 
   config. `auth.require_2fa: false | "admins" | "all"`; admins reset another user's 2FA (`POST
   /users/{name}/2fa/reset`). Secrets and recovery code hashes are `***` in every config view. CLI for lock-outs:
   `gammity user reset-password <name>` (a temporary password, printed once) and `gammity user reset-2fa <name>`.
-  `must_change_password` is also settable when an admin creates a user or sets a password. See `docs/api.md`
+  `must_change_password` is also settable when an admin creates a user or sets a password. The default password
+  is only accepted from local networks. Sessions end when the password, the second factor or the forced change of
+  their user changes (the session that made the change stays). After 10 wrong codes in a row an account's codes
+  are refused for 5 minutes; in-session password checks are rate limited; IPv6 clients count per /64 for the
+  login limit. Turning 2FA off needs a code; a config restore keeps the current second factors. See `docs/api.md`
   (Authentication).
 
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps

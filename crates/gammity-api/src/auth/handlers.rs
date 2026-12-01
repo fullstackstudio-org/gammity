@@ -39,7 +39,16 @@ async fn me_info(api: &ApiState, principal: &Principal) -> MeInfo {
         .filter(|_| matches!(principal.via, Via::Session { .. }))
         .and_then(|name| active_user(&config, name));
     let two_factor_enabled = user.is_some_and(|u| u.totp.is_some());
+    let own_name = user.map(|u| u.name.clone());
     drop(config);
+    // Who still has the default password is for admins; anybody else only learns it about
+    // their own account.
+    let defaults = api.auth().default_password_users().await;
+    let default_password = if principal.role == gammity_config::model::Role::Admin {
+        !defaults.is_empty()
+    } else {
+        own_name.is_some_and(|n| defaults.contains(&n))
+    };
     MeInfo {
         user: principal.user.clone(),
         role: user_role(principal.role),
@@ -48,7 +57,7 @@ async fn me_info(api: &ApiState, principal: &Principal) -> MeInfo {
         must_change_password: principal.pending == Some(Pending::PasswordChange),
         two_factor_setup_required: principal.pending == Some(Pending::TwoFactorSetup),
         two_factor_enabled,
-        default_password: api.auth().default_password_in_use().await,
+        default_password,
     }
 }
 
@@ -174,17 +183,67 @@ pub(crate) async fn consume_recovery_code(
 }
 
 fn rate_limited(retry: std::time::Duration) -> Response {
-    let mut r = fail(
-        StatusCode::TOO_MANY_REQUESTS,
-        "rate_limited",
-        "too many failed logins; try again later",
-        &[],
-    );
+    rate_limited_with(retry, "too many failed logins; try again later")
+}
+
+fn rate_limited_with(retry: std::time::Duration, message: &str) -> Response {
+    let mut r = fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message, &[]);
     let secs = retry.as_secs().max(1).to_string();
     if let Ok(v) = HeaderValue::from_str(&secs) {
         r.headers_mut().insert(header::RETRY_AFTER, v);
     }
     r
+}
+
+/// The key of the in-session password checks of `user` from `ip`.
+pub(crate) type PasswordCheckKey = (String, std::net::IpAddr);
+
+/// Starts a password (or code) check inside a session: own password change, turning 2FA
+/// off. Limited like logins, per user and address bucket. On success the key and the
+/// reservation, to hand to `failure` or `success` of [`super::AuthState::password_limiter`].
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is a ready HTTP response handed straight back to axum"
+)]
+pub(crate) fn reserve_password_check(
+    api: &ApiState,
+    user: &str,
+    ip: Option<std::net::IpAddr>,
+) -> Result<(PasswordCheckKey, Instant), Response> {
+    let key = (
+        user.to_owned(),
+        super::rate_limit::bucket(
+            ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+        ),
+    );
+    let limit = api.config().config().auth.login_rate_limit;
+    match api
+        .auth()
+        .password_limiter()
+        .reserve(key.clone(), limit, Instant::now())
+    {
+        Ok(at) => Ok((key, at)),
+        Err(retry) => Err(rate_limited_with(
+            retry,
+            "too many wrong passwords or codes; try again later",
+        )),
+    }
+}
+
+/// Ends a check of [`reserve_password_check`]: a failure counts, a success clears the record.
+pub(crate) fn finish_password_check(
+    api: &ApiState,
+    key: PasswordCheckKey,
+    reserved: Instant,
+    passed: bool,
+) {
+    let limiter = api.auth().password_limiter();
+    if passed {
+        limiter.success(&key);
+    } else {
+        let limit = api.config().config().auth.login_rate_limit;
+        limiter.failure(key, limit, reserved, Instant::now());
+    }
 }
 
 pub(crate) async fn login(
@@ -197,8 +256,10 @@ pub(crate) async fn login(
 ) -> Response {
     let auth = api.auth().clone();
     let config = auth.config().config();
-    // Requests without a known address share one bucket.
-    let key = ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    // Requests without a known address share one bucket; IPv6 counts per /64.
+    let key = super::rate_limit::bucket(
+        ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+    );
     // The attempt counts from here on (see `rate_limit`), so parallel requests cannot all
     // pass while the password checks run.
     let limit = config.auth.login_rate_limit;
@@ -207,7 +268,7 @@ pub(crate) async fn login(
         Err(retry) => return rate_limited(retry),
     };
     let Ok(request) = serde_json::from_slice::<LoginRequest>(&body) else {
-        auth.limiter().release(key, reserved);
+        auth.limiter().release(&key, reserved);
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -219,7 +280,7 @@ pub(crate) async fn login(
         || request.password.len() > MAX_FIELD
         || request.code.as_ref().is_some_and(|c| c.len() > MAX_FIELD)
     {
-        auth.limiter().release(key, reserved);
+        auth.limiter().release(&key, reserved);
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -229,8 +290,19 @@ pub(crate) async fn login(
     }
     let user = active_user(&config, &request.user).filter(|u| allowed_from(&u.allow, ip));
     let hash = user.map(|u| u.password_hash.clone());
+    let default_password = request.password == super::DEFAULT_PASSWORD;
     let verified = password::verify(request.password, hash).await;
-    let Some(user) = user.filter(|_| verified).cloned() else {
+    // The default password only counts from a local network: an instance reachable from the
+    // internet must not be taken over with it before its owner changed it.
+    let remote_default = verified && default_password && !ip.is_some_and(super::is_local_network);
+    if remote_default {
+        tracing::warn!(
+            client = ?ip,
+            "login with the default password refused: it is only accepted from local networks \
+             (loopback, private and link-local addresses); change it from there first"
+        );
+    }
+    let Some(user) = user.filter(|_| verified && !remote_default).cloned() else {
         auth.limiter().failure(key, limit, reserved, Instant::now());
         // Neither the name nor the password is logged: users mistype one for the other.
         tracing::info!(client = ?ip, "failed login");
@@ -243,11 +315,20 @@ pub(crate) async fn login(
         );
     };
     drop(config);
+    if let Some(retry) = auth.codes_locked(&user.name)
+        && user.totp.is_some()
+    {
+        auth.limiter().release(&key, reserved);
+        return rate_limited_with(
+            retry,
+            "too many wrong codes for this account; try again later",
+        );
+    }
     match second_factor(&api, &user, request.code.as_deref()).await {
         SecondFactor::Passed => {}
         SecondFactor::Missing => {
             // Not a failed attempt: the client asks for the code and sends both again.
-            auth.limiter().release(key, reserved);
+            auth.limiter().release(&key, reserved);
             return fail(
                 StatusCode::UNAUTHORIZED,
                 "two_factor_required",
@@ -259,6 +340,16 @@ pub(crate) async fn login(
             auth.limiter().failure(key, limit, reserved, Instant::now());
             tracing::info!(user = %user.name, client = ?ip, "failed login: wrong second factor");
             api.audit().login_failed(&user.name, ip);
+            if auth.code_failed(&user.name) {
+                tracing::warn!(
+                    user = %user.name,
+                    client = ?ip,
+                    "too many wrong second-factor codes: the codes of the account are refused \
+                     for {} minutes",
+                    super::CODE_LOCK.as_secs() / 60
+                );
+                api.audit().two_factor_locked(&user.name, ip);
+            }
             return fail(
                 StatusCode::UNAUTHORIZED,
                 "invalid_code",
@@ -267,7 +358,7 @@ pub(crate) async fn login(
             );
         }
         SecondFactor::Unavailable => {
-            auth.limiter().release(key, reserved);
+            auth.limiter().release(&key, reserved);
             return fail(
                 StatusCode::FORBIDDEN,
                 "config_read_only",
@@ -277,9 +368,16 @@ pub(crate) async fn login(
             );
         }
     }
-    auth.limiter().success(key);
+    auth.limiter().success(&key);
+    if user.totp.is_some() {
+        auth.code_passed(&user.name);
+    }
     let ttl = auth.session_ttl();
-    let Some(login) = auth.sessions().create(&user.name, ttl, Instant::now()) else {
+    let fingerprint = super::credential_fingerprint(&user);
+    let Some(login) = auth
+        .sessions()
+        .create(&user.name, fingerprint, ttl, Instant::now())
+    else {
         return fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

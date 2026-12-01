@@ -27,7 +27,7 @@ use gammity_config::{MutationError, Revision};
 
 use super::mutate;
 use crate::ApiState;
-use crate::auth::{Principal, Via, password};
+use crate::auth::{ClientIp, Principal, Via, password};
 use crate::dto::{
     ChangePasswordRequest, CreateUserRequest, SetPasswordRequest, UpdateUserRequest, UserInfo,
     UserWrite,
@@ -230,6 +230,7 @@ pub(crate) async fn create(
 /// `PUT /users/{name}`: changes role, enabled, allow and/or the password (all optional).
 pub(crate) async fn update(
     State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -251,7 +252,7 @@ pub(crate) async fn update(
         None => None,
     };
     let target = name.clone();
-    mutate::run(
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -273,9 +274,22 @@ pub(crate) async fn update(
             }
             keeps_an_admin(config)
         },
-        user_write(name),
+        user_write(name.clone()),
     )
-    .await
+    .await;
+    refresh_if_own(&api, principal.as_deref(), &name, &response);
+    response
+}
+
+/// An admin who changed their own credentials through the user routes stays logged in in
+/// this session (every other session of the user ends).
+fn refresh_if_own(api: &ApiState, principal: Option<&Principal>, name: &str, response: &Response) {
+    if let Some(p) = principal
+        && response.status().is_success()
+        && p.user.as_deref() == Some(name)
+    {
+        api.auth().refresh_own_session(p);
+    }
 }
 
 /// `DELETE /users/{name}`.
@@ -313,6 +327,7 @@ pub(crate) async fn delete(
 /// `POST /users/{name}/password`: an admin sets a user's password.
 pub(crate) async fn set_password(
     State(api): State<ApiState>,
+    principal: Option<Extension<Principal>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -329,7 +344,7 @@ pub(crate) async fn set_password(
         Err(r) => return r,
     };
     let target = name.clone();
-    mutate::run(
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -338,9 +353,11 @@ pub(crate) async fn set_password(
             user.must_change_password = req.must_change_password.unwrap_or(false);
             Ok(())
         },
-        user_write(name),
+        user_write(name.clone()),
     )
-    .await
+    .await;
+    refresh_if_own(&api, principal.as_deref(), &name, &response);
+    response
 }
 
 /// `POST /auth/password`: a logged-in user changes their own password, proving the current
@@ -351,15 +368,18 @@ pub(crate) async fn set_password(
 pub(crate) async fn change_own(
     State(api): State<ApiState>,
     principal: Option<Extension<Principal>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let user = match principal {
-        Some(Extension(Principal {
-            user: Some(user),
-            via: Via::Session { .. },
-            ..
-        })) => user,
+    let (user, caller) = match principal {
+        Some(Extension(
+            p @ Principal {
+                user: Some(_),
+                via: Via::Session { .. },
+                ..
+            },
+        )) => (p.user.clone().unwrap_or_default(), p),
         _ => {
             return bad_request(
                 "only a user logged in to the dashboard can change their own password",
@@ -389,9 +409,14 @@ pub(crate) async fn change_own(
     };
     let revision = revision.unwrap_or_else(|| api.config().revision().as_str().to_owned());
     drop(config);
-    if req.current_password.len() > MAX_PASSWORD
-        || !password::verify(req.current_password.clone(), Some(stored.clone())).await
-    {
+    let (key, reserved) = match crate::auth::handlers::reserve_password_check(&api, &user, ip) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let right = req.current_password.len() <= MAX_PASSWORD
+        && password::verify(req.current_password.clone(), Some(stored.clone())).await;
+    crate::auth::handlers::finish_password_check(&api, key, reserved, right);
+    if !right {
         return fail(
             StatusCode::FORBIDDEN,
             "wrong_password",
@@ -407,7 +432,7 @@ pub(crate) async fn change_own(
         Err(r) => return r,
     };
     let name = user.clone();
-    mutate::run(
+    let response = mutate::run(
         &api,
         revision,
         move |config| {
@@ -426,5 +451,10 @@ pub(crate) async fn change_own(
         },
         user_write(name),
     )
-    .await
+    .await;
+    // This session stays logged in; every other session of the user ends.
+    if response.status().is_success() {
+        api.auth().refresh_own_session(&caller);
+    }
+    response
 }

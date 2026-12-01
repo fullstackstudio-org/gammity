@@ -26,7 +26,11 @@
 //!   token.
 //! - Sessions are checked against the *current* config on every request: a user that was
 //!   removed, disabled or whose `allow` list no longer contains the client loses access at
-//!   the next request after a reload; [`AuthState::prune`] also frees their memory.
+//!   the next request after a reload; [`AuthState::prune`] also frees their memory. A session
+//!   also ends once its user's credentials changed since its login ([`credential_fingerprint`]),
+//!   except the session that changed them itself.
+//! - The default password is only accepted from local networks ([`is_local_network`]); wrong
+//!   second-factor codes are also limited per user ([`MAX_CODE_FAILURES`]).
 //! - There is no anonymous access. A config without users gets the default account
 //!   [`DEFAULT_USER`] / [`DEFAULT_PASSWORD`] at the first start (written by `gammity run`);
 //!   while a config has no users at all the API and the UI additionally only serve loopback
@@ -73,6 +77,11 @@ pub const DEFAULT_PASSWORD: &str = "gammity";
 const ENROLMENT_TTL: Duration = Duration::from_secs(600);
 /// Upper bound of remembered entries per in-memory table (setups, used codes, hash checks).
 const MAX_ENTRIES: usize = 10_000;
+/// Consecutive wrong second-factor codes of one user (from any address) before the user's
+/// codes are refused for [`CODE_LOCK`].
+pub const MAX_CODE_FAILURES: u32 = 10;
+/// How long the codes of a user are refused after [`MAX_CODE_FAILURES`].
+pub const CODE_LOCK: Duration = Duration::from_secs(300);
 
 /// How a request was authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +180,40 @@ pub fn pending_of(config: &Config, user: &User) -> Option<Pending> {
     }
 }
 
+/// The credential fingerprint of a user: SHA-256 over the password hash, the TOTP secret
+/// (or its absence) and `must_change_password`. A session keeps the fingerprint of its login;
+/// when any of these changes, by whoever, the session ends (see [`session`]). The recovery
+/// codes are not part of it, so using one does not end other sessions.
+#[must_use]
+pub fn credential_fingerprint(user: &User) -> [u8; 32] {
+    let mut data = Vec::with_capacity(160);
+    data.extend_from_slice(user.password_hash.as_bytes());
+    data.push(0);
+    match &user.totp {
+        Some(t) => {
+            data.push(1);
+            data.extend_from_slice(t.secret.raw().as_bytes());
+        }
+        None => data.push(0),
+    }
+    data.push(0);
+    data.push(u8::from(user.must_change_password));
+    crypto::sha256(&data)
+}
+
+/// Whether `ip` is on a local network: loopback, private IPv4 (RFC 1918), link-local or an
+/// IPv6 unique local address. The default password is only accepted from such addresses.
+#[must_use]
+pub fn is_local_network(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 /// The client address of a request (after trusted-proxy handling), stored as a request
 /// extension by the guard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +252,8 @@ struct TwoFactorState {
     /// step or an earlier one is refused (replay). In memory only: after a restart a code
     /// that was used in the last minute could be used once more.
     used_steps: HashMap<String, u64>,
+    /// Consecutive wrong codes per user, and until when the user's codes are refused.
+    failed_codes: HashMap<String, (u32, Option<Instant>)>,
 }
 
 #[derive(Debug)]
@@ -216,6 +261,9 @@ struct Inner {
     config: ConfigStore,
     sessions: session::SessionStore,
     limiter: rate_limit::LoginLimiter,
+    /// Password checks inside a session (own password change, turning 2FA off), per user
+    /// and address bucket.
+    password_limiter: rate_limit::LoginLimiter<(String, IpAddr)>,
     two_factor: Mutex<TwoFactorState>,
     /// Whether a password hash is one of [`DEFAULT_PASSWORD`] (argon2 is slow, so every
     /// hash is checked once).
@@ -242,6 +290,7 @@ impl AuthState {
                 config,
                 sessions: session::SessionStore::default(),
                 limiter: rate_limit::LoginLimiter::default(),
+                password_limiter: rate_limit::LoginLimiter::default(),
                 two_factor: Mutex::new(TwoFactorState::default()),
                 default_hashes: Mutex::new(HashMap::new()),
             }),
@@ -254,6 +303,10 @@ impl AuthState {
 
     pub(crate) fn limiter(&self) -> &rate_limit::LoginLimiter {
         &self.inner.limiter
+    }
+
+    pub(crate) fn password_limiter(&self) -> &rate_limit::LoginLimiter<(String, IpAddr)> {
+        &self.inner.password_limiter
     }
 
     pub(crate) fn config(&self) -> &ConfigStore {
@@ -303,7 +356,8 @@ impl AuthState {
     /// cookie, checked against the current config. `Ok(None)` without (valid) credentials;
     /// an invalid Bearer token is an error so scripts learn about it. A session that still
     /// has to change its password or set up two-factor authentication comes back with
-    /// [`Principal::pending`] set.
+    /// [`Principal::pending`] set. A session whose user changed credentials since it started
+    /// ([`credential_fingerprint`]) is ended.
     pub fn identify(
         &self,
         headers: &HeaderMap,
@@ -333,6 +387,10 @@ impl AuthState {
             return Ok(None);
         };
         match active_user(&config, &session.user) {
+            Some(user) if credential_fingerprint(user) != session.fingerprint => {
+                self.inner.sessions.remove(token);
+                Ok(None)
+            }
             Some(user) if allowed_from(&user.allow, ip) => Ok(Some(Principal {
                 user: Some(user.name.clone()),
                 role: user.role,
@@ -380,7 +438,9 @@ impl AuthState {
                     .peek(token, Instant::now())
                     .is_some_and(|s| {
                         active_user(&config, &s.user).is_some_and(|u| {
-                            u.role == principal.role && pending_of(&config, u).is_none()
+                            u.role == principal.role
+                                && pending_of(&config, u).is_none()
+                                && credential_fingerprint(u) == s.fingerprint
                         })
                     })
             }
@@ -393,7 +453,10 @@ impl AuthState {
         let config = self.inner.config.config();
         self.inner
             .sessions
-            .retain(Instant::now(), |user| active_user(&config, user).is_some());
+            .retain(Instant::now(), |user, fingerprint| {
+                active_user(&config, user)
+                    .is_some_and(|u| credential_fingerprint(u) == *fingerprint)
+            });
         let mut state = lock(&self.inner.two_factor);
         state
             .enrolments
@@ -422,15 +485,15 @@ impl AuthState {
         );
     }
 
-    /// The secret of the started setup of `user` when `code` is valid for it; the setup
-    /// ends and the step counts as used. `Err(true)` when there is no (live) setup,
-    /// `Err(false)` for a wrong code.
-    pub(crate) fn confirm_enrolment(
+    /// The secret of the started setup of `user` and the step of `code` when `code` is valid
+    /// for it. Nothing changes yet: [`Self::finish_enrolment`] ends the setup once the secret
+    /// is stored. `Err(true)` when there is no (live) setup, `Err(false)` for a wrong code.
+    pub(crate) fn check_enrolment(
         &self,
         user: &str,
         code: &str,
         now_step: u64,
-    ) -> Result<Vec<u8>, bool> {
+    ) -> Result<(Vec<u8>, u64), bool> {
         let mut state = lock(&self.inner.two_factor);
         let live = state
             .enrolments
@@ -443,10 +506,69 @@ impl AuthState {
         let Some(step) = totp::verify(&enrolment.secret, code, now_step, None) else {
             return Err(false);
         };
-        let secret = enrolment.secret.to_vec();
+        Ok((enrolment.secret.to_vec(), step))
+    }
+
+    /// Ends the setup of `user` after its secret was stored; the confirming step counts as
+    /// used.
+    pub(crate) fn finish_enrolment(&self, user: &str, step: u64) {
+        let mut state = lock(&self.inner.two_factor);
         state.enrolments.remove(user);
         record_step(&mut state, user, step);
-        Ok(secret)
+    }
+
+    /// `Some(retry_after)` while the second-factor codes of `user` are refused after too
+    /// many wrong ones.
+    pub(crate) fn codes_locked(&self, user: &str) -> Option<Duration> {
+        let now = Instant::now();
+        lock(&self.inner.two_factor)
+            .failed_codes
+            .get(user)
+            .and_then(|(_, until)| *until)
+            .filter(|until| *until > now)
+            .map(|until| until - now)
+    }
+
+    /// Counts a wrong code of `user`; true when this one locked the user's codes.
+    pub(crate) fn code_failed(&self, user: &str) -> bool {
+        let mut state = lock(&self.inner.two_factor);
+        if state.failed_codes.len() >= MAX_ENTRIES && !state.failed_codes.contains_key(user) {
+            let now = Instant::now();
+            state
+                .failed_codes
+                .retain(|_, (_, until)| until.is_some_and(|u| u > now));
+        }
+        let entry = state
+            .failed_codes
+            .entry(user.to_owned())
+            .or_insert((0, None));
+        entry.0 += 1;
+        if entry.0 >= MAX_CODE_FAILURES {
+            *entry = (0, Some(Instant::now() + CODE_LOCK));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A correct code of `user` clears the count of wrong ones.
+    pub(crate) fn code_passed(&self, user: &str) {
+        lock(&self.inner.two_factor).failed_codes.remove(user);
+    }
+
+    /// After the caller changed their own credentials (and the change is stored), their
+    /// session gets the new fingerprint so it stays logged in; every other session of the
+    /// user ends.
+    pub(crate) fn refresh_own_session(&self, principal: &Principal) {
+        let (Via::Session { token, .. }, Some(name)) = (&principal.via, &principal.user) else {
+            return;
+        };
+        let config = self.inner.config.config();
+        if let Some(user) = active_user(&config, name) {
+            self.inner
+                .sessions
+                .set_fingerprint(token, credential_fingerprint(user));
+        }
     }
 
     /// Checks a TOTP `code` of `user` against `key` and, when valid and not used before,
@@ -470,20 +592,21 @@ impl AuthState {
         state.enrolments.remove(user);
     }
 
-    /// Whether an enabled user still has to replace the initial [`DEFAULT_PASSWORD`]: a
-    /// user flagged `must_change_password` whose hash verifies the default password. Each
-    /// hash is verified once and remembered.
-    pub async fn default_password_in_use(&self) -> bool {
-        let candidates: Vec<String> = self
+    /// The enabled users that still have to replace the initial [`DEFAULT_PASSWORD`]: users
+    /// flagged `must_change_password` whose hash verifies the default password. Each hash is
+    /// verified once and remembered.
+    pub async fn default_password_users(&self) -> Vec<String> {
+        let candidates: Vec<(String, String)> = self
             .inner
             .config
             .config()
             .users
             .iter()
             .filter(|u| u.enabled && u.must_change_password)
-            .map(|u| u.password_hash.clone())
+            .map(|u| (u.name.clone(), u.password_hash.clone()))
             .collect();
-        for hash in candidates {
+        let mut found = Vec::new();
+        for (name, hash) in candidates {
             let known = lock(&self.inner.default_hashes).get(&hash).copied();
             let is_default = match known {
                 Some(v) => v,
@@ -498,10 +621,10 @@ impl AuthState {
                 }
             };
             if is_default {
-                return true;
+                found.push(name);
             }
         }
-        false
+        found
     }
 }
 

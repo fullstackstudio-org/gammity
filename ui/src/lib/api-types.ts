@@ -4739,6 +4739,8 @@ export interface TwoFactorConfirmed {
 
 /** `POST /auth/2fa/disable` request body. */
 export interface TwoFactorDisableRequest {
+  /** A current code of the authenticator app, or a recovery code. */
+  code: string;
   /** The current password. */
   password: string;
 }

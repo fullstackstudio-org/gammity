@@ -199,8 +199,11 @@ config that has **no users at all**, it writes the account `admin` with the pass
    keep the ten recovery codes). `auth.require_2fa: "admins"` or `"all"` makes it mandatory.
 
 While an account still has the password `gammity`, every start logs a warning and the dashboard shows a banner.
-Anybody who reaches the dashboard before you can use the default password too, so change it right after the
-first start, or bind the listener to `127.0.0.1` until then.
+The default password is only accepted from local networks (loopback, private IPv4 such as 10.x, 172.16-31.x and
+192.168.x, link-local and IPv6 unique local addresses); from anywhere else the login fails like a wrong password
+and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0.1`, for the first time. Anybody
+on that network who reaches the dashboard before you can use it too, so change it right after the first start.
+A password change ends every other session of the account.
 
 A read-only config (`--read-only-config` or `settings.config_writable: false`) gets no default account: the new
 password could never be stored there. gammity logs a warning; add a user to the file yourself (`gammity
@@ -214,7 +217,7 @@ sudo -u gammity gammity user reset-2fa admin -c /etc/gammity/gammity.json       
 ```
 
 Both edit the config file like the API does (validated, written atomically, a new config version); the running
-server reloads it. The temporary password must be changed at the next sign-in. With
+server reloads it and ends the sessions of that user. The temporary password must be changed at the next sign-in. With
 `settings.config_writable: false` they refuse; edit the file by hand there.
 
 ## Updating

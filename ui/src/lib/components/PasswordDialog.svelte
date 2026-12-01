@@ -29,6 +29,7 @@
   let twoFactor = $state<boolean | null>(null);
   let enrolling = $state(false);
   let disablePassword = $state('');
+  let disableCode = $state('');
   let tfaError = $state<string | null>(null);
 
   async function loadTwoFactor() {
@@ -45,6 +46,7 @@
       error = null;
       enrolling = false;
       disablePassword = '';
+      disableCode = '';
       tfaError = null;
       if (!forced) void loadTwoFactor();
     }
@@ -96,12 +98,16 @@
     tfaError = null;
     busy = true;
     try {
-      await api.post('/auth/2fa/disable', { password: disablePassword });
+      await api.post('/auth/2fa/disable', { password: disablePassword, code: disableCode.trim() });
       toasts.show('ok', 'Two-factor authentication is off.');
       disablePassword = '';
+      disableCode = '';
       await loadTwoFactor();
     } catch (e) {
       if (e instanceof ApiFailure && e.code === 'wrong_password') tfaError = 'The password is not correct.';
+      else if (e instanceof ApiFailure && e.code === 'invalid_code')
+        tfaError = 'The code is not correct or was used already.';
+      else if (e instanceof ApiFailure && e.status === 429) tfaError = 'Too many attempts. Wait a minute and try again.';
       else if (e instanceof ApiFailure && e.code === 'two_factor_required')
         tfaError = 'This server requires two-factor authentication for your account.';
       else tfaError = errorText(e);
@@ -174,7 +180,16 @@
             <span>Password, to turn it off</span>
             <input class="field" type="password" autocomplete="current-password" bind:value={disablePassword} />
           </label>
-          <button type="button" class="btn" disabled={busy || disablePassword === ''} onclick={() => void disableTwoFactor()}>
+          <label class="lbl">
+            <span>Code from the app (or a recovery code)</span>
+            <input class="field" inputmode="numeric" autocomplete="one-time-code" bind:value={disableCode} />
+          </label>
+          <button
+            type="button"
+            class="btn"
+            disabled={busy || disablePassword === '' || disableCode.trim() === ''}
+            onclick={() => void disableTwoFactor()}
+          >
             Turn off
           </button>
         </div>

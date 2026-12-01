@@ -310,6 +310,20 @@ impl AuditLog {
         self.record(&record);
     }
 
+    /// Records that the second-factor codes of `user` are refused for a while after too many
+    /// wrong ones (from any address; `ip` is the last one).
+    pub fn two_factor_locked(&self, user: &str, ip: Option<IpAddr>) {
+        let who = Who {
+            actor: AuditActor::System,
+            name: None,
+            role: None,
+            ip,
+        };
+        let mut record = AuditRecord::new(&who, "auth.2fa_locked", unix_ms(SystemTime::now()));
+        record.target = Some(user.to_owned());
+        self.record(&record);
+    }
+
     /// Records a refused login with the name that was tried (never the password): at most
     /// one record per address per minute, so a password guesser cannot fill the log.
     pub fn login_failed(&self, attempted: &str, ip: Option<IpAddr>) {

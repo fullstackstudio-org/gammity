@@ -515,6 +515,32 @@ impl Validator {
             }
         }
 
+        // Users who must set up 2FA store it in the config: impossible while it is read-only.
+        if !c.settings.config_writable {
+            let missing: Vec<&str> = c
+                .users
+                .iter()
+                .filter(|u| {
+                    u.enabled
+                        && u.totp.is_none()
+                        && u.role != crate::model::Role::Stream
+                        && a.require_2fa.applies_to(u.role)
+                })
+                .map(|u| u.name.as_str())
+                .collect();
+            if !missing.is_empty() {
+                self.warn(
+                    "auth.require_2fa",
+                    format!(
+                        "the configuration is read-only (settings.config_writable: false), so \
+                         these users cannot set up the two-factor authentication they need and \
+                         can only log in to set it up: {}",
+                        missing.join(", ")
+                    ),
+                );
+            }
+        }
+
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, t) in c.api_tokens.iter().enumerate() {
             let base = format!("api_tokens[{i}]");

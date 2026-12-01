@@ -66,7 +66,7 @@ pub enum Require2fa {
     Off,
     /// Users with the admin role (JSON `"admins"`).
     Admins,
-    /// Every user (JSON `"all"`).
+    /// Every user with dashboard access (JSON `"all"`; not the stream role).
     All,
 }
 
@@ -77,7 +77,8 @@ impl Require2fa {
         match self {
             Self::Off => false,
             Self::Admins => role == Role::Admin,
-            Self::All => true,
+            // The stream role has no dashboard to set it up in.
+            Self::All => role != Role::Stream,
         }
     }
 }

@@ -825,6 +825,46 @@ fn users_need_unique_names_and_argon2id_hashes() {
 }
 
 #[test]
+fn totp_secrets_recovery_codes_and_require_2fa_are_checked() {
+    let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g";
+    let mut c = base();
+    c["users"] = json!([
+        { "name": "a", "password_hash": hash, "role": "admin",
+          "totp": { "secret": "not base32!", "recovery_codes": ["abc"] } },
+        { "name": "b", "password_hash": hash, "role": "admin",
+          "totp": { "secret": "MZXW6" } }
+    ]);
+    assert_error(&c, "users[0].totp.secret", "base32");
+    assert_error(&c, "users[0].totp.recovery_codes[0]", "SHA-256");
+    assert_error(&c, "users[1].totp.secret", "16 bytes");
+    c["users"] = json!([
+        { "name": "a", "password_hash": hash, "role": "admin",
+          "totp": { "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "recovery_codes": ["a".repeat(64)] } },
+        { "name": "o", "password_hash": hash, "role": "operator" },
+        { "name": "v", "password_hash": hash, "role": "stream" }
+    ]);
+    assert_valid(&c);
+    // A read-only config cannot store the 2FA that require_2fa asks for: a warning naming the
+    // users concerned (never the stream role).
+    c["auth"] = json!({ "require_2fa": "all" });
+    c["settings"] = json!({ "config_writable": false });
+    assert_warning(&c, "auth.require_2fa", "o");
+    let w = warnings(&c);
+    let text = &w
+        .iter()
+        .find(|i| i.path == "auth.require_2fa")
+        .unwrap()
+        .message;
+    assert_eq!(text.rsplit(": ").next(), Some("o"), "{text}");
+    c["auth"] = json!({ "require_2fa": true });
+    let text = c.to_string();
+    assert!(
+        gammity_config::load_str(&text).is_err(),
+        "true is not a value of require_2fa"
+    );
+}
+
+#[test]
 fn api_tokens_need_a_sha256_hex_hash() {
     let mut c = base();
     c["api_tokens"] = json!([{ "name": "ci", "token_hash": "abc", "role": "observer" }]);

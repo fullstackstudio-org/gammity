@@ -15616,13 +15616,18 @@
       "additionalProperties": false,
       "description": "`POST /auth/2fa/disable` request body.",
       "properties": {
+        "code": {
+          "description": "A current code of the authenticator app, or a recovery code.",
+          "type": "string"
+        },
         "password": {
           "description": "The current password.",
           "type": "string"
         }
       },
       "required": [
-        "password"
+        "password",
+        "code"
       ],
       "type": "object"
     },

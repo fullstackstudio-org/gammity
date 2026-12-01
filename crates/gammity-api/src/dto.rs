@@ -2246,6 +2246,8 @@ pub struct TwoFactorConfirmed {
 pub struct TwoFactorDisableRequest {
     /// The current password.
     pub password: String,
+    /// A current code of the authenticator app, or a recovery code.
+    pub code: String,
 }
 
 /// A dashboard user as `GET /users` shows it (never the password hash).

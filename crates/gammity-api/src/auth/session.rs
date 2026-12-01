@@ -4,6 +4,12 @@
 //! dump or a timing difference in the map lookup reveals nothing usable. Each session has its
 //! own CSRF token (sent by the UI in `X-CSRF-Token` on mutating requests). The lifetime is
 //! sliding: every authenticated request extends it by `auth.session_ttl_s`.
+//!
+//! Each session also remembers the credential fingerprint of its user at login (see
+//! [`super::credential_fingerprint`]): once the password, the second factor or the forced
+//! password change of the user changed (by whoever: the user, an admin, the CLI, an edit of
+//! the file, a restore), the session no longer counts. The session that made the change itself
+//! gets the new fingerprint ([`SessionStore::set_fingerprint`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -21,6 +27,8 @@ pub struct LoginSession {
     pub user: String,
     /// CSRF token of this session.
     pub csrf: String,
+    /// Credential fingerprint of the user when the session started (or last re-issued).
+    pub fingerprint: [u8; 32],
     expires: Instant,
     created: Instant,
 }
@@ -46,7 +54,13 @@ impl SessionStore {
     }
 
     /// Creates a session for `user`. `None` when the OS has no randomness.
-    pub fn create(&self, user: &str, ttl: Duration, now: Instant) -> Option<NewLogin> {
+    pub fn create(
+        &self,
+        user: &str,
+        fingerprint: [u8; 32],
+        ttl: Duration,
+        now: Instant,
+    ) -> Option<NewLogin> {
         let token = random_hex(32)?;
         let csrf = random_hex(32)?;
         let mut map = self.lock();
@@ -63,6 +77,7 @@ impl SessionStore {
             LoginSession {
                 user: user.to_owned(),
                 csrf: csrf.clone(),
+                fingerprint,
                 expires: now + ttl,
                 created: now,
             },
@@ -101,14 +116,23 @@ impl SessionStore {
         self.lock().remove(&sha256(token.as_bytes())).is_some()
     }
 
+    /// Gives the session of `token` a new credential fingerprint (its user changed their own
+    /// credentials and stays logged in).
+    pub fn set_fingerprint(&self, token: &str, fingerprint: [u8; 32]) {
+        if let Some(s) = self.lock().get_mut(&sha256(token.as_bytes())) {
+            s.fingerprint = fingerprint;
+        }
+    }
+
     /// Ends every session of `user`.
     pub fn remove_user(&self, user: &str) {
         self.lock().retain(|_, s| s.user != user);
     }
 
-    /// Keeps only live sessions whose user passes `keep`.
-    pub fn retain(&self, now: Instant, mut keep: impl FnMut(&str) -> bool) {
-        self.lock().retain(|_, s| s.expires > now && keep(&s.user));
+    /// Keeps only live sessions whose user and fingerprint pass `keep`.
+    pub fn retain(&self, now: Instant, mut keep: impl FnMut(&str, &[u8; 32]) -> bool) {
+        self.lock()
+            .retain(|_, s| s.expires > now && keep(&s.user, &s.fingerprint));
     }
 
     /// Number of stored sessions (including expired ones not yet purged).
@@ -128,7 +152,7 @@ mod tests {
         let store = SessionStore::default();
         let ttl = Duration::from_secs(10);
         let t0 = Instant::now();
-        let login = store.create("ann", ttl, t0).unwrap();
+        let login = store.create("ann", [0; 32], ttl, t0).unwrap();
         assert_eq!(login.token.len(), 64);
         let s = store
             .touch(&login.token, ttl, t0 + Duration::from_secs(8))
@@ -149,7 +173,7 @@ mod tests {
         );
         assert_eq!(store.len(), 0);
 
-        let login = store.create("bob", ttl, t0).unwrap();
+        let login = store.create("bob", [0; 32], ttl, t0).unwrap();
         assert!(store.touch("wrong", ttl, t0).is_none());
         assert!(store.remove(&login.token));
         assert!(store.touch(&login.token, ttl, t0).is_none());
@@ -160,9 +184,9 @@ mod tests {
         let store = SessionStore::default();
         let ttl = Duration::from_secs(10);
         let now = Instant::now();
-        let a = store.create("ann", ttl, now).unwrap();
-        let b = store.create("bob", ttl, now).unwrap();
-        store.retain(now, |u| u == "bob");
+        let a = store.create("ann", [0; 32], ttl, now).unwrap();
+        let b = store.create("bob", [0; 32], ttl, now).unwrap();
+        store.retain(now, |u, _| u == "bob");
         assert!(store.touch(&a.token, ttl, now).is_none());
         assert!(store.touch(&b.token, ttl, now).is_some());
     }
