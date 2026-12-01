@@ -539,7 +539,7 @@ async fn ffmpeg_hls_from_two_lossy_origins_merges_into_a_clean_stream() {
     assert!(pts.len() > 200, "only {} pictures came out", pts.len());
     // Decode order with B-frames is not monotonic in PTS; the spread of a window of pictures
     // is: no second of pictures may be missing.
-    let mut sorted = pts.clone();
+    let mut sorted = pts;
     sorted.sort_unstable();
     for w in sorted.windows(2) {
         assert!(
