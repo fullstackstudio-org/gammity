@@ -9,6 +9,19 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
+  release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
+  one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them
+  after a reboot (`/etc/sysctl.d/91-gammity-tune.conf`, the unit `gammity-tune.service` that runs before
+  `gammity.service`, and a `LimitNOFILE` drop-in); `uninstall` and `restore` put the exact previous values back from
+  `/var/lib/gammity-tune/backup-<timestamp>`. It sets socket buffers (64 MiB maxima, `udp_mem` scaled to RAM),
+  `netdev_max_backlog` and budget, `fq` and `bbr` when the modules exist, a loose `rp_filter` (`--rp-filter`), the
+  IGMP version on request (`--igmp`), `nf_conntrack_max` when conntrack is loaded, file limits, the CPU governor and
+  the NIC ring sizes, and with `--irq-affinity` the interrupts of NICs and DVB cards. Only settings that exist on the
+  running kernel are touched; `--dry-run` shows what would be done. `scripts/tune-sandbox-test.sh` runs it against
+  a fake `/proc` and `/sys` (`TUNE_SYSROOT`) in CI, together with shellcheck.
+- Quick start documentation (`docs/quick-start/`): installing, the dashboard, a first stream, media addresses,
+  updating, managing the service, backup and restore, hardware requirements and the system tune.
 - Dashboard: DRM without editing JSON (Settings, DRM). The page lists the key providers of `drm.providers[]` with
   their type, state, last answer and counters (`GET /api/v1/drm/providers`), and a Test button per provider
   (`POST /api/v1/drm/providers/{id}/test`) that says whether a usable key and which systems came back; Save & test

@@ -343,7 +343,8 @@ sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t veth -n 20 -m txti
 `gammity doctor net` looks at the host the datapath runs on and tells you which settings hold delivery back. It is
 read-only (it never changes a setting), works without root (what it cannot read is reported as `skipped`, with the
 reason) and does not need a running gammity. Run it on the machine that carries the streams, as the user that
-runs gammity, ideally while the load is on, because the drop counters it reads run since boot.
+runs gammity, ideally while the load is on, because the drop counters it reads run since boot. To apply what it
+recommends, with a backup you can restore, use `packaging/tune.sh` ([System tune](quick-start/tune.md)).
 
 ```sh
 gammity doctor net                       # text report

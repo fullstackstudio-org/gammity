@@ -39,7 +39,7 @@ the GitHub release. Nothing else needs to be done by hand.
   (`git tag -f`, `git push -f origin vX.Y.Z`) and push again.
 - **Build**: static musl binaries for x86_64 and aarch64 with the dashboard embedded, checked with `ldd` and
   `gammity version`.
-- **Publish**: `SHA256SUMS` over the tarballs and bare binaries, signed with minisign as `SHA256SUMS.minisig`
+- **Publish**: `SHA256SUMS` over the tarballs, bare binaries and `tune.sh` (the host tuning script, also in the tarballs), signed with minisign as `SHA256SUMS.minisig`
   with the trusted comment `gammity vX.Y.Z SHA256SUMS`. The secret key is the repository secret
   `MINISIGN_SECRET_KEY` (an unencrypted minisign secret key); it is written to a private temporary file for the
   signing step only. The signature is then verified against `packaging/minisign.pub` (the key embedded in the
