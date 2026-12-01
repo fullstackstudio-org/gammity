@@ -538,8 +538,11 @@ minutes). The unit tests of `gammity-dvr` (quick tier) cover hole computation, c
 index; a recording archive whose hole is filled byte for byte while its recorder keeps writing; a restart that
 finishes a half-done repair without duplicates; an upstream missing part of or all of the range; a refused share, an
 unreachable and a busy upstream; a paused and a removed archive; a locally deleted range; a refused import backing
-off; a crash at every step of an import's placement; and a property test of sequence numbers and archive order over
-random outage patterns on both sides.
+off; a crash at every step of an import's placement; a hole while the stream was off air (recorder attached); an
+unfillable hole that is never looked up; a range deleted during a download (refused at the placement); and a property
+test of sequence numbers and archive order over random outages and off-air pauses on our side and two upstreams with
+outages of their own, the second one coming up between passes, ending with nothing fillable left open
+(`PROPTEST_CASES` raises its 24 cases).
 
 ### The link in the dashboard (`ui/e2e/link.spec.ts`, `crates/gammity/tests/link.rs`)
 

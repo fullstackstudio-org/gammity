@@ -633,6 +633,15 @@ pub(crate) fn place_parts(
         ));
     }
     let dir = dir_guard.clone();
+    // Checked here, under the lock, not only when the work was planned: a `DELETE ?before=`
+    // meanwhile must not be undone.
+    if let Some(floor) = read_floor(&dir)
+        && first.start_unix_ms < floor
+    {
+        return Err(invalid(format!(
+            "extent {name} starts before the copy floor (a range deleted here)"
+        )));
+    }
     let paths = extent_paths(&dir, name);
     {
         let idx = read(&shared.index);

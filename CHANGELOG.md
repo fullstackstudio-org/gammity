@@ -93,7 +93,15 @@ All notable changes to gammity are documented in this file. The format is based 
   `GET /streams/{id}/dvr` shows `sync.state`, `holes`, `pending`, `repaired` and `segments`; metric
   `gammity_dvr_repair_holes`. Readers ignore the gap flag of the first segment after an imported extent (the hole it
   marked is filled), so a repaired archive is one range again. A placement whose directory sync fails after its index
-  is in place now enters the extent table (nothing can be placed beside it).
+  is in place now enters the extent table (nothing can be placed beside it). The recorder now also reserves a
+  sequence number per second of a pause while the stream is off air (not only at a restart), and that pause no longer
+  stops a repair (a separate idle flag beside the operator's pause). Imports are numbered by time, so gaps left inside
+  an import stay fillable from another upstream; holes without free numbers are reported as `unfillable` and never
+  looked up; holes no upstream covers are looked up again after 5 min (doubling to 1 h). The copy floor is checked
+  again at every placement (mirror too), and the mirror no longer plans extents that start below it. Imported segments
+  must start with a TS sync byte, part files carry a hash of the upstream's records, and parts of waiting holes are
+  kept. The link's extent list is read page by page when it is truncated, and a switch between `mirror` and `repair`
+  waits for the old worker to stop.
 - DVR mirror over the gammity link (task 15L.9). `streams[].dvr.sync.mode: "mirror"` keeps a byte-identical,
   crash-safe copy of an upstream's archive and serves catch-up from it like from a recorded archive (encryption,
   thumbnails and the programme list included), also while the upstream is down; no recorder runs for such a stream.

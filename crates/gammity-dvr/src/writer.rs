@@ -6,8 +6,9 @@
 //!   increasing (a clock stepping backwards is clamped).
 //! - `sequence` is an archive counter that never restarts: `stream.json` holds a high-water
 //!   mark, bumped in steps of [`HWM_STEP`] before any sequence at or above it is used, so a
-//!   crash never reuses a number. At every start the counter also jumps by the downtime in
-//!   seconds.
+//!   crash never reuses a number. At every start, and after every hole while the writer stays
+//!   open (off air, paused), the counter also jumps by the downtime in seconds (numbers a
+//!   gap repair can fill in later).
 //! - A segment gets the gap flag when segments were dropped before it, the recorder was down,
 //!   or its start is more than the gap tolerance after the end of the previous one.
 //!
@@ -160,6 +161,17 @@ impl ArchiveWriter {
             .is_some_and(|end| start.saturating_sub(end) > self.cfg.gap_tolerance_ms);
         if self.pending_gap || time_gap {
             f |= flags::GAP_BEFORE;
+        }
+        if time_gap
+            && !self.first_after_open
+            && !self.pending_gap
+            && let Some(end) = self.last_end_ms
+        {
+            // A hole while the writer stayed open (the stream went off air, the archive was
+            // paused): numbers are reserved for it as at a restart (AD-17), so a repair can
+            // fill it later. (Dropped segments have their numbers skipped already.)
+            let secs = u64::try_from(start.saturating_sub(end) / 1000).unwrap_or(0);
+            self.next_seq = self.next_seq.saturating_add(secs);
         }
 
         if self

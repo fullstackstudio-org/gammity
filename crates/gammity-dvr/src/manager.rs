@@ -185,6 +185,8 @@ struct Fault {
 struct Status {
     enabled: bool,
     user_paused: bool,
+    /// Paused by the recorder because the stream is off air ([`DvrManager::set_idle`]).
+    idle: bool,
     pressure: bool,
     fault: Option<Fault>,
     last_error: Option<String>,
@@ -230,6 +232,7 @@ impl Archive {
             status: Mutex::new(Status {
                 enabled: true,
                 user_paused: false,
+                idle: false,
                 pressure: false,
                 fault: None,
                 last_error: None,
@@ -245,7 +248,7 @@ impl Archive {
         let st = lock(&self.status);
         if st.removed || !st.enabled {
             ArchiveState::Disabled
-        } else if st.user_paused || (st.pressure && on_full == OnFull::Pause) {
+        } else if st.user_paused || st.idle || (st.pressure && on_full == OnFull::Pause) {
             ArchiveState::Paused
         } else if st.pressure {
             ArchiveState::DiskFull
@@ -518,6 +521,18 @@ impl DvrManager {
         Ok(())
     }
 
+    /// Pauses or resumes an archive whose stream is off air (the recorder's own pause; shown as
+    /// `paused` like the operator's, but a gap repair keeps working meanwhile: the archive
+    /// can still take imports into its past).
+    pub fn set_idle(&self, name: &str, idle: bool) -> Result<(), DvrError> {
+        let a = self.get(name)?;
+        lock(&a.status).idle = idle;
+        if idle {
+            enqueue(&self.inner, &a, Item::CloseExtent);
+        }
+        Ok(())
+    }
+
     /// A reader of archive `name`.
     #[must_use]
     pub fn reader(&self, name: &str) -> Option<ArchiveReader> {
@@ -560,8 +575,10 @@ impl DvrManager {
     pub fn delete_before(&self, name: &str, before_ms: i64) -> Result<(usize, u64), DvrError> {
         let a = self.get(name)?;
         // A mirrored archive must not copy the deleted range back in: the mirror keeps the
-        // time as a floor it never copies below.
-        let dir = read(&a.shared.dir);
+        // time as a floor it never copies below (so does a repair). Under the write lock of
+        // the directory: a placement holds the read lock from its floor check to its end, so
+        // none slips in between the floor and the deletion.
+        let dir = write(&a.shared.dir);
         if dir.join(crate::sync::mirror::PART_DIR).is_dir() {
             crate::sync::mirror::store_floor(&dir, before_ms)?;
         }
@@ -892,9 +909,9 @@ impl MirrorArchive {
         self.inner.closing.load(Ordering::Acquire) || lock(&self.archive.status).removed
     }
 
-    /// Whether the mirror may write now: what stops a recorder stops it too (removed,
-    /// shutting down, disabled, paused by the operator, disk pressure, also with
-    /// `on_full: pause`).
+    /// Whether the mirror (or the repair) may write now: what stops a recorder stops it too
+    /// (removed, shutting down, disabled, paused by the operator, disk pressure, also with
+    /// `on_full: pause`). The recorder's own pause while its stream is off air does not.
     #[must_use]
     pub fn may_write(&self) -> bool {
         if self.inner.closing.load(Ordering::Acquire) {
@@ -1092,7 +1109,7 @@ fn handle(inner: &Inner, a: &Archive, item: Item) {
 
 fn mode(inner: &Inner, a: &Archive, now: i64) -> Mode {
     let st = lock(&a.status);
-    if st.removed || !st.enabled || st.user_paused {
+    if st.removed || !st.enabled || st.user_paused || st.idle {
         return Mode::Skip(false);
     }
     if st.pressure {

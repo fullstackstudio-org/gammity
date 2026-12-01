@@ -163,6 +163,7 @@ pub fn add_remote(
         diverged: None,
         holes: None,
         pending: None,
+        unfillable: None,
         repaired: None,
         segments: None,
     });
@@ -230,6 +231,7 @@ pub fn add_repair(info: &mut StreamDvrInfo, status: Option<&gammity_dvr::sync::R
     sync.error = s.last_error.clone();
     sync.holes = Some(s.holes);
     sync.pending = Some(s.pending);
+    sync.unfillable = Some(s.unfillable);
     sync.repaired = Some(s.repaired);
     sync.segments = Some(s.segments);
 }

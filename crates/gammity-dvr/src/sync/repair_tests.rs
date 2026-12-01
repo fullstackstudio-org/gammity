@@ -17,8 +17,9 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::format::flags;
 use crate::index::ArchiveShared;
+use crate::sync::mirror_tests::segment;
 use crate::sync::mirror_tests::{FakeSource, Fixed, SEG_MS, T0, Upstream, wait_for};
-use crate::testing::{FakeClock, TempDir, load_shared, segment};
+use crate::testing::{FakeClock, TempDir, load_shared};
 use crate::writer::{ArchiveWriter, WriterConfig};
 use crate::{ArchiveHandle, DvrConfig, DvrManager, RetentionConfig, StatvfsFreeSpace};
 
@@ -122,19 +123,64 @@ fn clipping_keeps_whole_segments_inside_the_hole() {
     assert!(clip(&[seal], &b).is_empty());
 }
 
+fn pieces_of(recs: &[Record]) -> Vec<Piece> {
+    recs.iter()
+        .map(|r| Piece {
+            upstream_extent: 10,
+            record: *r,
+        })
+        .collect()
+}
+
 #[test]
-fn numbers_come_from_the_top_of_the_free_block_and_leave_one_free() {
-    // After an outage the recorder went on at 10_100; before it the last number was 50.
-    assert_eq!(assign(5, 50, 10_100, false), Some((10_094, 5)));
-    // Continuing an earlier import: right after it.
-    assert_eq!(assign(5, 10_094, 10_100, true), Some((10_095, 4)));
+fn numbers_follow_time_and_leave_one_free() {
+    // Our data before the hole end at 10 s with number 50; after a 60 s outage the recorder
+    // went on at 50 + 1 + 60 = 111. Upstream segments of 2 s from 10 s on, two runs with a
+    // 10 s gap of the upstream's own between them.
+    let mut recs: Vec<Record> = (0..5)
+        .map(|i| rec(500 + i, 10_000 + i as i64 * 2000, 2000, 0))
+        .collect();
+    recs.extend((0..5).map(|i| rec(600 + i, 30_000 + i as i64 * 2000, 2000, 0)));
+    let n = number(&pieces_of(&recs), 50, 10_000, 111, 2000);
+    // Each run starts at 51 + its seconds after 10 s: 51 and 71.
+    assert_eq!(n, vec![51, 52, 53, 54, 55, 71, 72, 73, 74, 75]);
+    // The gap between the runs keeps free numbers (56..70) for a later import.
+    // Near the end the numbers are lowered so that every segment gets one and one stays free.
+    let late: Vec<Record> = (0..5)
+        .map(|i| rec(700 + i, 66_000 + i as i64 * 2000, 2000, 0))
+        .collect();
+    let n = number(&pieces_of(&late), 50, 10_000, 111, 2000);
+    assert_eq!(n, vec![105, 106, 107, 108, 109]);
+    assert!(n.iter().all(|x| *x <= 109));
+    // A run that continues an earlier import right away follows its last number.
+    let n = number(&pieces_of(&recs[..2]), 50, 9_900, 111, 2000);
+    assert_eq!(n, vec![51, 52]);
     // Too few numbers: as far as they go, still one free before the next.
-    assert_eq!(assign(10, 50, 55, false), Some((51, 3)));
-    // Nothing free (no restart in the hole: the numbers are consecutive).
-    assert_eq!(assign(3, 50, 51, false), None);
-    assert_eq!(assign(3, 50, 52, false), None);
-    assert_eq!(assign(3, 60, 50, false), None);
-    assert_eq!(assign(0, 50, 10_100, false), None);
+    assert_eq!(
+        number(&pieces_of(&recs), 50, 10_000, 55, 2000),
+        vec![51, 52, 53]
+    );
+    // Nothing free (no restart or pause in the hole: the numbers are consecutive).
+    assert!(number(&pieces_of(&recs), 50, 10_000, 51, 2000).is_empty());
+    assert!(number(&pieces_of(&recs), 50, 10_000, 52, 2000).is_empty());
+    assert!(number(&pieces_of(&recs), 60, 10_000, 50, 2000).is_empty());
+    assert!(number(&[], 50, 10_000, 111, 2000).is_empty());
+    // A hole knows whether it has room.
+    let a = info(100, 0, 10_000, 1, 50);
+    assert!(
+        Hole {
+            prev: a,
+            next: info(200, 70_000, 80_000, 111, 120)
+        }
+        .fillable()
+    );
+    assert!(
+        !Hole {
+            prev: a,
+            next: info(200, 70_000, 80_000, 52, 60)
+        }
+        .fillable()
+    );
 }
 
 #[test]
@@ -152,7 +198,7 @@ fn renumbering_marks_the_joins_and_upstream_restarts() {
         record: *r,
     })
     .collect();
-    let out = renumber(&pieces, 70);
+    let out = renumber(&pieces, &[70, 71, 72]);
     assert_eq!(
         out.iter().map(|r| r.sequence).collect::<Vec<_>>(),
         vec![70, 71, 72]
@@ -163,7 +209,8 @@ fn renumbering_marks_the_joins_and_upstream_restarts() {
     assert_eq!(out[1].start_unix_ms, 12_000);
     // Also a continuation of an earlier import starts a discontinuity (that one may have come
     // from another upstream).
-    let out = renumber(&pieces[1..2], 70);
+    let out = renumber(&pieces[1..2], &[70]);
+    assert_eq!(out.len(), 1);
     assert_eq!(out[0].flags, flags::DISCONTINUITY);
 }
 
@@ -470,8 +517,11 @@ async fn a_recording_archive_gets_its_hole_filled_from_the_upstream() {
     assert!(segs[k + 15].discontinuity && !segs[k + 15].gap_before);
     // The imported extents are flagged and lie under the numbers the recorder skipped.
     assert!(r.reader.extents().iter().any(ExtentInfo::imported));
-    assert!(imported[0].sequence > before[9].0 && imported[14].sequence < before[10].0);
-    assert_eq!(imported[14].sequence + 2, before[10].0);
+    assert!(imported[0].sequence > before[9].0 && imported[14].sequence + 1 < before[10].0);
+    // By time: the first one 0 s after our data before the hole (it overlaps them), then one
+    // number per segment.
+    assert_eq!(imported[0].sequence, before[9].0 + 1);
+    assert_eq!(imported[14].sequence, before[9].0 + 15);
     // A second pass finds nothing to do.
     assert_eq!(r.worker.pass().await, Outcome::Calm);
     assert_eq!(r.status().segments, 15);
@@ -856,12 +906,137 @@ async fn a_crash_at_every_step_of_an_import_leaves_nothing_or_the_whole_extent()
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hole_while_the_stream_was_off_air_is_repaired() {
+    let tmp = TempDir::new("repair-offair");
+    let up = upstream_with(&tmp, 40, 0, |_| false);
+    let clock = FakeClock::new(T0);
+    let m = manager_at(&tmp.path().join("local"), &clock);
+    let mut rec = Recorder::new(&m, &clock, 0);
+    rec.record(0..10);
+    // The stream goes off air: the recorder pauses the archive and stays attached.
+    m.set_idle("m", true).expect("idle");
+    rec.handle.as_ref().expect("handle").flush().expect("flush");
+    let r = worker(&m, vec![FakeSource::new(&up, "a")], &clock, None);
+    // The repair keeps working while the archive is idle (nothing to fill yet).
+    assert_eq!(r.worker.pass().await, Outcome::Calm);
+    assert_eq!(r.status().state, RepairState::Complete);
+    m.set_idle("m", false).expect("resume");
+    rec.record(25..30);
+    rec.stop();
+    let ext = r.reader.extents();
+    assert!(
+        ext.len() >= 2 && ext[1].first_seq > ext[0].last_seq + 2,
+        "{ext:?}"
+    );
+    assert_eq!(r.worker.pass().await, Outcome::Calm);
+    let s = r.status();
+    assert_eq!(
+        (s.state, s.holes, s.repaired),
+        (RepairState::Complete, 0, 1),
+        "{s:?}"
+    );
+    check_archive(&r.reader, &up.reader());
+    assert_eq!(r.reader.ranges().expect("ranges").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfillable_hole_is_never_looked_up() {
+    let tmp = TempDir::new("repair-unfillable");
+    let up = upstream_with(&tmp, 40, 0, |_| false);
+    let root = tmp.path().join("local");
+    // Written by an old writer that did not reserve numbers for a pause: consecutive numbers
+    // on both sides of the hole.
+    {
+        let shared = load_shared(&root.join("m"), "m");
+        let mut w = ArchiveWriter::open(Arc::clone(&shared), WriterConfig::default(), wall(0, 0))
+            .expect("open");
+        for i in 0..5 {
+            w.write(&seg(i), wall(i, 0), wall(i, 0)).expect("write");
+        }
+        w.close().expect("close");
+        let mut w = ArchiveWriter::open(Arc::clone(&shared), WriterConfig::default(), wall(5, 0))
+            .expect("open");
+        for i in 20..25 {
+            w.write(&seg(i), wall(i, 0), wall(i, 0)).expect("write");
+        }
+        w.close().expect("close");
+    }
+    let clock = FakeClock::new(wall(30, 0));
+    let m = manager_at(&root, &clock);
+    let src = FakeSource::new(&up, "a");
+    let lists = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let c = Arc::clone(&lists);
+    *src.list_hook.lock().expect("lock") = Some(Box::new(move |_| {
+        c.fetch_add(1, Ordering::SeqCst);
+    }));
+    let r = worker(&m, vec![src], &clock, None);
+    assert!(!holes(&r.reader.extents(), None, 2000)[0].fillable());
+    assert_eq!(r.worker.pass().await, Outcome::Calm);
+    let s = r.status();
+    assert_eq!(
+        (s.state, s.holes, s.unfillable, s.pending),
+        (RepairState::Complete, 1, 1, 0),
+        "{s:?}"
+    );
+    assert_eq!(s.open(), 0);
+    assert!(s.last_error.is_some_and(|e| e.contains("cannot be filled")));
+    assert_eq!(lists.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_range_deleted_during_an_import_is_refused_at_the_placement() {
+    let tmp = TempDir::new("repair-floor-race");
+    let up = upstream_with(&tmp, 40, 0, |_| false);
+    let clock = FakeClock::new(T0);
+    let m = manager_at(&tmp.path().join("local"), &clock);
+    let mut rec = Recorder::new(&m, &clock, 0);
+    rec.record(0..5);
+    rec.stop();
+    rec.record(10..15);
+    rec.stop();
+    rec.record(25..30);
+    rec.stop();
+    let src = FakeSource::new(&up, "a");
+    // While the data of the first import are downloaded, the operator deletes everything
+    // before slot 12.
+    let m2 = Arc::clone(&m);
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *src.hook.lock().expect("lock") = Some(Box::new(move |_, file| {
+        if file == ExtentFile::Data && !once.swap(true, Ordering::SeqCst) {
+            m2.delete_before("m", wall(12, 0)).expect("delete");
+        }
+        None
+    }));
+    let r = worker(&m, vec![src], &clock, None);
+    r.worker.pass().await;
+    // Nothing below the floor came in.
+    assert!(
+        all_segments(&r.reader)
+            .iter()
+            .all(|(m, _, imp)| !imp || m.start_ms >= wall(12, 0)),
+        "{:?}",
+        r.reader.extents()
+    );
+    check_archive(&r.reader, &up.reader());
+}
+
 // ---- the property test -----------------------------------------------------------------------
 
-/// Writes archive `m` below `root` directly with [`ArchiveWriter`]s: slot `i` is recorded
-/// unless `down[i]`; every outage ends with a recorder restart (the counter jumps by the
-/// downtime). Extents roll every `roll_s` seconds.
-fn write_local(root: &Path, down: &[bool], offset_ms: i64, roll_s: i64) {
+/// What the local recorder does in a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// Records it.
+    Up,
+    /// Is down (the outage ends with a restart).
+    Restart,
+    /// Is paused because the stream is off air (the writer stays open; the extent is closed).
+    Pause,
+}
+
+/// Writes archive `m` below `root` directly with [`ArchiveWriter`]s, slot by slot. Extents
+/// roll every `roll_s` seconds.
+fn write_local(root: &Path, slots: &[Slot], offset_ms: i64, roll_s: i64) {
     let dir = root.join("m");
     let shared: Arc<ArchiveShared> = load_shared(&dir, "m");
     let cfg = WriterConfig {
@@ -872,22 +1047,30 @@ fn write_local(root: &Path, down: &[bool], offset_ms: i64, roll_s: i64) {
         ..WriterConfig::default()
     };
     let mut w: Option<ArchiveWriter> = None;
-    for (i, d) in down.iter().enumerate() {
+    for (i, s) in slots.iter().enumerate() {
         let i = i as u64;
         let at = wall(i, offset_ms);
-        if *d {
-            if let Some(x) = w.take() {
-                x.close().expect("close");
+        match s {
+            Slot::Restart => {
+                if let Some(x) = w.take() {
+                    x.close().expect("close");
+                }
             }
-            continue;
+            Slot::Pause => {
+                if let Some(x) = w.as_mut() {
+                    x.close_extent().expect("close extent");
+                }
+            }
+            Slot::Up => {
+                if w.is_none() {
+                    w = Some(ArchiveWriter::open(Arc::clone(&shared), cfg, at).expect("open"));
+                }
+                w.as_mut()
+                    .expect("writer")
+                    .write(&seg(i), at, at)
+                    .expect("write");
+            }
         }
-        if w.is_none() {
-            w = Some(ArchiveWriter::open(Arc::clone(&shared), cfg, at).expect("open"));
-        }
-        w.as_mut()
-            .expect("writer")
-            .write(&seg(i), at, at)
-            .expect("write");
     }
     if let Some(x) = w.take() {
         x.close().expect("close");
@@ -905,37 +1088,100 @@ fn local_records(r: &ArchiveReader) -> Vec<(ExtentInfo, Vec<Record>)> {
         .collect()
 }
 
-fn outages(n: usize) -> impl Strategy<Value = Vec<bool>> {
-    // Runs of up to 12 slots up or down, always starting and ending with data.
-    proptest::collection::vec((1usize..12, 1usize..12), 1..5).prop_map(move |runs| {
+/// Runs of slots up and down (of either kind), always starting and ending with data.
+fn slots(n: usize) -> impl Strategy<Value = Vec<Slot>> {
+    proptest::collection::vec((1usize..12, 1usize..12, any::<bool>()), 1..5).prop_map(move |runs| {
         let mut v = Vec::new();
-        for (on, off) in runs {
-            v.extend(std::iter::repeat_n(false, on));
-            v.extend(std::iter::repeat_n(true, off));
+        for (on, off, pause) in runs {
+            v.extend(std::iter::repeat_n(Slot::Up, on));
+            let kind = if pause { Slot::Pause } else { Slot::Restart };
+            v.extend(std::iter::repeat_n(kind, off));
         }
-        v.extend(std::iter::repeat_n(false, 3));
+        v.extend(std::iter::repeat_n(Slot::Up, 3));
         v.truncate(n);
         v
     })
 }
 
+/// Outage patterns of an upstream.
+fn outages(n: usize) -> impl Strategy<Value = Vec<bool>> {
+    slots(n).prop_map(|v| v.into_iter().map(|s| s != Slot::Up).collect())
+}
+
+/// The cases of the property test (`PROPTEST_CASES` raises them).
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(24)
+}
+
+/// After the passes: no remaining hole that an upstream could fill.
+fn assert_nothing_fillable(after: &[(ExtentInfo, Vec<Record>)], ups: &[Vec<Record>]) {
+    let ext: Vec<ExtentInfo> = after.iter().map(|(e, _)| *e).collect();
+    for h in holes(&ext, None, 2000) {
+        let prev = after.iter().find(|(e, _)| *e == h.prev).expect("prev");
+        let b = Bounds {
+            prev_end_ms: h.from_ms(),
+            prev_last_start_ms: prev.1.last().expect("record").start_unix_ms,
+            next_start_ms: h.to_ms(),
+            next_end_ms: h.next.end_ms,
+            lower_ms: None,
+        };
+        for up in ups {
+            let fits: Vec<Piece> = clip(up, &b)
+                .into_iter()
+                .map(|r| Piece {
+                    upstream_extent: 0,
+                    record: r,
+                })
+                .collect();
+            let n = number(&fits, h.prev.last_seq, h.from_ms(), h.next.first_seq, 2000);
+            assert!(
+                n.is_empty(),
+                "an unrepaired hole {h:?}: {} upstream segments fit, {} numbers free",
+                fits.len(),
+                n.len()
+            );
+        }
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(), ..ProptestConfig::default() })]
 
     #[test]
     fn sequences_stay_increasing_over_random_outages(
-        local_down in outages(60),
+        local in slots(60),
         up_down in outages(60),
+        up2_down in outages(60),
         offset in 0i64..2000,
         roll_s in 6i64..30,
     ) {
         let tmp = TempDir::new("repair-prop");
-        let n = local_down.len() as u64;
-        // The upstream has outages of its own (only at other times than ours, sometimes the
-        // same).
+        let n = local.len() as u64;
+        // Two upstreams with outages of their own; the second one only comes up after the
+        // first passes (an upstream that filled its own gap meanwhile, or a new one).
         let up = upstream_with(&tmp, n + 5, 0, |i| up_down.get(i as usize).copied().unwrap_or(false));
+        let up2 = Upstream::new_at(&tmp, SEG_LEN, "up2", T0 + 333);
+        {
+            let mut i = 0;
+            while i < n + 5 {
+                if up2_down.get(i as usize).copied().unwrap_or(false) {
+                    let mut k = 0;
+                    while i < n + 5 && up2_down.get(i as usize).copied().unwrap_or(false) {
+                        k += 1;
+                        i += 1;
+                    }
+                    up2.crash_and_restart(0, k as i64 * SEG_MS);
+                } else {
+                    up2.write(1);
+                    i += 1;
+                }
+            }
+        }
         let root = tmp.path().join("local");
-        write_local(&root, &local_down, offset, roll_s);
+        write_local(&root, &local, offset, roll_s);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -944,37 +1190,48 @@ proptest! {
         rt.block_on(async {
             let clock = FakeClock::new(wall(n + 10, 0));
             let m = manager_at(&root, &clock);
-            let r = worker(&m, vec![FakeSource::new(&up, "a")], &clock, None);
+            let s1 = FakeSource::new(&up, "a");
+            let s2 = FakeSource::new(&up2, "b");
+            s2.down.store(true, Ordering::SeqCst);
+            let r = worker(&m, vec![Arc::clone(&s1), Arc::clone(&s2)], &clock, None);
             let own_before = local_records(&r.reader);
             r.worker.pass().await;
             r.worker.pass().await;
-            let after = local_records(&r.reader);
             check_archive(&r.reader, &up.reader());
-            // Our own extents are all there, unchanged.
-            let own_after: Vec<_> = after.iter().filter(|(e, _)| !e.imported()).cloned().collect();
-            assert_eq!(own_after, own_before);
-            // Nothing an upstream has is left in a hole that has numbers free.
             let up_recs: Vec<Record> = local_records(&up.reader())
                 .into_iter()
                 .flat_map(|(_, r)| r)
                 .collect();
-            let ext: Vec<ExtentInfo> = after.iter().map(|(e, _)| *e).collect();
-            for h in holes(&ext, None, 2000) {
-                let prev = after.iter().find(|(e, _)| *e == h.prev).expect("prev");
-                let b = Bounds {
-                    prev_end_ms: h.from_ms(),
-                    prev_last_start_ms: prev.1.last().expect("record").start_unix_ms,
-                    next_start_ms: h.to_ms(),
-                    next_end_ms: h.next.end_ms,
-                    lower_ms: None,
-                };
-                let fits = clip(&up_recs, &b);
-                assert!(
-                    fits.is_empty() || assign(fits.len(), h.prev.last_seq, h.next.first_seq, false).is_none(),
-                    "an unrepaired hole {h:?}: {} upstream segments fit",
-                    fits.len()
-                );
+            assert_nothing_fillable(&local_records(&r.reader), std::slice::from_ref(&up_recs));
+            // The second upstream comes up: what it has goes into the gaps the first one left.
+            s2.down.store(false, Ordering::SeqCst);
+            for _ in 0..4 {
+                r.worker.pass().await;
             }
+            let after = local_records(&r.reader);
+            // Every import is one of the two upstreams' segments, byte for byte.
+            let segs = all_segments(&r.reader);
+            for w in segs.windows(2) {
+                assert!(w[1].0.start_ms > w[0].0.start_ms && w[1].0.sequence > w[0].0.sequence);
+            }
+            for (meta, data, imported) in &segs {
+                if !imported {
+                    continue;
+                }
+                let from = [up.reader(), up2.reader()].into_iter().find_map(|u| {
+                    let m = u.segment_at(meta.start_ms).expect("lookup")?;
+                    Some(u.read(&m).expect("read").expect("data"))
+                });
+                assert_eq!(from.as_ref(), Some(data), "segment at {}", meta.start_ms);
+            }
+            // Our own extents are all there, unchanged.
+            let own_after: Vec<_> = after.iter().filter(|(e, _)| !e.imported()).cloned().collect();
+            assert_eq!(own_after, own_before);
+            let up2_recs: Vec<Record> = local_records(&up2.reader())
+                .into_iter()
+                .flat_map(|(_, r)| r)
+                .collect();
+            assert_nothing_fillable(&after, &[up_recs, up2_recs]);
         });
     }
 }

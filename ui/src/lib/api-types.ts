@@ -1343,7 +1343,7 @@ export interface DvrSyncInfo {
   /** For `mirror` and `repair`: the last problem. */
   error?: string | null;
   /** For `repair`: holes of the local archive after the last pass (gaps between two
-   * recorded periods, including ones no upstream covers). */
+   * recorded periods: pending, unfillable and the ones no upstream covers). */
   holes?: number | null;
   /** For `mirror`: how far the copy is behind the upstream's newest data, in seconds. */
   lag_s?: number | null;
@@ -1362,6 +1362,9 @@ export interface DvrSyncInfo {
    * repair does (`starting`, `repairing`, `complete`, `pending`, `not_shared`,
    * `unavailable`, `paused` or `error`). */
   state?: string | null;
+  /** For `repair`: of those, the holes without a free sequence number (the recorder neither
+   * restarted nor paused in them); never looked up. */
+  unfillable?: number | null;
 }
 
 /** One set of catch-up URLs (paths relative to a play listener). */

@@ -913,7 +913,14 @@ impl MirrorWorker {
                 NO_TAIL => None,
                 t => Some(t),
             };
-            let all_jobs = plan(&self.reader.extents(), &list, keep, tail);
+            // An extent that starts below the floor would bring part of the deleted range
+            // back: the placement refuses it, so it is not planned.
+            let listed: Vec<RemoteExtent> = list
+                .iter()
+                .filter(|e| floor.is_none_or(|f| e.start_ms >= f))
+                .cloned()
+                .collect();
+            let all_jobs = plan(&self.reader.extents(), &listed, keep, tail);
             let behind: u64 = all_jobs.iter().map(Job::bytes).sum();
             self.remove_stale_parts(&all_jobs).await;
             let jobs: Vec<Job> = {

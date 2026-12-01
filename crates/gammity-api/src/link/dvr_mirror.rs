@@ -107,21 +107,43 @@ impl ExtentSource for LinkExtentSource {
         from_ms: Option<i64>,
         to_ms: Option<i64>,
     ) -> Result<Vec<RemoteExtent>, SourceError> {
-        let (status, body) = self
-            .api
-            .dvr_extents(
-                &self.at,
-                from_ms.map(|m| m.div_euclid(1000)),
-                to_ms.map(|m| (m + 999).div_euclid(1000)),
-            )
-            .await
-            .map_err(|e| source_error(&e))?;
-        if status != 200 {
-            return Err(status_error(status));
+        // A truncated answer holds the newest extents of the window: older ones are asked
+        // for page by page (`to` = the start of the oldest one so far), at most
+        // `MAX_PAGES` pages.
+        const MAX_PAGES: usize = 16;
+        let mut out: Vec<RemoteExtent> = Vec::new();
+        let mut to = to_ms;
+        for _ in 0..MAX_PAGES {
+            let (status, body) = self
+                .api
+                .dvr_extents(
+                    &self.at,
+                    from_ms.map(|m| m.div_euclid(1000)),
+                    to.map(|m| (m + 999).div_euclid(1000)),
+                )
+                .await
+                .map_err(|e| source_error(&e))?;
+            if status != 200 {
+                return Err(status_error(status));
+            }
+            let page = serde_json::from_slice::<ExtentList>(&body)
+                .map_err(|e| SourceError::Unavailable(format!("invalid extent list: {e}")))?;
+            let oldest = out.first().map(|e| e.start_ms);
+            let mut older: Vec<RemoteExtent> = page
+                .extents
+                .into_iter()
+                .filter(|e| oldest.is_none_or(|o| e.start_ms < o))
+                .collect();
+            let next_to = older.first().map(|e| e.start_ms);
+            let more = page.truncated && !older.is_empty();
+            older.append(&mut out);
+            out = older;
+            if !more {
+                break;
+            }
+            to = next_to;
         }
-        serde_json::from_slice::<ExtentList>(&body)
-            .map(|l| l.extents)
-            .map_err(|e| SourceError::Unavailable(format!("invalid extent list: {e}")))
+        Ok(out)
     }
 
     async fn read(
@@ -390,11 +412,14 @@ impl DvrMirrors {
                     (Status::Mirror(_), true) | (Status::Repair(_), false)
                 )
             });
-            let keep = same_kind && !r.done.load(std::sync::atomic::Ordering::Acquire);
-            if !keep {
+            let done = r.done.load(std::sync::atomic::Ordering::Acquire);
+            if !same_kind || done {
                 r.cancel.cancel();
             }
-            keep
+            // After a switch between mirror and repair the old worker stays in the table until
+            // it is done, so the other kind never starts beside it on the same archive.
+            let switching = !same_kind && wanted.contains_key(id.as_str());
+            if same_kind { !done } else { switching && !done }
         });
         let Some(manager) = dvr.get() else {
             return;

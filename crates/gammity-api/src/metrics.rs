@@ -432,7 +432,7 @@ fn render_dvr_sync(
     );
     let mut holes = gauge(
         "gammity_dvr_repair_holes",
-        "Holes of a repaired archive after the last pass; state pending: the ones an upstream covers that are not filled yet.",
+        "Holes of a repaired archive after the last pass, by state: pending (an upstream covers them, not filled yet), unfillable (no free sequence numbers), open (no upstream covers them now).",
     );
     for (stream, s) in mirrors {
         let l = [("stream", stream.as_str())];
@@ -443,10 +443,14 @@ fn render_dvr_sync(
     }
     for (stream, s) in repairs {
         bytes.add(&[("stream", stream.as_str())], s.bytes_total);
-        holes.add(&[("stream", stream.as_str()), ("state", "open")], s.holes);
+        holes.add(&[("stream", stream.as_str()), ("state", "open")], s.open());
         holes.add(
             &[("stream", stream.as_str()), ("state", "pending")],
             s.pending,
+        );
+        holes.add(
+            &[("stream", stream.as_str()), ("state", "unfillable")],
+            s.unfillable,
         );
     }
     for family in [&lag, &bytes, &holes] {

@@ -168,7 +168,9 @@ Playlists:
 
 - Ranges snap outward to segment boundaries: the segment that contains `from` is the first one listed.
 - `EXT-X-MEDIA-SEQUENCE` is the archive sequence number of the first listed segment. Archive numbers never restart,
-  so the sequence of a sliding playlist only grows.
+  so the sequence of a sliding playlist only grows. After every outage and every pause while the stream was off air
+  the numbers jump by the length of the hole in seconds (AD-17's reservation), which leaves room for a gap repair
+  (`sync.mode: "repair"`) to fill the hole later.
 - `EXT-X-PROGRAM-DATE-TIME` is on the first segment and after every discontinuity: players and tools can map every
   segment to wall-clock time.
 - `EXT-X-DISCONTINUITY` marks every gap (the stream was off air, gammity was stopped, segments were dropped) and every
@@ -267,7 +269,10 @@ down) from an upstream that recorded the same stream (it needs the upstream's `d
 
 Shortly after the start and then every minute the repair compares the archive with the upstream's and copies the
 upstream's segments that fit into each hole into new local extents (flagged *imported*), under sequence numbers the
-recorder left free at its restart; the joins are discontinuities in the playlists. Two servers that record the same
+recorder left free at its restart; the joins are discontinuities in the playlists. Imports insert segments into the
+past: a live sliding playlist whose window holds the hole gets them in the middle of its window, and its
+`EXT-X-DISCONTINUITY-SEQUENCE` rises by one when the hole lies just before the window (strict HLS clients may log it;
+players go on). Two servers that record the same
 source and name each other this way keep each other complete. Until a hole is filled, catch-up of it is relayed from
 the upstream (when it also shares `dvr`). See [link.md](link.md#repair-fill-the-holes-of-a-recorded-archive).
 
@@ -389,7 +394,7 @@ All under `/api/v1`, see [api.md](api.md).
 
 | Route | Role | Purpose |
 |---|---|---|
-| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`; for `mirror` also `state`, `lag_s`, `bytes_behind`, `error`, `diverged`; for `repair` also `state`, `holes`, `pending`, `repaired`, `segments`, `error`) and, for `proxy`, `remote_ranges` (the upstreams' ranges, already merged into `ranges`). 404 `dvr_not_found` when the stream has no archive. |
+| `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; with `dvr.sync` also `sync` (`mode`, `provider`; for `mirror` also `state`, `lag_s`, `bytes_behind`, `error`, `diverged`; for `repair` also `state`, `holes`, `pending`, `unfillable`, `repaired`, `segments`, `error`) and, for `proxy`, `remote_ranges` (the upstreams' ranges, already merged into `ranges`). 404 `dvr_not_found` when the stream has no archive. |
 | `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
 | `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive (see [access](#access)). |
 | `GET /streams/{id}/dvr/programmes` | observer | The programmes of the stream's guide channel with what is recorded of each and the URLs to play it (see [catch-up by programme](#catch-up-by-programme)). Query: `from`, `to`. 404 `dvr_not_found`, 404 `epg_not_found`, 400 for a bad window. |
@@ -411,7 +416,7 @@ On `/metrics`, labelled with `stream` (the archive name, which is the stream id,
 | `gammity_dvr_disk_free_bytes` | gauge | Free space of the archive disk. |
 | `gammity_dvr_sync_lag_seconds` | gauge | Of a mirrored archive (`sync.mode: "mirror"`): how far its newest data are behind the upstream's. |
 | `gammity_dvr_sync_bytes_total` | counter | Of a mirrored or repaired archive: bytes copied from the upstream since the mirror or the repair started. |
-| `gammity_dvr_repair_holes` | gauge | Of a repaired archive (`sync.mode: "repair"`), after the last pass: `state="open"` the holes, `state="pending"` the ones an upstream covers that are not filled yet. |
+| `gammity_dvr_repair_holes` | gauge | Of a repaired archive (`sync.mode: "repair"`), after the last pass, by disjoint `state`: `pending` (an upstream covers them, not filled yet), `unfillable` (no free sequence numbers), `open` (no upstream covers them now). |
 
 ## Dashboard
 

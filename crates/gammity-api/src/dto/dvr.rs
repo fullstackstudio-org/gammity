@@ -164,12 +164,16 @@ pub struct DvrSyncInfo {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub diverged: Option<u64>,
     /// For `repair`: holes of the local archive after the last pass (gaps between two
-    /// recorded periods, including ones no upstream covers).
+    /// recorded periods: pending, unfillable and the ones no upstream covers).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub holes: Option<u64>,
     /// For `repair`: of those, the holes an upstream covers that are not filled yet.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub pending: Option<u64>,
+    /// For `repair`: of those, the holes without a free sequence number (the recorder neither
+    /// restarted nor paused in them); never looked up.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub unfillable: Option<u64>,
     /// For `repair`: holes filled completely since the repair started.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub repaired: Option<u64>,

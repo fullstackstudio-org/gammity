@@ -3,38 +3,45 @@
 //! stream.
 //!
 //! - **Holes** ([`holes`]): the gaps longer than the gap tolerance *between* two local extents
-//!   (an outage of the recorder always ends an extent and starts a new one), above the copy
-//!   floor (a `DELETE ?before=`) and inside the local retention. The time before the oldest
-//!   extent and after the newest one is no hole: there is nothing on one side to fit into.
-//! - **Clipping** ([`clip`]): only whole upstream segments that fit into the hole are taken,
-//!   each overlapping the local data on either side by at most [`OVERLAP_TOLERANCE_MS`] (the
-//!   overlap the placement accepts) and starting after the last local segment before the
-//!   hole, so the archive's segment starts keep increasing. A hole that holds no whole
-//!   upstream segment stays.
-//! - **Sequence numbers** ([`assign`]): imported segments get local numbers between the last
-//!   one before the hole and the first one after it, from the top of the block the recorder
-//!   skipped at its restart (AD-17: the counter jumps by the downtime in seconds, so the
-//!   numbers just below the first one after an outage were never used). They stay strictly
-//!   increasing in time, one number is always left free before the data after the hole (so
-//!   the join is a sequence jump, which playlists mark as a discontinuity), and the first
-//!   imported segment carries the discontinuity flag. A hole with too few free numbers is
-//!   filled only as far as they go.
+//!   (an outage of the recorder, and a pause while the stream was off air, always end an extent
+//!   and start a new one), above the copy floor (a `DELETE ?before=`) and inside the local
+//!   retention. The time before the oldest extent and after the newest one is no hole: there
+//!   is nothing on one side to fit into. A hole without a free sequence number between its two
+//!   sides is *unfillable* ([`Hole::fillable`]) and is never looked up upstream.
+//! - **Clipping** ([`clip_indices`]): only whole upstream segments that fit into the hole are
+//!   taken, each overlapping the local data on either side by at most
+//!   [`OVERLAP_TOLERANCE_MS`] (the overlap the placement accepts) and starting after the last
+//!   local segment before the hole, so the archive's segment starts keep increasing. A hole
+//!   that holds no whole upstream segment stays.
+//! - **Sequence numbers** ([`number`]): imported segments get local numbers between the last
+//!   one before the hole and the first one after it, by time: every run of contiguous segments
+//!   starts at the last number before the hole plus one plus the seconds from the end of the
+//!   data before the hole (the recorder reserves a number per second of every outage and
+//!   pause, AD-17), so a gap that stays inside an import (an upstream that lacked part of the
+//!   range) keeps free numbers for a later import. Numbers stay strictly increasing in time,
+//!   one is always left free before the data after the hole (so the join is a sequence jump,
+//!   which playlists mark as a discontinuity), and the first imported segment carries the
+//!   discontinuity flag. A hole with too few free numbers is filled only as far as they go.
 //! - **Import**: the segments of one upstream extent become one new local extent, flagged
-//!   imported in its header: the data range is downloaded into a resumable part file, the
-//!   index is built locally (rebased offsets, local numbers, a seal), both are verified and
-//!   moved into place by the mirror's placement ([`super::mirror`]): data, checksum, index, so
-//!   a crash leaves either nothing (recovery removes data without an index) or the whole
-//!   extent. Sealed local extents are never touched; a placement that would overlap local
-//!   data (a recorder that wrote meanwhile) is refused. A half-imported hole is a smaller hole
-//!   at the next pass: it is finished, never duplicated.
+//!   imported in its header: the data range is downloaded into a resumable part file (named
+//!   after the upstream, the range and a hash of the upstream's records, so a part never mixes
+//!   two versions), every segment is checked to start with a TS sync byte, the index is built
+//!   locally (rebased offsets, local numbers, a seal), and both are verified and moved into
+//!   place by the mirror's placement ([`super::mirror`]): data, checksum, index, so a crash
+//!   leaves either nothing (recovery removes data without an index) or the whole extent.
+//!   Sealed local extents are never touched; a placement that would overlap local data, or
+//!   start below the copy floor, is refused. A half-imported hole is a smaller hole at the
+//!   next pass: it is finished, never duplicated.
 //! - **Schedule**: a pass shortly after the start and then every minute, a sooner retry (with
 //!   a doubling pause) after a transient failure; a hole whose import was refused or vanished
-//!   upstream waits with a doubling pause (1 min up to 1 h). Data reads pay the shared
-//!   bandwidth cap and take one of the two transfer slots per upstream ([`Throttle`]); a busy
-//!   upstream is asked again inside the pass.
+//!   upstream waits with a doubling pause (1 min up to 1 h), and so does, from 5 min, a hole
+//!   no upstream covers or that ran out of numbers. Parts of a hole that waits are kept. Data
+//!   reads pay the shared bandwidth cap and take one of the two transfer slots per upstream
+//!   ([`Throttle`]); a busy upstream is asked again inside the pass.
 //! - **Archive state**: nothing is written while the archive takes no writes (paused by the
 //!   operator, disk pressure, disabled, removed): the same check as the recorder's, made
-//!   again under the directory lock at every placement.
+//!   again under the directory lock at every placement. The recorder's own pause while the
+//!   stream is off air does not stop the repair.
 //!
 //! A range under repair is not in the local ranges until its import is sealed, so the range
 //! fallback of the catch-up relay (task 15L.8) keeps proxying it until then.
@@ -69,6 +76,10 @@ use crate::reader::ArchiveReader;
 
 /// The prefix of the repair's part files in the part directory.
 const PART_PREFIX: &str = "repair-";
+/// The first byte of every TS packet.
+const TS_SYNC: u8 = 0x47;
+/// Above this many upstream segments a hole's selection runs on the blocking pool.
+const BLOCKING_SELECT: usize = 4096;
 
 // ---- the pure part -------------------------------------------------------------------------
 
@@ -99,6 +110,13 @@ impl Hole {
     pub fn key(&self) -> (i64, i64) {
         (self.prev.name_secs, self.next.name_secs)
     }
+
+    /// Whether a sequence number is free between its two sides (one more must stay free
+    /// before the data after it).
+    #[must_use]
+    pub fn fillable(&self) -> bool {
+        self.next.first_seq > self.prev.last_seq.saturating_add(2)
+    }
 }
 
 /// The holes of the local archive `local` (its extents, oldest first): the gaps longer than
@@ -118,7 +136,7 @@ pub fn holes(local: &[ExtentInfo], lower_ms: Option<i64>, tolerance_ms: i64) -> 
         .collect()
 }
 
-/// What an upstream segment must fit into ([`clip`]).
+/// What an upstream segment must fit into ([`clip_indices`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
     /// End of the local data before the hole.
@@ -133,16 +151,18 @@ pub struct Bounds {
     pub lower_ms: Option<i64>,
 }
 
-/// The upstream segments of `records` (one upstream archive, in its order) that fit into the
-/// hole described by `b`: whole segments, each overlapping the local data on either side by
-/// at most [`OVERLAP_TOLERANCE_MS`], starting after the last local segment before the hole
-/// and before the first one after it, adding time after the data before the hole, ending
-/// before the extent after the hole does, and not before `b.lower_ms`. The answer keeps the
-/// order and has strictly increasing starts.
+/// The positions in `records` (one upstream archive, ordered by start) of the segments that
+/// fit into the hole described by `b`: whole segments, each overlapping the local data on
+/// either side by at most [`OVERLAP_TOLERANCE_MS`], starting after the last local segment
+/// before the hole and before the first one after it, adding time after the data before the
+/// hole, ending before the extent after the hole does, and not before `b.lower_ms`. The
+/// positions are increasing and the starts they name strictly increasing. One pass, no
+/// allocation per segment.
 #[must_use]
-pub fn clip(records: &[Record], b: &Bounds) -> Vec<Record> {
-    let mut out: Vec<Record> = Vec::new();
-    for r in records {
+pub fn clip_indices(records: &[Record], b: &Bounds) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut last_start: Option<i64> = None;
+    for (i, r) in records.iter().enumerate() {
         let (start, end) = (r.start_unix_ms, r.end_unix_ms());
         let fits = !r.is_seal()
             && r.len > 0
@@ -153,39 +173,22 @@ pub fn clip(records: &[Record], b: &Bounds) -> Vec<Record> {
             && end <= b.next_start_ms + OVERLAP_TOLERANCE_MS
             && end < b.next_end_ms
             && b.lower_ms.is_none_or(|l| start >= l)
-            && out.last().is_none_or(|p| start > p.start_unix_ms);
+            && last_start.is_none_or(|p| start > p);
         if fits {
-            out.push(*r);
+            out.push(i);
+            last_start = Some(start);
         }
     }
     out
 }
 
-/// The local numbers of `wanted` imported segments between `prev_last_seq` (the last local
-/// sequence before the hole) and `next_first_seq` (the first after it): `(first, count)`, the
-/// numbers `first..first + count`. One number stays free before `next_first_seq`. With
-/// `continues` (the data before the hole is an earlier import that these segments continue)
-/// they follow `prev_last_seq` directly; otherwise they are taken from the top of the free
-/// block (the numbers the recorder skipped at its restart). `count` is less than `wanted`
-/// when the block is too small, `None` when it has no number at all.
+/// The segments of `records` that [`clip_indices`] keeps.
 #[must_use]
-pub fn assign(
-    wanted: usize,
-    prev_last_seq: u64,
-    next_first_seq: u64,
-    continues: bool,
-) -> Option<(u64, usize)> {
-    let room = next_first_seq.checked_sub(prev_last_seq)?.checked_sub(2)?;
-    let count = usize::try_from(room).unwrap_or(usize::MAX).min(wanted);
-    if count == 0 {
-        return None;
-    }
-    let first = if continues {
-        prev_last_seq + 1
-    } else {
-        next_first_seq - 1 - count as u64
-    };
-    Some((first, count))
+pub fn clip(records: &[Record], b: &Bounds) -> Vec<Record> {
+    clip_indices(records, b)
+        .into_iter()
+        .map(|i| records[i])
+        .collect()
 }
 
 /// One upstream segment to import, with where it comes from.
@@ -197,19 +200,69 @@ pub struct Piece {
     pub record: Record,
 }
 
-/// The local records of the imported segments `pieces` (in order), numbered from `first`:
-/// the upstream's times, durations, PTS, lengths and flags, except that the first one starts
-/// a discontinuity (also when it continues an earlier import: that one may have come from
-/// another upstream) and loses its gap flag (the readers check the time to the data before it
-/// themselves), and a jump in the upstream's numbers (a restart there) stays a
-/// discontinuity. Offsets are the upstream's; they are rebased per extent when it is written.
+/// The local numbers of the imported segments `pieces` (ordered by start) in a hole after
+/// local data ending at `prev_end_ms` with the last number `prev_last_seq`, before local data
+/// whose first number is `next_first_seq`. By time: every run of contiguous segments (no time
+/// gap above `tolerance_ms`, consecutive upstream numbers) starts at
+/// `prev_last_seq + 1 + seconds since prev_end_ms` and counts up; a number is never reused,
+/// never above `next_first_seq - 2`, and lowered where needed to leave a number for every
+/// segment after it. The answer is shorter than `pieces` when the free numbers run out (and
+/// empty when there are none).
 #[must_use]
-pub fn renumber(pieces: &[Piece], first: u64) -> Vec<Record> {
+pub fn number(
+    pieces: &[Piece],
+    prev_last_seq: u64,
+    prev_end_ms: i64,
+    next_first_seq: u64,
+    tolerance_ms: i64,
+) -> Vec<u64> {
+    let Some(max) = next_first_seq.checked_sub(2) else {
+        return Vec::new();
+    };
     let mut out = Vec::with_capacity(pieces.len());
+    let mut free = prev_last_seq.saturating_add(1);
     let mut prev: Option<&Record> = None;
     for (i, p) in pieces.iter().enumerate() {
+        let r = &p.record;
+        let new_run = prev.is_none_or(|q| {
+            r.start_unix_ms - q.end_unix_ms() > tolerance_ms
+                || r.sequence != q.sequence.wrapping_add(1)
+        });
+        let mut n = free;
+        if new_run {
+            let secs = u64::try_from((r.start_unix_ms - prev_end_ms).max(0) / 1000).unwrap_or(0);
+            n = n.max(prev_last_seq.saturating_add(1).saturating_add(secs));
+        }
+        // Room for the segments after this one.
+        let after = (pieces.len() - i - 1) as u64;
+        if let Some(cap) = max.checked_sub(after) {
+            n = n.min(cap);
+        }
+        n = n.max(free);
+        if n > max {
+            break;
+        }
+        out.push(n);
+        free = n + 1;
+        prev = Some(r);
+    }
+    out
+}
+
+/// The local records of the imported segments `pieces` (in order) with the local `numbers`
+/// (as many as there are numbers): the upstream's times, durations, PTS, lengths and flags,
+/// except that the first one starts a discontinuity (also when it continues an earlier
+/// import: that one may have come from another upstream) and loses its gap flag (the readers
+/// check the time to the data before it themselves), and a jump in the upstream's numbers (a
+/// restart there) stays a discontinuity. Offsets are the upstream's; they are rebased per
+/// extent when it is written.
+#[must_use]
+pub fn renumber(pieces: &[Piece], numbers: &[u64]) -> Vec<Record> {
+    let mut out = Vec::with_capacity(numbers.len());
+    let mut prev: Option<&Record> = None;
+    for (i, (p, n)) in pieces.iter().zip(numbers).enumerate() {
         let mut r = p.record;
-        r.sequence = first + i as u64;
+        r.sequence = *n;
         if i == 0 {
             r.flags &= !flags::GAP_BEFORE;
             r.flags |= flags::DISCONTINUITY;
@@ -315,10 +368,10 @@ impl Importer {
     }
 
     /// Imports `records` (local numbers, the upstream's offsets) whose data are the whole part
-    /// file `parts.ts` into the hole between local extents `prev` and `next`: writes the
-    /// index part, checks the data (against `sha256`, the upstream's checksum, when the part
-    /// is a whole sealed upstream extent) and places both under a free name between the two.
-    /// Blocking.
+    /// file `parts.ts` into the hole between local extents `prev` and `next`: checks that every
+    /// segment starts with a TS sync byte, writes the index part, checks the data (against
+    /// `sha256`, the upstream's checksum, when the part is a whole sealed upstream extent) and
+    /// places both under a free name between the two. Blocking.
     pub fn import(
         &self,
         parts: &PartPaths,
@@ -332,6 +385,7 @@ impl Importer {
             .ok_or_else(|| invalid("an import without records"))?;
         let last = records.last().unwrap_or(first);
         let data_len = last.data_end() - first.offset;
+        check_sync_bytes(&parts.ts, records)?;
         let index = import_index(self.archive.shared().stream_hash, records)?;
         let _ = std::fs::remove_file(&parts.idx);
         let f = create_new_private(&parts.idx)?;
@@ -381,6 +435,26 @@ impl Importer {
     }
 }
 
+/// Every segment of `records` (whose data are the part file at `path`, from the first
+/// record's offset) starts with a TS sync byte.
+fn check_sync_bytes(path: &Path, records: &[Record]) -> io::Result<()> {
+    let Some(base) = records.first().map(|r| r.offset) else {
+        return Ok(());
+    };
+    let f = std::fs::File::open(path)?;
+    let mut b = [0u8; 1];
+    for r in records {
+        f.read_exact_at(&mut b, r.offset - base)?;
+        if b[0] != TS_SYNC {
+            return Err(invalid(format!(
+                "the downloaded segment {} does not start with a TS packet",
+                r.start_unix_ms
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The SHA-256 of the first `len` bytes of `path`; the file must be exactly that long.
 fn hash_file(path: &Path, len: u64) -> io::Result<Vec<u8>> {
     let f = std::fs::File::open(path)?;
@@ -415,7 +489,8 @@ pub enum RepairState {
     Starting,
     /// A pass is importing.
     Repairing,
-    /// No hole an upstream could fill (holes no upstream covers may remain).
+    /// No hole an upstream could fill (holes no upstream covers, and unfillable ones, may
+    /// remain).
     Complete,
     /// Holes an upstream covers remain (a refused or failed import waits for its retry, or
     /// the free sequence numbers did not reach).
@@ -424,7 +499,7 @@ pub enum RepairState {
     NotShared,
     /// No upstream could be asked.
     Unavailable,
-    /// The archive takes no writes now (paused, disk pressure, disabled).
+    /// The archive takes no writes now (paused by the operator, disk pressure, disabled).
     Paused,
     /// Writing an import failed (the disk); retried.
     Error,
@@ -460,10 +535,13 @@ pub struct RepairStatus {
     pub state: RepairState,
     /// The upstream the last import came from.
     pub provider: Option<String>,
-    /// Holes of the local archive after the last pass (including ones no upstream covers).
+    /// Holes of the local archive after the last pass (all of them: pending, unfillable and
+    /// the ones no upstream covers).
     pub holes: u64,
     /// Of those, the ones an upstream covers that are not filled yet.
     pub pending: u64,
+    /// Of those, the ones without a free sequence number (never looked up).
+    pub unfillable: u64,
     /// Holes filled completely since the repair started.
     pub repaired: u64,
     /// Segments imported since the repair started.
@@ -472,6 +550,16 @@ pub struct RepairStatus {
     pub bytes_total: u64,
     /// The last problem, for people.
     pub last_error: Option<String>,
+}
+
+impl RepairStatus {
+    /// Holes that are neither pending nor unfillable (no upstream covers them now).
+    #[must_use]
+    pub fn open(&self) -> u64 {
+        self.holes
+            .saturating_sub(self.pending)
+            .saturating_sub(self.unfillable)
+    }
 }
 
 // ---- the worker ------------------------------------------------------------------------------
@@ -497,9 +585,9 @@ pub struct RepairOptions {
     pub refused_backoff: Duration,
     /// Longest such pause (default 1 h).
     pub max_backoff: Duration,
-    /// First pause before a hole no upstream covered is looked up again (an upstream may
-    /// fill it later, for example by its own repair); it doubles up to
-    /// [`RepairOptions::max_backoff`] (default 5 min).
+    /// First pause before a hole no upstream covered (or that ran out of numbers) is looked
+    /// up again (an upstream may fill it later, for example by its own repair); it doubles
+    /// up to [`RepairOptions::max_backoff`] (default 5 min).
     pub uncovered_backoff: Duration,
     /// Pause after a busy answer before the same request is repeated (default 1 s); after 10
     /// in a row the pass gives up on that upstream.
@@ -579,6 +667,22 @@ struct Choice {
     pieces: Vec<Piece>,
 }
 
+/// What one hole's repair did.
+#[derive(Debug)]
+enum HoleResult {
+    /// Every segment an upstream had for it was imported.
+    Filled,
+    /// No upstream has a whole segment inside it.
+    Uncovered,
+    /// Imported in part (or not at all): the free numbers ran out.
+    Partly(String),
+    /// An upstream failed while it was asked: tried again soon.
+    Failed(String),
+}
+
+/// A pause that doubles: when a key may be tried again, and the pause after that.
+type Waits = Mutex<HashMap<(i64, i64), (Instant, Duration)>>;
+
 /// The repair loop of one archive; see the module docs.
 pub struct RepairWorker {
     importer: Arc<Importer>,
@@ -588,11 +692,14 @@ pub struct RepairWorker {
     status: Arc<Mutex<RepairStatus>>,
     clock: Arc<dyn Clock>,
     opts: RepairOptions,
-    /// Holes whose import was refused: when they may be tried again, and the pause after the
-    /// next refusal.
-    backoff: Mutex<HashMap<(i64, i64), (Instant, Duration)>>,
-    /// Holes no upstream covered: when they are looked up again, and the pause after that.
-    uncovered: Mutex<HashMap<(i64, i64), (Instant, Duration)>>,
+    /// Holes whose import was refused.
+    backoff: Waits,
+    /// Holes no upstream covered, or that ran out of numbers.
+    uncovered: Waits,
+    /// Why each hole in [`RepairWorker::backoff`] waits.
+    reasons: Mutex<HashMap<(i64, i64), String>>,
+    /// The part-file prefixes each hole downloaded (kept while the hole waits).
+    hole_parts: Mutex<HashMap<(i64, i64), Vec<String>>>,
     bytes_total: AtomicU64,
     tolerance_ms: i64,
 }
@@ -603,6 +710,29 @@ impl fmt::Debug for RepairWorker {
             .field("archive", &self.reader.name())
             .finish_non_exhaustive()
     }
+}
+
+/// Whether `key` waits in `w` now.
+fn waiting(w: &Waits, key: (i64, i64)) -> bool {
+    w.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+        .is_some_and(|(until, _)| *until > Instant::now())
+}
+
+/// Makes `key` wait in `w`: `first` the first time, doubling up to `max`. Returns the pause.
+fn wait(w: &Waits, key: (i64, i64), first: Duration, max: Duration) -> Duration {
+    let mut m = w.lock().unwrap_or_else(PoisonError::into_inner);
+    let pause = m.get(&key).map_or(first, |(_, d)| *d);
+    m.insert(key, (Instant::now() + pause, (pause * 2).min(max)));
+    pause
+}
+
+/// Forgets the keys of `w` that are not in `keys`.
+fn prune<T>(w: &Mutex<HashMap<(i64, i64), T>>, keys: &[(i64, i64)]) {
+    w.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|k, _| keys.contains(k));
 }
 
 impl RepairWorker {
@@ -628,6 +758,8 @@ impl RepairWorker {
             opts,
             backoff: Mutex::new(HashMap::new()),
             uncovered: Mutex::new(HashMap::new()),
+            reasons: Mutex::new(HashMap::new()),
+            hole_parts: Mutex::new(HashMap::new()),
             bytes_total: AtomicU64::new(0),
             tolerance_ms,
         }
@@ -675,9 +807,8 @@ impl RepairWorker {
         }
     }
 
-    /// The bounds and the floor below which nothing is repaired: the copy floor and the start
-    /// of the local retention (with a minute of margin, so nothing is imported only to be
-    /// deleted at once).
+    /// The time below which nothing is repaired: the copy floor and the start of the local
+    /// retention (with a minute of margin, so nothing is imported only to be deleted at once).
     fn lower_bound(&self) -> Option<i64> {
         let retention = *read(&self.reader.shared().retention);
         let keep = retention
@@ -707,8 +838,22 @@ impl RepairWorker {
             return Outcome::Paused;
         }
         let found = self.current_holes();
+        let keys: Vec<(i64, i64)> = found.iter().map(Hole::key).collect();
+        prune(&self.backoff, &keys);
+        prune(&self.uncovered, &keys);
+        prune(&self.hole_parts, &keys);
+        prune(&self.reasons, &keys);
+        // Without a free number a hole cannot be filled: never looked up.
+        let unfillable = found.iter().filter(|h| !h.fillable()).count() as u64;
+        let unfillable_text = (unfillable > 0).then(|| {
+            format!(
+                "{unfillable} hole(s) cannot be filled: no free sequence numbers between their \
+                 two sides (the recorder neither restarted nor paused in them)"
+            )
+        });
         let p = self.providers.providers();
         if p.sources.is_empty() {
+            let fillable = found.len() as u64 - unfillable;
             let (state, text) = if p.not_shared {
                 (
                     RepairState::NotShared,
@@ -722,43 +867,36 @@ impl RepairWorker {
                 )
             };
             self.set_status(|s| {
-                s.state = if found.is_empty() {
+                s.state = if fillable == 0 {
                     RepairState::Complete
                 } else {
                     state
                 };
                 s.holes = found.len() as u64;
                 s.pending = 0;
+                s.unfillable = unfillable;
                 s.last_error = Some(text);
             });
-            return if found.is_empty() {
+            return if fillable == 0 {
                 Outcome::Calm
             } else {
                 Outcome::Transient
             };
         }
-        // Holes no upstream covered lately are not looked up again yet.
-        let due: Vec<Hole> = {
-            let mut u = self
-                .uncovered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let keys: Vec<(i64, i64)> = found.iter().map(Hole::key).collect();
-            u.retain(|k, _| keys.contains(k));
-            let now = Instant::now();
-            found
-                .iter()
-                .filter(|h| u.get(&h.key()).is_none_or(|(until, _)| *until <= now))
-                .copied()
-                .collect()
-        };
+        // Holes no upstream covered lately, and unfillable ones, are not looked up.
+        let due: Vec<Hole> = found
+            .iter()
+            .filter(|h| h.fillable() && !waiting(&self.uncovered, h.key()))
+            .copied()
+            .collect();
         if due.is_empty() {
             let left = found.len() as u64;
             self.set_status(|s| {
                 s.state = RepairState::Complete;
                 s.holes = left;
                 s.pending = 0;
-                s.last_error = None;
+                s.unfillable = unfillable;
+                s.last_error.clone_from(&unfillable_text);
             });
             self.remove_parts(&[]).await;
             return Outcome::Calm;
@@ -797,7 +935,8 @@ impl RepairWorker {
             self.set_status(|s| {
                 s.state = state;
                 s.holes = found.len() as u64;
-                s.pending = found.len() as u64;
+                s.pending = due.len() as u64;
+                s.unfillable = unfillable;
                 s.last_error = Some(text);
             });
             return Outcome::Transient;
@@ -806,41 +945,51 @@ impl RepairWorker {
         self.set_status(|s| {
             s.state = RepairState::Repairing;
             s.holes = found.len() as u64;
+            s.unfillable = unfillable;
         });
         let mut pending = 0u64;
+        let mut errors: Vec<String> = Vec::new();
         let mut outcome = Outcome::Calm;
         let mut wanted_parts: Vec<String> = Vec::new();
-        {
-            let mut b = self.backoff.lock().unwrap_or_else(PoisonError::into_inner);
-            let keys: Vec<(i64, i64)> = found.iter().map(Hole::key).collect();
-            b.retain(|k, _| keys.contains(k));
-        }
         for hole in &due {
             if self.importer.closed() {
                 return Outcome::Closed;
             }
-            let waiting = self
-                .backoff
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&hole.key())
-                .is_some_and(|(until, _)| *until > Instant::now());
-            if waiting {
+            if waiting(&self.backoff, hole.key()) {
                 pending += 1;
+                if let Some(why) = self
+                    .reasons
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&hole.key())
+                {
+                    errors.push(why.clone());
+                }
                 continue;
             }
             match self.repair_hole(hole, &mut listed, &mut wanted_parts).await {
-                Ok(HoleResult::Filled) => {
-                    self.set_status(|s| s.repaired += 1);
+                Ok(HoleResult::Filled) => self.set_status(|s| s.repaired += 1),
+                Ok(HoleResult::Uncovered) => {
+                    wait(
+                        &self.uncovered,
+                        hole.key(),
+                        self.opts.uncovered_backoff,
+                        self.opts.max_backoff,
+                    );
                 }
-                Ok(HoleResult::Uncovered) => self.not_covered(hole),
                 Ok(HoleResult::Partly(why)) => {
                     pending += 1;
-                    self.set_status(|s| s.last_error = Some(why));
+                    errors.push(why);
+                    wait(
+                        &self.uncovered,
+                        hole.key(),
+                        self.opts.uncovered_backoff,
+                        self.opts.max_backoff,
+                    );
                 }
                 Ok(HoleResult::Failed(why)) => {
                     pending += 1;
-                    self.set_status(|s| s.last_error = Some(why));
+                    errors.push(why);
                     outcome = Outcome::Transient;
                 }
                 Err((provider, e)) => {
@@ -855,7 +1004,7 @@ impl RepairWorker {
                             return Outcome::Paused;
                         }
                         Fail::Source(SourceError::NotFound) => {
-                            self.back_off(hole, "it vanished upstream during its download");
+                            errors.push(self.back_off(hole, "it vanished upstream"));
                             pending += 1;
                         }
                         Fail::Io(io)
@@ -865,7 +1014,7 @@ impl RepairWorker {
                             ) =>
                         {
                             warn!(archive = %self.reader.name(), hole_from = hole.from_ms(), error = %io, "DVR repair: an import was refused");
-                            self.back_off(hole, &io.to_string());
+                            errors.push(self.back_off(hole, &io.to_string()));
                             pending += 1;
                         }
                         Fail::Io(io) => {
@@ -878,7 +1027,7 @@ impl RepairWorker {
                         }
                         Fail::Source(_) => {
                             warn!(archive = %self.reader.name(), "DVR repair: {text}");
-                            self.set_status(|s| s.last_error = Some(text));
+                            errors.push(text);
                             pending += 1;
                             outcome = Outcome::Transient;
                         }
@@ -886,19 +1035,25 @@ impl RepairWorker {
                 }
             }
         }
+        // Holes still in a refusal pause count as pending (they were skipped above).
         self.remove_parts(&wanted_parts).await;
-        let left = self.current_holes().len() as u64;
+        let left = self.current_holes();
+        let left_unfillable = left.iter().filter(|h| !h.fillable()).count() as u64;
+        let left_n = left.len() as u64;
         self.set_status(|s| {
-            s.holes = left;
-            s.pending = pending.min(left);
+            s.holes = left_n;
+            s.unfillable = left_unfillable;
+            s.pending = pending.min(left_n - left_unfillable);
             s.state = if s.pending == 0 {
                 RepairState::Complete
             } else {
                 RepairState::Pending
             };
-            if s.pending == 0 {
-                s.last_error = None;
-            }
+            s.last_error = errors.pop().or(if left_unfillable > 0 {
+                unfillable_text.clone()
+            } else {
+                None
+            });
         });
         outcome
     }
@@ -913,49 +1068,45 @@ impl RepairWorker {
     }
 
     /// Pauses the repair of `hole` after a refusal: 1 min (by default), doubling with every
-    /// further refusal up to 1 h. The reason shows as the last error.
-    fn back_off(&self, hole: &Hole, why: &str) {
-        let pause = {
-            let mut b = self.backoff.lock().unwrap_or_else(PoisonError::into_inner);
-            let key = hole.key();
-            let pause = b.get(&key).map_or(self.opts.refused_backoff, |(_, d)| *d);
-            let next = (pause * 2).min(self.opts.max_backoff);
-            b.insert(key, (Instant::now() + pause, next));
-            pause
-        };
+    /// further refusal up to 1 h. Returns the reason for people.
+    fn back_off(&self, hole: &Hole, why: &str) -> String {
+        let pause = wait(
+            &self.backoff,
+            hole.key(),
+            self.opts.refused_backoff,
+            self.opts.max_backoff,
+        );
         let text = format!(
             "the hole from {} ms was not repaired ({why}); tried again in {} s",
             hole.from_ms(),
             pause.as_secs()
         );
-        self.set_status(|s| s.last_error = Some(text));
-    }
-
-    /// Notes that no upstream covers `hole`: it is looked up again after 5 min (by default),
-    /// doubling up to 1 h.
-    fn not_covered(&self, hole: &Hole) {
-        let mut u = self
-            .uncovered
+        self.reasons
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let key = hole.key();
-        let pause = u.get(&key).map_or(self.opts.uncovered_backoff, |(_, d)| *d);
-        u.insert(
-            key,
-            (
-                Instant::now() + pause,
-                (pause * 2).min(self.opts.max_backoff),
-            ),
-        );
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hole.key(), text.clone());
+        text
     }
 
-    /// Removes the repair's part files that no import of this pass wants.
+    /// Removes the repair's part files that no import of this pass wants and that no waiting
+    /// hole may resume.
     async fn remove_parts(&self, wanted: &[String]) {
-        let wanted = wanted.to_vec();
+        let mut keep = wanted.to_vec();
+        {
+            let parts = self
+                .hole_parts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (key, prefixes) in parts.iter() {
+                if waiting(&self.backoff, *key) || waiting(&self.uncovered, *key) {
+                    keep.extend(prefixes.iter().cloned());
+                }
+            }
+        }
         let dir = self.importer.part_dir();
         let _ = blocking(move || {
             remove_parts(&dir, |n| {
-                n.starts_with(PART_PREFIX) && !wanted.iter().any(|w| n.starts_with(w.as_str()))
+                n.starts_with(PART_PREFIX) && !keep.iter().any(|w| n.starts_with(w.as_str()))
             });
             Ok(())
         })
@@ -1001,26 +1152,23 @@ impl RepairWorker {
                 HoleResult::Uncovered
             });
         };
-        let l = &listed[choice.provider];
-        let provider = l.source.id().to_owned();
-        let continues = hole.prev.imported()
-            && choice
-                .pieces
-                .first()
-                .is_some_and(|p| p.record.start_unix_ms - hole.from_ms() <= self.tolerance_ms);
-        let Some((first_seq, count)) = assign(
-            choice.pieces.len(),
+        let provider = listed[choice.provider].source.id().to_owned();
+        let numbers = number(
+            &choice.pieces,
             hole.prev.last_seq,
+            hole.from_ms(),
             hole.next.first_seq,
-            continues,
-        ) else {
+            self.tolerance_ms,
+        );
+        if numbers.is_empty() {
             return Ok(HoleResult::Partly(format!(
-                "the hole from {} ms has no free sequence numbers left (the recorder did not restart in it)",
+                "the hole from {} ms has no free sequence numbers left",
                 hole.from_ms()
             )));
-        };
+        }
+        let count = numbers.len();
         let pieces = &choice.pieces[..count];
-        let local = renumber(pieces, first_seq);
+        let local = renumber(pieces, &numbers);
         self.set_status(|s| s.provider = Some(provider.clone()));
         let tag = provider_tag(&provider);
         // One local extent per upstream extent.
@@ -1034,12 +1182,23 @@ impl RepairWorker {
             let recs = &local[start..end];
             let base = recs[0].offset;
             let data_end = recs[recs.len() - 1].data_end();
-            let prefix = format!("{PART_PREFIX}{tag}-{upstream}-{base}-");
+            let version = records_tag(&pieces[start..end]);
+            let prefix = format!("{PART_PREFIX}{tag}-{upstream}-{base}-{data_end}-{version}");
             wanted_parts.push(prefix.clone());
+            {
+                let mut hp = self
+                    .hole_parts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let list = hp.entry(hole.key()).or_default();
+                if !list.contains(&prefix) {
+                    list.push(prefix.clone());
+                }
+            }
             let dir = self.importer.part_dir();
             let parts = PartPaths {
-                ts: dir.join(format!("{prefix}{data_end}.ts.part")),
-                idx: dir.join(format!("{prefix}{data_end}.idx.part")),
+                ts: dir.join(format!("{prefix}.ts.part")),
+                idx: dir.join(format!("{prefix}.idx.part")),
             };
             let remote = listed[choice.provider]
                 .extents
@@ -1110,6 +1269,7 @@ impl RepairWorker {
         let mut failed = false;
         for (i, l) in listed.iter_mut().enumerate() {
             if l.failed {
+                failed = true;
                 continue;
             }
             let near: Vec<RemoteExtent> = l
@@ -1150,13 +1310,14 @@ impl RepairWorker {
                 failed = true;
                 continue;
             }
-            pieces.sort_by_key(|p| p.record.start_unix_ms);
-            let records: Vec<Record> = pieces.iter().map(|p| p.record).collect();
-            let kept = clip(&records, bounds);
-            let chosen: Vec<Piece> = kept
-                .iter()
-                .filter_map(|r| pieces.iter().find(|p| p.record == *r).copied())
-                .collect();
+            let b = *bounds;
+            let chosen = if pieces.len() > BLOCKING_SELECT {
+                blocking(move || Ok(select(pieces, &b)))
+                    .await
+                    .unwrap_or_default()
+            } else {
+                select(pieces, &b)
+            };
             let covered: i64 = chosen
                 .iter()
                 .map(|p| p.record.end_unix_ms() - p.record.start_unix_ms)
@@ -1289,22 +1450,29 @@ impl RepairWorker {
     }
 }
 
-/// What one hole's repair did.
-#[derive(Debug)]
-enum HoleResult {
-    /// Every segment an upstream had for it was imported.
-    Filled,
-    /// No upstream has a whole segment inside it.
-    Uncovered,
-    /// Imported in part (or not at all) for the reason given.
-    Partly(String),
-    /// An upstream failed while it was asked: tried again soon.
-    Failed(String),
+/// The upstream segments of `pieces` that fit the hole of `b`, ordered by start.
+fn select(mut pieces: Vec<Piece>, b: &Bounds) -> Vec<Piece> {
+    pieces.sort_by_key(|p| p.record.start_unix_ms);
+    let records: Vec<Record> = pieces.iter().map(|p| p.record).collect();
+    clip_indices(&records, b)
+        .into_iter()
+        .map(|i| pieces[i])
+        .collect()
 }
 
 /// A short, file-name-safe tag of a provider id (part files of different upstreams never mix).
 fn provider_tag(id: &str) -> String {
     format!("{:016x}", crate::format::stream_hash(id))
+}
+
+/// A short tag of the upstream records of a part (a part of another version of the same
+/// range, after an upstream restart, is never continued).
+fn records_tag(pieces: &[Piece]) -> String {
+    let mut h = Sha256::new();
+    for p in pieces {
+        h.update(p.record.encode());
+    }
+    hex(&h.finalize()[..8])
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use crate::index::ArchiveShared;
 use crate::reader::ArchiveReader;
 use crate::recover::recover_archive;
 use crate::retention::delete_extent;
-use crate::testing::{TempDir, load_shared, segment};
+use crate::testing::{TempDir, load_shared};
 use crate::writer::{ArchiveWriter, WriterConfig};
 use crate::{DvrConfig, DvrManager, RetentionConfig, SystemClock};
 
@@ -122,6 +122,22 @@ impl Upstream {
     pub(super) fn delete(&self, name: i64) {
         delete_extent(&self.shared.lock().expect("lock"), name).expect("delete");
     }
+}
+
+/// A synthetic segment ([`crate::testing::segment`]) whose 188-byte packets start with a TS
+/// sync byte, as the repair checks.
+pub(super) fn segment(len: usize, seed: u64, duration_ms: u64) -> crate::SegmentData {
+    let s = crate::testing::segment(len, seed, duration_ms);
+    let mut raw: Vec<u8> = s.parts.iter().flat_map(|p| p.iter().copied()).collect();
+    for b in raw.iter_mut().step_by(188) {
+        *b = 0x47;
+    }
+    let data = Bytes::from(raw);
+    let parts = (0..len)
+        .step_by(1316)
+        .map(|o| data.slice(o..(o + 1316).min(len)))
+        .collect();
+    crate::SegmentData { parts, ..s }
 }
 
 pub(super) type Hook = Box<dyn FnMut(i64, ExtentFile) -> Option<SourceError> + Send>;
