@@ -48,9 +48,9 @@ The other two nodes use the same file with their own `id` (and their own listene
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `id` | required | This node's id; it must appear in `nodes`. Needs a restart to change. |
-| `secret` | required | The shared cluster secret, at least 16 bytes (use 32 or more random characters). Use `${env:NAME}`; the length is checked again after the variable is resolved, and gammity refuses to start with a shorter value. Needs a restart to change. |
-| `previous_secret` | none | The secret before a rotation: requests signed with it are still accepted (step 2 of a rotation, see below). Needs a restart. |
-| `next_secret` | none | The secret of a coming rotation: requests signed with it are already accepted while this node still signs with `secret` (step 1). Needs a restart. |
+| `secret` | required | The shared cluster secret, at least 16 bytes. Nobody needs to make or type it: a new cluster section written without it gets a generated one (256 random bits), and nodes added with a [join code](#adding-a-node-with-a-join-code) receive it over a pinned TLS connection. With `${env:NAME}` the length is checked again after the variable is resolved, and gammity refuses to start with a shorter value. A change applies at once (the keys are derived again). |
+| `previous_secret` | none | The secret before a rotation: requests signed with it are still accepted (step 2 of a rotation, see below). Applies at once. |
+| `next_secret` | none | The secret of a coming rotation: requests signed with it are already accepted while this node still signs with `secret` (step 1). Applies at once. |
 | `tls` | none | `{ "ca", "cert", "key" }`: mutual TLS for the cluster links (see below). Needs a restart. |
 | `allow_plaintext` | `false` | Allow `http://` node URLs without `tls`. Only for a private network. |
 | `dead_after_ms` | `4000` | A node that has not answered for this long is `down`. |
@@ -164,10 +164,57 @@ administrator. API routes never look at cluster signatures.
 environment or a secrets store (`${env:NAME}`), never in a repository. It never appears in logs, in the API (`GET
 /config` shows `***`) or in the audit log.
 
+### Adding a node with a join code
+
+Nobody copies the cluster secret. On a member (A), **Add node** on the Cluster page (or
+`POST /api/v1/cluster/join-codes { "node_id"?, "roles"?, "zone"?, "expires_in_s"?, "allow_insecure"? }`) makes a
+one-time **join code** for the new node's id: a random token (160 bits), A's cluster address, the SHA-256 fingerprint
+of the certificate A's cluster listener presents, and an expiry (15 minutes by default, at most 24 hours). The code
+(`gmj1-...`) is shown once. A keeps only the SHA-256 of the token in `<data_dir>/pairing/codes.json`; a code works
+once, can be revoked (`DELETE /api/v1/pairing/codes/{id}`, listed by `GET /api/v1/pairing/codes`), and making, using,
+refusing and revoking it are in the audit log. Codes are never logged.
+
+On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Join a cluster**
+(or `POST /api/v1/cluster/join { "code", "url", "play_url"?, "api_url"?, "allow_insecure"? }`, where `url` is B's own
+cluster address) connects to A over TLS and accepts **only** the certificate of the fingerprint in the code: another
+certificate stops the join before anything is sent (`fingerprint_mismatch`). B sends the token and its address; A
+checks the code (right token, not expired, not used, not revoked, a cluster code), adds B to its `cluster.nodes`,
+tells the other nodes over the signed transport (`POST /cluster/v1/members/add`; a node that is down is tried again
+for ten minutes, then the audit log says which node needs B added by hand), and answers with B's cluster section:
+the secrets, nodes, groups and settings. B writes it through its normal config write path and becomes a member after
+a restart of gammity (the cluster identity is fixed at start-up). Both sides keep a config version and an audit record.
+
+- The pairing route `POST /pair/v1/cluster` is served on listeners with the `cluster` role without a signature; the
+  code is its only credential. Wrong codes count towards a lockout: 5 per address in 10 minutes lock that address out
+  for 15 minutes, 30 from anywhere lock everyone out, and 3 wrong tokens for one code revoke the code. Every refusal is
+  the same `403 invalid_code`; the precise reason is in the audit log (`pairing.refused`).
+- **Plain HTTP** has no certificate to pin: the code and the secret would cross the network readable. A plain HTTP
+  cluster listener therefore refuses to make a code unless `allow_insecure` is set there, **and** the joining node
+  refuses such a code unless `allow_insecure` is set there too. Use it only on a private network you trust.
+- A cluster with mutual TLS (`cluster.tls`) is not joined this way: a new node first needs its own certificate of the
+  cluster CA. The cluster client itself verifies node certificates against the system roots (or `cluster.tls.ca`), so
+  for an `https://` cluster without `cluster.tls` use certificates the system trusts; the pinning applies to the join.
+
 ### Rotating the secret
 
-A rotation has three steps. Do each step on every node (one restart at a time) before starting the next; at every
-moment of it, every pair of nodes keeps talking, in both directions.
+**Rotate secret** in the dashboard (Cluster, Settings) or `POST /api/v1/cluster/secret/rotate` on any member runs a
+rotation by itself. That node (the orchestrator) generates a new secret, accepts it first, and walks every node through
+the three steps below over the signed transport (`POST /cluster/v1/secret`; the new secret travels sealed with the
+cluster's sealing key, so it stays confidential even on a plaintext link). A phase ends when every node confirmed its
+step; nodes that are down are tried again every two seconds. Every step goes through the node's config write path (a
+config version and an audit record) and applies at once: the keys are derived again, no restart. The state (phases and
+per node status, never the secret, only its SHA-256) is kept in `<data_dir>/cluster/rotation.json`, so a rotation goes
+on after a restart of any node, the orchestrator included.
+
+`GET /api/v1/cluster/secret/rotation` shows the rotation (`phase`: `accept`, `sign`, `retire`, `done`; per node
+`pending`, `done`, `failed` with the reason, `skipped`), whether one can start (`can_start`, `blocked`), and the two
+interventions: after a phase ran for 60 s an administrator may skip the nodes that did not confirm
+(`POST .../rotation/force`; such a node keeps the old secret and must be fixed by hand or join again), and during the
+accept phase the rotation can be aborted (`DELETE .../rotation`; every node drops `next_secret` again). A rotation
+needs literal secrets: a secret from `${env:NAME}` is rotated in the variable, by hand, as below.
+
+By hand, a rotation has three steps. Do each step on every node before starting the next; at every moment of it,
+every pair of nodes keeps talking, in both directions.
 
 1. **Accept the new secret.** Set `next_secret` to the new secret. A node now accepts both secrets and still signs
    with the old one.

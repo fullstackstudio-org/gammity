@@ -572,5 +572,27 @@ fn generated_secrets_and_tokens_are_returned_once() {
     )
     .unwrap();
     assert_eq!(r.status, 403, "an observer cannot generate secrets");
+
+    // A new link peer without a key gets a generated one, shown in the answer only.
+    let current = a.get("/api/v1/config");
+    let mut config = current["data"]["config"].clone();
+    config["link"] = json!({ "peers": [{ "id": "edge" }] });
+    let r = send(
+        a.api,
+        "PUT",
+        "/api/v1/config",
+        Some(&json!({ "config": config, "revision": current["revision"] })),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    let generated = r.json()["data"]["generated"].clone();
+    assert_eq!(generated[0]["path"], "link.peers[0].key", "{generated}");
+    let key = generated[0]["secret"].as_str().unwrap().to_owned();
+    assert_eq!(key.len(), 43);
+    assert_eq!(a.config()["link"]["peers"][0]["key"], key.as_str());
+    let shown = a.get("/api/v1/config");
+    assert_eq!(shown["data"]["config"]["link"]["peers"][0]["key"], "***");
+    assert!(!a.log().contains(&key));
     let _ = std::fs::remove_dir_all(&root);
 }

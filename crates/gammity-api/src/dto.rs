@@ -2839,6 +2839,20 @@ pub struct BulkSessionsResult {
 pub struct WriteResult {
     /// The new short revision.
     pub revision: String,
+    /// Secrets the server generated because the body left them out (a new link peer
+    /// without `key`, a new cluster section without `secret`; task 18.6): shown in this
+    /// answer only, never again by a GET.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated: Vec<GeneratedSecret>,
+}
+
+/// A secret the server generated for a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct GeneratedSecret {
+    /// Config path, for example `link.peers[2].key`.
+    pub path: String,
+    /// The value.
+    pub secret: String,
 }
 
 /// One problem found in a config.

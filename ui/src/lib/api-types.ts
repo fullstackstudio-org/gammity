@@ -2332,6 +2332,14 @@ export interface FrameSize {
   width: number;
 }
 
+/** A secret the server generated for a write. */
+export interface GeneratedSecret {
+  /** Config path, for example `link.peers[2].key`. */
+  path: string;
+  /** The value. */
+  secret: string;
+}
+
 /** A GPU the probe found. */
 export interface GpuDevice {
   /** Kernel driver or driver version. */
@@ -6167,6 +6175,10 @@ export interface VideoFormat {
 
 /** Data of a successful `PUT /config`. */
 export interface WriteResult {
+  /** Secrets the server generated because the body left them out (a new link peer
+   * without `key`, a new cluster section without `secret`; task 18.6): shown in this
+   * answer only, never again by a GET. */
+  generated?: GeneratedSecret[];
   /** The new short revision. */
   revision: string;
 }

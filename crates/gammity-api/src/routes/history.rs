@@ -368,6 +368,7 @@ pub(crate) async fn restore(
         restoring(&api, loaded),
         |revision| WriteResult {
             revision: revision.short().to_owned(),
+            generated: Vec::new(),
         },
         None,
     )

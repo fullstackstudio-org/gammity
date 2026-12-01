@@ -215,7 +215,47 @@ Nothing but these signatures is accepted under `/link/v1/`: no session cookie, n
 cluster signature. A link key is accepted nowhere else: not on `/api/v1`, not as a play token, not on
 `/cluster/v1/`.
 
+## Pairing with a join code
+
+Nobody types or copies a link key. On the publisher (A), **Add peer** on the Link page (or
+`POST /api/v1/link/join-codes { "url", "peer_id"?, "streams"?, "share"?, "expires_in_s"?, "allow_insecure"? }`, where
+`url` is A's link listener as the other server reaches it) makes a one-time join code for the new peer id with the
+grant it will get. The code carries a random token, the address, the SHA-256 fingerprint of the certificate of A's
+link listener on that port, and an expiry (15 minutes by default). It is shown once; A keeps only the token's hash,
+single use and revocable (`GET /api/v1/pairing/codes`, `DELETE /api/v1/pairing/codes/{id}`), audit-logged, never
+logged.
+
+On the subscriber (B), **Join with code** (or `POST /api/v1/link/join { "code", "upstream_id"?, "allow_insecure"? }`)
+connects to A, accepts only the certificate of the code's fingerprint (`fingerprint_mismatch` otherwise, nothing is
+sent), and redeems the code at `POST /pair/v1/link` on A's link listener. A generates the key (256 random bits), adds
+the peer with the grant of the code, and answers with the key and its link id over that pinned connection; B adds A as
+an upstream (its id defaults to A's link id). When A's certificate is not trusted by the system (self-signed), the
+upstream keeps the fingerprint (`fingerprint`, below) and accepts only that certificate from then on; after a renewal
+pair again or remove the pin once the certificate is signed by a trusted CA. Plain HTTP pairing needs
+`allow_insecure` on both sides (the key would cross the network readable); wrong codes count towards the same
+lockout as cluster joins ([cluster.md](cluster.md#adding-a-node-with-a-join-code)).
+
+A new peer written without `key` (in the config editor or `PUT /api/v1/config`) gets a generated key as well; the
+answer lists it once under `generated`.
+
 ## Rotating a peer's key
+
+**Rotate key** on a peer (publisher, `POST /api/v1/link/peers/{id}/rotate`) or on an upstream (subscriber,
+`POST /api/v1/link/upstreams/{id}/rotate`) rotates the key without anyone typing it, over the authenticated link
+(`POST /link/v1/rotate`, signed like every link request; the new key is sealed with a key derived from the key that
+signed the request, so it is not readable on the wire even over plain HTTP):
+
+- The publisher moves the key to `previous_key` and writes a new one; both are accepted. The subscriber asks every
+  15 s (and at once when `hello` answers `rotate: true`): a request still signed with the old key gets the new one.
+  The subscriber writes it (the old one becomes its `previous_key`), confirms with a request signed with the new key,
+  and drops the old one; the confirmation (or any `hello` signed with the new key) makes the publisher drop its
+  `previous_key`.
+- The subscriber proposes a new key sealed with the current one; the publisher writes it as above, the subscriber
+  writes it and confirms.
+
+The state of a rotation is the config itself (`previous_key` on either side, shown as `rotating` in
+`GET /api/v1/link`), so a restart of either side in the middle simply goes on. Keys from `${env:NAME}` are rotated by
+hand:
 
 1. Set the new key as `key` and the old one as `previous_key` on the publisher. Both are accepted; an answer is
    signed with the key that verified its request.
@@ -270,7 +310,8 @@ over from the link (the whole stream of a mirror rule, or a guide, preview, arch
 
 ### Keys in the dashboard
 
-A key is made in the browser (**Generate key**: 32 random bytes from `crypto.getRandomValues`, 64 hex digits), shown
+The usual way is a join code (**Add peer**, **Join with code**), above. A key entered by hand in a drawer is made by
+the server (**Generate key**: `POST /api/v1/secrets/generate`, 256 random bits), shown
 once in the drawer and once more in the **hand-over** after saving, and written to the config like any other value.
 It is never shown again: the review dialog shows a new key as "(new key)", and everything read back from the server
 is the placeholder `***`. The hand-over is only a window with the details for the other server (its peer id, the key,
@@ -440,6 +481,7 @@ server get this server's own outputs, policies and sessions; the publisher only 
 | `peer` | required | The id this server has at the other one: the `id` of its entry in the other server's `link.peers`. Sent as `X-Gammity-Node`. |
 | `key` | required | The key of that peer entry, at least 32 characters (`${env:NAME}` recommended). |
 | `previous_key` | none | The key before a rotation. When the current key is refused, `hello` is tried once with this one, so either side can be switched first. |
+| `fingerprint` | none | SHA-256 of the other server's certificate (64 hex digits, `:` allowed): only that certificate is accepted, whoever issued it. Set by pairing when the certificate is not trusted by the system. Wins over `ca`. |
 | `publisher` | the upstream's `id` | The link id of the other server (its `link.id`): the audience of every signature. |
 | `transport` | `auto` | `auto` (HTTP-TS), `http` or `srt` (see [SRT as a transport](#srt-as-a-transport)). The `transport` of a `gammity` input wins over this one. |
 | `srt_latency_ms` | none | SRT latency for pulls from this upstream; the pull uses the largest of this, the input's `latency_ms` and what the publisher offers. |
