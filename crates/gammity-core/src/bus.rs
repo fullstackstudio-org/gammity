@@ -50,16 +50,24 @@ pub enum TryRecvError {
 pub struct BusTx {
     tx: broadcast::Sender<TsChunk>,
     stats: Arc<BusStats>,
+    capacity: usize,
 }
 
 impl BusTx {
     /// Creates a bus with room for `capacity` chunks (at least 1).
     pub fn new(capacity: usize) -> Self {
-        let (tx, _) = broadcast::channel(capacity.max(1));
+        let capacity = capacity.max(1);
+        let (tx, _) = broadcast::channel(capacity);
         Self {
             tx,
             stats: Arc::new(BusStats::default()),
+            capacity,
         }
+    }
+
+    /// Chunks the ring holds before a receiver that does not read misses some.
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     /// Publishes a chunk to all current receivers and returns how many there are.
