@@ -127,6 +127,42 @@ pub struct Cluster {
     /// changed is restarted, the others are left alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transport_rules: Vec<TransportRule>,
+    /// What a node does with a catch-up (DVR) request for a range its own archive lacks when
+    /// another node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`
+    /// to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
+    /// that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
+    /// Read per request, so a change applies live.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    #[schemars(transform = super::defaults::default_schema::<DvrFallback>)]
+    pub dvr_fallback: DvrFallback,
+}
+
+/// What a node does with a catch-up request for a range only another node has
+/// (`cluster.dvr_fallback`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DvrFallback {
+    /// `302` to the `play_url` of a node that has the range, same path and query, marked
+    /// with `_r=1` so the other node never redirects again (the default).
+    #[default]
+    Redirect,
+    /// Authorise the viewer on this node and relay the answer of a node that has the range
+    /// over the cluster link.
+    Proxy,
+    /// `404`: only what this node recorded itself.
+    Off,
+}
+
+impl DvrFallback {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Redirect => "redirect",
+            Self::Proxy => "proxy",
+            Self::Off => "off",
+        }
+    }
 }
 
 /// Most `cluster.transport_rules`.

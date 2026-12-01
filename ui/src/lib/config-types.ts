@@ -400,6 +400,12 @@ export interface Cluster {
   allow_plaintext?: boolean;
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
+  /** What a node does with a catch-up (DVR) request for a range its own archive lacks when
+   * another node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`
+   * to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
+   * that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
+   * Read per request, so a change applies live. */
+  dvr_fallback?: DvrFallback;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
   groups?: ClusterGroup[];
@@ -707,6 +713,10 @@ export interface Diseqc {
 
 /** The order of the committed and uncommitted switch. */
 export type DiseqcOrder = "uncommitted_first" | "committed_first";
+
+/** What a node does with a catch-up request for a range only another node has
+ * (`cluster.dvr_fallback`). */
+export type DvrFallback = "redirect" | "proxy" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";

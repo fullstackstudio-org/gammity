@@ -550,6 +550,136 @@ impl DvrPlay {
     }
 }
 
+/// What the cluster fallback decided for a request.
+enum Fallback {
+    /// Serve from the local archive (it has the range, there is no cluster, no node holds the
+    /// range, or the fallback is off).
+    Local,
+    /// Answer this (a redirect to a node that holds the range).
+    Answer(Box<Response>),
+    /// Relay from these nodes, best first.
+    Relay(Vec<String>),
+}
+
+/// The query parameter that marks a request a node already redirected (`_r=1`).
+const REDIRECT_MARK: &str = "_r=1";
+
+/// Whether the query string of a request carries the redirect mark.
+fn redirected(uri: &Uri) -> bool {
+    uri.query()
+        .is_some_and(|q| q.split('&').any(|p| p == REDIRECT_MARK))
+}
+
+/// The redirect target on `play_url`: the path and query of the request as they came in,
+/// plus the mark. `None` when the result is not a header value.
+fn redirect_location(play_url: &str, uri: &Uri) -> Option<HeaderValue> {
+    let mut location = String::from(play_url.trim_end_matches('/'));
+    location.push_str(uri.path());
+    location.push('?');
+    if let Some(query) = uri.query().filter(|q| !q.is_empty()) {
+        location.push_str(query);
+        location.push('&');
+    }
+    location.push_str(REDIRECT_MARK);
+    HeaderValue::from_str(&location).ok()
+}
+
+impl DvrPlay {
+    /// Whether this node is in a cluster (the link relay knows the cluster service).
+    fn in_cluster(&self) -> bool {
+        self.relay.get().is_some_and(|r| r.cluster().is_some())
+    }
+
+    /// Task 15.11 (AD-54): for a request the local archive cannot answer, looks in the DVR
+    /// range tables of the cluster for nodes that hold the range and, per
+    /// `cluster.dvr_fallback`, redirects to one (`302` to its `play_url`, same path and query,
+    /// marked `_r=1`; a marked request is never redirected again), relays from them, or does
+    /// nothing. The lookup reads the cluster view only: no I/O, O(nodes). Outside a cluster
+    /// this is always [`Fallback::Local`].
+    async fn cluster_fallback(
+        &self,
+        stream: &Stream,
+        stream_dvr: &StreamDvr,
+        file: DvrFile,
+        reader: Option<&ArchiveReader>,
+        client: &SegmentClient,
+        uri: &Uri,
+    ) -> io::Result<Fallback> {
+        use gammity_config::model::DvrFallback;
+        if matches!(
+            file,
+            DvrFile::Key { .. } | DvrFile::Status | DvrFile::Programme { .. }
+        ) {
+            return Ok(Fallback::Local);
+        }
+        let Some(cluster) = self.relay.get().and_then(|r| r.cluster()) else {
+            return Ok(Fallback::Local);
+        };
+        let mode = self
+            .config
+            .effective()
+            .cluster
+            .as_ref()
+            .map_or(DvrFallback::Off, |c| c.dvr_fallback);
+        if mode == DvrFallback::Off {
+            return Ok(Fallback::Local);
+        }
+        // A growing playlist that came from another node keeps coming from one for as long as
+        // the client asks, so its segment names never jump between two archives.
+        let sticky = (mode == DvrFallback::Proxy
+            && matches!(file, DvrFile::Event { .. } | DvrFile::Sliding { .. }))
+        .then(|| {
+            format!(
+                "cluster|{}|{file:?}|{}",
+                stream.id,
+                client_key(client, Mode::Viewer)
+            )
+        });
+        let now = Instant::now();
+        let missing = match sticky.as_deref().and_then(|k| self.sticky_get(k, now)) {
+            Some(remote) => remote,
+            None => !proxy::local_covers(file, reader, stream_dvr).await?,
+        };
+        if let Some(key) = sticky {
+            self.sticky_put(key, missing, now);
+        }
+        if !missing {
+            return Ok(Fallback::Local);
+        }
+        let Some(window) = proxy::window(file, now_ms()) else {
+            return Ok(Fallback::Local);
+        };
+        let holders = cluster.dvr_holders(&stream.id, window, now_ms());
+        if holders.is_empty() {
+            return Ok(Fallback::Local);
+        }
+        Ok(match mode {
+            DvrFallback::Proxy => Fallback::Relay(holders.into_iter().map(|h| h.id).collect()),
+            DvrFallback::Redirect => {
+                if redirected(uri) {
+                    // Another node sent the viewer here: never on again.
+                    return Ok(Fallback::Local);
+                }
+                // Only a configured `play_url` is a target.
+                let Some(location) = holders
+                    .iter()
+                    .find_map(|h| h.play_url.as_deref())
+                    .and_then(|u| redirect_location(u, uri))
+                else {
+                    tracing::debug!(stream = %stream.id, "no node that holds the range has a play_url");
+                    return Ok(Fallback::Local);
+                };
+                let mut r = StatusCode::FOUND.into_response();
+                let h = r.headers_mut();
+                h.insert(header::LOCATION, location);
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                Fallback::Answer(Box::new(r))
+            }
+            DvrFallback::Off => Fallback::Local,
+        })
+    }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -767,7 +897,7 @@ async fn serve_file(
     };
     let relay = dvr.relay_for(stream_dvr);
     let manager = dvr.handle.get();
-    if manager.is_none() && relay.is_none() {
+    if manager.is_none() && relay.is_none() && !dvr.in_cluster() {
         let mut r = plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "the archive is not ready\n",
@@ -798,6 +928,17 @@ async fn serve_file(
             Ok(mut ranges) => {
                 if let Some(relay) = relay {
                     ranges.extend(relay.remote(&stream.id).ranges.iter().map(|&(a, b)| {
+                        gammity_dvr::TimeRange {
+                            start_ms: a,
+                            end_ms: b,
+                        }
+                    }));
+                }
+                // The other nodes of a cluster that answer catch-up for this node (15.11).
+                if mode == Mode::Viewer
+                    && let Some(relay) = dvr.relay.get()
+                {
+                    ranges.extend(relay.cluster_ranges(&stream.id).into_iter().map(|(a, b)| {
                         gammity_dvr::TimeRange {
                             start_ms: a,
                             end_ms: b,
@@ -840,10 +981,44 @@ async fn serve_file(
                     mode,
                     uri,
                     headers,
+                    via: None,
                 };
                 return request.serve(relay, file).await;
             }
             Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+                return plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n");
+            }
+        }
+    }
+    // A range the local archive lacks and another node of the cluster holds (task 15.11): only
+    // for viewers, a link peer is never sent on to a third node.
+    if mode == Mode::Viewer {
+        match dvr
+            .cluster_fallback(stream, stream_dvr, file, reader.as_ref(), &client, uri)
+            .await
+        {
+            Ok(Fallback::Local) => {}
+            Ok(Fallback::Answer(r)) => return *r,
+            Ok(Fallback::Relay(nodes)) => {
+                if let Some(relay) = dvr.relay.get() {
+                    let request = proxy::ProxyRequest {
+                        state,
+                        dvr,
+                        stream: &stream.id,
+                        stream_dvr,
+                        client,
+                        permit,
+                        head,
+                        mode,
+                        uri,
+                        headers,
+                        via: Some(&nodes),
+                    };
+                    return request.serve(relay, file).await;
+                }
+            }
             Err(e) => {
                 tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
                 return plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n");
@@ -1507,6 +1682,47 @@ mod tests {
         ] {
             assert_eq!(parse_path(path, true), None, "{path}");
         }
+    }
+
+    #[test]
+    fn a_redirect_goes_to_the_configured_play_url_with_path_query_and_mark() {
+        let uri: Uri = "/dvr/cam/index-1796040000-60.m3u8?token=ab%20c&x=1"
+            .parse()
+            .unwrap();
+        for base in ["https://n1.example:8000", "https://n1.example:8000/"] {
+            let loc = redirect_location(base, &uri).unwrap();
+            assert_eq!(
+                loc.to_str().unwrap(),
+                "https://n1.example:8000/dvr/cam/index-1796040000-60.m3u8?token=ab%20c&x=1&_r=1"
+            );
+        }
+        // Without a query the mark is the query; the Flussonic layout keeps its path.
+        let uri: Uri = "/cam/timeshift_rel-60.m3u8".parse().unwrap();
+        assert_eq!(
+            redirect_location("http://n2:1", &uri)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "http://n2:1/cam/timeshift_rel-60.m3u8?_r=1"
+        );
+    }
+
+    #[test]
+    fn a_marked_request_is_never_redirected_again() {
+        let marked = |u: &str| redirected(&u.parse::<Uri>().unwrap());
+        assert!(marked("/dvr/cam/x.m3u8?_r=1"));
+        assert!(marked("/dvr/cam/x.m3u8?token=a&_r=1"));
+        assert!(marked("/dvr/cam/x.m3u8?_r=1&token=a"));
+        assert!(!marked("/dvr/cam/x.m3u8"));
+        assert!(!marked("/dvr/cam/x.m3u8?token=a"));
+        // Only the exact mark counts: a look-alike value or name is a different parameter.
+        assert!(!marked("/dvr/cam/x.m3u8?_r=10"));
+        assert!(!marked("/dvr/cam/x.m3u8?x_r=1"));
+        // What a redirect adds is recognised by the target.
+        let uri: Uri = "/dvr/cam/x.m3u8?a=1".parse().unwrap();
+        let loc = redirect_location("http://n1:1", &uri).unwrap();
+        let target: Uri = loc.to_str().unwrap().parse().unwrap();
+        assert!(redirected(&target));
     }
 
     #[test]

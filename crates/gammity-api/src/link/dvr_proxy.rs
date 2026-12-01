@@ -344,9 +344,83 @@ impl DvrProxy {
         if let Some(w) = window {
             offering.sort_by_key(|o| !o.ranges.iter().any(|r| overlaps(*r, w)));
         }
+        Self::try_in_order(&self.state, offering, file, ask).await
+    }
+
+    /// Relays `file` of `stream` from the cluster `nodes`, in the order given, the first that
+    /// answers winning (task 15.11, the catch-up fallback of a cluster): the nodes are the
+    /// implicit upstreams of the cluster and hold the stream under its own id. The caller
+    /// chose them from the DVR range tables, so nothing is read from a descriptor and the
+    /// stream needs no `dvr.sync` of its own.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError`] when the chain is too long or no node answered.
+    pub async fn open_via(
+        &self,
+        nodes: &[String],
+        stream: &str,
+        file: &str,
+        ask: &DvrAsk,
+    ) -> Result<Relayed, RelayError> {
+        if ask.hops > MAX_HOPS {
+            return Err(RelayError::TooManyHops);
+        }
+        if nodes.is_empty() {
+            return Err(RelayError::NoProvider(
+                "no node holds this range".to_owned(),
+            ));
+        }
+        let offering = nodes
+            .iter()
+            .map(|n| Offer {
+                upstream: n.clone(),
+                at: stream.to_owned(),
+                ranges: Vec::new(),
+                state: String::new(),
+            })
+            .collect();
+        Self::try_in_order(&self.state, offering, file, ask).await
+    }
+
+    /// The cluster this node belongs to, when it does.
+    #[must_use]
+    pub fn cluster(&self) -> Option<&crate::cluster::ClusterService> {
+        self.state.cluster()
+    }
+
+    /// The ranges of `stream` the other nodes of the cluster hold, for a programme lookup
+    /// (task 15.11): empty outside a cluster and with `cluster.dvr_fallback: "off"`, because
+    /// then a catch-up request would not be answered from them.
+    #[must_use]
+    pub fn cluster_ranges(&self, stream: &str) -> Vec<(i64, i64)> {
+        use gammity_config::model::DvrFallback;
+        let Some(cluster) = self.cluster() else {
+            return Vec::new();
+        };
+        let on = self
+            .store
+            .effective()
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.dvr_fallback != DvrFallback::Off);
+        if on {
+            cluster.dvr_remote_ranges(stream)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Asks `offering` one after the other until one answers; the last failure when none does.
+    async fn try_in_order(
+        state: &LinkState,
+        offering: Vec<Offer>,
+        file: &str,
+        ask: &DvrAsk,
+    ) -> Result<Relayed, RelayError> {
         let mut last = RelayError::Unavailable(String::new());
         for Offer { upstream, at, .. } in offering {
-            let Some(api) = self.state.upstream(&upstream).and_then(|u| u.api()) else {
+            let Some(api) = state.upstream(&upstream).and_then(|u| u.api()) else {
                 last = RelayError::Unavailable(format!(
                     "the upstream \"{upstream}\" is not connected"
                 ));

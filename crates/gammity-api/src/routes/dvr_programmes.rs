@@ -25,8 +25,8 @@ fn bad(message: &str) -> Response {
 }
 
 /// The recorded ranges of `id`: the local archive and, for a stream that relays its catch-up
-/// from link upstreams (`dvr.sync.mode: "proxy"`), the ranges of the upstreams. The programmes
-/// join merges them.
+/// from link upstreams (`dvr.sync.mode: "proxy"`), the ranges of the upstreams, and in a
+/// cluster those of the other nodes (`cluster.dvr_fallback`). The programmes join merges them.
 pub(crate) async fn recorded_ranges(
     api: &ApiState,
     id: &str,
@@ -50,6 +50,14 @@ pub(crate) async fn recorded_ranges(
                 .map(|&(start_ms, end_ms)| TimeRange { start_ms, end_ms }),
         );
     }
+    // The other nodes of a cluster that answer catch-up for this node (task 15.11).
+    ranges.extend(
+        api.link()
+            .dvr_proxy()
+            .cluster_ranges(id)
+            .into_iter()
+            .map(|(start_ms, end_ms)| TimeRange { start_ms, end_ms }),
+    );
     Ok(ranges)
 }
 

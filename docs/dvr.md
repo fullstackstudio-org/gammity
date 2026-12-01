@@ -280,6 +280,13 @@ In a cluster `sync.from` also names **nodes and groups** of the cluster; the rep
 archive holds the most of the retention window and shows its state per node in `GET /cluster/dvr`. See
 [cluster.md](cluster.md#dvr-replication-between-nodes).
 
+Also in a cluster, a request for a range this node's archive lacks and another node holds is answered through that
+node: `cluster.dvr_fallback` is `redirect` (the default: `302` to the node's `play_url`, same path and query, marked
+`_r=1` so it is never redirected again), `proxy` (this node authorises the viewer and plays the other node's answer
+through the cluster link) or `off` (`404`). A stream with `dvr: { "enabled": false }` is a delivery node for the
+catch-up of the nodes that record it; `programme-{unix}` and the programmes list count their ranges as recorded. See
+[cluster.md](cluster.md#catch-up-from-the-node-that-has-the-range).
+
 ### Access
 
 Every request (playlist, segment, key, status) is decided by the access gate with output id `dvr` and protocol `hls`, and the TS forms with protocol `http_ts`:

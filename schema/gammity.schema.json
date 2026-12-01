@@ -1424,6 +1424,11 @@
           "minimum": 1000,
           "type": "integer"
         },
+        "dvr_fallback": {
+          "$ref": "#/$defs/DvrFallback",
+          "default": "redirect",
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+        },
         "groups": {
           "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
           "items": {
@@ -2410,6 +2415,26 @@
         {
           "const": "committed_first",
           "description": "The committed switch first.",
+          "type": "string"
+        }
+      ]
+    },
+    "DvrFallback": {
+      "description": "What a node does with a catch-up request for a range only another node has\n(`cluster.dvr_fallback`).",
+      "oneOf": [
+        {
+          "const": "redirect",
+          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again (the default).",
+          "type": "string"
+        },
+        {
+          "const": "proxy",
+          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "`404`: only what this node recorded itself.",
           "type": "string"
         }
       ]
