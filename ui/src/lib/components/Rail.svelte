@@ -118,7 +118,7 @@
             <div class="who">Signed in as <strong>{auth.user}</strong> <span class="role">{auth.role}</span></div>
             <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Change password</button>
             {#if twoFactor}
-              <button type="button" role="menuitem" onclick={() => { userOpen = false; shell.twoFactorOpen = true; }}>Two-factor authentication</button>
+              <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Two-factor authentication</button>
             {/if}
             <button type="button" role="menuitem" onclick={() => { userOpen = false; void auth.logout(); }}>
               <Icon name="logout" size={16} /> Sign out
