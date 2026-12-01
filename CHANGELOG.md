@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Catch-up from the node that has the range (task 15.11). When a catch-up request names a range this node's archive lacks
+  and the DVR range table of another cluster node holds it, `cluster.dvr_fallback` decides: `redirect` (the default)
+  answers `302` to that node's `play_url` with the same path and query plus `_r=1` (a request that carries the mark is
+  never redirected again, and the target comes only from the configured `play_url`s), `proxy` plays the other node's
+  playlists, segments, clips and thumbnails through the cluster link after this node's own access check (with every
+  safeguard of the link's catch-up relay: re-rendered file names, hop counter, local headers, rewritten playlists,
+  per-viewer limits, one source per growing playlist), and `off` keeps the old `404`. The lookup reads the range
+  tables in memory and allows for their under-claimed open end, so catch-up up to the live edge is found too. A stream
+  with `dvr: { "enabled": false }` is a delivery node: its M3U playlist offers catch-up, its programme lookups count the
+  other nodes' ranges as recorded, and its requests go to the recording nodes; with a node gone the next holder serves.
+  Outside a cluster nothing changes.
+
 - Stage derivation: placed streams run where the scheduler puts them (task 15.7). Every node turns the shared
   config and its assignment table into its own streams: the node of `ingest:<id>` runs the inputs, processing and
   push outputs; every member of the deliver groups serves the viewer outputs, pulling the stream over the link from

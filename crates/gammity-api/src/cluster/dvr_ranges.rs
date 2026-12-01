@@ -251,13 +251,30 @@ pub fn rank_sources(nodes: &[DvrFacts]) -> Vec<String> {
 
 /// The nodes that hold all of `[from, to)` of `stream`, from the tables of `tables` (node id,
 /// state, table), in the order given; only nodes that are `up` or `draining` count. This is
-/// what the catch-up of task 15.11 looks up (O(nodes), no I/O).
+/// what the catch-up of task 15.11 looks up (O(nodes), no I/O). It takes the published ranges
+/// as they are; [`nodes_covering_at`] allows for their under-claimed open end.
 #[must_use]
 pub fn nodes_covering<'a>(
     tables: impl IntoIterator<Item = (&'a str, NodeState, &'a DvrRanges)>,
     stream: &str,
     from: u64,
     to: u64,
+) -> Vec<&'a str> {
+    nodes_covering_at(tables, stream, from, to, u64::MAX)
+}
+
+/// [`nodes_covering`] at `now_ms` (Unix milliseconds), allowing for the published open end:
+/// a range whose published end is within [`PUBLISHED_LAG_MS`] of now is still being recorded
+/// (a table end under-claims by up to that), so it counts as reaching `now_ms`. A range whose
+/// end is older is closed and counts as published, so a node that stopped recording is never
+/// credited with the time since.
+#[must_use]
+pub fn nodes_covering_at<'a>(
+    tables: impl IntoIterator<Item = (&'a str, NodeState, &'a DvrRanges)>,
+    stream: &str,
+    from: u64,
+    to: u64,
+    now_ms: u64,
 ) -> Vec<&'a str> {
     tables
         .into_iter()
@@ -267,11 +284,25 @@ pub fn nodes_covering<'a>(
                 .streams
                 .iter()
                 .find(|s| s.stream == stream)
-                .is_some_and(|s| covers(&s.ranges, from, to))
+                .is_some_and(|s| {
+                    s.ranges.iter().any(|&(start, end)| {
+                        let end = if end.saturating_add(PUBLISHED_LAG_MS) >= now_ms {
+                            end.max(now_ms)
+                        } else {
+                            end
+                        };
+                        start <= from && end >= to
+                    })
+                })
         })
         .map(|(id, _, _)| id)
         .collect()
 }
+
+/// How far behind the truth a published range end can be: the table moves only when a range
+/// grew by more than [`END_TOLERANCE_MS`] (the end under-claims by up to that), the archive
+/// is sampled every ten seconds, and a peer reads the table a poll or two later.
+pub const PUBLISHED_LAG_MS: u64 = END_TOLERANCE_MS + 15_000;
 
 /// The answer of `GET /api/v1/cluster/dvr`: one row per stream with an archive on any node,
 /// with the nodes in the order of `nodes` (this node first). `nodes` is, per node, its id,
@@ -575,6 +606,74 @@ mod tests {
             nodes_covering(tables, "cam", 0, 400_000).is_empty(),
             "c is down"
         );
+    }
+
+    fn cam(ranges: &[(u64, u64)]) -> DvrRanges {
+        DvrRanges {
+            generation: 1,
+            streams: vec![DvrStreamRanges {
+                stream: "cam".to_owned(),
+                ranges: ranges.to_vec(),
+                sync: DvrNodeSync::default(),
+            }],
+        }
+    }
+
+    #[test]
+    fn the_open_end_of_a_published_range_is_credited_up_to_now_and_a_closed_one_is_not() {
+        let now: u64 = 2_000_000_000;
+        // `live` published an end 40 s behind now (the table under-claims by design); `closed`
+        // stopped recording ten minutes ago; `exact` is up to date.
+        let live = cam(&[(1_000, now - 40_000)]);
+        let closed = cam(&[(1_000, now - 600_000)]);
+        let exact = cam(&[(1_000, now)]);
+        let tables = [
+            ("live", NodeState::Up, &live),
+            ("closed", NodeState::Up, &closed),
+            ("exact", NodeState::Draining, &exact),
+        ];
+        // Plain lookup: only what was published, so the live node does not hold the last 40 s.
+        assert_eq!(
+            nodes_covering(tables, "cam", now - 100_000, now - 5_000),
+            ["exact"]
+        );
+        assert_eq!(
+            nodes_covering(tables, "cam", 2_000, now - 41_000),
+            ["live", "exact"]
+        );
+        // Allowing for the lag the newest seconds belong to the node that is still recording.
+        assert_eq!(
+            nodes_covering_at(tables, "cam", now - 100_000, now - 5_000, now),
+            ["live", "exact"]
+        );
+        // A timeshift at the live edge (a point at now).
+        assert_eq!(
+            nodes_covering_at(tables, "cam", now - 1, now, now),
+            ["live", "exact"]
+        );
+        // The closed range is never stretched, whatever the window.
+        assert_eq!(
+            nodes_covering_at(tables, "cam", now - 590_000, now - 580_000, now),
+            ["live", "exact"]
+        );
+        assert_eq!(
+            nodes_covering_at(tables, "cam", 2_000, 100_000, now),
+            ["live", "closed", "exact"]
+        );
+        // Just beyond the lag a range is closed: 45 s is the edge, 46 s is not credited.
+        let edge = cam(&[(1_000, now - PUBLISHED_LAG_MS)]);
+        let behind = cam(&[(1_000, now - PUBLISHED_LAG_MS - 1_000)]);
+        let t = [
+            ("edge", NodeState::Up, &edge),
+            ("behind", NodeState::Up, &behind),
+        ];
+        assert_eq!(
+            nodes_covering_at(t, "cam", now - 10_000, now - 1_000, now),
+            ["edge"]
+        );
+        // Down nodes never count.
+        let down = [("d", NodeState::Down, &exact)];
+        assert!(nodes_covering_at(down, "cam", 2_000, 3_000, now).is_empty());
     }
 
     #[test]

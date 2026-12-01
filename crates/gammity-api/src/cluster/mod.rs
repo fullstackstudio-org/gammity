@@ -137,6 +137,16 @@ struct Inner {
     assignments: tokio::sync::watch::Sender<u64>,
 }
 
+/// A node whose archive holds a requested range (task 15.11): its id and the base URL
+/// viewers reach it on, when configured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DvrHolder {
+    /// The node id (also its id as a link upstream).
+    pub id: String,
+    /// `cluster.nodes[].play_url`; the only source of a catch-up redirect.
+    pub play_url: Option<String>,
+}
+
 /// The cluster membership of this node. Cheap to clone; clones share state.
 #[derive(Debug, Clone)]
 pub struct ClusterService {
@@ -969,6 +979,82 @@ impl ClusterService {
         out
     }
 
+    /// The other nodes whose archive holds all of the time `window` (Unix milliseconds) of
+    /// `stream`, from the range tables this node holds (task 15.11, AD-54): the lookup of a
+    /// catch-up request for a range the local archive lacks. Nodes that are `up` come before
+    /// `draining` ones, then the less loaded first, then the order of the config. O(nodes), no
+    /// I/O. The published ranges under-claim at the open end, see
+    /// [`dvr_ranges::nodes_covering_at`], which this applies.
+    #[must_use]
+    pub fn dvr_holders(&self, stream: &str, window: (i64, i64), now_ms: i64) -> Vec<DvrHolder> {
+        let from = u64::try_from(window.0).unwrap_or(0);
+        let to = u64::try_from(window.1)
+            .unwrap_or(0)
+            .max(from.saturating_add(1));
+        let now = u64::try_from(now_ms).unwrap_or(0);
+        let cluster = self.current();
+        self.with_view(|view| {
+            let tables: Vec<(&str, NodeState, &DvrRanges)> = cluster
+                .nodes
+                .iter()
+                .filter(|n| n.id != cluster.id)
+                .filter_map(|n| {
+                    let peer = view.peer(&n.id)?;
+                    Some((n.id.as_str(), peer.state, peer.dvr.as_deref()?))
+                })
+                .collect();
+            // Nodes whose published ranges hold the window as they are come before those that
+            // qualify only because a range is still recording (its end under-claims).
+            let exact = dvr_ranges::nodes_covering(tables.iter().copied(), stream, from, to);
+            let mut holders: Vec<(DvrHolder, (bool, bool), f64)> =
+                dvr_ranges::nodes_covering_at(tables.iter().copied(), stream, from, to, now)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let node = cluster.node(id)?;
+                        let peer = view.peer(id)?;
+                        Some((
+                            DvrHolder {
+                                id: id.to_owned(),
+                                play_url: node.play_url.clone(),
+                            },
+                            (peer.state == NodeState::Draining, !exact.contains(&id)),
+                            peer.status.as_deref().map_or(0.0, resolver::node_load),
+                        ))
+                    })
+                    .collect();
+            holders.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)));
+            holders.into_iter().map(|(h, ..)| h).collect()
+        })
+    }
+
+    /// Every range of `stream` the other nodes that answer hold, in Unix milliseconds
+    /// (unmerged): what a programme lookup adds to the local archive on a node that sends
+    /// catch-up elsewhere (task 15.11). With `need_play_url` only nodes a viewer can be
+    /// redirected to count.
+    #[must_use]
+    pub fn dvr_remote_ranges(&self, stream: &str, need_play_url: bool) -> Vec<(i64, i64)> {
+        let cluster = self.current();
+        self.with_view(|view| {
+            cluster
+                .nodes
+                .iter()
+                .filter(|n| n.id != cluster.id)
+                .filter(|n| !need_play_url || n.play_url.is_some())
+                .filter_map(|n| view.peer(&n.id))
+                .filter(|p| matches!(p.state, NodeState::Up | NodeState::Draining))
+                .filter_map(|p| p.dvr.as_deref())
+                .filter_map(|t| t.streams.iter().find(|s| s.stream == stream))
+                .flat_map(|s| s.ranges.iter())
+                .map(|&(a, b)| {
+                    (
+                        i64::try_from(a).unwrap_or(i64::MAX),
+                        i64::try_from(b).unwrap_or(i64::MAX),
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// `GET /api/v1/cluster`.
     #[must_use]
     pub fn overview(&self) -> ClusterOverview {
@@ -1547,6 +1633,115 @@ mod tests {
         };
         let size = serde_json::to_vec(&status).unwrap().len();
         assert!(size < STATUS_LIMIT, "{size} bytes");
+    }
+
+    /// A service of the node `n0` in a cluster of four, with `n1` and `n2` having a `play_url`.
+    fn service(tag: &str) -> ClusterService {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "gammity-cluster-holders-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gammity.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{ "version": 1, "settings": {{ "data_dir": "{}" }},
+                    "http": {{ "listeners": [ {{ "bind": "127.0.0.1:8000" }},
+                                              {{ "bind": "127.0.0.1:9000", "roles": ["cluster"] }} ] }},
+                    "cluster": {{ "id": "n0", "secret": "0123456789abcdef0123456789abcdef",
+                        "allow_plaintext": true,
+                        "nodes": [ {{ "id": "n0", "url": "http://127.0.0.1:9001" }},
+                                   {{ "id": "n1", "url": "http://127.0.0.1:9002", "play_url": "http://n1.example:8000" }},
+                                   {{ "id": "n2", "url": "http://127.0.0.1:9003", "play_url": "http://n2.example:8000" }},
+                                   {{ "id": "n3", "url": "http://127.0.0.1:9004" }} ] }} }}"#,
+                dir.join("data").display()
+            ),
+        )
+        .unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        let cluster = store.config().cluster.clone().unwrap();
+        ClusterService::new(&store, &cluster).unwrap()
+    }
+
+    fn table(stream: &str, ranges: &[(u64, u64)]) -> crate::dto::DvrRanges {
+        crate::dto::DvrRanges {
+            generation: 1,
+            streams: vec![crate::dto::DvrStreamRanges {
+                stream: stream.to_owned(),
+                ranges: ranges.to_vec(),
+                sync: crate::dto::DvrNodeSync::default(),
+            }],
+        }
+    }
+
+    /// Makes `id` answer with `state` (`draining`, else up), `load` as its CPU load and the
+    /// archive `table`.
+    fn answer(svc: &ClusterService, id: &str, draining: bool, cpu: f64, t: crate::dto::DvrRanges) {
+        let mut status = NodeStatus {
+            protocol: PROTOCOL.to_owned(),
+            draining,
+            ..NodeStatus::default()
+        };
+        status.load.cpu_percent = Some((cpu * 100.0) as f32);
+        let mut view = svc.inner.view.write().unwrap();
+        view.record_ok(id, status, Duration::from_millis(1), 0, Instant::now());
+        view.record_dvr(id, t);
+    }
+
+    #[tokio::test]
+    async fn holders_of_a_range_are_found_from_the_tables_in_order_of_state_and_load() {
+        let svc = service("order");
+        let now = 2_000_000_000_i64;
+        let lag = i64::try_from(dvr_ranges::PUBLISHED_LAG_MS).unwrap();
+        let end = u64::try_from(now - lag).unwrap() + 1_000;
+        let all = [(0, end)];
+        answer(&svc, "n1", false, 0.9, table("cam", &all));
+        answer(&svc, "n2", false, 0.2, table("cam", &all));
+        // Never recorded the stream: not a holder; this node (n0) is never one either.
+        answer(&svc, "n3", false, 0.0, table("other", &all));
+        let past = (now - 1_000_000, now - 990_000);
+        let ids = |h: Vec<DvrHolder>| h.into_iter().map(|h| h.id).collect::<Vec<_>>();
+        assert_eq!(ids(svc.dvr_holders("cam", past, now)), ["n2", "n1"]);
+        // The play_url comes from the config, nothing else.
+        let holders = svc.dvr_holders("cam", past, now);
+        assert_eq!(
+            holders[0].play_url.as_deref(),
+            Some("http://n2.example:8000")
+        );
+        // The live edge is looked up below the under-claimed end.
+        assert_eq!(
+            ids(svc.dvr_holders("cam", (now - 5_000, now), now)),
+            ["n2", "n1"]
+        );
+        // A draining node comes last, a node that stopped answering is left out.
+        answer(&svc, "n2", true, 0.0, table("cam", &all));
+        assert_eq!(ids(svc.dvr_holders("cam", past, now)), ["n1", "n2"]);
+        svc.inner.view.write().unwrap().record_failure(
+            "n1",
+            view::PollFailure::Unreachable("gone".to_owned()),
+            Duration::ZERO,
+            Instant::now(),
+        );
+        assert_eq!(ids(svc.dvr_holders("cam", past, now)), ["n2"]);
+        // The ranges of the nodes that answer, for a programme lookup (n1 is down now).
+        assert_eq!(
+            svc.dvr_remote_ranges("cam", false),
+            [(0, i64::try_from(end).unwrap())]
+        );
+        // A window across a hole of the only holder has no holder.
+        answer(
+            &svc,
+            "n2",
+            false,
+            0.0,
+            table("cam", &[(0, 10_000), (20_000, 30_000)]),
+        );
+        assert!(svc.dvr_holders("cam", (5_000, 25_000), now).is_empty());
+        assert_eq!(ids(svc.dvr_holders("cam", (21_000, 29_000), now)), ["n2"]);
     }
 
     #[test]

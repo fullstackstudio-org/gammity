@@ -50,7 +50,7 @@ pub use cas::{
 };
 pub use cluster::{
     Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterSync, ClusterTls, ClusterTransport,
-    DvrPlacement, Hop, HopSource, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
+    DvrFallback, DvrPlacement, Hop, HopSource, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
     MAX_PLACEMENT_PRIORITY, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
     NodeCapacity, RebalanceMode, SchedulerSettings, StreamPlacement, TranscoderPlacement,
     TransportRule, ZONE_SELECTOR,
