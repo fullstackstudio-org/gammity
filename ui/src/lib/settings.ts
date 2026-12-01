@@ -145,6 +145,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         owns: ['users'],
         groups: [
           { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards. The config keeps only the hash of a token.', only: ['api_tokens'] },
+          { path: 'auth', title: 'Sign-in security', intro: 'Require a second factor (an authenticator app) at sign-in.', only: ['require_2fa'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing access', only: ['publish'] },
           { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
