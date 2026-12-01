@@ -372,7 +372,8 @@ def tsp_udp_argv(i):
 
 def astra_cfg(path, kind, n):
     """Astra config for one run, written to a file of its own: the real /etc/astra/astra.conf is never read or
-    written. Astra's JSON config: `make_stream` entries (type spts, defaults for everything else); for the HTTP
+    written. Astra's JSON config: `make_stream` entries (type spts, defaults for everything else) and
+    `settings.udp_threads` on (one process, multithreaded UDP); for the HTTP
     run `settings.http_play_stream` turns on /play/<id> on its own port. No users section: the web UI is
     not used and listens on a port of its own (`-p`)."""
     streams = []
@@ -382,9 +383,11 @@ def astra_cfg(path, kind, n):
         if kind == "udp":
             st["output"] = [f"udp://127.0.0.1:{OUT_PORT + i}"]
         streams.append(st)
-    cfg = {"make_stream": streams}
+    # `udp_threads` is the "Use multithreading for UDP receiving and transmitting" setting. It is off when the
+    # config file does not set it (one process then runs 2 threads); on, Astra runs a thread per UDP stream.
+    cfg = {"make_stream": streams, "settings": {"udp_threads": True}}
     if kind == "http":
-        cfg["settings"] = {"http_play_stream": True, "http_play_port": ASTRA_HTTP_PORT}
+        cfg["settings"].update({"http_play_stream": True, "http_play_port": ASTRA_HTTP_PORT})
     with open(path, "w") as f:
         json.dump(cfg, f)
     return cfg
@@ -563,7 +566,7 @@ def command_text(tool, scenario):
         return {"gammity": "gammity run -c bench.json  (one process; N streams, each: input udp 127.0.0.1:21000+i, output udp 127.0.0.1:23000+i)",
                 "ffmpeg": q(ffmpeg_udp_argv(0)) + "  (one process per stream)",
                 "tsduck": q(tsp_udp_argv(0)) + "  (one process per stream)",
-                "astra": q(astra_argv("bench-astra.conf")) + "  (one process; config: make_stream[] per stream, type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i)",
+                "astra": q(astra_argv("bench-astra.conf")) + "  (one process; config: settings.udp_threads true (multithreaded UDP), make_stream[] per stream, type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i)",
                 "astra-multi8": "8 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..7; each config has the make_stream entries of its share of the streams, stream i goes to process i % 8; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
                 "astra-multi16": "16 x `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log astra-<j>.log --pid astra-<j>.pid` (j = 0..15; each config has the make_stream entries of its share of the streams, stream i goes to process i % 16, at most one process per stream; type spts, input udp://127.0.0.1:21000+i, output udp://127.0.0.1:23000+i; no CPU pinning)",
                 "flussonic": "systemctl restart flussonic  (one service; config: per stream `stream s<i> { url udp://127.0.0.1:21000+i; push udp://127.0.0.1:23000+i; }`)"}[tool]
@@ -778,7 +781,7 @@ def run_http(tool, m, warm, win):
                     "ffmpeg": " ".join([FFMPEG] + FF_COMMON + FF_INPUT_TUNED + ["-i", "udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1", "-map", "0", "-c", "copy", "-f", "mpegts", "-listen", "1", "http://127.0.0.1:27100/live"]),
                     "tsduck": f"{TSP} -I ip --local-address 127.0.0.1 21000 -O http --server 27200",
                     "flussonic": "systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)",
-                    "astra": " ".join(astra_argv("bench-astra.conf")) + "  (config: make_stream s0 type spts, input udp://127.0.0.1:21000; settings.http_play_stream true, http_play_port 27300; clients GET /play/s0)"}[tool],
+                    "astra": " ".join(astra_argv("bench-astra.conf")) + "  (config: make_stream s0 type spts, input udp://127.0.0.1:21000; settings.udp_threads true, settings.http_play_stream true, http_play_port 27300; clients GET /play/s0)"}[tool],
         "measured": meas,
         "clients": rep,
         "aggregate_vs_expected_pct": round(rep["total_mbps"] / (feeder.rate_bps / 1e6 * m) * 100, 1),

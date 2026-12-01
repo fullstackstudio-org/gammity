@@ -117,7 +117,7 @@ and gap that the 7-packet datagrams and the loopback themselves set.
 | TSDuck | one process per stream: `tsp -I ip --local-address 127.0.0.1 21000 -O ip 127.0.0.1:23000` |
 | Flussonic | one systemd service (`systemctl restart flussonic`, Erlang VM; CPU and memory are the sum over the unit's processes); the config gets one block per stream: `stream s0 { url udp://127.0.0.1:21000; push udp://127.0.0.1:23000; }`; every other option at its default |
 | Astra (multi-process) | `--tools astra-multi8,astra-multi16`: 8 or 16 independent Astra processes, each `astra -c astra-<j>.conf -p 29100+<j> --no-stdout --log ... --pid ...`, streams dealt round-robin (stream i to process i % N, at most one process per stream); CPU, RSS and PSS are summed over the processes. UDP relay only: one stream's HTTP clients cannot be split over instances. Raw runs go in a sibling label directory `<label>-astra-multi`, which `report` merges. |
-| Astra | one process, `astra -c <run config> -p 29090 --no-stdout --log ...`; the run config (written by the harness, JSON) has one `make_stream` entry per stream: `{"id": "s0", "type": "spts", "enable": true, "input": ["udp://127.0.0.1:21000"], "output": ["udp://127.0.0.1:23000"]}`; every other option at its default |
+| Astra | one process, `astra -c <run config> -p 29090 --no-stdout --log ...`; the run config (written by the harness, JSON) has one `make_stream` entry per stream: `{"id": "s0", "type": "spts", "enable": true, "input": ["udp://127.0.0.1:21000"], "output": ["udp://127.0.0.1:23000"]}`, and `settings.udp_threads: true` ("Use multithreading for UDP receiving and transmitting"; off when the config file leaves it out, which runs Astra on 2 threads); every other option at its default |
 
 Note that gammity and Astra do more than relay in this scenario: both analyse every stream (PSI, PIDs, bitrate, continuity),
 keep statistics and serve a web UI (gammity also an API and the dashboard). ffmpeg and tsp as invoked here only move packets.
@@ -239,8 +239,9 @@ window, not a guarantee for an hour.
   may shift ffmpeg's and tsp's numbers; the command lines are listed so anyone can try.
 - Per-process tools (ffmpeg, tsp) are started N times; gammity is one process with N streams. That is how each is used in practice,
   and part of what is compared, but it means memory is not like for like (see RSS and PSS).
-- Astra runs with defaults (stream type `spts`) in one process; other settings (threads, buffers, stream type `mpts`) may change its
-  numbers. Its web UI runs on a port of its own and nobody opens it.
+- Astra runs in one process with multithreaded UDP (`udp_threads`, a thread per stream) and defaults otherwise (stream type
+  `spts`); other settings (buffers, stream type `mpts`) may change its numbers. Results measured before this setting was added
+  (the 2026-12-01 single-process Astra rows) ran on 2 threads. Its web UI runs on a port of its own and nobody opens it.
 - The NVENC capacity is for this machine (two GTX 1080 Ti, Xeon E5-2620 v4), a synthetic source and one encoder setting. gammity and
   the ffmpeg processes use CPU for every channel, so on a machine with fewer cores the CPU limits earlier than the encoder.
 - Flussonic runs with defaults; its Erlang VM keeps scheduler threads spinning, which shows up as CPU even when idle.
