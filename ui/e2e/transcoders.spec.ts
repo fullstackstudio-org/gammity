@@ -70,7 +70,7 @@ test('the ladder helper shows its change plan in the review dialog', async ({ pa
   await expect(page.getByRole('table', { name: 'Transcoders' })).toBeVisible();
   await page.getByRole('button', { name: 'Create ladder' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('checkbox', { name: /demo/ }).check();
+  await dialog.getByRole('checkbox', { name: /^demo\s/ }).check();
   await dialog.getByRole('checkbox', { name: /1080p/ }).uncheck();
   await dialog.getByRole('checkbox', { name: /480p/ }).uncheck();
   await dialog.getByRole('button', { name: 'Add to changes and review' }).click();
