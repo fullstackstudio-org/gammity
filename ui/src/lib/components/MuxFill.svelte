@@ -61,9 +61,8 @@
   .bar {
     display: flex;
     overflow: hidden;
-    border: 1px solid var(--line);
     border-radius: 3px;
-    background: var(--surface-2);
+    background: var(--line);
   }
   .part {
     display: block;
@@ -72,17 +71,17 @@
     transition: width 0.4s ease;
   }
   .payload {
-    background: var(--accent);
+    background: var(--navy);
   }
   .tables {
-    background: repeating-linear-gradient(135deg, var(--series2) 0 2px, transparent 2px 4px);
+    background: repeating-linear-gradient(135deg, var(--series-2) 0 2px, transparent 2px 4px);
   }
   .legend {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 22px;
     margin: 0;
-    font-size: 13.5px;
+    font-size: var(--t-meta);
   }
   .legend > div {
     display: flex;
@@ -93,7 +92,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .legend dd {
     margin: 0;
@@ -107,14 +106,15 @@
     border-radius: 2px;
   }
   .key.payload {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--navy);
+    border-color: var(--navy);
   }
   .key.tables {
-    background: repeating-linear-gradient(135deg, var(--series2) 0 2px, transparent 2px 4px);
+    background: repeating-linear-gradient(135deg, var(--series-2) 0 2px, transparent 2px 4px);
   }
   .key.nulls {
-    background: var(--surface-2);
+    background: var(--line);
+    border-color: var(--line);
   }
   @media (prefers-reduced-motion: reduce) {
     .part {

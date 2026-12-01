@@ -340,7 +340,7 @@
           </div>
         {/if}
 
-        <div class="panel health">
+        <section class="health" aria-label="State of the multiplex">
           <div class="h-top">
             <div class="h-status">
               <span class="st"><StatusMark status={row.status} size={13} /></span>
@@ -398,7 +398,7 @@
               </dd>
             </div>
           </dl>
-        </div>
+        </section>
       {/if}
 
       {#snippet general()}
@@ -718,23 +718,22 @@
   .note {
     margin: 0;
     padding: 9px 12px;
-    border: 1px solid color-mix(in srgb, var(--caution) 50%, var(--line));
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--caution) 8%, var(--surface));
-    font-size: 13.5px;
+    border-radius: var(--r-panel);
+    background: var(--warn-tint);
+    font-size: var(--t-body);
   }
   .scrambled {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 12px;
+    font-size: var(--t-meta);
     font-weight: 600;
     color: var(--onair);
     white-space: nowrap;
   }
   .context {
     margin: 4px 0 0;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .idline {
     display: flex;
@@ -742,7 +741,7 @@
     align-items: center;
     gap: 4px 8px;
     margin-top: 3px;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .edits {
     display: flex;
@@ -768,12 +767,11 @@
     color: var(--alarm);
   }
   .muted {
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .warnbox {
     padding: 11px 16px;
-    border-color: color-mix(in srgb, var(--caution) 45%, var(--line));
-    background: color-mix(in srgb, var(--caution) 8%, var(--surface));
+    background: var(--warn-tint);
   }
   .warnbox ul {
     margin: 4px 0 0 18px;
@@ -782,8 +780,9 @@
   .health {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 14px 18px 16px;
+    gap: var(--s-4);
+    padding: 0 0 var(--s-5);
+    border-bottom: 1px solid var(--line);
   }
   .h-top {
     display: flex;
@@ -815,7 +814,7 @@
   }
   .h-rate .of {
     margin-left: 6px;
-    color: var(--muted);
+    color: var(--ink-2);
     font-size: 16px;
     font-weight: 500;
   }
@@ -828,8 +827,8 @@
     border-top: 1px solid var(--line);
   }
   .facts dt {
-    color: var(--muted);
-    font-size: 13px;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
     font-weight: 500;
   }
   .facts dd {
@@ -852,7 +851,7 @@
     font-weight: 600;
   }
   .warn {
-    color: var(--caution);
+    color: var(--warn);
     font-weight: 600;
   }
   .foot {
@@ -877,12 +876,12 @@
   }
   .f label,
   .f .t-label {
-    font-size: 13px;
+    font-size: var(--t-meta);
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .pv {
-    font-size: 14px;
+    font-size: var(--t-body);
     overflow-wrap: anywhere;
   }
   .req {
@@ -892,12 +891,12 @@
   .err {
     margin: 0;
     color: var(--alarm);
-    font-size: 13px;
+    font-size: var(--t-meta);
   }
   .hint {
     margin: 0;
-    color: var(--muted);
-    font-size: 12.5px;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
   }
   .card {
     display: flex;
@@ -905,11 +904,8 @@
     gap: 12px;
     padding: 12px 14px 14px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--r-panel);
     background: var(--surface-2);
-  }
-  .card.bad {
-    border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
   }
   .card header {
     display: flex;
@@ -923,9 +919,9 @@
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    background: var(--navy-tint);
     color: var(--accent);
-    font-size: 12px;
+    font-size: var(--t-meta);
     font-weight: 600;
   }
   .svcname {
@@ -934,9 +930,9 @@
   .badge {
     padding: 0 7px;
     border-radius: 4px;
-    background: color-mix(in srgb, var(--alarm) 14%, var(--surface));
+    background: var(--alarm-tint);
     color: var(--alarm);
-    font-size: 12px;
+    font-size: var(--t-meta);
     font-weight: 600;
     line-height: 18px;
   }
@@ -952,7 +948,7 @@
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--surface);
-    font-size: 13.5px;
+    font-size: var(--t-body);
   }
   .strip .state {
     font-weight: 600;
@@ -962,11 +958,11 @@
     gap: 6px;
   }
   .k {
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .srclink {
     margin-left: auto;
-    font-size: 13px;
+    font-size: var(--t-meta);
   }
   .svcgrid {
     display: grid;
@@ -976,8 +972,8 @@
   }
   .more summary {
     cursor: pointer;
-    color: var(--muted);
-    font-size: 13.5px;
+    color: var(--ink-2);
+    font-size: var(--t-body);
     margin-bottom: 10px;
   }
   .scr {
@@ -995,7 +991,7 @@
     height: 30px;
     border-radius: 6px;
     cursor: pointer;
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .ib:hover:not(:disabled) {
     background: var(--surface);
@@ -1026,7 +1022,7 @@
   .more > summary {
     cursor: pointer;
     padding: 10px 16px;
-    font-size: 14px;
+    font-size: var(--t-body);
     font-weight: 600;
   }
   .more[open] > summary {

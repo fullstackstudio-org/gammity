@@ -249,7 +249,7 @@
 <PageHeader
   plain
   crumbs={[
-    { label: 'DVB adapters', href: '#/adapters' },
+    { label: 'DVB', href: '#/adapters' },
     { label: detail?.name ?? id, href: adapterHref(id, 'services') },
     { label: 'Scan for services' },
   ]}

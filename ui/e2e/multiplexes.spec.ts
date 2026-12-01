@@ -6,7 +6,7 @@ import { login, multiplexesInFile, reviewAndSave, sectionTab, unsavedBar } from 
 test('create a multiplex from two streams, see it run and remove a service', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/multiplexes');
-  await expect(page.getByText('No multiplexes yet.')).toBeVisible();
+  await expect(page.getByText('No multiplexes.', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Add multiplex' }).click();
   await page.getByLabel(/^ID/).first().fill('e2e-mux');
   await page.getByLabel('Name', { exact: true }).fill('E2E multiplex');
