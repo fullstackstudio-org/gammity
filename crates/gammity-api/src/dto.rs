@@ -2022,6 +2022,12 @@ pub enum ServerMessage {
     /// wins": a dropped message is replaced by the next one.
     #[serde(rename = "link.update")]
     LinkUpdate(Box<LinkOverview>),
+    /// The cluster (overview, jobs, DVR, balancer); sent after subscribing to `cluster`.
+    #[serde(rename = "cluster.snapshot")]
+    ClusterSnapshot(Box<ClusterLive>),
+    /// The cluster, once per second while something changed (topic `cluster`); "latest wins".
+    #[serde(rename = "cluster.update")]
+    ClusterUpdate(Box<ClusterLive>),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),
@@ -3694,6 +3700,7 @@ struct ApiTypes {
     transcoding_capabilities: TranscodingCapabilities,
     capture_devices: gammity_transcode::capture::discovery::CaptureDevices,
     cluster: ClusterOverview,
+    cluster_live: ClusterLive,
     cluster_jobs: ClusterJobs,
     cluster_balancer: ClusterBalancer,
     cluster_moves: ClusterMoves,

@@ -1255,7 +1255,57 @@ does not matter.
   `init`, `active`, `passive`), `gammity_cluster_standby_peer_up` and `gammity_cluster_standby_transitions_total`.
 - Every change is logged at `warn` with its reason.
 
+## The dashboard
+
+The Cluster page of the dashboard (`#/cluster`) shows the whole cluster from the node the browser talks to. It reads
+one WebSocket topic, `cluster` (`cluster.snapshot` after subscribing, then `cluster.update` once per second while
+something changed; latest wins, a dropped message is replaced by the next), whose message holds the answers of
+`GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer`. No browser-to-peer call is made and no node
+asks another for the page: what a node shows is the view it has (so a node that is cut off shows the others as down,
+and an observer sees exactly the same, read only). The tabs, with a cluster configured:
+
+- **Nodes**: state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
+  outgoing bandwidth and viewer sessions (against the declared capacity; without a capacity only the number), GPUs with
+  their sessions and memory and a mark when one is degraded, clock skew (red above 5 s), the shared-config state
+  (`In sync`, `Catching up`, `Out of sync`) and a badge for the controller with its term. Warnings (clock skew,
+  a node that refused the newest shared config, a node that does not answer) are listed above the table. Operators
+  can drain a node (after a confirmation) and undrain it; another node's dashboard opens from its `api_url`. When
+  `cluster.standby` is set the **standby pair** panel sits above the table: the role of both nodes and why, the peer's
+  state and last heartbeat, the witnesses, the `forced` flag, and the switch. The switch asks first; it hands the
+  active role over (the active node steps down first). **Force** is only offered on a passive node whose peer does
+  not answer, with the warning that two active nodes would both send, and asks again.
+- **Topology**: the groups as columns in stage order (ingest, transcode, record, origin, deliver, then the rest) with
+  their nodes, and every placed stream as flows: ingest to transcode, record and deliver, each line with the measured
+  bitrate of its source job and a state (a colour and a dash pattern, so colour is not the only signal: on air,
+  moving or suspect, failed or node down, waiting). Flows between the same two nodes are bundled into one line with a
+  count; with more than 200 flows, or zoomed out below 60 %, the lines are summed per group pair (choose "Every flow"
+  to override). Filter by stream, group or node; select a line (or read the flow table below the picture) and open
+  the stream on the node that runs it. The layout (`ui/src/lib/topology.ts`) is deterministic and has no graph
+  library; the unit tests run it with 64 nodes and 500 flows.
+- **Jobs**: every placed job (ingest, transcode, record) with its group, node, state and, when it waits, why (no
+  group, no candidates, no capacity, stopping, fencing); the share of each node; **Move** (to a chosen node or the
+  best one), **Drain** and **Rebalance** each show a preview first (`?preview=1` for a move and a rebalance; a drain
+  is previewed as the jobs the node holds) and change nothing until you apply it. Only the controller moves jobs;
+  on another node the page says which node is the controller. "Recent moves" are the moves the page saw while it was
+  open, plus the ones made from it: the server keeps no history.
+- **Archives**: per stream and node the role (records, copies, repairs), the provider, the lag and bytes behind of a
+  copy, the holes of a repair, and the time held.
+- **Balancer**: per node the status, load, weight and share of the viewers, the redirect counters per reason and the
+  last decisions (see [The balancer](#the-balancer)).
+- **Link**: peers, upstreams and mirror rules (see [the link](link.md)); **Shared configuration**: what the nodes take
+  from the controller; **Settings**: the `cluster` section (nodes, groups, scheduler, balancer, standby, the rest
+  under Advanced) as the usual schema-driven form with a review before saving. The same keys are also in Settings,
+  Link & cluster.
+
+Placement is edited where the thing lives. On a stream (Overview, when a cluster is configured) and in a transcoder's
+settings the **Placement** form has group pickers (only groups that share the role the stage needs) with a capacity
+hint (nodes up, free cores and outgoing bandwidth, GPUs), and priority, zone, the expected bitrate (a stream) or CPU
+cores (a transcoder). Settings left at their default are not written, so the review shows a small diff.
+
 ## API, metrics and the command line
+
+- `GET /api/v1/ws`, topic `cluster`: `cluster.snapshot` and `cluster.update` (`overview`, `jobs`, `dvr` and
+  `balancer`, each as its REST endpoint answers; `enabled: false` everywhere without a `cluster` section).
 
 - `GET /api/v1/cluster`: whether this node is in a cluster, its id, the protocol, the number of nodes per state, the
   groups, the nodes and the controller.

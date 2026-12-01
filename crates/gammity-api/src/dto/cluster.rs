@@ -818,6 +818,22 @@ pub struct ClusterNodeView {
     pub status: Option<NodeStatus>,
 }
 
+/// What the `cluster` WebSocket topic carries (task 15.14, AD-58): the answers of
+/// `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so
+/// the dashboard updates every view from one "latest wins" state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterLive {
+    /// The cluster as this node sees it (nodes, groups, controller, standby pair).
+    pub overview: ClusterOverview,
+    /// The jobs and where they run.
+    pub jobs: ClusterJobs,
+    /// The archives of the streams.
+    pub dvr: ClusterDvr,
+    /// The balancer of this node; absent without a `cluster` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balancer: Option<ClusterBalancer>,
+}
+
 /// `GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the
 /// delivery nodes now, its counters and the last decisions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

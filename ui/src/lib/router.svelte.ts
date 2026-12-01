@@ -7,6 +7,9 @@
 import { parseSettingsPath, redirectLegacy, settingsHref } from './nav';
 import type { SectionKey } from './settings';
 
+/** The tabs of the Cluster page (`#/cluster/<tab>`). */
+export const CLUSTER_TABS = ['nodes', 'topology', 'jobs', 'dvr', 'balancer', 'link', 'shared', 'settings'] as const;
+
 export interface Route {
   path: string;
   label: string;
@@ -207,7 +210,7 @@ function current(): Location {
   }
   if (path === '/cluster' || path.startsWith('/cluster/')) {
     const tab = path.split('/')[2] ?? null;
-    return { ...base, path: '/cluster', clusterTab: tab === 'link' || tab === 'shared' ? tab : null };
+    return { ...base, path: '/cluster', clusterTab: tab !== null && (CLUSTER_TABS as readonly string[]).includes(tab) ? tab : null };
   }
   if (path === '/settings' || path.startsWith('/settings/')) {
     const { section, sub } = parseSettingsPath(path);

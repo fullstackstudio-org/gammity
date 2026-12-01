@@ -2862,6 +2862,130 @@
       ],
       "type": "object"
     },
+    "ClusterDvr": {
+      "description": "`GET /api/v1/cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster,\nwhat every node holds and how the copies stand, from this node's own table and the range\ntables fetched from the others (never a request to a peer).",
+      "properties": {
+        "enabled": {
+          "description": "Whether this node has a `cluster` section.",
+          "type": "boolean"
+        },
+        "streams": {
+          "description": "The streams, by id.",
+          "items": {
+            "$ref": "#/$defs/ClusterDvrStream"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "ClusterDvrNode": {
+      "description": "One node's archive of a stream.",
+      "properties": {
+        "bytes_behind": {
+          "description": "For `mirror`: bytes still to copy (rounded).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "holes": {
+          "description": "For `repair`: holes in the archive after the last pass.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "is_self": {
+          "description": "Whether this is the node that answers.",
+          "type": "boolean"
+        },
+        "lag_s": {
+          "description": "For `mirror`: seconds behind the provider (rounded).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mode": {
+          "description": "`record`, `mirror` or `repair`.",
+          "type": "string"
+        },
+        "node": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The node it copies from now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ranges": {
+          "description": "The ranges the node holds, oldest first.",
+          "items": {
+            "$ref": "#/$defs/DvrRange"
+          },
+          "type": "array"
+        },
+        "seconds": {
+          "description": "Seconds of archive the node holds (the ranges, summed).",
+          "format": "double",
+          "type": "number"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "The node's state in the view (a node that is not `up` shows its last table)."
+        },
+        "sync_state": {
+          "description": "What the copy or the repair does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node",
+        "is_self",
+        "state",
+        "mode",
+        "seconds",
+        "ranges"
+      ],
+      "type": "object"
+    },
+    "ClusterDvrStream": {
+      "description": "The archives of one stream in the cluster.",
+      "properties": {
+        "nodes": {
+          "description": "Every node that keeps an archive of it, this one first.",
+          "items": {
+            "$ref": "#/$defs/ClusterDvrNode"
+          },
+          "type": "array"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "nodes"
+      ],
+      "type": "object"
+    },
     "ClusterGroupView": {
       "description": "A group of the cluster.",
       "properties": {
@@ -3126,6 +3250,40 @@
         "rebalance",
         "jobs",
         "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterLive": {
+      "description": "What the `cluster` WebSocket topic carries (task 15.14, AD-58): the answers of\n`GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so\nthe dashboard updates every view from one \"latest wins\" state.",
+      "properties": {
+        "balancer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterBalancer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The balancer of this node; absent without a `cluster` section."
+        },
+        "dvr": {
+          "$ref": "#/$defs/ClusterDvr",
+          "description": "The archives of the streams."
+        },
+        "jobs": {
+          "$ref": "#/$defs/ClusterJobs",
+          "description": "The jobs and where they run."
+        },
+        "overview": {
+          "$ref": "#/$defs/ClusterOverview",
+          "description": "The cluster as this node sees it (nodes, groups, controller, standby pair)."
+        }
+      },
+      "required": [
+        "overview",
+        "jobs",
+        "dvr"
       ],
       "type": "object"
     },
@@ -15181,6 +15339,34 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ClusterLive",
+          "description": "The cluster (overview, jobs, DVR, balancer); sent after subscribing to `cluster`.",
+          "properties": {
+            "type": {
+              "const": "cluster.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ClusterLive",
+          "description": "The cluster, once per second while something changed (topic `cluster`); \"latest wins\".",
+          "properties": {
+            "type": {
+              "const": "cluster.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/AdapterScan",
           "description": "Progress of a scan of an adapter, at once (topic `adapter:<id>`).",
           "properties": {
@@ -19477,6 +19663,9 @@
     "cluster_jobs": {
       "$ref": "#/$defs/ClusterJobs"
     },
+    "cluster_live": {
+      "$ref": "#/$defs/ClusterLive"
+    },
     "cluster_moves": {
       "$ref": "#/$defs/ClusterMoves"
     },
@@ -19835,6 +20024,7 @@
     "transcoding_capabilities",
     "capture_devices",
     "cluster",
+    "cluster_live",
     "cluster_jobs",
     "cluster_balancer",
     "cluster_moves",

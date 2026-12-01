@@ -69,6 +69,19 @@ the result per test as its own process with a temporary directory for config and
 free ports and cleans up its process, even on a panic, so the tests can run in parallel. When a
 test fails, the gammity log is in the output.
 
+### The cluster dashboard (`ui/e2e/cluster.spec.ts`)
+
+The cluster views are tested in the browser against the real dashboard server with the cluster mocked
+(`ui/e2e/cluster-mock.ts`): the server under test is one node without a `cluster` section, so the test answers the
+config, the `cluster` WebSocket topic and `/api/v1/cluster/*` itself. It checks the nodes table, drain and the standby
+switch (nothing is sent before the confirmation, `force` only when the peer is down), the topology (columns in stage
+order, flows, filters, click-through, aggregation when zoomed out), the previewed move, and the placement form
+(the review shows only the changed settings). The layout and helper unit tests are `ui/test/topology.test.ts` and
+`ui/test/cluster.test.ts` (`npm run test:unit`). Run the browser test with
+`cd ui && npx playwright install chromium && npx playwright test e2e/cluster.spec.ts` (it rebuilds `gammity` first,
+which embeds `ui/dist`: run `npm run build` before). Not covered by it: the four-process harness (`cargo test -p
+gammity --test cluster`) drives the real endpoints; open the Cluster page of one of its nodes for a manual smoke test.
+
 ### On the Linux VM
 
 The target platform is Linux; UDP/multicast, signals and the musl build should be tested there. Use your own

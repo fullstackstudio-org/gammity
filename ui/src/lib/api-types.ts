@@ -912,6 +912,50 @@ export interface ClusterBalancerSample {
   reason: string;
 }
 
+/** `GET /api/v1/cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster,
+ * what every node holds and how the copies stand, from this node's own table and the range
+ * tables fetched from the others (never a request to a peer). */
+export interface ClusterDvr {
+  /** Whether this node has a `cluster` section. */
+  enabled: boolean;
+  /** The streams, by id. */
+  streams: ClusterDvrStream[];
+}
+
+/** One node's archive of a stream. */
+export interface ClusterDvrNode {
+  /** For `mirror`: bytes still to copy (rounded). */
+  bytes_behind?: number | null;
+  /** For `repair`: holes in the archive after the last pass. */
+  holes?: number | null;
+  /** Whether this is the node that answers. */
+  is_self: boolean;
+  /** For `mirror`: seconds behind the provider (rounded). */
+  lag_s?: number | null;
+  /** `record`, `mirror` or `repair`. */
+  mode: string;
+  /** Node id. */
+  node: string;
+  /** The node it copies from now. */
+  provider?: string | null;
+  /** The ranges the node holds, oldest first. */
+  ranges: DvrRange[];
+  /** Seconds of archive the node holds (the ranges, summed). */
+  seconds: number;
+  /** The node's state in the view (a node that is not `up` shows its last table). */
+  state: NodeState;
+  /** What the copy or the repair does. */
+  sync_state?: string | null;
+}
+
+/** The archives of one stream in the cluster. */
+export interface ClusterDvrStream {
+  /** Every node that keeps an archive of it, this one first. */
+  nodes: ClusterDvrNode[];
+  /** Stream id. */
+  stream: string;
+}
+
 /** A group of the cluster. */
 export interface ClusterGroupView {
   /** Group id. */
@@ -1002,6 +1046,20 @@ export interface ClusterJobs {
   rebalance: string;
   /** The term of the table. */
   term: number;
+}
+
+/** What the `cluster` WebSocket topic carries (task 15.14, AD-58): the answers of
+ * `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so
+ * the dashboard updates every view from one "latest wins" state. */
+export interface ClusterLive {
+  /** The balancer of this node; absent without a `cluster` section. */
+  balancer?: ClusterBalancer | null;
+  /** The archives of the streams. */
+  dvr: ClusterDvr;
+  /** The jobs and where they run. */
+  jobs: ClusterJobs;
+  /** The cluster as this node sees it (nodes, groups, controller, standby pair). */
+  overview: ClusterOverview;
 }
 
 /** One job that moves. */
@@ -4671,6 +4729,10 @@ export type ServerMessage = (Hello & {
   type: "link.snapshot";
 }) | (LinkOverview & {
   type: "link.update";
+}) | (ClusterLive & {
+  type: "cluster.snapshot";
+}) | (ClusterLive & {
+  type: "cluster.update";
 }) | (AdapterScan & {
   type: "adapter.scan";
 }) | {

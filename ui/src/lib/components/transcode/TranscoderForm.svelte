@@ -6,7 +6,9 @@
   // when they cannot work on this node. A profile has the same fields as a transcoder.
   import { codecChoice, deviceOptions, familyChoice, type Caps } from '../../transcode/caps';
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
+  import { live } from '../../live.svelte';
   import Field from '../../form/Field.svelte';
+  import PlacementForm from '../PlacementForm.svelte';
   import FormScope from '../../form/FormScope.svelte';
   import type { EncoderFamily } from '../../api-types';
   import FlagSelect from './FlagSelect.svelte';
@@ -66,7 +68,8 @@
   const stray = $derived(
     s.shown.filter((i) => i.path.startsWith(`${base}.`) && !i.path.startsWith(`${base}.renditions`) && !i.path.startsWith(`${base}.logo`) && !hasControl(i.path)),
   );
-  const KNOWN = ['id', 'source', 'profile', 'enabled', 'description', 'hw', 'device', 'decode', 'deinterlace', 'deinterlace_rate', 'gop_s', 'gop_frames', 'fps', 'on_full', 'open_gop', 'crop', 'audio', 'audio_tracks', 'subtitles', 'data', 'burn'];
+  const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
+  const KNOWN = ['id', 'placement', 'source', 'profile', 'enabled', 'description', 'hw', 'device', 'decode', 'deinterlace', 'deinterlace_rate', 'gop_s', 'gop_frames', 'fps', 'on_full', 'open_gop', 'crop', 'audio', 'audio_tracks', 'subtitles', 'data', 'burn'];
   function hasControl(path: string): boolean {
     const key = path.slice(base.length + 1).split(/[.[]/)[0];
     return KNOWN.includes(key);
@@ -122,6 +125,16 @@
           <p class="note">Settings left empty here come from profile <strong class="mono">{profile.id}</strong>. Renditions set here replace the profile's as a whole.</p>
         {/if}
       </section>
+
+      {#if isTranscoder && clustered && nodes.placement}
+        <section class="panel" aria-label="Placement" data-setting="placement">
+          <div class="panel-head">Placement</div>
+          <div class="stack">
+            <p class="t-small intro">Where the cluster runs this transcoder: the group of nodes that may run it and what the scheduler counts for it.</p>
+            <PlacementForm kind="transcoder" bind:value={entry.placement} disabled={!s.editable} />
+          </div>
+        </section>
+      {/if}
 
       <section class="panel" aria-label="Global settings">
         <div class="panel-head">Global</div>

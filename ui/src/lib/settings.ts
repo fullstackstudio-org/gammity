@@ -15,6 +15,7 @@ export type SectionKey =
   | 'access'
   | 'drm'
   | 'link'
+  | 'cluster'
   | 'alerts'
   | 'storage'
   | 'system'
@@ -271,6 +272,32 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
   if (group.path !== '' && same[same.length - 1] === group) keys.push(...allKeys.filter((k) => !named.has(k)));
   return keys;
 }
+
+/**
+ * The cluster settings as a form of their own on the Cluster page (task 15.14): nodes and groups,
+ * balancer and scheduler, the standby pair, and the rest under Advanced. It is not in the menu:
+ * Settings, Link & cluster keeps the same keys, so either place edits them. Mirror rules, peers and
+ * upstreams are the Link tab's.
+ */
+export const CLUSTER_SECTION: Section = {
+  key: 'cluster',
+  label: 'Cluster',
+  title: 'Cluster settings',
+  context: 'The nodes and groups of the cluster and how work is placed and balanced.',
+  kind: 'form',
+  groups: [
+    { path: 'cluster', title: 'Nodes', intro: 'Every node of the cluster, this one included, and which node this is.', only: ['id', 'nodes'] },
+    { path: 'cluster', title: 'Groups', intro: 'Sets of nodes that share roles. A role of a group must be held by every member.', only: ['groups'] },
+    { path: 'cluster', title: 'Placement and balancing', only: ['scheduler', 'balancer', 'dvr_fallback'] },
+    { path: 'cluster', title: 'Hot standby', intro: 'Two nodes that run every stream warm. Exclusive with placement and the controller role.', only: ['standby'] },
+    {
+      path: 'cluster',
+      title: 'Security, timing and transport',
+      advanced: true,
+      only: ['secret', 'previous_secret', 'next_secret', 'tls', 'allow_plaintext', 'dead_after_ms', 'lease_ms', 'transport', 'transport_rules', 'srt_latency_ms', 'sync'],
+    },
+  ],
+};
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
 export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'link', 'cluster', 'drm'];

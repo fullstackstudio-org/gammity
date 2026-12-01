@@ -1,0 +1,86 @@
+/* Shared layout of the cluster views: a block is a heading line and its content. */
+.cl-blk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.cl-bh {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+.cl-bh h3 {
+  margin: 0;
+  font-size: var(--t-section);
+  line-height: 22px;
+  font-weight: 600;
+}
+.cl-bh p {
+  margin: 2px 0 0;
+}
+.cl-none {
+  margin: 0;
+}
+.cl-scroll {
+  overflow-x: auto;
+}
+.cl-acts {
+  white-space: nowrap;
+}
+.cl-acts > * {
+  margin-left: 6px;
+}
+.cl-c {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cl-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cl-bad {
+  color: var(--alarm);
+}
+.cl-warn {
+  color: var(--warn);
+}
+.cl-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+  align-items: center;
+  font-size: var(--t-body);
+}
+.cl-strip .k {
+  color: var(--ink-2);
+}
+.cl-note {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  border-left: 3px solid var(--warn);
+  background: var(--warn-tint);
+  font-size: var(--t-meta);
+}
+.cl-note.bad {
+  border-left-color: var(--alarm);
+}
+.cl-wait {
+  padding: var(--s-5);
+  text-align: center;
+  color: var(--ink-2);
+}
+.cl-sel {
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  color: var(--ink);
+  padding: 4px 8px;
+  font: inherit;
+}

@@ -8,6 +8,7 @@ import type {
   AdapterRow,
   AdapterSample,
   AdapterScan,
+  ClusterLive,
   ConfigStatus,
   ConfigView,
   HistoryBucket,
@@ -166,6 +167,9 @@ class LiveState {
   /** The gammity link (topic `link`, while a page watches it): peers, pulls, upstreams, inputs, mirror rules. Last wins. */
   link = $state.raw<LinkOverview | null>(null);
 
+  /** The cluster (topic `cluster`, while a page watches it): overview, jobs, DVR and balancer of this node. Last wins. */
+  cluster = $state.raw<ClusterLive | null>(null);
+
   /** The DVB adapters in config order (topic `adapters`, while a page watches it). */
   adapterOrder = $state<string[]>([]);
   adapterRows = $state<Record<string, AdapterRow>>({});
@@ -194,6 +198,8 @@ class LiveState {
   private casWatchers = 0;
   /** Pages that watch the link. */
   private linkWatchers = 0;
+  /** Pages that watch the cluster. */
+  private clusterWatchers = 0;
   /** Pages that watch the adapter list. */
   private adapterListWatchers = 0;
   /** Adapters with an open detail page, with how many pages watch them. */
@@ -266,6 +272,7 @@ class LiveState {
     this.muxDetails = {};
     this.muxPsi = {};
     this.configRaw = null;
+    this.cluster = null;
     this.loaded = false;
     this.sessions = [];
     this.sessionsLoaded = false;
@@ -344,6 +351,18 @@ class LiveState {
   unwatchLink() {
     this.linkWatchers = Math.max(0, this.linkWatchers - 1);
     if (this.linkWatchers === 0) this.sendTopics('unsubscribe', ['link']);
+  }
+
+  /** Starts the cluster updates (`cluster`); pair with `unwatchCluster`. */
+  watchCluster() {
+    this.clusterWatchers += 1;
+    if (this.clusterWatchers === 1) this.sendTopics('subscribe', ['cluster']);
+  }
+
+  /** Stops the cluster updates when no page watches them any more. */
+  unwatchCluster() {
+    this.clusterWatchers = Math.max(0, this.clusterWatchers - 1);
+    if (this.clusterWatchers === 0) this.sendTopics('unsubscribe', ['cluster']);
   }
 
   /** The adapters in config order. */
@@ -524,6 +543,7 @@ class LiveState {
       ];
       if (this.casWatchers > 0) details.push('cas');
       if (this.linkWatchers > 0) details.push('link');
+      if (this.clusterWatchers > 0) details.push('cluster');
       if (this.adapterListWatchers > 0) details.push('adapters');
       for (const id of this.watchedAdapters.keys()) details.push(`adapter:${id}`);
       if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
@@ -704,6 +724,13 @@ class LiveState {
         // Latest wins: the message is the whole state, never a delta.
         const { type: _type, ...overview } = m;
         this.link = overview as LinkOverview;
+        break;
+      }
+      case 'cluster.snapshot':
+      case 'cluster.update': {
+        // Latest wins: the message is the whole state, never a delta.
+        const { type: _type, ...state } = m;
+        this.cluster = state as ClusterLive;
         break;
       }
       case 'adapters.snapshot': {
