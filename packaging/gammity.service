@@ -16,11 +16,16 @@ After=network-online.target
 Type=simple
 User=gammity
 Group=gammity
-# DVB adapters (/dev/dvb/adapterN/*) belong to the `video` group on most distributions.
-SupplementaryGroups=video
+# DVB adapters (/dev/dvb/adapterN/*) and V4L2 capture devices (/dev/videoN) belong to the
+# `video` group, ALSA capture devices (/dev/snd/*) to the `audio` group, on most distributions.
+SupplementaryGroups=video audio
 # ProtectClock= and ProtectKernelLogs= below turn on a device allow list (only /dev/rtc and
-# /dev/kmsg), which makes opening /dev/dvb fail with EPERM. Allow the DVB character devices.
+# /dev/kmsg), which makes opening /dev/dvb fail with EPERM. Allow the DVB character devices,
+# and for `capture` inputs the Video4Linux and ALSA ones (the ffmpeg worker inherits the
+# list). Check the names against /proc/devices ("DVB", "video4linux", "alsa").
 DeviceAllow=char-DVB rw
+DeviceAllow=char-video4linux rw
+DeviceAllow=char-alsa rw
 ExecStart=/usr/local/bin/gammity run -c /etc/gammity/gammity.json
 # SIGHUP reloads the config file (the file watcher does that too); running streams that did
 # not change keep running.

@@ -37,6 +37,7 @@
 //! - **Containment.** A panic in a transcoder's supervisor is caught; its worker is killed
 //!   with it and the supervisor starts again after a short pause.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -46,7 +47,8 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use bytes::{Bytes, BytesMut};
-use gammity_config::model::Config;
+use gammity_config::model::{Config, Input, Transcoder};
+use gammity_core::capture::{CaptureAudio, CaptureReport, CaptureVideo};
 use gammity_core::{
     Backoff, BusRx, BusTx, RecvError, RestartPolicy, StreamEvent, StreamEventKind, StreamEvents,
     StreamId, TsChunk,
@@ -62,6 +64,10 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::capture::av::AvTracker;
+use crate::capture::locks::{DeviceLock, DeviceLocks};
+use crate::capture::stderr::{Line as CaptureLine, StderrParser};
+use crate::capture::{self, CaptureSpec};
 use crate::command::{
     BuildNote, BuildRequest, FfmpegCommand, MAX_SOCKET_PATH, OutputTarget, SourceFacts,
 };
@@ -226,6 +232,8 @@ struct Settings {
 struct Desired {
     enabled: bool,
     source: String,
+    /// The device a capture input reads (AD-74); `None` for a transcoder of a stream.
+    capture: Option<CaptureSpec>,
     resolved: Result<ResolvedTranscoder, String>,
     settings: Arc<Settings>,
 }
@@ -257,6 +265,21 @@ struct Shared {
     layout: Mutex<Option<(String, Layout)>>,
     /// AC-3/E-AC-3 silence rendered by ffmpeg, by codec and channel count.
     silence: Mutex<HashMap<(SilenceCodec, bool), Vec<u8>>>,
+    /// What a capture input knows about its device (AD-74).
+    capture: Mutex<CaptureLive>,
+}
+
+/// The device facts of a capture input that outlive a worker run.
+#[derive(Debug, Default)]
+struct CaptureLive {
+    /// The node the configured path resolves to.
+    resolved: Option<String>,
+    /// The kernel's name for the device.
+    device_name: Option<String>,
+    /// The negotiated video format of the latest run.
+    video: Option<CaptureVideo>,
+    /// The negotiated audio format of the latest run.
+    audio: Option<CaptureAudio>,
 }
 
 impl Shared {
@@ -281,6 +304,7 @@ impl Shared {
         if state != TranscoderState::Backoff
             && state != TranscoderState::Failed
             && state != TranscoderState::Unavailable
+            && state != TranscoderState::WaitingForDevice
         {
             cell.retry_at_ms = None;
         }
@@ -388,6 +412,8 @@ struct Inner {
     /// Runtime directories already cleaned by this manager.
     cleaned: Mutex<Vec<PathBuf>>,
     seq: AtomicU64,
+    /// The capture devices the running workers hold (AD-74).
+    locks: DeviceLocks,
     cancel: CancellationToken,
 }
 
@@ -457,6 +483,7 @@ impl TranscoderManager {
                 }),
                 cleaned: Mutex::new(Vec::new()),
                 seq: AtomicU64::new(0),
+                locks: DeviceLocks::default(),
                 cancel: CancellationToken::new(),
             }),
         }
@@ -511,7 +538,24 @@ impl TranscoderManager {
         }
         let mut entries = self.inner.entries();
         let mut keep = Vec::new();
-        for tc in &config.transcoders {
+        // The transcoders of the config, and one per capture input (AD-74): a capture input is
+        // a transcoder whose source is a device.
+        let mut items: Vec<(Cow<'_, Transcoder>, Option<CaptureSpec>)> = config
+            .transcoders
+            .iter()
+            .map(|t| (Cow::Borrowed(t), None))
+            .collect();
+        for stream in &config.streams {
+            for input in &stream.inputs {
+                if let Input::Capture(c) = input {
+                    items.push((
+                        Cow::Owned(c.as_transcoder(&stream.id, config)),
+                        Some(CaptureSpec::from_input(&stream.id, c)),
+                    ));
+                }
+            }
+        }
+        for (tc, capture) in &items {
             keep.push(tc.id.clone());
             let resolved = resolve(config, tc).map_err(|e| e.to_string());
             let ids: Option<Vec<String>> = resolved
@@ -525,6 +569,7 @@ impl TranscoderManager {
             let desired = Arc::new(Desired {
                 enabled: tc.enabled,
                 source: tc.source.clone(),
+                capture: capture.clone(),
                 resolved,
                 settings: Arc::clone(&settings),
             });
@@ -556,6 +601,7 @@ impl TranscoderManager {
                         overlay: OverlayState::new(),
                         layout: Mutex::new(None),
                         silence: Mutex::new(HashMap::new()),
+                        capture: Mutex::new(CaptureLive::default()),
                     });
                     shared.overlay.configure(text_defaults);
                     update_renditions(&shared, ids.as_deref().unwrap_or_default());
@@ -684,6 +730,25 @@ impl TranscoderManager {
             }
             None => false,
         }
+    }
+
+    /// The capture devices the running workers hold, for the discovery listing and for the
+    /// lock the workers take before they start.
+    #[must_use]
+    pub fn device_locks(&self) -> &DeviceLocks {
+        &self.inner.locks
+    }
+
+    /// The state and figures of capture input `id` (`capture:<stream>:<input>`); `None` for
+    /// anything that is not a capture input.
+    #[must_use]
+    pub fn capture_report(&self, id: &str) -> Option<CaptureReport> {
+        let shared = self
+            .inner
+            .entries()
+            .get(id)
+            .map(|e| Arc::clone(&e.shared))?;
+        Some(report_of(&shared))
     }
 
     /// The status of one transcoder.
@@ -821,6 +886,63 @@ fn status_of(shared: &Shared) -> TranscoderStatus {
             .map(|p| p.sw_hops.iter().map(crate::command::SwHop::text).collect())
             .unwrap_or_default(),
         log: cell.log.iter().cloned().collect(),
+    }
+}
+
+/// The report of a capture input; `Default` fields when `shared` is not a capture input.
+fn report_of(shared: &Shared) -> CaptureReport {
+    let desired = shared.desired.load_full();
+    let Some(spec) = desired.capture.as_ref() else {
+        return CaptureReport::default();
+    };
+    let cell = shared.status.lock();
+    let live = shared
+        .capture
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let slot = shared.renditions.load().first().cloned();
+    let drift = slot.as_ref().and_then(|r| {
+        r.stats
+            .av_drift_known
+            .load(Ordering::Relaxed)
+            .then(|| r.stats.av_drift_ms.load(Ordering::Relaxed))
+    });
+    let hw = cell
+        .pipeline
+        .as_ref()
+        .map(|p| p.hw.to_owned())
+        .filter(|h| h != "none");
+    CaptureReport {
+        state: if desired.enabled {
+            cell.state.as_str().to_owned()
+        } else {
+            TranscoderState::Disabled.as_str().to_owned()
+        },
+        reason: cell.reason.clone(),
+        video_device: spec.video_device.clone(),
+        resolved_device: live.resolved.clone(),
+        device_name: live.device_name.clone(),
+        audio_device: spec.audio_device.clone(),
+        video: live.video.clone(),
+        audio: live.audio.clone(),
+        dropped_frames: cell
+            .progress
+            .as_ref()
+            .and_then(|p| p.drop_frames)
+            .unwrap_or(0),
+        duplicated_frames: cell
+            .progress
+            .as_ref()
+            .and_then(|p| p.dup_frames)
+            .unwrap_or(0),
+        av_drift_ms: drift,
+        restarts: shared.stats.starts.get().saturating_sub(1),
+        encoder: cell
+            .rendition_info
+            .first()
+            .and_then(|(_, encoder, _)| encoder.clone()),
+        hw,
+        retry_at_ms: cell.retry_at_ms,
     }
 }
 
@@ -1038,11 +1160,23 @@ async fn run_loop(
                     );
                 }
                 tracing::warn!(transcoder = %shared.id, "transcoder worker failed: {reason}");
-                (
-                    TranscoderState::Backoff,
-                    reason,
-                    backoff.next_delay(ran_for),
-                )
+                // A capture device that went away (or is held by someone else) is waited for,
+                // not backed off from: the next attempt looks for it again within a second.
+                match want
+                    .capture
+                    .as_ref()
+                    .and_then(|spec| capture_wait_reason(&shared, spec))
+                {
+                    Some(why) => {
+                        backoff.next_delay(ran_for);
+                        (TranscoderState::WaitingForDevice, why, device_poll(&inner))
+                    }
+                    None => (
+                        TranscoderState::Backoff,
+                        reason,
+                        backoff.next_delay(ran_for),
+                    ),
+                }
             }
             Outcome::DeviceFault {
                 reason,
@@ -1115,6 +1249,15 @@ async fn attempt(
         Ok(r) => r,
         Err(e) => return Outcome::Permanent(e.clone()),
     };
+    // A capture input first waits for its device (AD-74): a missing device is worth saying at
+    // once, not after the first, slow, probe of ffmpeg.
+    let mut device_lock: Option<DeviceLock> = None;
+    if let Some(spec) = &want.capture {
+        match wait_for_device(inner, shared, spec, desired, cancel).await {
+            Ok(lock) => device_lock = Some(lock),
+            Err(outcome) => return outcome,
+        }
+    }
     shared.set_state(TranscoderState::Starting, Some("probing ffmpeg".into()));
     let caps = tokio::select! {
         () = cancel.cancelled() => return Outcome::Cancelled,
@@ -1131,37 +1274,18 @@ async fn attempt(
         }
     };
 
-    // The source must be on air with a PMT.
-    shared.set_state(
-        TranscoderState::Starting,
-        Some(format!("waiting for the source stream {:?}", want.source)),
-    );
-    let mut last_awake: Option<Instant> = None;
-    let (view, facts) = loop {
-        if last_awake.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-            inner.sources.keep_awake(&want.source);
-            last_awake = Some(Instant::now());
+    // The source: a stream on air with a PMT, or (capture input, AD-74) a device that is there
+    // and free.
+    let (view, facts, layout, rendered) = match &want.capture {
+        Some(spec) => (None, spec.facts(), None, HashMap::new()),
+        None => {
+            let (view, facts, layout, rendered) =
+                match wait_for_source(inner, shared, want, &program, desired, cancel).await {
+                    Ok(source) => source,
+                    Err(outcome) => return outcome,
+                };
+            (Some(view), facts, layout, rendered)
         }
-        if let Some(view) = inner.sources.lookup(&want.source)
-            && let Some(facts) = view.facts.clone()
-        {
-            break (view, facts);
-        }
-        match wait(inner, shared, desired, cancel, inner.timing.tick).await {
-            Wake::Cancelled => return Outcome::Cancelled,
-            Wake::Now | Wake::NoDemand => return Outcome::Planned,
-            Wake::Elapsed => {}
-        }
-    };
-    // The track layout (task 13.12): the renditions are built for the main's tracks, and the
-    // feeder maps whatever the source carries onto them.
-    let layout = choose_layout(shared, &want.source, &view, &facts);
-    let facts = layout
-        .as_ref()
-        .map_or(facts.clone(), |(run, _)| run.facts(&facts));
-    let rendered = match &layout {
-        Some((run, _)) => render_silence(shared, &program, run).await,
-        None => HashMap::new(),
     };
 
     // The command, with fresh socket paths.
@@ -1178,7 +1302,8 @@ async fn attempt(
         .map(|(r, p)| OutputTarget {
             rendition: r.id.clone(),
             path: p.display().to_string(),
-            service_name: None,
+            // A capture input's service carries the name of its stream.
+            service_name: want.capture.as_ref().map(|c| c.stream.clone()),
             service_provider: None,
         })
         .collect();
@@ -1223,13 +1348,19 @@ async fn attempt(
     };
     // Logos and burn-ins (task 13.7): the plane PIDs avoid the PIDs of the source service.
     let source_pids: Vec<u16> = facts.tracks.iter().flat_map(|t| t.pids()).collect();
-    let overlay_plan = match crate::overlay::plan(
-        resolved,
-        &want.settings.data_dir.join("overlays"),
-        &source_pids,
-    ) {
-        Ok(p) => p,
-        Err(e) => return Outcome::Permanent(format!("cannot plan the overlays: {e}")),
+    // A capture input has no logos or burn-ins: the extra inputs of the overlays would take
+    // the input numbers of its devices. (A transcoder on the stream adds them.)
+    let overlay_plan = if want.capture.is_some() {
+        crate::overlay::OverlayPlan::default()
+    } else {
+        match crate::overlay::plan(
+            resolved,
+            &want.settings.data_dir.join("overlays"),
+            &source_pids,
+        ) {
+            Ok(p) => p,
+            Err(e) => return Outcome::Permanent(format!("cannot plan the overlays: {e}")),
+        }
     };
     let cmd = match crate::command::build_with(
         &BuildRequest {
@@ -1258,6 +1389,7 @@ async fn attempt(
         facts,
         notes: placement.notes,
         reservation: placement.reservation,
+        _device_lock: device_lock,
         overlay_plan,
         normalizer: layout
             .as_ref()
@@ -1268,6 +1400,129 @@ async fn attempt(
     let outcome = run.run(desired, cancel).await;
     drop(slot);
     outcome
+}
+
+/// Waits until the source stream of a transcoder is on air with a PMT; returns its view, the
+/// facts for the command builder, the track layout and the rendered silence.
+#[allow(clippy::type_complexity)]
+async fn wait_for_source(
+    inner: &Arc<Inner>,
+    shared: &Arc<Shared>,
+    want: &Arc<Desired>,
+    program: &Path,
+    desired: &mut watch::Receiver<Arc<Desired>>,
+    cancel: &CancellationToken,
+) -> Result<
+    (
+        SourceView,
+        SourceFacts,
+        Option<(Layout, Layout)>,
+        HashMap<(SilenceCodec, bool), Vec<u8>>,
+    ),
+    Outcome,
+> {
+    shared.set_state(
+        TranscoderState::Starting,
+        Some(format!("waiting for the source stream {:?}", want.source)),
+    );
+    let mut last_awake: Option<Instant> = None;
+    let (view, facts) = loop {
+        if last_awake.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            inner.sources.keep_awake(&want.source);
+            last_awake = Some(Instant::now());
+        }
+        if let Some(view) = inner.sources.lookup(&want.source)
+            && let Some(facts) = view.facts.clone()
+        {
+            break (view, facts);
+        }
+        match wait(inner, shared, desired, cancel, inner.timing.tick).await {
+            Wake::Cancelled => return Err(Outcome::Cancelled),
+            Wake::Now | Wake::NoDemand => return Err(Outcome::Planned),
+            Wake::Elapsed => {}
+        }
+    };
+    // The track layout (task 13.12): the renditions are built for the main's tracks, and the
+    // feeder maps whatever the source carries onto them.
+    let layout = choose_layout(shared, &want.source, &view, &facts);
+    let facts = layout
+        .as_ref()
+        .map_or(facts.clone(), |(run, _)| run.facts(&facts));
+    let rendered = match &layout {
+        Some((run, _)) => render_silence(shared, program, run).await,
+        None => HashMap::new(),
+    };
+    Ok((view, facts, layout, rendered))
+}
+
+/// How often a capture input looks for its device again while it is missing or busy.
+fn device_poll(inner: &Inner) -> Duration {
+    inner.timing.tick * 4
+}
+
+/// Waits until the device of a capture input exists and no other input holds it, then locks it
+/// (AD-74). While it does not, the state is `waiting_for_device` and the device is looked for
+/// every second: plugging it in resumes the input. The lock is held until the worker has
+/// exited.
+async fn wait_for_device(
+    inner: &Arc<Inner>,
+    shared: &Arc<Shared>,
+    spec: &CaptureSpec,
+    desired: &mut watch::Receiver<Arc<Desired>>,
+    cancel: &CancellationToken,
+) -> Result<DeviceLock, Outcome> {
+    let owner = format!("{}/{}", spec.stream, spec.input);
+    let mut keys = vec![DeviceLocks::video_key(&spec.video_device)];
+    if let Some(audio) = &spec.audio_device {
+        keys.push(DeviceLocks::audio_key(audio));
+    }
+    loop {
+        let problem = if !Path::new(&spec.video_device).exists() {
+            format!(
+                "{} does not exist; waiting for the device",
+                spec.video_device
+            )
+        } else {
+            match inner.locks.acquire(&owner, &keys) {
+                Ok(lock) => {
+                    let identity = capture::discovery::device_identity(&spec.video_device);
+                    let mut live = shared
+                        .capture
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    live.resolved = identity.resolved;
+                    live.device_name = identity.name;
+                    return Ok(lock);
+                }
+                Err(busy) => format!("busy: {busy}; waiting for it to be released"),
+            }
+        };
+        shared.set_retry(
+            TranscoderState::WaitingForDevice,
+            problem,
+            device_poll(inner),
+        );
+        match wait(inner, shared, desired, cancel, device_poll(inner)).await {
+            Wake::Cancelled => return Err(Outcome::Cancelled),
+            Wake::Now | Wake::NoDemand => return Err(Outcome::Planned),
+            Wake::Elapsed => {}
+        }
+    }
+}
+
+/// Whether a failed capture worker failed because of its device: the device is gone, or the
+/// last log lines say it is busy or went away. The reason says which.
+fn capture_wait_reason(shared: &Shared, spec: &CaptureSpec) -> Option<String> {
+    if !Path::new(&spec.video_device).exists() {
+        return Some(format!(
+            "{} is gone; waiting for the device to come back",
+            spec.video_device
+        ));
+    }
+    let cell = shared.status.lock();
+    cell.log.iter().rev().take(10).find_map(|l| {
+        capture::stderr::device_problem(&l.text).map(|why| format!("{why} ({})", l.text))
+    })
 }
 
 /// The track layout for a run (task 13.12): `(layout of this run, layout of the renditions)`.
@@ -1363,12 +1618,15 @@ struct WorkerRun<'a> {
     paths: Vec<PathBuf>,
     dir: PathBuf,
     renditions: Arc<Vec<Arc<RenditionSlot>>>,
-    view: SourceView,
+    /// The source stream; `None` for a capture input, which reads its device itself.
+    view: Option<SourceView>,
     facts: SourceFacts,
     /// Notes of the pipeline selection (fallbacks).
     notes: Vec<String>,
     /// The GPU sessions of this worker; released when the run ends (after the exit).
     reservation: Option<Reservation>,
+    /// The capture devices of this worker; released when the run ends (after the exit).
+    _device_lock: Option<DeviceLock>,
     /// The logos and burn-ins of this run.
     overlay_plan: crate::overlay::OverlayPlan,
     /// Maps the source onto the layout (task 13.12); `None` when the source's PSI is not
@@ -1418,7 +1676,7 @@ impl WorkerRun<'_> {
             outputs: self.paths.clone(),
             nice: self.want.settings.nice,
         };
-        let rx = self.view.bus.subscribe();
+        let rx = self.view.as_ref().map(|v| v.bus.subscribe());
         let mut process = match inner.launcher.launch(&request) {
             Ok(p) => p,
             Err(LaunchError::NotFound(p)) => {
@@ -1473,11 +1731,15 @@ impl WorkerRun<'_> {
             self.want.settings.data_dir.join("fonts"),
             &shared.overlay,
         );
-        if let Some(stdin) = process.take_stdin() {
+        // A capture worker reads its devices: nothing is written to its stdin.
+        let feed = self.view.as_ref().zip(rx);
+        if let Some((view, rx)) = feed
+            && let Some(stdin) = process.take_stdin()
+        {
             let (queue_tx, queue_rx) = mpsc::channel::<TsChunk>(FEED_QUEUE);
             tasks.spawn(pump(
                 rx,
-                self.view.psi.clone(),
+                view.psi.clone(),
                 queue_tx,
                 Arc::clone(shared),
                 token.clone(),
@@ -1501,9 +1763,11 @@ impl WorkerRun<'_> {
         }
         // The stderr reader gets its own handle: after the exit it may drain the last lines
         // (usually the reason) before it is stopped.
+        let capture_log = self.want.capture.is_some();
         let mut stderr_task = process.take_stderr().map(|stderr| {
             tokio::spawn(read_stderr(
                 stderr,
+                capture_log,
                 Arc::clone(shared),
                 Arc::clone(&permanent),
                 Arc::clone(&fault),
@@ -1527,6 +1791,7 @@ impl WorkerRun<'_> {
                 sig_tx.clone(),
                 token.clone(),
                 command.scte35_pids.clone(),
+                capture_log,
             ));
         }
         drop(sig_tx);
@@ -1706,8 +1971,10 @@ impl WorkerRun<'_> {
             }
 
             // Watchdogs. Input "flows" when a chunk was written within the last second.
+            let capture = self.want.capture.is_some();
             let input = last_input.load(Ordering::Relaxed);
-            let input_flows = input > 0 && now.saturating_sub(input) <= 1000;
+            // A capture worker has no input stream to wait for: it must deliver from the start.
+            let input_flows = capture || (input > 0 && now.saturating_sub(input) <= 1000);
             let reference = self.last_output().max(started_ms);
             if input_flows
                 && now.saturating_sub(reference) >= millis(timing.output_watchdog)
@@ -1719,7 +1986,7 @@ impl WorkerRun<'_> {
                     timing.output_watchdog.as_secs_f32()
                 ));
             }
-            if now.saturating_sub(input.max(started_ms)) >= millis(timing.source_idle) {
+            if !capture && now.saturating_sub(input.max(started_ms)) >= millis(timing.source_idle) {
                 return Stop::Planned("the source stream delivers nothing");
             }
 
@@ -1735,13 +2002,15 @@ impl WorkerRun<'_> {
             }
 
             // Once a second: the source and its facts, the keep-awake of on-demand sources.
-            if last_check.elapsed() >= Duration::from_secs(1) {
+            if let Some(own_view) = self.view.as_ref()
+                && last_check.elapsed() >= Duration::from_secs(1)
+            {
                 last_check = Instant::now();
                 inner.sources.keep_awake(&self.want.source);
                 match inner.sources.lookup(&self.want.source) {
                     None => return Stop::Planned("the source stream is gone"),
                     Some(view) => {
-                        if !view.bus.same_bus(&self.view.bus) {
+                        if !view.bus.same_bus(&own_view.bus) {
                             return Stop::Planned("the source stream was rebuilt");
                         }
                         match &self.layout {
@@ -2013,6 +2282,7 @@ async fn write_stdin(
 /// (and the process log, at a limited rate).
 async fn read_stderr(
     stderr: crate::worker::WorkerStderr,
+    capture: bool,
     shared: Arc<Shared>,
     permanent: Arc<Mutex<Option<String>>>,
     fault: Arc<Mutex<Option<(FaultKind, String)>>>,
@@ -2020,6 +2290,7 @@ async fn read_stderr(
 ) {
     let mut lines = LineReader::new(stderr);
     let mut parser = crate::stats::ProgressParser::default();
+    let mut capture_parser = StderrParser::default();
     let mut window = Instant::now();
     let mut logged = 0_u32;
     let mut suppressed = 0_u32;
@@ -2033,6 +2304,36 @@ async fn read_stderr(
             Some(Some(progress)) => store_progress(&shared, progress),
             Some(None) => {}
             None => {
+                if capture {
+                    // The negotiated format and the banner are not log lines.
+                    match capture_parser.line(&line) {
+                        CaptureLine::Video(video) => {
+                            shared
+                                .capture
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .video = Some(video);
+                            continue;
+                        }
+                        CaptureLine::Audio(audio) => {
+                            shared
+                                .capture
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .audio = Some(audio);
+                            continue;
+                        }
+                        CaptureLine::Banner => continue,
+                        CaptureLine::Other => {}
+                    }
+                    // Not allowed to open the device: waiting does not fix it.
+                    if capture::stderr::permission_problem(&line) {
+                        let mut p = permanent.lock().unwrap_or_else(PoisonError::into_inner);
+                        if p.is_none() {
+                            *p = Some(line.clone());
+                        }
+                    }
+                }
                 if let Some(kind) = crate::gpu::classify_failure(&line) {
                     let mut f = fault.lock().unwrap_or_else(PoisonError::into_inner);
                     if f.is_none() {
@@ -2081,6 +2382,7 @@ async fn read_rendition(
     signals: mpsc::Sender<Signal>,
     token: CancellationToken,
     scte35_pids: Vec<u16>,
+    capture: bool,
 ) {
     let accepted = tokio::select! {
         () = token.cancelled() => return,
@@ -2110,6 +2412,9 @@ async fn read_rendition(
     // ffmpeg writes SCTE-35 as private PES; the PMT and the cue packets are put right.
     let mut restorer = crate::scte35::Scte35Restorer::new(&scte35_pids);
     let mut restored = Vec::new();
+    // A capture rendition follows the audio/video offset of what it delivers.
+    let mut av = capture.then(AvTracker::default);
+    stats.av_drift_known.store(false, Ordering::Relaxed);
     let mut buf = BytesMut::with_capacity(READ_BUF);
     let mut dropped = 0_u64;
     loop {
@@ -2143,12 +2448,19 @@ async fn read_rendition(
                 }
                 None => bytes,
             };
+            if let Some(av) = av.as_mut() {
+                av.push(&bytes);
+            }
             let len = bytes.len();
             stats.chunks.inc();
             stats.bytes.add(u64::try_from(len).unwrap_or(u64::MAX));
             bus.send(TsChunk::new_unchecked(bytes, recv));
         });
         stats.touch(now_ms());
+        if let Some(drift) = av.as_ref().and_then(AvTracker::drift_ms) {
+            stats.av_drift_ms.store(drift, Ordering::Relaxed);
+            stats.av_drift_known.store(true, Ordering::Relaxed);
+        }
         let now_dropped = aligner.dropped_bytes();
         if now_dropped > dropped {
             stats.dropped_bytes.add(now_dropped - dropped);

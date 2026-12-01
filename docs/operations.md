@@ -166,7 +166,11 @@ What the unit (`packaging/gammity.service`) does:
 - `StateDirectory=gammity` creates `/var/lib/gammity`; point `settings.data_dir` there (stream pictures).
   `LogsDirectory=gammity` creates `/var/log/gammity` for `logging.file`; standard output goes to the journal.
 - `LimitNOFILE=1048576`: every input, output, HTTP client and HLS segment needs descriptors.
-- `SupplementaryGroups=video` gives access to `/dev/dvb/adapter*` (check the group with `ls -l /dev/dvb/*`).
+- `SupplementaryGroups=video audio` gives access to `/dev/dvb/adapter*` and to V4L2 capture devices (`video`) and
+  ALSA capture devices (`audio`); check the group with `ls -l /dev/dvb/* /dev/video* /dev/snd/*`.
+  `DeviceAllow=char-DVB rw`, `char-video4linux rw` and `char-alsa rw` are needed next to it: `ProtectClock=` and
+  `ProtectKernelLogs=` turn on a device allow list that hides everything else, also from the ffmpeg workers of
+  `capture` inputs (see [capture.md](capture.md)).
 - capabilities: `CAP_NET_BIND_SERVICE` for HTTP ports below 1024 and `CAP_SYS_NICE` (with
   `LimitRTPRIO=10`) so the CBR pacer can use `SCHED_FIFO`; it works without both if you drop them.
 - hardening: `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, kernel and cgroup protection, a

@@ -18,6 +18,7 @@ const KINDS: Record<string, string> = {
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  capture: 'Capture',
   transcode: 'Transcode',
   http_ts: 'HTTP-TS',
   link: 'Link',
@@ -46,6 +47,9 @@ export function inputWords(row: StreamRow): { text: string; title: string } | nu
       break;
     case 'transcode':
       detail = [str(input.transcoder), str(input.rendition)].filter(Boolean).join(', ');
+      break;
+    case 'capture':
+      detail = (str(input.video_device).split('/').pop() ?? '') || target;
       break;
     default:
       if (target && target.toLowerCase() !== input.type) detail = target.replace(/^(udp|rtp):\/\//, '').replace(/^srt /, '');

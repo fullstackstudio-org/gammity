@@ -480,6 +480,36 @@ pub fn stable_info(r: &gammity_core::stable::StableReport) -> crate::dto::Stable
     }
 }
 
+/// The device state of a capture input as an API object.
+#[must_use]
+pub fn capture_info(r: &gammity_core::capture::CaptureReport) -> crate::dto::CaptureInfo {
+    crate::dto::CaptureInfo {
+        state: r.state.clone(),
+        reason: r.reason.clone(),
+        video_device: r.video_device.clone(),
+        resolved_device: r.resolved_device.clone(),
+        device_name: r.device_name.clone(),
+        audio_device: r.audio_device.clone(),
+        video: r.video.as_ref().map(|v| crate::dto::CaptureVideoInfo {
+            format: v.format.clone(),
+            width: v.width,
+            height: v.height,
+            fps: v.fps,
+        }),
+        audio: r.audio.as_ref().map(|a| crate::dto::CaptureAudioInfo {
+            sample_rate: a.sample_rate,
+            channels: a.channels,
+        }),
+        dropped_frames: r.dropped_frames,
+        duplicated_frames: r.duplicated_frames,
+        av_drift_ms: r.av_drift_ms,
+        restarts: r.restarts,
+        encoder: r.encoder.clone(),
+        hw: r.hw.clone(),
+        retry_at_ms: r.retry_at_ms,
+    }
+}
+
 /// The fetch figures of an input as an API object.
 pub fn fetch_info(r: &gammity_core::stable::FetchReport) -> crate::dto::FetchInfo {
     crate::dto::FetchInfo {

@@ -62,10 +62,11 @@ pub use epg::{
 };
 pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
 pub use input::{
-    DvbInput, FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex,
-    HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput,
-    Input, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode,
-    StableMode, StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
+    CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FileInput, FilePace,
+    GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant,
+    HlsVariantName, HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput,
+    RtspTracks, RtspTransport, SrtInput, SrtMode, StableMode, StableRefill, StreamInput,
+    TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
     Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams,

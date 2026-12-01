@@ -360,6 +360,9 @@ export type Caid = string;
 /** How the softcams of a `cam` descrambling share the work. */
 export type CamMode = "failover" | "parallel";
 
+/** Format requested from a capture device (`format`). */
+export type CaptureFormat = "auto" | "yuyv" | "mjpeg" | "nv12" | "h264";
+
 /** A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,
  * optionally, its EMM generator. */
 export interface Cas {
@@ -1588,6 +1591,46 @@ export type Input = {
   /** Seconds without data before the input counts as failed. */
   timeout_s?: number | null;
   type: "dvb";
+} | {
+  /** Audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
+  audio?: AudioProfile | null;
+  /** The ALSA capture device that carries the sound, for example `hw:1,0`, `plughw:1,0` or
+   * `hw:CARD=Device,DEV=0` (see `GET /api/v1/capture/devices`). Without it the stream has
+   * no audio. */
+  audio_device?: string | null;
+  /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
+  device?: string | null;
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Format requested from the device. Default: `auto`. */
+  format?: CaptureFormat;
+  /** Capture frame rate. Default: the device's choice. */
+  fps?: number | null;
+  /** Keyframe interval in seconds. Default: 2. */
+  gop_s?: number | null;
+  /** Capture height in pixels; set together with `width`. */
+  height?: number | null;
+  /** Hardware pipeline for the encode. Default: `auto`. */
+  hw?: HwKind | null;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Id of a `transcode_profiles[]` entry that supplies every encode setting this input
+   * does not set itself. A profile with renditions lends the video of its first one. */
+  profile?: string | null;
+  /** Seconds without data before the input counts as failed. Default: 5. */
+  timeout_s?: number | null;
+  type: "capture";
+  /** The video of the output: `"copy"` or an encoder setup, as for a transcoder rendition.
+   * Default: H.264 (`"copy"` for `format: "h264"`). */
+  video?: Video | null;
+  /** The V4L2 video device: `/dev/videoN`, or a stable `/dev/v4l/by-id/...` or
+   * `/dev/v4l/by-path/...` path (preferred: the `videoN` numbers change with the plug
+   * order). */
+  video_device: string;
+  /** Capture width in pixels; set together with `height`. Default: the device's choice. */
+  width?: number | null;
 } | {
   /** Add a silent audio track (players and some receivers expect audio). */
   audio?: boolean;

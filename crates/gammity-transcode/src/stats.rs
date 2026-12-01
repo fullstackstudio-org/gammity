@@ -6,7 +6,7 @@
 //! await point.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,11 +48,15 @@ pub enum TranscoderState {
     Unavailable,
     /// `enabled: false`.
     Disabled,
+    /// A capture input (AD-74) whose device is missing or held by something else; looked for
+    /// again every second, so plugging the device in (or the other program letting go)
+    /// resumes the input.
+    WaitingForDevice,
 }
 
 impl TranscoderState {
     /// Every state, for metrics.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Idle,
         Self::Queued,
         Self::Starting,
@@ -61,6 +65,7 @@ impl TranscoderState {
         Self::Failed,
         Self::Unavailable,
         Self::Disabled,
+        Self::WaitingForDevice,
     ];
 
     /// Stable lowercase name.
@@ -75,6 +80,7 @@ impl TranscoderState {
             Self::Failed => "failed",
             Self::Unavailable => "unavailable",
             Self::Disabled => "disabled",
+            Self::WaitingForDevice => "waiting_for_device",
         }
     }
 }
@@ -117,6 +123,11 @@ pub struct RenditionStats {
     pub dropped_bytes: Counter,
     /// Last moment ffmpeg delivered on this rendition, Unix milliseconds (0: never).
     pub last_output_ms: AtomicU64,
+    /// Audio/video drift of a capture rendition in milliseconds (see
+    /// `crate::capture::av`); only meaningful while `av_drift_known`.
+    pub av_drift_ms: AtomicI64,
+    /// `av_drift_ms` holds a measurement of the current run.
+    pub av_drift_known: AtomicBool,
 }
 
 impl RenditionStats {

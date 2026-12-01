@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Capture input (task 18.2, AD-74): `type: "capture"` takes a V4L2 video device (USB webcam, HDMI-to-USB capture
+  stick, PCIe card) and an optional ALSA audio device as the input of a stream, Linux only. An ffmpeg worker per input
+  runs under the supervision of the transcoders (restart with backoff, watchdogs, process group, `max_processes`) with
+  the same hardware encoders and GPU accounting, stamps both devices from the wall clock and keeps the audio on it
+  (`aresample=async=1`); H.264 cameras are passed through. One device feeds one input (config check and a runtime lock
+  that also sees a by-id symlink as the same device); a missing or busy device is the state `waiting_for_device`,
+  looked for every second, so hot-plug works. `GET /api/v1/capture/devices` lists the devices (sysfs, `/dev/v4l`,
+  ffmpeg's `-list_formats` and `-sources alsa`, no ioctl FFI), the stream detail (REST and WebSocket) shows the state,
+  the negotiated format, dropped frames and the audio/video drift, and the dashboard has a **Capture device** tab in
+  the source picker, device fields in the input's settings and the status on the input. The service unit and
+  `gammity service install` add the `audio` group and `DeviceAllow` for Video4Linux and ALSA devices. See
+  docs/capture.md. Not tested on real capture hardware.
 - Mirror rules in a cluster (task 15.5). `link.mirrors[].from` also names the nodes and groups of the cluster, a
   stream that several nodes offer becomes one derived stream whose `gammity` input lists all of them (the cluster
   ranking picks the provider and fails over), and the new `link.mirrors[].nodes` scopes a rule to nodes or groups

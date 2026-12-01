@@ -342,6 +342,15 @@ pub fn build_stream(
                         as Arc<dyn gammity_core::SourceFactory>),
                     None => Err("the transcoders are not available".to_owned()),
                 },
+                Input::Capture(c) => match ctx.transcode {
+                    Some(manager) => {
+                        Ok(Arc::new(gammity_transcode::TranscodeSourceFactory::capture(
+                            manager, &stream.id, &c.id,
+                        ))
+                            as Arc<dyn gammity_core::SourceFactory>)
+                    }
+                    None => Err("the transcoders are not available".to_owned()),
+                },
                 Input::Gammity(g) => match ctx.link {
                     Some(state) => Ok(Arc::new(gammity_api::link::source::GammityFactory::new(
                         &stream.id,

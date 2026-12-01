@@ -329,7 +329,11 @@ fn descramble_mut(input: &mut Input) -> Option<&mut Descramble> {
         Input::File(i) => i.descramble.as_mut(),
         Input::Dvb(i) => i.descramble.as_mut(),
         Input::Stream(i) => i.descramble.as_mut(),
-        Input::Image(_) | Input::Rtmp(_) | Input::Transcode(_) | Input::Gammity(_) => None,
+        Input::Image(_)
+        | Input::Rtmp(_)
+        | Input::Transcode(_)
+        | Input::Capture(_)
+        | Input::Gammity(_) => None,
     }
 }
 

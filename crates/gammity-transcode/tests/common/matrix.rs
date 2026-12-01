@@ -107,6 +107,7 @@ impl Src {
                     data: vec![261],
                     scte35: Vec::new(),
                 }),
+                ..SourceFacts::default()
             },
             Self::Quiet | Self::Loud => SourceFacts {
                 width: Some(640),
@@ -129,6 +130,7 @@ impl Src {
                     data: Vec::new(),
                     scte35: Vec::new(),
                 }),
+                ..SourceFacts::default()
             },
         }
     }

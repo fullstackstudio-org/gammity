@@ -10,6 +10,7 @@
   import SoftcamList from './SoftcamList.svelte';
   import EpgSourceField from './EpgSourceField.svelte';
   import GammityStreamField from './GammityStreamField.svelte';
+  import CaptureDeviceField from './CaptureDeviceField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
   import SubtitlesInput from './SubtitlesInput.svelte';
@@ -40,6 +41,7 @@
     follow,
     captionless = false,
     catalogue,
+    capture,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -72,6 +74,8 @@
     captionless?: boolean;
     /** The `stream` of a `gammity` input: the upstreams (ids) whose catalogue offers the streams to pick from. */
     catalogue?: string[];
+    /** The `video_device` or `audio_device` of a `capture` input: the devices of this server to pick from. */
+    capture?: 'video' | 'audio';
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -401,6 +405,7 @@
       exclude={excludedAt(key)}
       follow={followAt(key)}
       catalogue={body.layout === 'Input:gammity' && key === 'stream' ? (value.from ?? []) : undefined}
+      capture={body.layout === 'Input:capture' ? (key === 'video_device' ? 'video' : key === 'audio_device' ? 'audio' : undefined) : undefined}
     />
   {/if}
 {/snippet}
@@ -462,6 +467,8 @@
     {@render caption()}
     {#if catalogue !== undefined}
       <GammityStreamField id={uid} bind:value from={catalogue} {invalid} {describedby} disabled={off} />
+    {:else if capture}
+      <CaptureDeviceField id={uid} kind={capture} bind:value {invalid} {describedby} disabled={off} />
     {:else if ref && ref.list === 'epg-sources'}
       <EpgSourceField id={uid} bind:value label={text} {invalid} describedby={describedby} disabled={off} />
     {:else if ref}

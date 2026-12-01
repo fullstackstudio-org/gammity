@@ -30,6 +30,7 @@ pub mod access;
 pub mod analyzer;
 pub mod batch;
 pub mod bus;
+pub mod capture;
 pub mod chunk;
 pub mod component_filter;
 pub mod mux;

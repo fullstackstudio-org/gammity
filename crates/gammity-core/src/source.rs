@@ -322,6 +322,11 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
     fn stable_report(&self) -> Option<Arc<crate::stable::StableReport>> {
         None
     }
+
+    /// The state and figures of a capture device input (AD-74); `None` for every other source.
+    fn capture_report(&self) -> Option<crate::capture::CaptureReport> {
+        None
+    }
 }
 
 /// What a provider of a stream is worth to a source right now (AD-72 point 6). The resolver

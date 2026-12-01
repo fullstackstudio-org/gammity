@@ -16,6 +16,7 @@ export const INPUT_KEYS: Record<string, string[]> = {
   rtmp: ['mode', 'url', 'name', 'key'],
   file: ['path', 'loop'],
   dvb: ['adapter', 'pnr'],
+  capture: ['video_device', 'audio_device', 'format', 'width', 'height', 'fps'],
   gammity: ['from', 'stream', 'transport'],
   transcode: ['transcoder', 'rendition'],
 };
@@ -48,6 +49,7 @@ export const TYPE_WORD: Record<string, string> = {
   file: 'File',
   image: 'Picture',
   dvb: 'DVB',
+  capture: 'Capture',
   gammity: 'Gammity link',
   transcode: 'Transcoder',
   http_ts: 'HTTP-TS',
@@ -109,6 +111,11 @@ export function describeItem(item: Obj): string {
       return str('path') ?? 'path not set';
     case 'dvb':
       return `adapter ${str('adapter') ?? '?'}${typeof item.pnr === 'number' ? `, program ${item.pnr}` : ''}`;
+    case 'capture': {
+      const device = str('video_device')?.replace(/^\/dev\/(v4l\/by-(id|path)\/)?/, '') ?? 'device not set';
+      const size = typeof item.width === 'number' && typeof item.height === 'number' ? `, ${item.width}x${item.height}` : '';
+      return `${device}${size}${typeof item.fps === 'number' ? ` at ${item.fps} fps` : ''}${str('audio_device') ? `, audio ${str('audio_device')}` : ''}`;
+    }
     case 'gammity': {
       const from = Array.isArray(item.from) ? (item.from as unknown[]).map(String).join(', ') : str('from');
       return `${from || str('url') || '?'} / ${str('stream') ?? '?'}`;
@@ -135,6 +142,8 @@ export function inputState(i: InputInfo): { mark: MarkState; word: string; line:
     const why = i.health_reason ? `: ${reasonText[i.health_reason] ?? i.health_reason}` : '';
     if (!i.enabled) return { mark: 'off', word: 'Off', line: 'standby' };
     if (i.error) return { mark: 'error', word: 'Error', line: 'failed' };
+    // A capture device that is missing or held by another program is waited for (AD-74).
+    if (i.capture?.state === 'waiting_for_device') return { mark: 'error', word: 'Waiting for the device', line: 'failed' };
     if (i.active && i.signal) return { mark: 'onair', word: 'On air', line: 'live' };
     if (i.active) return { mark: 'error', word: `No signal${why}`, line: 'failed' };
     if (i.health === 'healthy') return { mark: 'idle', word: 'Standby, healthy', line: 'standby' };

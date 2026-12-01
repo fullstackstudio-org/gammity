@@ -1092,7 +1092,9 @@ mod tests {
         assert!(unit.contains("\nGroup=tv\n"));
         assert!(unit.contains("\nReadWritePaths=/srv/gammity\n"));
         // Everything else is untouched.
-        assert!(unit.contains("\nSupplementaryGroups=video\n"));
+        assert!(unit.contains("\nSupplementaryGroups=video audio\n"));
+        assert!(unit.contains("\nDeviceAllow=char-video4linux rw\n"));
+        assert!(unit.contains("\nDeviceAllow=char-alsa rw\n"));
         assert!(unit.contains("\nStateDirectory=gammity\n"));
         assert_eq!(unit.lines().count(), UNIT_TEMPLATE.lines().count());
         // And the substitution can be read back.

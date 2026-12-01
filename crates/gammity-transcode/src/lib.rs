@@ -11,6 +11,7 @@
 //! Without ffmpeg nothing here fails: the probe reports that ffmpeg is missing, and a transcoder
 //! is `unavailable` while everything else keeps running.
 
+pub mod capture;
 pub mod command;
 pub mod gpu;
 pub mod manager;

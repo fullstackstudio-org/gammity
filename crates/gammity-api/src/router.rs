@@ -270,6 +270,7 @@ pub fn router_with_api(
                 .route("/inputs/probe", post(routes::probe::input))
                 .route("/outputs/test", post(routes::probe::output))
                 .route("/streams/{id}/capture", get(routes::capture::get))
+                .route("/capture/devices", get(routes::capture_devices::devices))
                 .route("/streams/{id}/ecm", get(routes::helpers::ecm))
                 .route(
                     "/suggest/multicast",

@@ -16,6 +16,9 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
+  // A webcam or capture card on this server (docs/capture.md): the devices and the format first,
+  // the encode (profile, hardware, video, audio) under "More options".
+  'Input:capture': ['id', 'video_device', 'audio_device', 'format', 'width', 'height', 'fps', 'priority', 'timeout_s', 'profile'],
   // A still picture as a slate, usually the fallback (the last input).
   'Input:image': ['id', 'path', 'url', 'text', 'priority', 'audio', 'audio_codec'],
   // A rendition of a transcoder (docs/transcoding.md).
@@ -88,7 +91,7 @@ export const PRIMARY: Record<string, string[]> = {
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'gammity', 'transcode'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
@@ -102,6 +105,7 @@ export const TYPE_LABEL: Record<string, string> = {
   file: 'File',
   image: 'Picture (slate)',
   dvb: 'DVB adapter',
+  capture: 'Capture device (webcam, capture card)',
   gammity: 'Another gammity (link)',
   transcode: 'Transcoder rendition',
   dvbs: 'DVB-S (satellite)',

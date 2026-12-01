@@ -75,6 +75,8 @@ export function targetOf(item: { type: string; [key: string]: unknown }): string
       return `srt ${str('mode') ?? 'caller'} ${str('host') ?? '0.0.0.0'}${port}`;
     case 'http_ts':
       return str('path') ?? '';
+    case 'capture':
+      return str('video_device') ?? 'capture';
     default:
       return str('path') ?? item.type;
   }
