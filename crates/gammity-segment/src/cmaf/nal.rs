@@ -65,6 +65,11 @@ impl<'a> BitReader<'a> {
         Self { data, pos: 0 }
     }
 
+    /// Bits read so far.
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
     /// One bit.
     pub fn bit(&mut self) -> Option<bool> {
         let byte = *self.data.get(self.pos / 8)?;

@@ -131,7 +131,8 @@ fn base64_and_ids_round_trip() {
 }
 
 /// A length-prefixed access unit: SEI (6, 20 bytes), an IDR slice of `slice` bytes and a
-/// short slice (10 bytes) that stays clear.
+/// short slice (10 bytes). The slices are not real: without parameter sets their headers
+/// cannot be measured and keep [`FALLBACK_CLEAR`] bytes clear.
 fn avc_sample(slice: usize) -> Vec<u8> {
     let mut v = Vec::new();
     let mut nal = |t: u8, len: usize| {
@@ -145,17 +146,23 @@ fn avc_sample(slice: usize) -> Vec<u8> {
     v
 }
 
+/// The sum of the clear and protected bytes of `subs`.
+fn covered(subs: &[Subsample]) -> usize {
+    subs.iter()
+        .map(|s| usize::from(s.clear) + s.protected as usize)
+        .sum()
+}
+
 #[test]
-fn avc_subsamples_keep_headers_clear() {
-    let s = avc_sample(1000);
-    // cenc: 24 (SEI) + 4 + 32 + remainder clear; protected a multiple of 16.
-    let subs = video_subsamples(&s, SampleCodec::Avc, Scheme::Cenc);
-    let protected = (1000 - 32) / 16 * 16;
+fn an_unmeasurable_slice_keeps_the_fallback_margin_clear_and_is_counted() {
+    let s = avc_sample(5000);
+    let (subs, counts) = video_subsamples(&s, SampleCodec::Avc, Scheme::Cenc, None);
+    let protected = (5000 - FALLBACK_CLEAR) / 16 * 16;
     assert_eq!(
         subs,
         vec![
             Subsample {
-                clear: (24 + 4 + 1000 - protected) as u16,
+                clear: (24 + 4 + 5000 - protected) as u16,
                 protected: protected as u32
             },
             Subsample {
@@ -164,34 +171,101 @@ fn avc_subsamples_keep_headers_clear() {
             },
         ]
     );
-    // cbcs: the protected part need not be whole blocks.
-    let subs = video_subsamples(&s, SampleCodec::Avc, Scheme::Cbcs);
-    assert_eq!(subs[0].clear, 24 + 4 + 32);
-    assert_eq!(subs[0].protected, 1000 - 32);
-    let total: usize = subs
-        .iter()
-        .map(|s| usize::from(s.clear) + s.protected as usize)
-        .sum();
-    assert_eq!(total, s.len());
+    // Both slices count (the short one is wholly clear anyway).
+    assert_eq!(counts.fallbacks, 2);
+    assert_eq!(counts.clear_slices, 0);
+    let (subs, _) = video_subsamples(&s, SampleCodec::Avc, Scheme::Cbcs, None);
+    assert_eq!(usize::from(subs[0].clear), 24 + 4 + FALLBACK_CLEAR);
+    assert_eq!(subs[0].protected as usize, 5000 - FALLBACK_CLEAR);
+    assert_eq!(covered(&subs), s.len());
+}
+
+/// The slices of real streams (x264, x265): the clear part of every slice is its 4-byte
+/// length plus exactly its measured header (plus the `cenc` block remainder); no fallback.
+#[test]
+fn real_slices_keep_exactly_their_header_clear() {
+    use crate::cmaf::nal::split_annex_b;
+    use crate::cmaf::slice_header::SliceParams;
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/slice_headers");
+    for (name, hevc) in [("avc_weighted.h264", false), ("hevc_wpp.hevc", true)] {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let nals = split_annex_b(&data);
+        let kind = |n: &[u8]| {
+            if hevc {
+                (n[0] >> 1) & 0x3F
+            } else {
+                n[0] & 0x1F
+            }
+        };
+        let (sps_t, pps_t) = if hevc { (33, 34) } else { (7, 8) };
+        let pick = |t: u8| -> Vec<Vec<u8>> {
+            nals.iter()
+                .filter(|n| kind(n) == t)
+                .map(|n| n.to_vec())
+                .collect()
+        };
+        let params = if hevc {
+            SliceParams::hevc(&pick(sps_t), &pick(pps_t))
+        } else {
+            SliceParams::avc(&pick(sps_t), &pick(pps_t))
+        };
+        let codec = if hevc {
+            SampleCodec::Hevc
+        } else {
+            SampleCodec::Avc
+        };
+        let mut slices = 0;
+        for nal in nals.iter().filter(|n| {
+            if hevc {
+                kind(n) < 32
+            } else {
+                (1..=5).contains(&kind(n))
+            }
+        }) {
+            let header = if hevc {
+                params.hevc_header_len(nal)
+            } else {
+                params.avc_header_len(nal)
+            }
+            .unwrap();
+            let mut sample = (nal.len() as u32).to_be_bytes().to_vec();
+            sample.extend_from_slice(nal);
+            for scheme in [Scheme::Cenc, Scheme::Cbcs] {
+                let (subs, counts) = video_subsamples(&sample, codec, scheme, Some(&params));
+                assert_eq!(counts, SliceCounts::default(), "{name}");
+                let mut protected = nal.len() - header;
+                if scheme == Scheme::Cenc {
+                    protected -= protected % 16;
+                }
+                assert_eq!(subs[0].protected as usize, protected, "{name} {scheme:?}");
+                assert_eq!(usize::from(subs[0].clear), 4 + nal.len() - protected);
+                assert_eq!(covered(&subs), sample.len());
+            }
+            slices += 1;
+        }
+        assert!(slices >= 20, "{name}: {slices}");
+    }
 }
 
 #[test]
 fn hevc_subsamples_use_the_vcl_types() {
-    // A prefix SEI (39) stays clear, an IDR slice (19) is protected.
+    // A prefix SEI (39) stays clear, an IDR slice (19) is protected after the margin.
     let mut s = Vec::new();
-    for (header, len) in [([0x4e, 0x01], 30usize), ([0x26, 0x01], 500)] {
+    for (header, len) in [([0x4e, 0x01], 30usize), ([0x26, 0x01], 3000)] {
         s.extend_from_slice(&(len as u32).to_be_bytes());
         s.extend_from_slice(&header);
         s.resize(s.len() + len - 2, 0xAA);
     }
-    let subs = video_subsamples(&s, SampleCodec::Hevc, Scheme::Cbcs);
+    let (subs, counts) = video_subsamples(&s, SampleCodec::Hevc, Scheme::Cbcs, None);
     assert_eq!(
         subs,
         vec![Subsample {
-            clear: 34 + 4 + 32,
-            protected: 500 - 32
+            clear: (34 + 4 + FALLBACK_CLEAR) as u16,
+            protected: (3000 - FALLBACK_CLEAR) as u32
         }]
     );
+    assert_eq!(counts.fallbacks, 1);
 }
 
 #[test]
@@ -201,25 +275,28 @@ fn long_clear_runs_and_many_slices_fit_the_aux_entry() {
     s.extend_from_slice(&70_000u32.to_be_bytes());
     s.push(0x06);
     s.resize(4 + 70_000, 1);
-    let subs = video_subsamples(&s, SampleCodec::Avc, Scheme::Cenc);
+    let (subs, _) = video_subsamples(&s, SampleCodec::Avc, Scheme::Cenc, None);
     assert_eq!(subs.len(), 2);
     assert_eq!(subs[0].clear, 0xFFFF);
     assert_eq!(usize::from(subs[1].clear), 70_004 - 0xFFFF);
-    // 68 slices: at most MAX_SUBSAMPLES entries, all bytes accounted for.
+    // 68 slices: at most 40 entries with cenc (8-byte IVs) and 42 with cbcs, all bytes
+    // accounted for, and the slices that did not fit are counted.
     let mut many = Vec::new();
     for _ in 0..68 {
         many.extend_from_slice(&3000u32.to_be_bytes());
         many.push(0x41);
         many.resize(many.len() + 2999, 2);
     }
-    let subs = video_subsamples(&many, SampleCodec::Avc, Scheme::Cenc);
-    assert!(subs.len() <= MAX_SUBSAMPLES, "{}", subs.len());
-    let total: usize = subs
-        .iter()
-        .map(|s| usize::from(s.clear) + s.protected as usize)
-        .sum();
-    assert_eq!(total, many.len());
-    assert!(8 + 2 + 6 * subs.len() <= 255);
+    for (scheme, iv, max) in [(Scheme::Cenc, 8, 40), (Scheme::Cbcs, 0, 42)] {
+        assert_eq!(max_subsamples(iv), max);
+        let (subs, counts) = video_subsamples(&many, SampleCodec::Avc, scheme, None);
+        assert!(subs.len() <= max, "{scheme:?}: {}", subs.len());
+        assert!(iv + 2 + 6 * subs.len() <= 255);
+        assert_eq!(covered(&subs), many.len());
+        let protected = subs.iter().filter(|s| s.protected > 0).count();
+        assert_eq!(counts.clear_slices as usize, 68 - protected, "{scheme:?}");
+        assert!(protected >= max - 1, "{scheme:?}: {protected}");
+    }
 }
 
 fn encryptor(scheme: Scheme, keys: usize, rotate_s: u32) -> Encryptor {
@@ -246,16 +323,20 @@ fn encrypt_then_decrypt_gives_the_sample_back() {
         let plain = avc_sample(5000);
         let mut data = plain.clone();
         let mut counter = 7;
-        let aux = enc.encrypt_sample(0, SampleCodec::Avc, &mut data, &mut counter);
+        let aux = enc.encrypt_sample(0, SampleCodec::Avc, &mut data, &mut counter, None);
         assert_ne!(data, plain, "{scheme:?}");
-        // Headers stay clear.
-        assert_eq!(&data[..24 + 4 + 32], &plain[..24 + 4 + 32]);
+        // Headers stay clear (the fallback margin: there are no parameter sets).
+        assert_eq!(
+            &data[..24 + 4 + FALLBACK_CLEAR],
+            &plain[..24 + 4 + FALLBACK_CLEAR]
+        );
+        assert_eq!(enc.stats().header_fallbacks, 2);
         assert_eq!(&data[data.len() - 14..], &plain[plain.len() - 14..]);
         let back = decrypt_sample(scheme, &[0x40; 16], &[0x11; 16], &aux, &data, true);
         assert_eq!(back, plain, "{scheme:?}");
         let audio: Vec<u8> = (0..371).map(|i| i as u8).collect();
         let mut a = audio.clone();
-        let aux = enc.encrypt_sample(0, SampleCodec::Audio, &mut a, &mut counter);
+        let aux = enc.encrypt_sample(0, SampleCodec::Audio, &mut a, &mut counter, None);
         assert!(aux.subsamples.is_empty());
         assert_ne!(a, audio);
         if scheme == Scheme::Cbcs {
@@ -273,7 +354,7 @@ fn cenc_ivs_count_up_per_sample() {
     let enc = encryptor(Scheme::Cenc, 1, 0);
     let mut counter = u64::MAX;
     let mut samples = vec![vec![1u8; 40], vec![2u8; 40]];
-    let p = enc.protect(0, SampleCodec::Audio, &mut samples, &mut counter);
+    let p = enc.protect(0, SampleCodec::Audio, &mut samples, &mut counter, None);
     assert_eq!(p.aux[0].iv, u64::MAX.to_be_bytes());
     assert_eq!(p.aux[1].iv, 0u64.to_be_bytes());
     assert_eq!(counter, 1);
@@ -290,7 +371,7 @@ fn rotation_picks_keys_by_media_time() {
     assert_eq!(enc.kid(2), [3; 16]);
     assert_eq!(enc.kid(4), [2; 16]);
     let mut samples = vec![avc_sample(300)];
-    let p = enc.protect(4, SampleCodec::Avc, &mut samples, &mut 0);
+    let p = enc.protect(4, SampleCodec::Avc, &mut samples, &mut 0, None);
     let seig = p.seig.unwrap();
     assert_eq!(seig.kid, [2; 16]);
     assert_eq!(seig.pattern, (1, 9));

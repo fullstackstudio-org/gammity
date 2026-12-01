@@ -1233,16 +1233,19 @@ fn encrypted_segments_decrypt_to_the_clear_ones() {
             2.0,
         ));
         for scheme in [encrypt::Scheme::Cenc, encrypt::Scheme::Cbcs] {
+            let e = test_encryptor(scheme, 1, 0);
             let enc = segments(run_encrypted(
                 Looper::new(fixture(name), PASS_90K, 0),
                 4,
                 1,
                 2.0,
                 None,
-                Some(test_encryptor(scheme, 1, 0)),
+                Some(Arc::clone(&e)),
             ));
             validate(&enc);
             assert_decrypts_to(&enc, &clear, scheme);
+            // Every slice header of the fixtures was measured (no fallback margin).
+            assert_eq!(e.stats(), encrypt::EncryptionStats::default(), "{name}");
             // Without rotation the fragments name no key and carry no pssh.
             let iv_size = if scheme == encrypt::Scheme::Cenc {
                 8

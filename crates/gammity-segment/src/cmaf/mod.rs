@@ -37,6 +37,7 @@ pub mod encrypt;
 pub mod h264;
 pub mod hevc;
 pub mod nal;
+pub mod slice_header;
 pub mod store;
 pub mod thumb;
 
@@ -400,8 +401,9 @@ struct Track {
     next_time: Option<u64>,
     /// Typical video frame duration (90 kHz).
     frame_90k: u64,
-    /// The `cenc` IV counter (AD-67): random at the start, one up per sample.
-    iv_counter: u64,
+    /// The parameter sets of the track as slice headers need them (AD-67), with the sample
+    /// entry they were made from.
+    slice_params: Option<(SampleEntry, Arc<slice_header::SliceParams>)>,
 }
 
 impl Track {
@@ -419,7 +421,7 @@ impl Track {
             samples: Vec::new(),
             next_time: None,
             frame_90k: 0,
-            iv_counter: random_u64(),
+            slice_params: None,
         }
     }
 
@@ -444,6 +446,24 @@ impl Track {
                     })
             }
         }
+    }
+
+    /// The parameter sets of the track for measuring slice headers (video), made again when
+    /// the decoder configuration changed.
+    fn slice_params(&mut self) -> Option<Arc<slice_header::SliceParams>> {
+        let entry = self.entry()?;
+        if let Some((cached, params)) = &self.slice_params
+            && *cached == entry
+        {
+            return Some(Arc::clone(params));
+        }
+        let params = Arc::new(match &entry {
+            SampleEntry::Avc(c) => slice_header::SliceParams::avc(&c.sps, &c.pps),
+            SampleEntry::Hevc(c) => slice_header::SliceParams::hevc(&c.sps, &c.pps),
+            SampleEntry::Audio { .. } => return None,
+        });
+        self.slice_params = Some((entry, Arc::clone(&params)));
+        Some(params)
     }
 
     /// The track as common encryption sees it.
@@ -730,13 +750,6 @@ impl Clock {
     }
 }
 
-/// A random start for a `cenc` IV counter (0 if the random source fails: the IVs then still
-/// count up and never repeat within a track).
-fn random_u64() -> u64 {
-    let mut b = [0u8; 8];
-    getrandom::fill(&mut b).map_or(0, |()| u64::from_be_bytes(b))
-}
-
 fn rescale(v: u64, from: u32, to: u32) -> u64 {
     if from == to || from == 0 {
         return v;
@@ -826,6 +839,9 @@ pub struct Packager {
     force_next_period: bool,
     /// Common encryption of the samples (AD-67).
     drm: Option<Arc<Encryptor>>,
+    /// The `cenc` IV counter (AD-67): one for all tracks (they share the key), from the
+    /// encryptor's random seed, one up per sample.
+    iv_counter: u64,
 }
 
 impl Packager {
@@ -853,6 +869,7 @@ impl Packager {
             seen_epoch: None,
             force_next_period: false,
             drm: None,
+            iv_counter: 0,
         }
     }
 
@@ -862,6 +879,7 @@ impl Packager {
     /// of an ABR ladder (one shared timeline) change keys at the same segment.
     #[must_use]
     pub fn with_encryption(mut self, encryptor: Option<Arc<Encryptor>>) -> Self {
+        self.iv_counter = encryptor.as_ref().map_or(0, |e| e.iv_start());
         self.drm = encryptor;
         self
     }
@@ -1361,12 +1379,19 @@ impl Packager {
         };
         let t = &mut self.tracks[i];
         let codec = t.codec();
+        let params = t.slice_params();
         let mut data: Vec<Vec<u8>> = run
             .samples
             .iter_mut()
             .map(|s| std::mem::take(&mut s.data))
             .collect();
-        let protection = enc.protect(period, codec, &mut data, &mut t.iv_counter);
+        let protection = enc.protect(
+            period,
+            codec,
+            &mut data,
+            &mut self.iv_counter,
+            params.as_deref(),
+        );
         for (s, d) in run.samples.iter_mut().zip(data) {
             s.data = d;
         }

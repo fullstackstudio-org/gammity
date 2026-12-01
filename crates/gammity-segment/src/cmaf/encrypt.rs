@@ -2,16 +2,17 @@
 //! (AES-128-CTR) and the `cbcs` scheme (AES-128-CBC with a pattern and a constant IV).
 //!
 //! - **Video** (H.264, HEVC) uses subsample encryption: every sample is a sequence of
-//!   length-prefixed NAL units; the 4-byte length, the NAL unit header and the first bytes
-//!   of a slice (together the first [`CLEAR_LEADER`] bytes of a VCL NAL unit, which hold the
-//!   slice header of nearly every slice) stay clear, the rest of a VCL NAL unit is
-//!   protected. Non-VCL NAL units (SEI) stay clear. With `cenc` the protected part of a NAL
+//!   length-prefixed NAL units; the 4-byte length, the NAL unit header and the slice header
+//!   stay clear, the rest of a VCL NAL unit is protected. The slice header is measured
+//!   bit-exact with the SPS and PPS of the track ([`super::slice_header`]); a slice whose
+//!   header cannot be measured keeps [`FALLBACK_CLEAR`] bytes clear (counted in
+//!   [`EncryptionStats::header_fallbacks`]). Non-VCL NAL units (SEI) stay clear. With `cenc` the protected part of a NAL
 //!   unit is a whole number of 16-byte blocks (the remainder moves to the clear part in
 //!   front of it); with `cbcs` the protected part is encrypted in the 1:9 pattern (one block
 //!   encrypted, nine clear, a partial last block clear) and the CBC chain restarts with the
-//!   constant IV at every subsample. A sample has at most [`MAX_SUBSAMPLES`] subsamples (the
-//!   size of its entry in `saiz` is one byte); further VCL NAL units of such a sample stay
-//!   clear.
+//!   constant IV at every subsample. The `saiz` entry of a sample is one byte, so a sample
+//!   has at most [`max_subsamples`] subsamples (40 with `cenc`, 42 with `cbcs`); further VCL
+//!   NAL units of such a sample stay clear (counted in [`EncryptionStats::clear_slices`]).
 //! - **Audio** is encrypted as a whole sample (`cenc`: every byte; `cbcs`: every whole
 //!   16-byte block, a partial last block stays clear, as the scheme defines).
 //! - **IVs**: `cenc` uses 8-byte per-sample IVs from a counter that starts at a random value
@@ -34,7 +35,10 @@ use aes::Aes128;
 use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use zeroize::Zeroize;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use super::boxes::{FragmentProtection, InitProtection, SampleAux, SeigEntry, Subsample, pssh_box};
+use super::slice_header::SliceParams;
 
 /// Bytes of a content key and of a key id.
 pub const KEY_LEN: usize = 16;
@@ -44,11 +48,17 @@ const BLOCK: usize = 16;
 pub const CENC_IV_SIZE: u8 = 8;
 /// The `cbcs` pattern of video: one block encrypted, nine clear.
 pub const VIDEO_PATTERN: (u8, u8) = (1, 9);
-/// Bytes at the start of a VCL NAL unit (header included) that stay clear.
-pub const CLEAR_LEADER: usize = 32;
-/// Most subsamples of one sample: its `saiz` entry (one byte) must hold
-/// `iv + 2 + 6 * subsamples`.
-pub const MAX_SUBSAMPLES: usize = 40;
+/// Bytes of NAL unit data (header included) that stay clear when a slice header cannot be
+/// measured: more than any slice header of a broadcast stream (an HEVC header with hundreds
+/// of entry points included).
+pub const FALLBACK_CLEAR: usize = 1024;
+
+/// Most subsamples of one sample with per-sample IVs of `iv_size` bytes: its `saiz` entry
+/// (one byte) must hold `iv + 2 + 6 * subsamples`.
+#[must_use]
+pub const fn max_subsamples(iv_size: usize) -> usize {
+    (255 - 2 - iv_size) / 6
+}
 /// Largest `BytesOfClearData` of one subsample.
 const MAX_CLEAR: usize = 0xFFFF;
 
@@ -362,6 +372,20 @@ pub struct Encryptor {
     systems: Vec<DrmSystem>,
     pssh_data: Vec<PsshData>,
     constant_iv: [u8; BLOCK],
+    /// Random start of the `cenc` IV counters ([`Self::iv_start`]).
+    iv_seed: u64,
+    header_fallbacks: AtomicU64,
+    clear_slices: AtomicU64,
+    warned: AtomicBool,
+}
+
+/// Counters of an [`Encryptor`] (for the output status).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EncryptionStats {
+    /// Slices whose header could not be measured: they kept [`FALLBACK_CLEAR`] bytes clear.
+    pub header_fallbacks: u64,
+    /// Slices left wholly clear because their sample had no room for another subsample.
+    pub clear_slices: u64,
 }
 
 impl fmt::Debug for Encryptor {
@@ -384,7 +408,11 @@ impl Encryptor {
     pub fn new(cfg: CencConfig) -> Result<Self, String> {
         let mut iv = [0u8; BLOCK];
         getrandom::fill(&mut iv).map_err(|e| format!("random source failed: {e}"))?;
-        Self::with_constant_iv(cfg, iv)
+        let mut seed = [0u8; 8];
+        getrandom::fill(&mut seed).map_err(|e| format!("random source failed: {e}"))?;
+        let mut enc = Self::with_constant_iv(cfg, iv)?;
+        enc.iv_seed = u64::from_be_bytes(seed);
+        Ok(enc)
     }
 
     /// [`Self::new`] with a given constant IV (tests).
@@ -414,6 +442,10 @@ impl Encryptor {
             systems: cfg.systems,
             pssh_data: cfg.pssh_data,
             constant_iv,
+            iv_seed: 0,
+            header_fallbacks: AtomicU64::new(0),
+            clear_slices: AtomicU64::new(0),
+            warned: AtomicBool::new(false),
         })
     }
 
@@ -421,6 +453,23 @@ impl Encryptor {
     #[must_use]
     pub fn scheme(&self) -> Scheme {
         self.scheme
+    }
+
+    /// The first `cenc` IV of a packager: the random seed of this encryptor (drawn in
+    /// [`Self::new`], which fails rather than encrypt with predictable IVs). A packager counts
+    /// one IV per sample over all its tracks, so no counter block repeats with one key.
+    #[must_use]
+    pub fn iv_start(&self) -> u64 {
+        self.iv_seed
+    }
+
+    /// What encryption had to leave clearer than it should (see [`EncryptionStats`]).
+    #[must_use]
+    pub fn stats(&self) -> EncryptionStats {
+        EncryptionStats {
+            header_fallbacks: self.header_fallbacks.load(Ordering::Relaxed),
+            clear_slices: self.clear_slices.load(Ordering::Relaxed),
+        }
     }
 
     /// The signalled systems.
@@ -523,17 +572,18 @@ impl Encryptor {
 
     /// Encrypts the samples of one fragment of a track, in place, with the key of `period`,
     /// and returns what the fragment's boxes need. `counter` is the track's IV counter
-    /// (`cenc`).
+    /// (`cenc`), `params` its parameter sets (video: to measure the slice headers).
     pub fn protect(
         &self,
         period: u64,
         codec: SampleCodec,
         samples: &mut [Vec<u8>],
         counter: &mut u64,
+        params: Option<&SliceParams>,
     ) -> FragmentProtection {
         let aux = samples
             .iter_mut()
-            .map(|s| self.encrypt_sample(period, codec, s, counter))
+            .map(|s| self.encrypt_sample(period, codec, s, counter, params))
             .collect();
         let rotates = self.rotates();
         FragmentProtection {
@@ -560,10 +610,13 @@ impl Encryptor {
         codec: SampleCodec,
         data: &mut [u8],
         counter: &mut u64,
+        params: Option<&SliceParams>,
     ) -> SampleAux {
         let cipher = &self.ciphers[self.index(period)];
         let subsamples = if codec.is_video() {
-            video_subsamples(data, codec, self.scheme)
+            let (subsamples, counts) = video_subsamples(data, codec, self.scheme, params);
+            self.count(counts);
+            subsamples
         } else {
             Vec::new()
         };
@@ -606,6 +659,27 @@ impl Encryptor {
     }
 }
 
+impl Encryptor {
+    fn count(&self, c: SliceCounts) {
+        if c.fallbacks == 0 && c.clear_slices == 0 {
+            return;
+        }
+        self.header_fallbacks
+            .fetch_add(u64::from(c.fallbacks), Ordering::Relaxed);
+        self.clear_slices
+            .fetch_add(u64::from(c.clear_slices), Ordering::Relaxed);
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                header_fallbacks = c.fallbacks,
+                clear_slices = c.clear_slices,
+                "DRM: some slices are encrypted less than they should be (an unmeasurable slice \
+                 header keeps a safe clear margin, or a picture has more slices than a sample \
+                 can describe); see the output status"
+            );
+        }
+    }
+}
+
 /// An [`Encryptor`] shared by the periods and segments of an output; two are equal when
 /// they are the same encryptor.
 #[derive(Debug, Clone)]
@@ -640,9 +714,29 @@ fn for_protected(data: &mut [u8], subsamples: &[Subsample], mut f: impl FnMut(&m
     }
 }
 
-/// The subsamples of a length-prefixed video sample; see the module documentation.
+/// What [`video_subsamples`] found in one sample.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SliceCounts {
+    /// Slices whose header could not be measured (they kept [`FALLBACK_CLEAR`] bytes clear).
+    pub fallbacks: u32,
+    /// Slices left clear because the sample had no room for another subsample.
+    pub clear_slices: u32,
+}
+
+/// The subsamples of a length-prefixed video sample with the slice headers measured with
+/// `params` (the track's parameter sets); see the module documentation.
 #[must_use]
-pub fn video_subsamples(data: &[u8], codec: SampleCodec, scheme: Scheme) -> Vec<Subsample> {
+pub fn video_subsamples(
+    data: &[u8],
+    codec: SampleCodec,
+    scheme: Scheme,
+    params: Option<&SliceParams>,
+) -> (Vec<Subsample>, SliceCounts) {
+    let max = max_subsamples(match scheme {
+        Scheme::Cenc => usize::from(CENC_IV_SIZE),
+        Scheme::Cbcs => 0,
+    });
+    let mut counts = SliceCounts::default();
     let mut out = Vec::new();
     let mut clear = 0usize;
     let mut at = 0usize;
@@ -658,20 +752,28 @@ pub fn video_subsamples(data: &[u8], codec: SampleCodec, scheme: Scheme) -> Vec<
             SampleCodec::Hevc => (nal[0] >> 1) & 0x3F <= 31,
             SampleCodec::Audio => false,
         };
-        let mut protected = if vcl && len > CLEAR_LEADER + BLOCK {
-            len - CLEAR_LEADER
-        } else {
-            0
-        };
-        if scheme == Scheme::Cenc {
-            protected -= protected % BLOCK;
-        }
-        // Protect it only if the entries it takes, plus the most the rest of the sample can
-        // take in clear entries, still fit.
-        let entries = 1 + (clear + 4 + len - protected) / MAX_CLEAR;
-        let rest = 1 + (data.len() - end) / MAX_CLEAR;
-        if out.len() + entries + rest > MAX_SUBSAMPLES {
-            protected = 0;
+        let mut protected = 0;
+        if vcl {
+            let header = params.and_then(|p| match codec {
+                SampleCodec::Avc => p.avc_header_len(nal),
+                _ => p.hevc_header_len(nal),
+            });
+            let header = header.unwrap_or_else(|| {
+                counts.fallbacks += 1;
+                FALLBACK_CLEAR
+            });
+            protected = len.saturating_sub(header);
+            if scheme == Scheme::Cenc {
+                protected -= protected % BLOCK;
+            }
+            // Protect it only if the entries it takes, plus the most the rest of the sample
+            // can take in clear entries, still fit.
+            let entries = 1 + (clear + 4 + len - protected) / MAX_CLEAR;
+            let rest = 1 + (data.len() - end) / MAX_CLEAR;
+            if protected > 0 && out.len() + entries + rest > max {
+                protected = 0;
+                counts.clear_slices += 1;
+            }
         }
         clear += 4 + len - protected;
         if protected > 0 {
@@ -684,7 +786,7 @@ pub fn video_subsamples(data: &[u8], codec: SampleCodec, scheme: Scheme) -> Vec<
     if clear > 0 || out.is_empty() {
         push_subsample(&mut out, clear, 0);
     }
-    out
+    (out, counts)
 }
 
 fn push_subsample(out: &mut Vec<Subsample>, mut clear: usize, protected: usize) {
