@@ -28,24 +28,35 @@
 //!   source stream is pulled there when that node does not ingest it. Other members of the
 //!   source's deliver groups pull the rendition streams from the transcode group.
 //!
+//! - **multiplexes** with `placement` (or pinned to one node by `cluster.nodes`) run on the
+//!   node of `mux:<id>`, as configured. The streams of their services are pulled there when
+//!   they do not run there anyway: a placed stream from its ingest group (`stage: "ingest"`),
+//!   a rendition stream from its transcode group (`stage: "transcode"`), a stream without
+//!   placement that `cluster.nodes` keeps on other nodes from those nodes (`stage: "any"`).
+//!   Such a pulled source has none of its own outputs (unless the node also delivers it) and
+//!   is pulled all the time, also when it is an on-demand stream.
+//!
 //! A placed stream that none of this applies to does not run here (the merge disables
-//! every placed stream that is not staged). Streams without `placement` are untouched.
+//! every placed stream that is not staged). Streams without `placement` are untouched,
+//! except one that a multiplex here needs as a source.
 //!
 //! **Exclusive jobs** (AD-49) obey the node's fence. Their push outputs are gated
 //! ([`GateRule::Job`]): the gate of the output follows the fence and the table at every
 //! flush, so the stream itself keeps running while the fence is lapsed (its viewer outputs
 //! too) and only what must not be sent twice stops. An exclusive job whose exclusivity is
 //! not only in push outputs (a tuner, Simulcrypt) is not derived at all while the node is
-//! not fenced in: the stream stops.
+//! not fenced in: the stream stops. A multiplex job follows the same rules: its push outputs
+//! are gated (gate key `mux:<id>/<output>`), and one with a Simulcrypt-scrambled service is
+//! not derived while the node is not fenced in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use gammity_config::effective::{is_placed, rendition_of};
+use gammity_config::effective::{is_mux_placed, is_placed, rendition_of};
 use gammity_config::model::{
     Config, DvrSync, DvrSyncFrom, DvrSyncMode, GammityInput, Input, LinkPull, OutputStage, Stream,
     StreamQuality,
 };
-use gammity_config::{Origin, Stage, StagedStream};
+use gammity_config::{Origin, Stage, StagedMux, StagedStream};
 
 use super::table::{PendingCode, Table};
 
@@ -164,6 +175,7 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
         .filter(|t| transcoders_here.contains(t.id.as_str()))
         .map(|t| t.source.as_str())
         .collect();
+    let mux_sources = muxes(file, own, table, fenced_in, &mut out);
 
     for stream in file.streams.iter().filter(|s| s.enabled) {
         if !is_placed(file, stream) {
@@ -180,23 +192,126 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
                 rule,
             );
         }
+        let mux_source = mux_sources.contains(stream.id.as_str());
         let staged = match rendition_of(file, stream) {
-            Some(tc) => rendition(file, stream, tc, own, transcoders_here.contains(tc)),
+            Some(tc) => rendition(
+                file,
+                stream,
+                tc,
+                own,
+                transcoders_here.contains(tc),
+                mux_source,
+            ),
             None => placed_stream(
                 file,
                 stream,
                 own,
                 table,
                 fenced_in,
-                sources_here.contains(stream.id.as_str()),
+                Sources {
+                    transcoder: sources_here.contains(stream.id.as_str()),
+                    mux: mux_source,
+                },
             ),
         };
         if let Some(s) = staged {
             out.stage.streams.push(s);
         }
     }
+    // Sources of the multiplexes here that are not placed but kept on other nodes by their
+    // `cluster.nodes`: pulled from those nodes.
+    for stream in file.streams.iter().filter(|s| s.enabled) {
+        if is_placed(file, stream) || !mux_sources.contains(stream.id.as_str()) {
+            continue;
+        }
+        let Some(nodes) = stream
+            .cluster
+            .as_ref()
+            .map(|c| &c.nodes)
+            .filter(|n| !n.is_empty() && !n.iter().any(|n| n == own))
+        else {
+            continue;
+        };
+        let mut s = stream.clone();
+        pull_from(&mut s, nodes, "any");
+        s.outputs.clear();
+        s.on_demand = None;
+        out.stage.streams.push(StagedStream {
+            stream: s,
+            stage: "deliver".to_owned(),
+            jobs: Vec::new(),
+            origin: Origin::cluster("multiplex source".to_owned(), nodes.clone()),
+        });
+    }
     out.stage.transcoders = transcoders_here.into_iter().map(str::to_owned).collect();
     out
+}
+
+/// The multiplexes placed by the cluster that run on `own` (into `out`, with the gate rule
+/// of every push output of every placed multiplex); returns the streams their services use.
+fn muxes<'c>(
+    file: &'c Config,
+    own: &str,
+    table: &Table,
+    fenced_in: bool,
+    out: &mut StageOutput,
+) -> BTreeSet<&'c str> {
+    let mut sources = BTreeSet::new();
+    for m in file.multiplexes.iter().filter(|m| m.enabled) {
+        if !is_mux_placed(file, m) {
+            continue;
+        }
+        let job = format!("mux:{}", m.id);
+        let gate_stream = format!("mux:{}", m.id);
+        for output in m.outputs.iter().filter(|o| o.enabled() && o.is_push()) {
+            out.gate_rules.insert(
+                gammity_core::gate::Gates::key(&gate_stream, output.id()),
+                GateRule::Job(job.clone()),
+            );
+        }
+        let slow = super::jobs::mux_stops_slowly(m);
+        let assigned = runs_here(table, &job, own);
+        let mut here = assigned;
+        if here && !fenced_in && slow && exclusive(table, &job, true) {
+            here = false;
+        }
+        // Like a placed stream: a multiplex whose job waits to come here keeps (or starts)
+        // running with its gates closed, so the hand-over does not restart it.
+        if !here
+            && !slow
+            && table.pending.get(&job).is_some_and(|p| {
+                matches!(p.code, PendingCode::Fencing | PendingCode::Stopping)
+                    && p.target.as_deref() == Some(own)
+            })
+        {
+            here = true;
+        }
+        if !here {
+            continue;
+        }
+        sources.extend(m.services.iter().map(|s| s.stream.as_str()));
+        out.stage.muxes.push(StagedMux {
+            id: m.id.clone(),
+            jobs: if assigned { vec![job] } else { Vec::new() },
+            origin: Origin::cluster(
+                match &m.placement {
+                    Some(p) => format!("placement: multiplex in group \"{}\"", p.group),
+                    None => "placement: multiplex pinned by cluster.nodes".to_owned(),
+                },
+                Vec::new(),
+            ),
+        });
+    }
+    sources
+}
+
+/// Why a node that does not ingest a placed stream needs it all the time.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sources {
+    /// A transcoder that runs here reads it.
+    transcoder: bool,
+    /// A multiplex that runs here has a service of it.
+    mux: bool,
 }
 
 /// The stream `stream` with `placement` as it runs on `own`, if it runs here.
@@ -206,8 +321,9 @@ fn placed_stream(
     own: &str,
     table: &Table,
     fenced_in: bool,
-    source_here: bool,
+    sources: Sources,
 ) -> Option<StagedStream> {
+    let source_here = sources.transcoder || sources.mux;
     let p = stream.placement.as_ref()?;
     let ingest_job = format!("ingest:{}", stream.id);
     let assigned = runs_here(table, &ingest_job, own);
@@ -304,7 +420,8 @@ fn placed_stream(
         (stage == "ingest", "ingest"),
         (record_here, "dvr"),
         (deliver_here, "deliver"),
-        (source_here, "transcoder source"),
+        (sources.transcoder, "transcoder source"),
+        (sources.mux, "multiplex source"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
@@ -323,12 +440,14 @@ fn placed_stream(
 }
 
 /// A rendition stream of the placed transcoder `tc` as it runs on `own`, if it runs here.
+/// `mux_source`: a multiplex here has a service of it, so it is pulled here all the time.
 fn rendition(
     file: &Config,
     stream: &Stream,
     tc: &str,
     own: &str,
     tc_here: bool,
+    mux_source: bool,
 ) -> Option<StagedStream> {
     let job = format!("transcode:{tc}");
     if tc_here {
@@ -342,19 +461,31 @@ fn rendition(
     let transcoder = file.transcoders.iter().find(|t| t.id == tc)?;
     let group = transcoder.placement.as_ref()?.group.clone();
     let source = file.streams.iter().find(|s| s.id == transcoder.source)?;
-    let deliver = source.placement.as_ref().map(|p| &p.deliver)?;
-    if !members(file, deliver).contains(own) {
+    let deliver_here = source
+        .placement
+        .as_ref()
+        .is_some_and(|p| members(file, &p.deliver).contains(own));
+    if !deliver_here && !mux_source {
         return None;
     }
     let mut s = stream.clone();
     pull(&mut s, &group, "transcode");
-    s.outputs.retain(|o| o.stage() == OutputStage::Deliver);
+    s.outputs
+        .retain(|o| deliver_here && o.stage() == OutputStage::Deliver);
+    if mux_source {
+        s.on_demand = None;
+    }
+    let role = match (deliver_here, mux_source) {
+        (true, true) => "deliver, multiplex source",
+        (true, false) => "deliver",
+        _ => "multiplex source",
+    };
     Some(StagedStream {
         stream: s,
         stage: "deliver".to_owned(),
         jobs: Vec::new(),
         origin: Origin::cluster(
-            format!("rendition of transcoder \"{tc}\": deliver"),
+            format!("rendition of transcoder \"{tc}\": {role}"),
             vec![group],
         ),
     })
@@ -364,13 +495,18 @@ fn rendition(
 /// input, no processing of its own (the ingest node did it), no scrambling, no backup, no
 /// guide of its own (the link derivation mirrors the upstream's guide), no quality monitor.
 fn pull(s: &mut Stream, group: &str, stage: &str) {
+    pull_from(s, std::slice::from_ref(&group.to_owned()), stage);
+}
+
+/// [`pull`] from the nodes or groups `from`.
+fn pull_from(s: &mut Stream, from: &[String], stage: &str) {
     s.inputs = vec![Input::Gammity(GammityInput {
         id: PULL_INPUT.to_owned(),
         enabled: true,
         pnr: None,
         priority: None,
         timeout_s: Some(PULL_TIMEOUT_S),
-        from: vec![group.to_owned()],
+        from: from.to_vec(),
         stream: None,
         stage: Some(stage.to_owned()),
         transport: LinkPull::Auto,

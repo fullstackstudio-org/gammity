@@ -7572,7 +7572,7 @@
               "type": "null"
             }
           ],
-          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). A multiplex with a push output (`udp`,\nan `srt` caller) needs it in a cluster, or every node would send the same multicast.\nIts outputs are not fenced (placement by the scheduler is a later step): move it to\nanother node only while the old node is reachable, or stop it first."
+          "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). In a cluster with a controller a\nmultiplex with a push output (`udp`, an `srt` caller) named to one node is a pinned\njob of the scheduler: it sends only while that node holds the fence. Exclusive with\n`placement`."
         },
         "delay_ms": {
           "default": 250,
@@ -7651,6 +7651,17 @@
           "$ref": "#/$defs/MuxPids",
           "default": {},
           "description": "Output PID assignment."
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MuxPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In a cluster: the group whose nodes may run the multiplex; the controller's scheduler\npicks one and moves it when that node fails (AD-48). Exclusive with `cluster.nodes`\nand with a hot-standby pair (`cluster.standby`)."
         },
         "play": {
           "anyOf": [
@@ -7792,6 +7803,41 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "MuxPlacement": {
+      "additionalProperties": false,
+      "description": "Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):\nthe whole multiplex (its multiplexer and every output) on exactly one node of `group`,\nchosen by the controller's scheduler and moved when that node fails. A multiplex with a\npush output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node\nholds the fence, so two nodes never send it at once. The streams of its services are\npulled to that node from where they run.",
+      "properties": {
+        "adapters": {
+          "description": "Adapters (ids of `adapters[]` in a node's config, for example the card of a modulator\nthat this multiplex feeds) the node must have: only nodes that list every one of them\nmay run the multiplex.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group": {
+          "description": "The group whose nodes may run the multiplex; it must share the role `ingest`.",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Higher is placed first when capacity is short (0 to 1000). Default: 0.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "zone": {
+          "description": "Only nodes with this `zone` may run the multiplex.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "group"
+      ],
       "type": "object"
     },
     "MuxService": {

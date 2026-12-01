@@ -962,9 +962,9 @@ export interface ClusterJobView {
   group?: string | null;
   /** While moving: the old node, which keeps it until the new one is on air. */
   handover_from?: string | null;
-  /** `ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`. */
+  /** `ingest:<stream>`, `transcode:<transcoder>`, `dvr:<stream>#<n>` or `mux:<multiplex>`. */
   id: string;
-  /** `ingest`, `transcode` or `dvr`. */
+  /** `ingest`, `transcode`, `dvr` or `mux`. */
   kind: string;
   /** The node that runs it. */
   node?: string | null;
@@ -978,7 +978,7 @@ export interface ClusterJobView {
   since_ms?: number | null;
   /** `assigned`, `moving` (a make-before-break handover runs) or `pending`. */
   state: string;
-  /** The stream or transcoder. */
+  /** The stream, transcoder or multiplex. */
   subject: string;
 }
 
@@ -3427,6 +3427,10 @@ export type MuxState = "onair" | "error" | "off" | "starting";
 export interface MuxStatus {
   /** Numbers of the outgoing transport stream (without the PSI model). */
   analyzer: AnalyzerInfo;
+  /** In a cluster, for a multiplex placed by the scheduler (`placement`, or pinned to one
+   * node by `cluster.nodes`): its job `mux:<id>`, where it runs or why it waits. Only in
+   * `GET /multiplexes/{id}/status`, not in `multiplex.detail`. */
+  cluster?: ClusterJobView | null;
   /** Counters of the multiplexer. */
   counters: MuxCounters;
   /** `delay_ms` of the config. */

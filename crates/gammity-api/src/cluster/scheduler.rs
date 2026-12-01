@@ -1303,3 +1303,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "scheduler_ladder_tests.rs"]
 mod ladder_tests;
+
+#[cfg(test)]
+#[path = "scheduler_mux_tests.rs"]
+mod mux_tests;

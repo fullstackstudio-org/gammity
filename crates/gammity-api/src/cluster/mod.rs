@@ -146,6 +146,9 @@ struct Local {
     status: Arc<NodeStatus>,
     /// The stream rows the status was built from (the job report reads them fresh).
     rows: Vec<crate::dto::StreamRow>,
+    /// The multiplexes on air here with their outgoing bitrate, bit/s (the report of `mux:`
+    /// jobs reads them).
+    muxes_onair: std::collections::BTreeMap<String, u64>,
     catalogue: CatalogueState,
     dvr: Arc<DvrRanges>,
     /// What the transcoders of this node hold, by job id (`transcode:<id>`): the job report
@@ -691,6 +694,13 @@ impl ClusterService {
             .unwrap_or_default();
         local.status = Arc::new(built);
         local.rows = rows;
+        local.muxes_onair = api
+            .hub()
+            .mux_rows()
+            .into_iter()
+            .filter(|m| m.status == crate::dto::MuxState::Onair)
+            .map(|m| (m.id, m.bitrate_bps))
+            .collect();
     }
 
     /// This node's own catalogue (what it offers its peers).
@@ -715,10 +725,12 @@ impl ClusterService {
                 .unwrap_or_else(PoisonError::into_inner);
             // jobs[] and the table version from one snapshot of the table, made now: a job
             // is never reported from a state older than this answer (task 15.7).
-            let report =
-                self.inner
-                    .placement
-                    .report(&self.inner.own_id, &local.rows, clock::now_ms());
+            let report = self.inner.placement.report(
+                &self.inner.own_id,
+                &local.rows,
+                &local.muxes_onair,
+                clock::now_ms(),
+            );
             let mut report = report;
             fill_transcode(&mut report.jobs, &local.transcode_jobs);
             ((*local.status).clone(), report)
@@ -1792,6 +1804,23 @@ pub fn running_jobs(
                 });
             r.gated_only &= gated_only;
             r.streams.push(id.clone());
+        }
+    }
+    // A multiplex job: its gates are keyed `mux:<id>/<output>`.
+    for (id, m) in &markers.staged_muxes {
+        let Some(mux) = config.multiplex(id).filter(|m| m.enabled) else {
+            continue;
+        };
+        let gated_only = !jobs::mux_stops_slowly(mux);
+        for job in &m.jobs {
+            let r = running
+                .entry(job.clone())
+                .or_insert_with(|| assignments::RunningJob {
+                    gated_only: true,
+                    ..assignments::RunningJob::default()
+                });
+            r.gated_only &= gated_only;
+            r.streams.push(format!("mux:{id}"));
         }
     }
     (running, stages)

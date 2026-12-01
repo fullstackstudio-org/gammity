@@ -513,17 +513,28 @@ impl Placement {
     /// exclusive (not running, or running with every gate closed when its push outputs are
     /// its only exclusivity), else `running` on air and `starting` otherwise. `now_ms` is the
     /// cluster clock.
+    /// `muxes_onair`: the multiplexes on air here with their bitrate (bit/s), for `mux:` jobs.
     #[must_use]
-    pub fn report(&self, own_id: &str, rows: &[StreamRow], now_ms: u64) -> Report {
-        self.report_with(own_id, now_ms, |stream| {
-            rows.iter()
-                .find(|r| r.id == stream && r.status == StreamState::Onair)
-                .map(|r| r.input_bitrate_bps)
+    pub fn report(
+        &self,
+        own_id: &str,
+        rows: &[StreamRow],
+        muxes_onair: &std::collections::BTreeMap<String, u64>,
+        now_ms: u64,
+    ) -> Report {
+        self.report_with(own_id, now_ms, |subject| {
+            match subject.strip_prefix("mux:") {
+                Some(mux) => muxes_onair.get(mux).copied(),
+                None => rows
+                    .iter()
+                    .find(|r| r.id == subject && r.status == StreamState::Onair)
+                    .map(|r| r.input_bitrate_bps),
+            }
         })
     }
 
-    /// [`Placement::report`] with `on_air` telling whether a stream is on air (and its input
-    /// bitrate, bit/s).
+    /// [`Placement::report`] with `on_air` telling whether a stream (or `mux:<id>`, a
+    /// multiplex) is on air (and its input bitrate, bit/s).
     #[must_use]
     pub fn report_with(
         &self,
@@ -560,7 +571,13 @@ impl Placement {
                 let generation =
                     entry.map_or_else(|| run.map_or(0, |r| r.generation), |(e, _)| e.generation);
                 let handover = entry.is_some_and(|(_, h)| *h);
-                let input_bps = stream_of(id).and_then(&on_air).filter(|_| run.is_some());
+                let subject = stream_of(id)
+                    .map(str::to_owned)
+                    .or_else(|| id.starts_with("mux:").then(|| id.to_owned()));
+                let input_bps = subject
+                    .as_deref()
+                    .and_then(&on_air)
+                    .filter(|_| run.is_some());
                 let on_air = input_bps.is_some();
                 let failed = st.failed.get(id);
                 let state = match run {
@@ -582,7 +599,7 @@ impl Placement {
                 });
                 #[allow(clippy::cast_precision_loss)]
                 let mbps = input_bps
-                    .filter(|_| id.starts_with("ingest:"))
+                    .filter(|_| id.starts_with("ingest:") || id.starts_with("mux:"))
                     .map(|bps| (bps as f64 / 1000.0).round() / 1000.0);
                 JobReport {
                     id: id.to_owned(),
@@ -1190,6 +1207,7 @@ pub fn kind_of(job: &str) -> Option<JobKind> {
         "ingest" => Some(JobKind::Ingest),
         "transcode" => Some(JobKind::Transcode),
         "dvr" => Some(JobKind::Dvr),
+        "mux" => Some(JobKind::Mux),
         _ => None,
     }
 }
@@ -1244,7 +1262,7 @@ mod tests {
         p.lock().table = Arc::new(table);
         let now = 50_000;
         let states = |p: &Placement| -> Vec<(String, String)> {
-            p.report("a", &[], now)
+            p.report("a", &[], &std::collections::BTreeMap::new(), now)
                 .jobs
                 .into_iter()
                 .map(|r| (r.id, r.state))
@@ -1258,7 +1276,11 @@ mod tests {
             ]
         );
         // jobs[] and the table version come from one snapshot.
-        assert_eq!(p.report("a", &[], now).table, Some((1, 2)));
+        assert_eq!(
+            p.report("a", &[], &std::collections::BTreeMap::new(), now)
+                .table,
+            Some((1, 2))
+        );
         assert_eq!(p.runnable("a", now), [("ingest:web".to_owned(), false)]);
         p.lock().fence_until = Some(now + 3000);
         assert_eq!(states(&p)[0].1, "starting");
@@ -1324,11 +1346,16 @@ mod tests {
         p.refresh_gates();
         assert!(mc.is_open(), "assigned and fenced in");
         let state = |p: &Placement, id: &str| {
-            p.report("a", &[], clock::now_ms())
-                .jobs
-                .into_iter()
-                .find(|r| r.id == id)
-                .map(|r| r.state)
+            p.report(
+                "a",
+                &[],
+                &std::collections::BTreeMap::new(),
+                clock::now_ms(),
+            )
+            .jobs
+            .into_iter()
+            .find(|r| r.id == id)
+            .map(|r| r.state)
         };
         // Assigned, not running yet: starting.
         assert_eq!(state(&p, "ingest:tv").as_deref(), Some("starting"));
@@ -1350,7 +1377,12 @@ mod tests {
         assert_eq!(state(&p, "ingest:tv").as_deref(), Some("fenced"));
         // A tuner job is still reported while its stream runs: the controller waits.
         assert_eq!(state(&p, "ingest:dvb").as_deref(), Some("starting"));
-        let r = p.report("a", &[], clock::now_ms());
+        let r = p.report(
+            "a",
+            &[],
+            &std::collections::BTreeMap::new(),
+            clock::now_ms(),
+        );
         assert_eq!(
             r.jobs
                 .iter()
@@ -1364,7 +1396,7 @@ mod tests {
         let stopped = clock::now_ms();
         p.set_running(running(&[]), std::collections::BTreeMap::new(), stopped);
         let ids = |now: u64| -> Vec<String> {
-            p.report("a", &[], now)
+            p.report("a", &[], &std::collections::BTreeMap::new(), now)
                 .jobs
                 .into_iter()
                 .map(|j| j.id)
@@ -1381,7 +1413,12 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let r = p.report("a", &[], clock::now_ms() + SOURCE_LINGER_MS);
+        let r = p.report(
+            "a",
+            &[],
+            &std::collections::BTreeMap::new(),
+            clock::now_ms() + SOURCE_LINGER_MS,
+        );
         assert_eq!(r.jobs[0].state, "failed");
         assert_eq!(r.jobs[0].generation, 0);
         assert!(r.jobs[0].reason.as_deref().unwrap().contains("sat1"));

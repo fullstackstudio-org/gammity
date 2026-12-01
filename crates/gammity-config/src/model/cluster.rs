@@ -520,6 +520,31 @@ pub struct TranscoderPlacement {
     pub zone: Option<String>,
 }
 
+/// Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):
+/// the whole multiplex (its multiplexer and every output) on exactly one node of `group`,
+/// chosen by the controller's scheduler and moved when that node fails. A multiplex with a
+/// push output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node
+/// holds the fence, so two nodes never send it at once. The streams of its services are
+/// pulled to that node from where they run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MuxPlacement {
+    /// The group whose nodes may run the multiplex; it must share the role `ingest`.
+    pub group: String,
+    /// Higher is placed first when capacity is short (0 to 1000). Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schemars(range(max = 1000))]
+    pub priority: u32,
+    /// Adapters (ids of `adapters[]` in a node's config, for example the card of a modulator
+    /// that this multiplex feeds) the node must have: only nodes that list every one of them
+    /// may run the multiplex.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapters: Vec<String>,
+    /// Only nodes with this `zone` may run the multiplex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+}
+
 #[allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "the signature serde's skip_serializing_if needs"

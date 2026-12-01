@@ -544,9 +544,10 @@ impl Validator {
         self.mux_nodes(c);
     }
 
-    /// `multiplexes[].cluster.nodes` (task 15.7): multiplexes are not placed by the
-    /// scheduler, so in a cluster one with a push output (`udp`, an `srt` caller) must name
-    /// exactly one node, or every node would send the same multicast.
+    /// `multiplexes[].cluster.nodes` and `multiplexes[].placement`: in a cluster a
+    /// multiplex with a push output (`udp`, an `srt` caller) needs a `placement` or exactly
+    /// one node in `cluster.nodes` (a pinned job), or every node would send the same
+    /// multicast; the two keys are exclusive.
     fn mux_nodes(&mut self, c: &Config) {
         for (i, m) in c.multiplexes.iter().enumerate() {
             let path = format!("multiplexes[{i}].cluster.nodes");
@@ -555,21 +556,33 @@ impl Validator {
                 if !nodes.is_empty() {
                     self.warn(&path, "has no effect without a cluster section");
                 }
+                if m.placement.is_some() {
+                    self.warn(
+                        &format!("multiplexes[{i}].placement"),
+                        "has no effect without a cluster section",
+                    );
+                }
                 continue;
             };
+            if m.placement.is_some() && !nodes.is_empty() {
+                self.error(
+                    &path,
+                    "cannot be combined with placement: the scheduler picks the node from placement.group (name one node in the group to pin it there)",
+                );
+            }
             // A hot-standby pair sends push outputs only on its active node (AD-56).
             let pushes = m.enabled
                 && !cluster.is_standby()
                 && m.outputs.iter().any(|o| o.enabled() && o.is_push());
-            if pushes && nodes.len() != 1 {
+            if pushes && m.placement.is_none() && nodes.len() != 1 {
                 self.error(
                     &path,
-                    "in a cluster a multiplex with a push output (udp, an srt caller, rtmp push, http_push, hls/dash with push) must name exactly one node that runs it: multiplexes are not placed, so every node would send it",
+                    "in a cluster a multiplex with a push output (udp, an srt caller, rtmp push, http_push, hls/dash with push) needs a placement (a group the scheduler picks one node from) or exactly one node here, or every node would send it",
                 );
             } else if nodes.len() > 1 {
                 self.error(
                     &path,
-                    "names at most one node (multiplexes are not placed yet)",
+                    "names at most one node: give the multiplex a placement to let the scheduler choose among several",
                 );
             }
             for (k, node) in nodes.iter().enumerate() {
@@ -580,6 +593,55 @@ impl Validator {
                         super::unknown_reference(node, "a cluster node", "cluster.nodes", &ids),
                     );
                 }
+            }
+            if pushes
+                && nodes.len() == 1
+                && m.placement.is_none()
+                && !cluster
+                    .nodes
+                    .iter()
+                    .any(|n| n.has_role(ClusterRole::Controller))
+            {
+                self.warn(
+                    &path,
+                    "without a controller the multiplex is not fenced: it keeps sending while its node is cut off, and moving it while the old node is unreachable can send it twice",
+                );
+            }
+            let Some(p) = &m.placement else {
+                continue;
+            };
+            let base = format!("multiplexes[{i}].placement");
+            if cluster.is_standby() {
+                self.error(
+                    &base,
+                    "a hot-standby pair runs every multiplex on both nodes (sending on the active one): placement is for clusters with a controller",
+                );
+                continue;
+            }
+            let members = self.placement_group(
+                cluster,
+                &format!("{base}.group"),
+                &p.group,
+                ClusterRole::Ingest,
+            );
+            self.range(
+                &format!("{base}.priority"),
+                p.priority.into(),
+                0,
+                MAX_PLACEMENT_PRIORITY.into(),
+            );
+            for (k, a) in p.adapters.iter().enumerate() {
+                if a.is_empty() {
+                    self.error(&format!("{base}.adapters[{k}]"), "must not be empty");
+                } else if p.adapters[..k].contains(a) {
+                    self.error(
+                        &format!("{base}.adapters[{k}]"),
+                        format!("adapter {a:?} is listed twice"),
+                    );
+                }
+            }
+            if let Some(zone) = &p.zone {
+                self.placement_zone(cluster, &format!("{base}.zone"), zone, &members);
             }
         }
     }
@@ -1492,6 +1554,76 @@ mod tests {
         assert!(e.contains("exactly one"), "{e}");
         let e = check(mux(r#", "cluster": { "nodes": ["zz"] }"#)).join("\n");
         assert!(e.contains("multiplexes[0].cluster.nodes[0]"), "{e}");
+    }
+
+    #[test]
+    fn a_placed_multiplex_names_a_group_that_ingests() {
+        let mux = |extra: &str| {
+            let text = format!(
+                r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                    "streams": [ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ] }} ],
+                    "multiplexes": [ {{ "id": "m1", "tsid": 1, "onid": 1, "bitrate_kbps": 10000, "network_id": 1, "network_name": "n",
+                        "services": [ {{ "stream": "s1", "service_id": 1 }} ],
+                        "outputs": [ {{ "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 }} ]
+                        {extra} }} ],
+                    "cluster": {} }}"#,
+                three(GROUPS)
+            );
+            let config: crate::Config = serde_json::from_str(&text).expect("model");
+            errors(&crate::validate(&config))
+        };
+        // A placement replaces cluster.nodes for a multiplex that pushes.
+        let ok = mux(r#", "placement": { "group": "in", "priority": 3, "adapters": ["mod1"] }"#);
+        assert!(ok.is_empty(), "{ok:?}");
+        let e = mux(
+            r#", "placement": { "group": "edge", "priority": 2000, "adapters": ["x", "x", ""], "zone": "mars" }"#,
+        )
+        .join("\n");
+        assert!(
+            e.contains("multiplexes[0].placement.group") && e.contains("role ingest"),
+            "{e}"
+        );
+        assert!(e.contains("multiplexes[0].placement.priority"), "{e}");
+        assert!(
+            e.contains("multiplexes[0].placement.adapters[1]") && e.contains("twice"),
+            "{e}"
+        );
+        assert!(e.contains("multiplexes[0].placement.adapters[2]"), "{e}");
+        assert!(e.contains("multiplexes[0].placement.zone"), "{e}");
+        let e = mux(r#", "placement": { "group": "nope" }"#).join("\n");
+        assert!(e.contains("multiplexes[0].placement.group"), "{e}");
+        // Not both.
+        let e =
+            mux(r#", "placement": { "group": "in" }, "cluster": { "nodes": ["a"] }"#).join("\n");
+        assert!(
+            e.contains("multiplexes[0].cluster.nodes") && e.contains("placement"),
+            "{e}"
+        );
+        // Several nodes still need a placement.
+        let e = mux(r#", "cluster": { "nodes": ["a", "b"] }"#).join("\n");
+        assert!(e.contains("needs a placement"), "{e}");
+    }
+
+    #[test]
+    fn a_standby_pair_refuses_a_multiplex_placement() {
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                "streams": [ {{ "id": "s1", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ] }} ],
+                "multiplexes": [ {{ "id": "m1", "tsid": 1, "onid": 1, "bitrate_kbps": 10000, "network_id": 1, "network_name": "n",
+                    "services": [ {{ "stream": "s1", "service_id": 1 }} ],
+                    "placement": {{ "group": "g" }} }} ],
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:18001" }},
+                             {{ "id": "b", "url": "http://127.0.0.1:18011" }} ],
+                  "groups": [ {{ "id": "g", "nodes": ["a", "b"], "roles": ["ingest"] }} ],
+                  "standby": {{ "peer": "b" }} }} }}"#
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        let e = errors(&crate::validate(&config)).join("\n");
+        assert!(
+            e.contains("multiplexes[0].placement") && e.contains("hot-standby"),
+            "{e}"
+        );
     }
 
     #[test]

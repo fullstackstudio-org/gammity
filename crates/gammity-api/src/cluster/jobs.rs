@@ -8,17 +8,21 @@
 //!   member of its group.
 //! - `dvr:<stream>#<n>`: replica `n` (from 1) of the recording of a placed stream with
 //!   `placement.dvr`; replicas of one stream never share a node.
+//! - `mux:<multiplex>`: a multiplex with `placement` (the multiplexer and all its outputs) on
+//!   one member of `placement.group`, or one pinned to a single node by `cluster.nodes`
+//!   (its only candidate is that node; see `gammity_config::effective::pinned_mux_node`).
 //!
 //! A job is **exclusive** when two copies of it would be harmful: an ingest job that reads a
 //! tuner, sends to a push output (UDP, a modulator, an SRT caller, RTMP or HTTP push) or
-//! scrambles (Simulcrypt). The scheduler re-places an exclusive job only once its old node
-//! can no longer run it (AD-49).
+//! scrambles (Simulcrypt), and a multiplex job with a push output (UDP, an SRT caller) or a
+//! Simulcrypt-scrambled service. The scheduler re-places an exclusive job only once its old
+//! node can no longer run it (AD-49).
 
 use std::collections::BTreeSet;
 
 use gammity_config::model::{
-    Config, DecodeMode, Deinterlace, HwKind, Input, OnFull, OutputStage, Stream, Transcoder, Video,
-    VideoCodec,
+    Config, DecodeMode, Deinterlace, HwKind, Input, Multiplex, OnFull, OutputStage, Stream,
+    Transcoder, Video, VideoCodec,
 };
 use gammity_transcode::report::{BASE_CORES, rendition_cores};
 use gammity_transcode::{DeviceSelector, ResolvedTranscoder};
@@ -40,6 +44,8 @@ pub enum JobKind {
     Transcode,
     /// One DVR replica of a stream.
     Dvr,
+    /// A multiplex.
+    Mux,
 }
 
 impl JobKind {
@@ -50,6 +56,7 @@ impl JobKind {
             Self::Ingest => "ingest",
             Self::Transcode => "transcode",
             Self::Dvr => "dvr",
+            Self::Mux => "mux",
         }
     }
 }
@@ -82,7 +89,7 @@ impl Demand {
             return self;
         }
         match kind {
-            JobKind::Ingest => {
+            JobKind::Ingest | JobKind::Mux => {
                 self.mbps_in = mbps;
                 self.mbps_out = mbps;
             }
@@ -143,13 +150,13 @@ pub struct RenditionDemand {
 /// One job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
-    /// `ingest:<stream>`, `transcode:<transcoder>` or `dvr:<stream>#<n>`.
+    /// `ingest:<stream>`, `transcode:<transcoder>`, `dvr:<stream>#<n>` or `mux:<multiplex>`.
     pub id: String,
     /// What it is.
     pub kind: JobKind,
-    /// The stream or transcoder it belongs to.
+    /// The stream, transcoder or multiplex it belongs to.
     pub subject: String,
-    /// The group it is placed in.
+    /// The group it is placed in (for a multiplex pinned by `cluster.nodes`: that node).
     pub group: String,
     /// The members of the group, sorted (empty when the group does not exist).
     pub candidates: Vec<String>,
@@ -307,8 +314,81 @@ pub fn extract(config: &Config) -> Vec<Job> {
             transcode: Some(ladder),
         });
     }
+    for m in config.multiplexes.iter().filter(|m| m.enabled) {
+        if let Some(job) = mux_job(config, m, &members) {
+            jobs.push(job);
+        }
+    }
     jobs.sort_by(|a, b| a.id.cmp(&b.id));
     jobs
+}
+
+/// The job of multiplex `m`: placed by `placement`, or pinned to its one `cluster.nodes`
+/// node. Its bitrate is known exactly (`bitrate_kbps`): it comes in as the services' streams
+/// and goes out once per output (counted once: the scheduler counts a node's bandwidth, and
+/// most multiplexes have one push output).
+fn mux_job(config: &Config, m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>) -> Option<Job> {
+    let (group, candidates, priority, adapters, zone) = match &m.placement {
+        Some(p) => (
+            p.group.clone(),
+            members(&p.group),
+            p.priority,
+            {
+                let set: BTreeSet<&String> = p.adapters.iter().collect();
+                set.into_iter().cloned().collect()
+            },
+            p.zone.clone(),
+        ),
+        None => {
+            let node = gammity_config::effective::pinned_mux_node(config, m)?;
+            (node.to_owned(), vec![node.to_owned()], 0, Vec::new(), None)
+        }
+    };
+    let bitrate = f64::from(m.bitrate_kbps) / 1000.0;
+    Some(Job {
+        id: format!("mux:{}", m.id),
+        kind: JobKind::Mux,
+        subject: m.id.clone(),
+        group,
+        candidates,
+        priority,
+        demand: Demand {
+            // The multiplexer and the SI generators, plus packetising per service.
+            #[allow(clippy::cast_precision_loss)]
+            cpu: 0.1 + bitrate * 0.01 + m.services.len() as f64 * 0.01,
+            mbps_in: bitrate,
+            mbps_out: bitrate,
+            dvr_gb: 0.0,
+        },
+        adapters,
+        zone,
+        exclusive: mux_reasons(m),
+        spread: None,
+        slow_stop: mux_stops_slowly(m),
+        transcode: None,
+    })
+}
+
+/// Why the job of multiplex `m` is exclusive: a push output or a scrambled service.
+fn mux_reasons(m: &Multiplex) -> Vec<String> {
+    let mut reasons: Vec<String> = m
+        .outputs
+        .iter()
+        .filter(|o| o.enabled() && o.is_push())
+        .map(|o| format!("push output {} ({})", o.id(), o.kind()))
+        .collect();
+    if m.services.iter().any(|s| s.scramble.is_some()) {
+        reasons.push("simulcrypt".to_owned());
+    }
+    reasons
+}
+
+/// Whether multiplex `m` is exclusive for more than its gated push outputs (a service is
+/// scrambled with Simulcrypt, which holds an ECMG session): it stops while its node is not
+/// fenced in, like a placed stream with Simulcrypt.
+#[must_use]
+pub fn mux_stops_slowly(m: &Multiplex) -> bool {
+    m.services.iter().any(|s| s.scramble.is_some())
 }
 
 /// The adapters the enabled `dvb` inputs of `stream` read, sorted.

@@ -7,7 +7,7 @@
   // a bar at the bottom collects the unsaved changes and saves them in one change. Without an id
   // the page is in create mode and shows the settings tabs only.
   import { onMount } from 'svelte';
-  import type { MuxServiceInfo, MuxServiceState, MuxStatus, OutputInfo } from '../lib/api-types';
+  import type { ClusterJobView, MuxServiceInfo, MuxServiceState, MuxStatus, OutputInfo } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, capital, clock, hex, int } from '../lib/format';
@@ -79,6 +79,8 @@
   let outputRates = $state<Record<string, number>>({});
 
   const row = $derived(watched ? (live.muxRows[watched] ?? detail?.summary ?? null) : null);
+  /** In a cluster: the job of a multiplex the scheduler places (only in the REST status). */
+  let job = $state<ClusterJobView | null>(null);
   const tree = $derived(watched ? live.muxPsi[watched] : undefined);
 
   $effect(() => {
@@ -94,6 +96,7 @@
       .then((status) => {
         if (!alive) return;
         loaded = status;
+        job = status.cluster ?? null;
         live.seedMuxDetail(muxId, status);
       })
       .catch((e: unknown) => {
@@ -105,6 +108,30 @@
       alive = false;
       live.unwatchMux(muxId);
     };
+  });
+
+  // Where a placed multiplex runs can change at any time (failover, drain, a move): read it
+  // again every few seconds while the page shows one.
+  $effect(() => {
+    const muxId = watched;
+    if (muxId === null || job === null) return;
+    const timer = setInterval(() => {
+      api
+        .get<MuxStatus>(`/multiplexes/${encodeURIComponent(muxId)}/status`)
+        .then((status) => {
+          job = status.cluster ?? null;
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+
+  /** One line on where the cluster runs the multiplex. */
+  const jobText = $derived.by(() => {
+    if (!job) return null;
+    if (job.state === 'pending') return `Waiting for a node: ${job.pending?.message ?? 'no node can take it'}`;
+    if (job.state === 'moving' && job.handover_from) return `Moving from ${job.handover_from} to ${job.node}`;
+    return `Runs on ${job.node}${job.group && job.group !== job.node ? ` (group ${job.group})` : ''}`;
   });
 
   // Output bit rates from the byte counters of two consecutive details.
@@ -355,6 +382,7 @@
             {/if}
           </div>
           {#if row.issue}<p class="issue">{capital(row.issue)}</p>{/if}
+          {#if jobText}<p class="t-small cluster-job">Cluster: {jobText}</p>{/if}
 
           <div class="h-rate">
             <div class="t-label">Bit rate, constant</div>
@@ -796,6 +824,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px 12px;
+  }
+  .cluster-job {
+    margin: 0.25rem 0 0;
+    color: var(--muted);
   }
   .h-status {
     display: flex;

@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Cluster: multiplexes are placed by the scheduler like streams. `multiplexes[].placement { group, priority,
+  adapters, zone }` runs a multiplex as the job `mux:<id>` on one node of a group with the role `ingest`, chosen by
+  its exact bitrate, the adapters a node must have (for example a modulator card) and the zone, and moves it when that
+  node fails. A multiplex with a push output (`udp`, an `srt` caller) or a Simulcrypt-scrambled service is an
+  exclusive job: its push outputs send through the cluster's gate (`mux:<id>/<output>`) only while its node holds the
+  fence, so a partitioned or dead node stops before another node sends the same multicast; moves and drains are
+  break-before-make. The node that runs it pulls the streams of its services from where they run (the ingest group
+  of a placed stream, the transcode group of a rendition stream, the nodes of a stream kept elsewhere by
+  `cluster.nodes`). Multiplex jobs appear in `GET /api/v1/cluster/jobs` (kind `mux`), `GET
+  /api/v1/multiplexes/{id}/status` has a `cluster` block with the job, and the multiplex page of the dashboard says
+  where it runs. `placement` is refused together with `cluster.nodes` and in a hot-standby pair.
+
 - A host tuning script, `packaging/tune.sh` (also on gammity.com/tune.sh and, from the next release, in the
   release archive and in the signed `SHA256SUMS`). `check` lists every setting with the value now, the recommended
   one and why (and runs `gammity doctor net` when gammity is installed); `apply` sets them; `install` keeps them
@@ -100,6 +112,14 @@ All notable changes to gammity are documented in this file. The format is based 
   (`--token-file` reads the API token from a file); `packaging/keepalived.conf.example` moves a virtual address
   along (no VRRP in gammity, AD-57). `outputs[].source_address` on `udp` outputs binds the source address (for
   source-specific multicast from a pair's virtual address). See "The hot-standby pair" in docs/cluster.md.
+
+### Changed
+
+- Cluster: a multiplex with a push output named to one node by `multiplexes[].cluster.nodes` is now a pinned job of
+  the scheduler (in a cluster with a controller): its push outputs are fenced, so it stops sending while its node is
+  cut off from the controller. A multiplex with a push output in a cluster now needs `placement` or exactly one node
+  in `cluster.nodes` (several nodes need `placement`).
+
 
 ## [0.5.0] - 2026-12-01
 

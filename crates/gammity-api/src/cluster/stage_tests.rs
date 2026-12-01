@@ -487,3 +487,208 @@ fn a_dvr_replica_moving_off_a_deliver_node_does_not_flip_on_demand() {
         gammity_config::StreamChange::ReconcileOutputs
     );
 }
+
+/// [`config`] with multiplexes.
+fn with_muxes(
+    streams: serde_json::Value,
+    transcoders: serde_json::Value,
+    muxes: serde_json::Value,
+) -> Config {
+    let mut c = config(streams, transcoders);
+    c.multiplexes = serde_json::from_value(muxes).unwrap();
+    c
+}
+
+/// A multiplex `m` with a UDP push and an HTTP-TS output, services from `streams`.
+fn mux(streams: &[&str], extra: serde_json::Value) -> serde_json::Value {
+    let mut m = serde_json::json!({
+        "id": "m", "tsid": 1, "onid": 1, "bitrate_kbps": 10000,
+        "network_id": 1, "network_name": "n",
+        "services": streams.iter().enumerate()
+            .map(|(i, s)| serde_json::json!({ "stream": s, "service_id": i + 1 }))
+            .collect::<Vec<_>>(),
+        "outputs": [
+            { "type": "udp", "id": "mc", "address": "239.9.9.9", "port": 1234 },
+            { "type": "http_ts", "id": "play" }
+        ]
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        m[k] = v.clone();
+    }
+    m
+}
+
+#[test]
+fn a_placed_multiplex_runs_on_its_node_and_pulls_its_sources() {
+    let unplaced = serde_json::json!({
+        "id": "local", "inputs": [{ "type": "udp", "id": "in", "address": "239.1.1.3", "port": 1234 }]
+    });
+    let elsewhere = serde_json::json!({
+        "id": "far", "on_demand": {},
+        "inputs": [{ "type": "udp", "id": "in", "address": "239.1.1.4", "port": 1234 }],
+        "outputs": [{ "type": "udp", "id": "mc", "address": "239.2.2.4", "port": 1234 }],
+        "cluster": { "nodes": ["a"] }
+    });
+    let file = with_muxes(
+        serde_json::json!([
+            tv(serde_json::json!({ "ingest": "in", "deliver": ["edge"] })),
+            unplaced,
+            elsewhere
+        ]),
+        serde_json::json!([]),
+        serde_json::json!([mux(
+            &["tv", "local", "far"],
+            serde_json::json!({ "placement": { "group": "edge" } })
+        )]),
+    );
+    let t = table(&[("ingest:tv", "a", None, true), ("mux:m", "d", None, true)]);
+    // The multiplex runs on d; the gate of its push output follows its job.
+    let out = run(&file, "d", &t, true);
+    assert_eq!(out.stage.muxes.len(), 1);
+    assert_eq!(out.stage.muxes[0].id, "m");
+    assert_eq!(out.stage.muxes[0].jobs, ["mux:m"]);
+    assert_eq!(
+        out.gate_rules.get("mux:m/mc"),
+        Some(&GateRule::Job("mux:m".to_owned()))
+    );
+    assert!(!out.gate_rules.contains_key("mux:m/play"));
+    // tv is pulled from the ingest group (d delivers it anyway); far is pulled from the node
+    // that runs it, without its own outputs and all the time; local runs here as it is.
+    let tv = out
+        .stage
+        .streams
+        .iter()
+        .find(|s| s.stream.id == "tv")
+        .unwrap();
+    assert_eq!(
+        pulls_from(tv),
+        Some((vec!["in".to_owned()], Some("ingest".to_owned())))
+    );
+    assert!(
+        format!("{:?}", tv.origin).contains("multiplex source"),
+        "{tv:?}"
+    );
+    let far = out
+        .stage
+        .streams
+        .iter()
+        .find(|s| s.stream.id == "far")
+        .unwrap();
+    assert_eq!(
+        pulls_from(far),
+        Some((vec!["a".to_owned()], Some("any".to_owned())))
+    );
+    assert!(far.stream.outputs.is_empty());
+    assert!(far.stream.on_demand.is_none());
+    assert!(!out.stage.streams.iter().any(|s| s.stream.id == "local"));
+    // On c (also in the group, not assigned) the multiplex does not run, and nothing is
+    // pulled for it.
+    let out = run(&file, "c", &t, true);
+    assert!(out.stage.muxes.is_empty());
+    assert!(!out.stage.streams.iter().any(|s| s.stream.id == "far"));
+    assert_eq!(
+        out.gate_rules.get("mux:m/mc"),
+        Some(&GateRule::Job("mux:m".to_owned())),
+        "every node knows the rule"
+    );
+    // The merge: disabled where it does not run, enabled where it does.
+    let file = Arc::new(file);
+    let on_c = merge(
+        &file,
+        &Overlay {
+            stage: run(&file, "c", &t, true).stage,
+            ..Overlay::default()
+        },
+    );
+    assert!(!on_c.config.multiplex("m").unwrap().enabled);
+    let on_d = merge(
+        &file,
+        &Overlay {
+            stage: run(&file, "d", &t, true).stage,
+            ..Overlay::default()
+        },
+    );
+    assert!(on_d.config.multiplex("m").unwrap().enabled);
+    assert_eq!(on_d.markers.staged_muxes["m"].jobs, ["mux:m"]);
+    assert!(on_d.config.stream("far").unwrap().enabled);
+}
+
+#[test]
+fn a_multiplex_on_the_ingest_node_reads_the_stream_locally() {
+    let file = with_muxes(
+        serde_json::json!([tv(
+            serde_json::json!({ "ingest": "in", "deliver": ["edge"] })
+        )]),
+        serde_json::json!([]),
+        serde_json::json!([mux(
+            &["tv"],
+            serde_json::json!({ "placement": { "group": "in" } })
+        )]),
+    );
+    let t = table(&[("ingest:tv", "a", None, true), ("mux:m", "a", None, true)]);
+    let out = run(&file, "a", &t, true);
+    assert_eq!(out.stage.muxes.len(), 1);
+    let s = only(&out);
+    assert_eq!(s.stage, "ingest");
+    assert!(pulls_from(s).is_none());
+}
+
+#[test]
+fn a_multiplex_with_simulcrypt_stops_when_its_node_is_not_fenced_in() {
+    let mut m = mux(
+        &["tv"],
+        serde_json::json!({ "placement": { "group": "in" } }),
+    );
+    m["services"][0]["scramble"] = serde_json::json!({ "cas": [{ "id": "c1" }] });
+    let file = with_muxes(
+        serde_json::json!([tv(serde_json::json!({ "ingest": "in" }))]),
+        serde_json::json!([]),
+        serde_json::json!([m]),
+    );
+    let t = table(&[("ingest:tv", "a", None, true), ("mux:m", "b", None, true)]);
+    assert_eq!(run(&file, "b", &t, true).stage.muxes.len(), 1);
+    assert!(run(&file, "b", &t, false).stage.muxes.is_empty());
+    // A gated-only multiplex keeps running with its gate closed.
+    let file = with_muxes(
+        serde_json::json!([tv(serde_json::json!({ "ingest": "in" }))]),
+        serde_json::json!([]),
+        serde_json::json!([mux(
+            &["tv"],
+            serde_json::json!({ "placement": { "group": "in" } })
+        )]),
+    );
+    assert_eq!(run(&file, "b", &t, false).stage.muxes.len(), 1);
+}
+
+#[test]
+fn a_rendition_stream_is_pulled_for_a_multiplex_from_the_transcode_group() {
+    let hd = serde_json::json!({
+        "id": "tv-hd",
+        "inputs": [{ "type": "transcode", "id": "r", "transcoder": "ladder", "rendition": "hd" }]
+    });
+    let file = with_muxes(
+        serde_json::json!([tv(serde_json::json!({ "ingest": "in" })), hd]),
+        serde_json::json!([{ "id": "ladder", "source": "tv", "placement": { "group": "gpu" },
+            "renditions": [{ "id": "hd", "video": { "codec": "h264", "height": 720 } }] }]),
+        serde_json::json!([mux(
+            &["tv-hd"],
+            serde_json::json!({ "placement": { "group": "in" } })
+        )]),
+    );
+    let t = table(&[
+        ("ingest:tv", "a", None, false),
+        ("transcode:ladder", "c", None, false),
+        ("mux:m", "b", None, true),
+    ]);
+    let out = run(&file, "b", &t, true);
+    let r = out
+        .stage
+        .streams
+        .iter()
+        .find(|s| s.stream.id == "tv-hd")
+        .unwrap();
+    assert_eq!(
+        pulls_from(r),
+        Some((vec!["gpu".to_owned()], Some("transcode".to_owned())))
+    );
+}
