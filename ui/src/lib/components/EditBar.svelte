@@ -84,6 +84,8 @@
 
 <ReviewDialog
   bind:open={s.reviewing}
+  title={creating ? `${createLabel} ${s.kind.noun}` : 'Review the changes'}
+  verb={creating ? `${createLabel} ${s.kind.noun}` : 'Save'}
   before={s.before}
   after={s.after}
   planPath={s.planPath}

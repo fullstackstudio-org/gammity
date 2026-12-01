@@ -33,18 +33,11 @@
       Nothing was saved.
     </p>
     <div class="acts">
-      <button type="button" class="btn primary" onclick={() => void s.reapply()}>Reload and re-apply</button>
-      <ConfirmButton
-        label="Overwrite anyway"
-        confirmText="Replace the latest version with yours?"
-        danger
-        busy={s.saving}
-        onconfirm={() => void s.save(true)}
-      />
+      <button type="button" class="btn primary" onclick={() => void s.reapplyAndReview()}>Reload and re-apply</button>
       <button type="button" class="btn" onclick={() => (s.conflict = null)}>Keep editing</button>
     </div>
     <p class="t-small">
-      Reload and re-apply loads the latest version and keeps the settings you changed. Overwrite anyway saves your settings as they are.
+      Reload and re-apply loads the latest version, keeps the settings you changed and shows the review against it.
     </p>
   </div>
 {/if}

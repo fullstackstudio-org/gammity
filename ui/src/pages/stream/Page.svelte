@@ -11,12 +11,11 @@
   import { live } from '../../lib/live.svelte';
   import { router, streamHref, streamTabs, type StreamTab } from '../../lib/router.svelte';
   import { deleteStream } from '../../lib/streamactions';
-  import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
+  import DeleteReview from '../../lib/components/DeleteReview.svelte';
   import EditBar from '../../lib/components/EditBar.svelte';
   import EditNotices from '../../lib/components/EditNotices.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import Icon from '../../lib/components/Icon.svelte';
-  import Modal from '../../lib/components/Modal.svelte';
   import PageHeader from '../../lib/components/PageHeader.svelte';
   import StreamSuggestions from '../../lib/components/StreamSuggestions.svelte';
   import Tabs from '../../lib/components/Tabs.svelte';
@@ -63,20 +62,20 @@
     })),
   );
 
-  let deleting = $state(false);
+  /** The review of the delete: the stored stream against nothing, sent with the revision it was read at. */
+  let del = $state<DeleteReview | undefined>();
   let removing = $state(false);
-  async function remove() {
-    if (!row) return;
+  async function remove(revision: string): Promise<boolean> {
+    if (!row) return false;
     removing = true;
-    const done = await deleteStream(watched, row.name);
+    const done = await deleteStream(watched, row.name, revision);
     removing = false;
-    deleting = false;
-    if (done) window.location.hash = '#/streams';
+    return done;
   }
 </script>
 
 {#snippet lead()}
-  <Header {st} ondelete={() => (deleting = true)} />
+  <Header {st} ondelete={() => void del?.start()} />
 {/snippet}
 
 {#snippet tabsRow()}
@@ -85,9 +84,7 @@
 
 {#snippet removeBtn()}
   {#if auth.canAdmin && live.canEditConfig}
-    <ConfirmButton label="Delete stream" confirmText="Delete this stream from the config?" danger busy={removing} onconfirm={remove}>
-      {#snippet icon()}<Icon name="trash" size={15} />{/snippet}
-    </ConfirmButton>
+    <button type="button" class="btn danger" disabled={removing} onclick={() => void del?.start()}><Icon name="trash" size={15} /> Delete stream</button>
   {/if}
 {/snippet}
 
@@ -144,18 +141,14 @@
   {/if}
 </div>
 
-<Modal title="Delete {row?.name ?? id}?" bind:open={deleting}>
+{#snippet deleteNote()}
   <p>
     <strong>{row?.name ?? id}</strong> and its {row?.outputs_total ?? 0} {row?.outputs_total === 1 ? 'output' : 'outputs'} are removed from the config.
     {#if (row?.sessions ?? 0) > 0}{row?.sessions} {row?.sessions === 1 ? 'viewer is' : 'viewers are'} watching it now and will be disconnected.{/if}
-    This cannot be undone from here; the config history keeps the previous version.
+    The config history keeps the previous version.
   </p>
-  {#snippet footer()}
-    <button type="button" class="btn ghost" onclick={() => (deleting = false)}>Cancel</button>
-    <span class="sp"></span>
-    <button type="button" class="btn danger" disabled={removing} onclick={remove}>{removing ? 'Deleting' : 'Delete stream'}</button>
-  {/snippet}
-</Modal>
+{/snippet}
+<DeleteReview bind:this={del} base="/streams" id={watched} noun="stream" note={deleteNote} remove={remove} ondeleted={() => (window.location.hash = '#/streams')} />
 
 <style>
   .notice {

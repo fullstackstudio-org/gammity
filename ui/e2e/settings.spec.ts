@@ -63,10 +63,17 @@ test('users: add, turn off and delete a user', async ({ page }) => {
   await page.getByLabel('User name').fill('e2e-temp');
   await page.getByLabel('Password', { exact: true }).fill('temporary-pass-1');
   await page.getByRole('button', { name: 'Add user' }).last().click();
+  // Adding goes through the review: the entry as it will be stored, never the password.
+  const addReview = page.getByRole('dialog', { name: 'Add user e2e-temp' });
+  await expect(addReview.getByRole('group', { name: 'Changes' })).toContainText('"name": "e2e-temp"');
+  await expect(addReview).not.toContainText('temporary-pass-1');
+  await addReview.getByRole('button', { name: 'Add user' }).click();
   const row = page.getByRole('row').filter({ hasText: 'e2e-temp' });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Delete' }).click();
-  await row.getByRole('button', { name: 'Yes' }).click();
+  const delReview = page.getByRole('dialog', { name: 'Delete e2e-temp' });
+  await expect(delReview.getByRole('group', { name: 'Changes' })).toContainText('"name": "e2e-temp"');
+  await delReview.getByRole('button', { name: 'Delete user' }).click();
   await expect(page.getByText('User e2e-temp deleted.')).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: 'e2e-temp' })).toHaveCount(0);
 });
@@ -267,9 +274,12 @@ test('settings: two browsers, the second gets the conflict message and can re-ap
   await reviewAndSave(second);
   await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
   await second.getByRole('button', { name: 'Reload and re-apply' }).click();
+  // The review opens against the latest config: the other browser's level is in the form, only the ring size is the change.
   await expect(second.getByLabel(/^Level/)).toHaveValue('warn');
   await expect(second.getByLabel(/^Ring size/)).toHaveValue('777');
-  await reviewAndSave(second);
+  const review = second.getByRole('dialog');
+  await expect(review.getByRole('group', { name: 'Changes' })).toContainText('777');
+  await confirmSave(second);
   await expect(second.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => configInFile().logging.level).toBe('warn');
   await expect.poll(() => configInFile().logging.ring_size).toBe(777);
