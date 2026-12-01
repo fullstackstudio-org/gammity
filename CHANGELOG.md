@@ -19,6 +19,19 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Dashboard: the **Optimize** page (*Settings, Optimize*) checks whether the host is set up well for gammity and tells
+  the operator what to change. Small checks in four groups: network (socket buffers, `udp_mem`, input queue, UDP
+  datagrams dropped on full buffers, NIC link and ring sizes, congestion control, and the findings of `gammity doctor
+  net`), system (open-files limit, kernel file limits, time synchronisation, memory, swap, free space of the data and
+  DVR directories, CPU governor, clock source, kernel, irqbalance), GPU and transcoding (ffmpeg version, encoders, NVIDIA
+  driver, the NVENC session limit of consumer cards with a pointer to the third-party nvidia-patch, VAAPI render
+  nodes) and DVB (adapters and drivers, firmware errors in the kernel log when readable). Each check shows what was
+  found, the value to aim for (exactly the values of `packaging/tune.sh`, compared by a test), the reason, and a fix
+  with a copy button for the command. What cannot be read without root is `unknown` with the reason. A summary line
+  counts `n ok, n warnings, n problems`. `GET /api/v1/system/optimize` (every dashboard role, cached five seconds) and
+  `POST /api/v1/system/optimize/refresh` (operator) serve the same report. See `docs/operations.md`.
+- `gammity doctor net` and the Optimize page share one implementation (`gammity_api::doctor::net`); the output of the
+  command is unchanged.
 - DVB scan wizard: a `This transponder` (`current`) scan now lists the announced transponders of the NIT (actual
   and other networks) with their delivery system tuning (`announced` in `GET /adapters/{id}/scan`), without
   interrupting the adapter. Each is marked "in use by <adapter>" or free, and a free one can be turned into a new

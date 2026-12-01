@@ -7,7 +7,8 @@ use std::{path::Path, process::ExitCode};
 
 use gammity_config::model::NetSettings;
 
-pub mod net;
+/// The checks live in `gammity-api`, which serves them to the Optimize page as well.
+pub use gammity_api::doctor::net;
 
 /// Options of `gammity doctor net`.
 #[derive(Debug, Clone, Default)]

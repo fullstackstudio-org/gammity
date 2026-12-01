@@ -19,6 +19,7 @@ export type SectionKey =
   | 'alerts'
   | 'storage'
   | 'system'
+  | 'optimize'
   | 'backup';
 
 export interface Group {
@@ -225,6 +226,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.' },
           { path: 'settings', title: 'Performance', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
         ],
+      },
+      {
+        key: 'optimize',
+        label: 'Optimize',
+        title: 'Optimize',
+        context: 'Whether this host is set up well for gammity, and what to change.',
+        kind: 'page',
       },
       {
         key: 'backup',

@@ -364,6 +364,8 @@ pub fn router_with_api(
                 .route("/epg/channels", get(routes::epg::list_channels))
                 .route("/epg/channels/{id}/now", get(routes::epg::channel_now))
                 .route("/system", get(system))
+                .route("/system/optimize", get(routes::optimize::get))
+                .route("/system/optimize/refresh", post(routes::optimize::refresh))
                 .route(
                     "/system/update",
                     get(routes::update::get).post(routes::update::post),

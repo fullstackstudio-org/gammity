@@ -930,6 +930,11 @@ renditions run on the CPU; a rendition's `notes` repeat that and list settings t
 
 ### Driver and permission setup
 
+The *Settings, Optimize* page ([Optimize page](operations.md#optimize-page)) checks the points below on the host and says
+what is missing. It warns about an ffmpeg older than **6.1** (HEVC in RTMP needs it; the command lines are built against
+the 8.0 options and tested with 8.x) and about an NVIDIA driver older than the **535** branch (older drivers lack the
+NVENC API that current ffmpeg builds ask for and allow fewer sessions).
+
 gammity only needs to see the device nodes and the vendor's user-space libraries; ffmpeg does the rest. Check with
 `GET /api/v1/transcoding/capabilities` after `POST /api/v1/transcoding/capabilities/refresh`: the device must be in
 `devices` and its tests in `tests` and `device_tests` must pass.
@@ -938,8 +943,11 @@ gammity only needs to see the device nodes and the vendor's user-space libraries
   `libnvidia-encode` libraries, and `nvidia-smi` in `PATH` (the probe finds the GPUs with it; without it the card is
   listed but not tested). ffmpeg needs `--enable-ffnvcodec` (NVENC, NVDEC) and, for `scale_cuda`, `bwdif_cuda` and
   `pad_cuda`, `--enable-cuda-llvm` or `--enable-cuda-nvcc`. The gammity user needs read and write access to
-  `/dev/nvidia*` (usually world-accessible). Consumer cards limit concurrent NVENC sessions (the probe's test fails
-  with `OpenEncodeSessionEx failed` when they are used up).
+  `/dev/nvidia*` (usually world-accessible). Consumer cards (GeForce, TITAN) limit concurrent NVENC sessions (the probe's test fails
+  with `OpenEncodeSessionEx failed` when they are used up). The community project
+  [nvidia-patch](https://github.com/keylase/nvidia-patch) removes that limit; it is a third-party patch that gammity does
+  not ship or endorse, it has to be applied again after a driver update, and you should evaluate it yourself. Set
+  `max_sessions` of the GPU to the limit that holds on your host.
 - **Intel QSV.** The `intel-media-va-driver` (iHD, Broadwell and newer) and oneVPL (`libvpl` with the GPU runtime
   `libmfx-gen1` or `intel-media-sdk` for older chips); ffmpeg with `--enable-libvpl` (or `--enable-libmfx`) and
   `--enable-vaapi`. The gammity user must be in the `render` group (the group of `/dev/dri/renderD*`).

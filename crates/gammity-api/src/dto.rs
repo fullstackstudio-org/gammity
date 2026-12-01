@@ -3635,6 +3635,7 @@ struct ApiTypes {
     stream_quality: StreamQualityReport,
     session: SessionInfo,
     system: SystemInfo,
+    optimize_report: crate::optimize::Report,
     update_status: UpdateStatus,
     system_update_request: SystemUpdateRequest,
     system_update_accepted: SystemUpdateAccepted,

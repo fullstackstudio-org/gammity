@@ -2,7 +2,7 @@
   // Settings: a vertical list of sections on the left, one view on the right (plan 3.3). A view
   // is the form of its section (drawn from the config schema) with, above it, the live blocks
   // that belong to the same subject: the users of Access, the softcam state of DVB & CAS, the
-  // host card of System. "Backup & history" holds pages of its own, one tab each.
+  // host card of System. "Backup & history" holds pages of its own, one tab each; "Optimize" is one page of host checks.
   import { auth } from '../lib/auth.svelte';
   import { downloadJson } from '../lib/bulk.svelte';
   import { live } from '../lib/live.svelte';
@@ -19,6 +19,7 @@
   import DrmProviders from '../lib/components/DrmProviders.svelte';
   import Softcams from './Softcams.svelte';
   import System from './System.svelte';
+  import Optimize from './Optimize.svelte';
   import Config from './Config.svelte';
 
   const section = $derived(sectionOf(router.settingsSection) ?? sectionOf('general')!);
@@ -97,6 +98,8 @@
           {:then form}
             <form.default {section} />
           {/await}
+        {:else if section.key === 'optimize'}
+          <Optimize />
         {:else}
           <Tabs items={views} current={sub ?? ''} href={(key) => settingsHref(section.key, key)} label="Backup and history sections" />
           {#key sub}

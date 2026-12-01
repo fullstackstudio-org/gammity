@@ -3735,6 +3735,68 @@ export interface OcrInfo {
   status: string;
 }
 
+/** What a check looks at. */
+export type OptimizeCategory = "network" | "system" | "gpu" | "dvb";
+
+/** One check of the Optimize page. */
+export interface OptimizeCheck {
+  /** The group of the page. */
+  category: OptimizeCategory;
+  /** What was found; for `unknown` the reason it could not be read. */
+  current: string;
+  /** Why it matters for gammity. */
+  detail: string;
+  /** What to change. Absent when there is nothing to do. */
+  fix?: OptimizeFix | null;
+  /** Stable identifier, `<category>.<name>` (`network.rmem`). */
+  id: string;
+  /** The value or state to aim for. */
+  recommended?: string | null;
+  /** The verdict. */
+  status: OptimizeStatus;
+  /** What the check looks at. */
+  title: string;
+}
+
+/** What the operator can do about a check. */
+export interface OptimizeFix {
+  /** The command to run on the host, when there is one. Several lines are several commands. */
+  command?: string | null;
+  /** A documentation page with the background. */
+  docs?: string | null;
+  /** What to do, in a sentence or two. */
+  text: string;
+}
+
+/** `GET /system/optimize`. */
+export interface OptimizeReport {
+  /** The checks, grouped by category in page order. */
+  checks: OptimizeCheck[];
+  /** When the report was made, Unix milliseconds. */
+  generated_at_ms: number;
+  /** `linux`, or `not linux` (most checks are then `unknown`). */
+  platform: string;
+  /** Counts per status. */
+  summary: OptimizeSummary;
+}
+
+/** Verdict of one check. */
+export type OptimizeStatus = "ok" | "warn" | "fail" | "info" | "unknown";
+
+/** Counts per status. */
+export interface OptimizeSummary {
+  /** Problems. */
+  fail: number;
+  /** Informational checks. */
+  info: number;
+  /** Checks that are fine. */
+  ok: number;
+  /** Checks that could not run. */
+  unknown: number;
+  /** Warnings. */
+  warn: number;
+}
+
 /** The segment encryption of an output, in the stream detail. */
 export interface OutputEncryption {
   /** The key period new segments use now (`floor(now / rotate_s)`; 0 with one key). */

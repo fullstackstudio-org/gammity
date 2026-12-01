@@ -114,6 +114,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/audit", Level::Admin),
     // Starting an update of the server (AD-73): admins only, like the config.
     (On::Post, "/system/update", Level::Admin),
+    // The Optimize page: every dashboard role reads the report (the default for GET); reading the
+    // host again also runs the ffmpeg and GPU probe, so it is an operator action.
+    (On::Post, "/system/optimize/refresh", Level::Operate),
     // Listing capture devices (AD-74) opens them and starts ffmpeg: administrators only, like
     // the input probe.
     (On::Get, "/capture/devices", Level::Admin),
@@ -309,6 +312,12 @@ mod tests {
         assert_eq!(required(&Method::GET, "/capture/devices"), Level::Admin);
         assert_eq!(required(&Method::POST, "/system/update"), Level::Admin);
         assert_eq!(required(&Method::GET, "/system/update"), Level::Read);
+        // Optimize: every dashboard role reads the report, an operator reads the host again.
+        assert_eq!(required(&Method::GET, "/system/optimize"), Level::Read);
+        assert_eq!(
+            required(&Method::POST, "/system/optimize/refresh"),
+            Level::Operate
+        );
         for (method, path) in [
             (Method::GET, "/config/history"),
             (Method::GET, "/config/history/0123456789abcdef"),
