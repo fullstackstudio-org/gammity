@@ -31,7 +31,7 @@ export interface Group {
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'cas-live' | 'host';
+export type BlockKey = 'users' | 'cas-live' | 'host' | 'link';
 
 export interface Section {
   key: SectionKey;
@@ -156,10 +156,14 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'link',
         label: 'Link & cluster',
         title: 'Link & cluster',
-        context: 'Share streams with other gammity servers and run several servers as one cluster.',
+        context: 'Share streams with other gammity servers, take streams from them, and run several servers as one cluster.',
         kind: 'form',
+        // Peers, upstreams and mirror rules are managed in the block above the form (state next to each
+        // setting); the form below keeps the link id, and every setting of those lists under Advanced.
+        blocks: ['link'],
         groups: [
-          { path: 'link', title: 'Link' },
+          { path: 'link', title: 'Link', only: ['id', 'srt_port'] },
+          { path: 'link', title: 'Every setting of peers, upstreams and mirror rules', only: ['peers', 'upstreams', 'mirrors'], advanced: true },
           { path: 'cluster', title: 'Cluster' },
         ],
       },

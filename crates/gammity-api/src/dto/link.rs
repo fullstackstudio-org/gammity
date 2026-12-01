@@ -158,6 +158,32 @@ pub struct LinkUpstreamStream {
     pub name: Option<String>,
     /// The servers the stream passed through, the upstream's own last.
     pub via: Vec<String>,
+    /// What the cached descriptor says about the stream (the dashboard's "what the upstream
+    /// shares"); absent while the state is not `present`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<LinkStreamSummary>,
+}
+
+/// The facilities and timing facts of one upstream stream, taken from its cached descriptor
+/// (never the stream's address, key or any file path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkStreamSummary {
+    /// The service in the transport stream (name, tracks), when the `ts` share covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<crate::dto::LinkService>,
+    /// Timing facts of the upstream (keyframe interval, segment length, start time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hints: Option<crate::dto::LinkHints>,
+    /// The stream runs at the upstream only while someone pulls it.
+    pub on_demand: bool,
+    /// The upstream shares the guide of the stream with this server.
+    pub epg: bool,
+    /// The upstream shares the preview picture with this server.
+    pub preview: bool,
+    /// The upstream offers catch-up (archive) of the stream to this server.
+    pub dvr: bool,
+    /// The upstream lets this server copy the raw archive (`dvr_mirror`).
+    pub dvr_mirror: bool,
 }
 
 /// One `gammity` input of a stream.

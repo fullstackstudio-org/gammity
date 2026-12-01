@@ -9,6 +9,7 @@
   import SecretList from './SecretList.svelte';
   import SoftcamList from './SoftcamList.svelte';
   import EpgSourceField from './EpgSourceField.svelte';
+  import GammityStreamField from './GammityStreamField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
   import SubtitlesInput from './SubtitlesInput.svelte';
@@ -38,6 +39,7 @@
     exclude = [],
     follow,
     captionless = false,
+    catalogue,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -68,6 +70,8 @@
     follow?: string;
     /** The section heading above already names this setting: keep the label for screen readers only. */
     captionless?: boolean;
+    /** The `stream` of a `gammity` input: the upstreams (ids) whose catalogue offers the streams to pick from. */
+    catalogue?: string[];
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -116,7 +120,7 @@
     const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
     const main = PRIMARY[layout] ? first : all;
     const more = all.filter((k) => !main.includes(k));
-    return { props, req, main, more };
+    return { props, req, main, more, layout };
   });
 
   // Keep an object ready to bind into: absent non-nullable objects start empty.
@@ -387,18 +391,25 @@
   </div>
 {/snippet}
 
+{#snippet child(key: string)}
+  {#if body}
+    <Field
+      node={body.props[key]}
+      bind:value={value[key]}
+      path={join(key)}
+      required={body.req.includes(key)}
+      exclude={excludedAt(key)}
+      follow={followAt(key)}
+      catalogue={body.layout === 'Input:gammity' && key === 'stream' ? (value.from ?? []) : undefined}
+    />
+  {/if}
+{/snippet}
+
 {#snippet fields(wide: boolean)}
   {#if body}
     <div class="fgrid" class:inline class:wide>
       {#each body.main as key (key)}
-        <Field
-          node={body.props[key]}
-          bind:value={value[key]}
-          path={join(key)}
-          required={body.req.includes(key)}
-          exclude={excludedAt(key)}
-          follow={followAt(key)}
-        />
+        {@render child(key)}
       {/each}
     </div>
     {#if body.more.length > 0}
@@ -406,7 +417,7 @@
         <summary>More options</summary>
         <div class="fgrid">
           {#each body.more as key (key)}
-            <Field node={body.props[key]} bind:value={value[key]} path={join(key)} required={body.req.includes(key)} exclude={excludedAt(key)} follow={followAt(key)} />
+            {@render child(key)}
           {/each}
         </div>
       </details>
@@ -449,7 +460,9 @@
 {:else if shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'}
   <div class="f">
     {@render caption()}
-    {#if ref && ref.list === 'epg-sources'}
+    {#if catalogue !== undefined}
+      <GammityStreamField id={uid} bind:value from={catalogue} {invalid} {describedby} disabled={off} />
+    {:else if ref && ref.list === 'epg-sources'}
       <EpgSourceField id={uid} bind:value label={text} {invalid} describedby={describedby} disabled={off} />
     {:else if ref}
       <SearchableSelect

@@ -591,7 +591,7 @@
                 <span class="nm">
                   <span class="lamp" title={STATUS_WORD[key]}><Lamp state={markOf(s)} size={10} /><span class="sr-only">{STATUS_WORD[key]}</span></span>
                   <a href={streamHref(s.id)} class="name narrow" title={s.id} onclick={(e) => e.stopPropagation()}>{s.name}</a>
-                  {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">derived</span>{/if}
+                  {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">from link</span>{/if}
                   {#each s.tags.slice(0, 2) as tag (tag)}<span class="tag">{tag}</span>{/each}
                   {#if s.tags.length > 2}<span class="t-meta" title={s.tags.slice(2).join(', ')}>+{s.tags.length - 2}</span>{/if}
                 </span>

@@ -235,6 +235,69 @@ cluster signature. A link key is accepted nowhere else: not on `/api/v1`, not as
   `unknown`, never as the text the request claimed), see [alerts.md](alerts.md).
 - Keys never appear in answers, logs, errors or the audit log (`GET /config` shows `***`).
 
+## The link in the dashboard
+
+The Link view is on the **Cluster** page (tab Link, `#/cluster/link`) and in **Settings, Link & cluster** (above the
+form of the link id and the cluster); it is one view, so use whichever is closer. A server that shares and pulls
+nothing has no Cluster item in the rail yet: start in Settings. Observers see everything and have no controls; every
+change is reviewed (the diff of the link section and what saving does to the streams) and written with the revision
+the review was opened at, so a change made by someone else in the meantime asks for a new review instead of being
+overwritten.
+
+- **Peers**: per peer its state (off, key unusable, not pulling, pulling n streams), which streams it may see, what it
+  may read, its pulls (stream, transport, bit rate, since; **Disconnect** ends one, the peer may pull again) and the
+  bytes sent. Add, edit, test, turn off and remove.
+- **Upstreams**: per upstream its state in words (`Connected`, `Connecting`, `Key refused`, `Incompatible version`,
+  `Unreachable`) with the reason of the last failure under it and the hint about clocks that differ, the address, the
+  version and clock of the other server, what it lets this server read, and the streams pulled from it.
+- **Mirror rules** with the number of streams each derives now, and the warnings of the derivation.
+- **Streams pulled over the link**: every `gammity` input with its provider (and the servers the stream passed
+  through), the other providers and what each is worth, the reason a pull is not running, its bit rate, and what the
+  upstream does not share (for example "Preview not shared by the upstream").
+- **Archives over the link**: the streams whose catch-up comes from an upstream, relayed ("Relay") or kept as a copy
+  ("Copy"), and for a copy its state (`Starting`, `Catching up`, `Up to date`, `Not shared by the upstream`, `Upstream
+  unavailable`, `Error`), how far it is behind (to the second) and how many bytes are still to copy.
+
+State arrives over the WebSocket topic `link` (the whole state on every message, latest wins); the lists are the
+entries of the config.
+
+On a stream page, an input of type `gammity` shows its pull next to its settings (state and reason, provider, the
+service and tracks the upstream describes, "upstream: keyframes every 2 s, segments 6 s, on demand", what is not
+shared), the `stream` field searches the catalogue of the upstreams named in `from`, and everything the stream takes
+over from the link (the whole stream of a mirror rule, or a guide, preview, archive, name and outputs) is marked
+**from link** and cannot be edited there. The archive panel shows the catch-up block with the mirror state and lag.
+
+### Keys in the dashboard
+
+A key is made in the browser (**Generate key**: 32 random bytes from `crypto.getRandomValues`, 64 hex digits), shown
+once in the drawer and once more in the **hand-over** after saving, and written to the config like any other value.
+It is never shown again: the review dialog shows a new key as "(new key)", and everything read back from the server
+is the placeholder `***`. The hand-over is only a window with the details for the other server (its peer id, the key,
+this server's address and link id, and the entry to paste into its config); the dashboard sends none of it anywhere.
+To rotate, generate a new key on one side, paste the old one as the previous key (Advanced) and give the new one to
+the other side; see [Rotating a peer's key](#rotating-a-peers-key).
+
+### Origin and edge in five steps
+
+*Origin* is the server that has the streams, *edge* the one that pulls them. The origin needs a listener with the
+`link` role (see [A minimal publisher](#a-minimal-publisher)).
+
+1. **On the origin**: Settings, Link & cluster, set the **link id** (for example `origin`), then **Add a peer**. Give it
+   an id (`edge-1`), click **Generate key**, pick the streams it may see (streams with a link output, all, or a
+   selection) and **Save** (review, then confirm).
+2. **Give the details to the edge**: the hand-over opens. Copy the key now, and the address of the origin's link
+   listener (the field is filled with the address of this dashboard: change it to the link address, for example
+   `https://origin.example.com:8443`).
+3. **On the edge**: Settings, Link & cluster, **Add an upstream**. Name it `origin`, paste the address, your peer id
+   (`edge-1`) and the key, and press **Save & test**: the review, the save, then a test that says whether the origin
+   answers, which version it runs, how far its clock is off and how many streams it shows this server.
+4. **Pick the stream**: make a stream (Streams, New stream, **Other gammity servers**), or open an existing stream's
+   inputs and add an input of type Gammity link: pick the upstream and search the stream in its catalogue. Or add a
+   **mirror rule** to take over every stream the origin offers.
+5. **See it arrive**: the stream comes on air with the guide, the preview picture and the archive of the origin
+   (marked **from link**, read-only), the Cluster page shows the pull on both servers (the edge's input and the
+   origin's peer with its pull and bit rate), and an archive kept as a copy shows how far behind it is.
+
 ## What a peer learns: the descriptor
 
 `GET /link/v1/streams/{id}` answers one JSON document of at most 64 KiB. It is a **whitelist**: the publisher copies
@@ -443,6 +506,10 @@ this server read, the streams pulled from it with generation, on-air flag, name 
 `gammity` input: state, reason, the provider in use, transport, the descriptor generation when the pull started,
 `via`, reconnects, bytes, and every provider in `from` with its state: `ready`, `standby`, `pending`, `down`,
 `unauthorized`, `incompatible`, `missing` or `loop`). Nothing in it holds a key.
+
+The streams of `upstreams[].streams[]` carry a `summary` taken from the cached descriptor: the `service` (name, tracks),
+the timing `hints`, whether the stream runs `on_demand`, and whether the upstream shares the guide (`epg`), the
+preview (`preview`), catch-up (`dvr`) and the archive copy (`dvr_mirror`); the dashboard shows what is not shared.
 
 `GET /api/v1/link/upstreams/{id}/catalogue` (observer) lists the streams the upstream offers this server, at most 5000,
 cached for 5 s: the data behind a stream picker.

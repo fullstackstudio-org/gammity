@@ -104,7 +104,13 @@
         {/if}
         {#each split.key as key (key)}
           <div data-setting={key} class:wide={ctx.model.shape(parts.props[key]).kind === 'object' || ctx.model.shape(parts.props[key]).kind === 'array'}>
-            <Field node={parts.props[key]} bind:value={item[key]} path="{base}.{key}" required={parts.required.includes(key)} />
+            <Field
+              node={parts.props[key]}
+              bind:value={item[key]}
+              path="{base}.{key}"
+              required={parts.required.includes(key)}
+              catalogue={list === 'inputs' && type === 'gammity' && key === 'stream' ? ((item.from as string[] | undefined) ?? []) : undefined}
+            />
           </div>
         {/each}
       </div>

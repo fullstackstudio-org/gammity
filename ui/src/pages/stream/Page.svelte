@@ -14,6 +14,7 @@
   import DeleteReview from '../../lib/components/DeleteReview.svelte';
   import EditBar from '../../lib/components/EditBar.svelte';
   import EditNotices from '../../lib/components/EditNotices.svelte';
+  import LinkDerived from '../../lib/components/LinkDerived.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import PageHeader from '../../lib/components/PageHeader.svelte';
@@ -111,16 +112,7 @@
       <div class="notice" role="alert">Could not load the details: {st.failure}. Check that gammity is still running.</div>
     {/if}
     {#if settingsTab}<EditNotices {s} />{/if}
-    {#if row?.origin}
-      <div class="notice" role="note">
-        Derived by {row.origin.reason} of the gammity link{row.origin.providers?.length ? ` from ${row.origin.providers.join(', ')}` : ''}. It is not in the config file and is read-only here: change the rule, or add a stream with the same id to override it.
-      </div>
-    {:else if row?.derived?.length}
-      <div class="notice" role="note">
-        Taken over from the gammity link (read-only, not in the config file):
-        {row.derived.map((p) => `${p.kind} ${p.id} (${p.origin.reason})`).join('; ')}.
-      </div>
-    {/if}
+    {#if row && (row.origin || row.derived?.length)}<LinkDerived {row} />{/if}
     <StreamSuggestions {s} {tab} pids={detail?.output_analyzer.pids.map((p) => String(p.pid)) ?? []} />
 
     {#if tab === 'overview'}

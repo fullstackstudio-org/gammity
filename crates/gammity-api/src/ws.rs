@@ -31,8 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, MuxPsi, ServerMessage,
-    StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
+    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch, LogLine, MuxPsi,
+    ServerMessage, StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -51,6 +51,16 @@ const MUX_TOPIC: &str = "multiplex:";
 const MAX_DETAIL_TOPICS: usize = 4;
 /// Most `multiplex:<id>` topics one connection may hold.
 const MAX_MUX_TOPICS: usize = 4;
+
+/// The update the `link` topic owes a client that last received `last`: the new overview when
+/// it differs (and remembered as sent), `None` when nothing changed.
+fn link_change(last: &mut Option<LinkOverview>, now: LinkOverview) -> Option<LinkOverview> {
+    if last.as_ref() == Some(&now) {
+        return None;
+    }
+    *last = Some(now.clone());
+    Some(now)
+}
 
 /// Tunables of a connection.
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +134,7 @@ struct Topics {
     logs: bool,
     history: bool,
     cas: bool,
+    link: bool,
 }
 
 /// State of one connection.
@@ -158,6 +169,8 @@ struct Conn<'a> {
     mux_details: Vec<MuxDetailTopic>,
     /// The softcams and CA systems last sent on the `cas` topic.
     cas_last: Option<(Vec<crate::dto::SoftcamInfo>, Vec<crate::dto::CasSystemInfo>)>,
+    /// What the `link` topic last sent (`None` before the snapshot).
+    link_last: Option<LinkOverview>,
 }
 
 impl Conn<'_> {
@@ -474,6 +487,18 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `link.update` when the link (peers, sessions, upstreams, inputs, mirror rules)
+    /// changed since the last message. Latest wins: nothing is queued for a slow client.
+    fn link_tick(&mut self) {
+        if !self.topics.link {
+            return;
+        }
+        let now = self.api.link().overview();
+        if let Some(update) = link_change(&mut self.link_last, now) {
+            self.send(&ServerMessage::LinkUpdate(Box::new(update)));
+        }
+    }
+
     fn adapters_tick(&mut self) {
         let Some(hub) = self.api.adapters().cloned() else {
             return;
@@ -511,6 +536,12 @@ impl Conn<'_> {
                         "this server publishes no conditional access".to_owned(),
                     ),
                 },
+                "link" => {
+                    let overview = self.api.link().overview();
+                    self.topics.link = true;
+                    self.link_last = Some(overview.clone());
+                    self.send(&ServerMessage::LinkSnapshot(Box::new(overview)));
+                }
                 "adapters" => {
                     if let Some(hub) = self.adapter_hub() {
                         self.with_adapters(|a, send| a.subscribe_list(&hub, send));
@@ -572,6 +603,10 @@ impl Conn<'_> {
                 "cas" => {
                     self.topics.cas = false;
                     self.cas_last = None;
+                }
+                "link" => {
+                    self.topics.link = false;
+                    self.link_last = None;
                 }
                 "streams" => self.topics.streams = false,
                 "multiplexes" => self.topics.multiplexes = false,
@@ -881,6 +916,7 @@ where
         adapters: crate::adapters::WsAdapters::default(),
         mux_details: Vec::new(),
         cas_last: None,
+        link_last: None,
     };
     conn.hello();
 
@@ -979,6 +1015,7 @@ where
             _ = adapter_tick.tick() => {
                 conn.adapters_tick();
                 conn.cas_tick();
+                conn.link_tick();
             }
             _ = check.tick() => {}
         }
@@ -1004,4 +1041,65 @@ where
         }
     }
     reason
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overview(peers: u32) -> LinkOverview {
+        LinkOverview {
+            publishing: peers > 0,
+            id: Some("origin".to_owned()),
+            instance: None,
+            protocol: 1,
+            peers: (0..peers)
+                .map(|n| crate::dto::LinkPeerView {
+                    id: format!("peer{n}"),
+                    enabled: true,
+                    usable: true,
+                    streams: "linked".to_owned(),
+                    share: vec!["ts".to_owned()],
+                    allow: Vec::new(),
+                    max_streams: 1000,
+                    sessions: 0,
+                    bytes_out: 0,
+                })
+                .collect(),
+            sessions: Vec::new(),
+            refusals: Vec::new(),
+            upstreams: Vec::new(),
+            inputs: Vec::new(),
+            mirrors: Vec::new(),
+            derived_warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_link_topic_sends_only_what_changed_and_the_latest_state() {
+        let mut last = Some(overview(1));
+        // Nothing changed: nothing is sent.
+        assert_eq!(link_change(&mut last, overview(1)), None);
+        // A change is sent once; the same state again is not.
+        let two = overview(2);
+        assert_eq!(link_change(&mut last, two.clone()), Some(two.clone()));
+        assert_eq!(link_change(&mut last, two), None);
+        // Several changes between ticks collapse into the newest state (last wins).
+        assert_eq!(link_change(&mut last, overview(3)), Some(overview(3)));
+        assert_eq!(link_change(&mut last, overview(0)), Some(overview(0)));
+        // Before a snapshot (after an unsubscribe) the first state is always sent.
+        let mut none = None;
+        assert_eq!(link_change(&mut none, overview(0)), Some(overview(0)));
+    }
+
+    #[test]
+    fn the_link_messages_are_named_like_the_other_topics() {
+        let snapshot = serde_json::to_value(ServerMessage::LinkSnapshot(Box::new(overview(1))))
+            .expect("serialises");
+        assert_eq!(snapshot["type"], "link.snapshot");
+        assert_eq!(snapshot["peers"][0]["id"], "peer0");
+        let update = serde_json::to_value(ServerMessage::LinkUpdate(Box::new(overview(0))))
+            .expect("serialises");
+        assert_eq!(update["type"], "link.update");
+    }
 }
