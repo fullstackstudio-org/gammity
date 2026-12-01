@@ -242,6 +242,10 @@ const HOLD_MAX_BYTES: usize = 64 * 1024;
 /// step of the wall clock.
 const ARRIVAL_SLACK: Duration = Duration::from_millis(50);
 
+/// The share of the granted receive buffer a read window may fill with payload (see
+/// [`ReadWindow`]).
+const BUDGET_DIVISOR: usize = 8;
+
 /// What became of the read window after a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capped {
@@ -256,10 +260,10 @@ enum Capped {
 }
 
 /// The read window of one socket (`settings.udp_read_ms`): while data keeps coming, the next
-/// read waits until the window since the last one is over. The window never holds more than
-/// a quarter of the granted receive buffer at the observed rate (the kernel reports twice the
-/// requested size and charges its bookkeeping per datagram, so a quarter of the reported size
-/// is about half of what really fits).
+/// read waits until the window since the last one is over. The window never collects more
+/// payload than an eighth of the granted receive buffer at the observed rate: the kernel
+/// charges a datagram's whole buffer (`truesize`, on loopback up to about 3.5 times a
+/// 1316-byte payload) against the receive buffer, so that is about half of what really fits.
 #[derive(Debug)]
 struct ReadWindow {
     /// Payload bytes a window may collect.
@@ -280,7 +284,7 @@ impl ReadWindow {
             budget: if granted == 0 {
                 HOLD_MAX_BYTES
             } else {
-                granted / 4
+                granted / BUDGET_DIVISOR
             },
             granted,
             last: None,
@@ -324,7 +328,7 @@ impl ReadWindow {
             let needed = (bytes as f64 * configured.as_secs_f64() / since.as_secs_f64()) as usize;
             return Capped::FirstTime {
                 granted: self.granted,
-                needed: needed * 4,
+                needed: needed * BUDGET_DIVISOR,
             };
         }
         Capped::Yes
@@ -507,12 +511,12 @@ mod tests {
         let ms = Duration::from_millis;
         let w = ms(20);
         let t0 = tokio::time::Instant::now();
-        // 64 KiB granted: 16 KiB per window. 26 320 bytes per 10 ms fill it in about 6 ms.
-        let mut rw = ReadWindow::new(64 * 1024);
+        // 128 KiB granted: 16 KiB per window. 26 320 bytes per 10 ms fill it in about 6 ms.
+        let mut rw = ReadWindow::new(128 * 1024);
         assert_eq!(rw.after_read(t0, 26_320, w), Capped::No);
         let first = rw.after_read(t0 + ms(10), 26_320, w);
         assert!(
-            matches!(first, Capped::FirstTime { granted: 65_536, needed } if needed > 64 * 1024),
+            matches!(first, Capped::FirstTime { granted: 131_072, needed } if needed > 128 * 1024),
             "{first:?}"
         );
         let due = rw.due(w, t0 + ms(10)).unwrap();
