@@ -2654,6 +2654,60 @@
       ],
       "type": "object"
     },
+    "ChangedDefaultView": {
+      "description": "A setting the config leaves out whose default changed in a release (`GET /config/changed-defaults`).",
+      "properties": {
+        "effect": {
+          "description": "What the change means for a config that leaves the setting out.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The default before the change, as written in the config.",
+          "type": "string"
+        },
+        "message": {
+          "description": "The finding as one sentence, with how to keep the old value.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The setting, with list positions: `settings.update.api`.",
+          "type": "string"
+        },
+        "since": {
+          "description": "The release that changed it.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The default now.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "from",
+        "to",
+        "since",
+        "effect",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ChangedDefaultsView": {
+      "description": "`GET /config/changed-defaults`: the settings the config file leaves out although their default\nchanged in a release. Setting a value (the old one to keep the old behaviour, or the new one)\nends the finding.",
+      "properties": {
+        "changed": {
+          "description": "The findings; empty when the config is not exposed to a changed default.",
+          "items": {
+            "$ref": "#/$defs/ChangedDefaultView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "changed"
+      ],
+      "type": "object"
+    },
     "CiProgramStateInfo": {
       "description": "What happens to one program in the CI module.",
       "oneOf": [
@@ -19947,6 +20001,9 @@
     "change_plan": {
       "$ref": "#/$defs/ChangePlan"
     },
+    "changed_defaults": {
+      "$ref": "#/$defs/ChangedDefaultsView"
+    },
     "client_message": {
       "$ref": "#/$defs/ClientMessage"
     },
@@ -20240,6 +20297,7 @@
     "config_view",
     "config_status",
     "reload",
+    "changed_defaults",
     "error",
     "history",
     "server_message",

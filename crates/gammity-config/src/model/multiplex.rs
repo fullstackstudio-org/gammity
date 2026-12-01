@@ -606,6 +606,7 @@ pub struct MuxTot {
     /// `country_region_id` (0..=63). Default: 0.
     #[serde(default, skip_serializing_if = "d::is_zero_u8")]
     #[schemars(range(min = 0, max = 63))]
+    #[schemars(extend("default" = 0))]
     pub region_id: u8,
 }
 

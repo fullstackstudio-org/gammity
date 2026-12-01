@@ -49,11 +49,13 @@ pub struct Settings {
     pub config_writable: bool,
     /// Path of the ffmpeg binary used for previews and quality monitoring. Default: `ffmpeg` from `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "ffmpeg"))]
     pub ffmpeg_path: Option<String>,
     /// Directory for files gammity keeps itself, such as uploaded stream pictures
     /// (`images/`). A relative path is resolved against the directory of the config file.
     /// Default: `data` next to the config file.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "data"))]
     pub data_dir: Option<String>,
     /// Maximum number of concurrent preview decodes.
     #[serde(skip_serializing_if = "d::preview_concurrency::is")]
@@ -91,6 +93,7 @@ pub struct Settings {
     /// controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
     /// stream also needs `processing.scte35.insert`. Applies live.
     #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
     pub manual_ad_breaks: bool,
     /// Per-session viewing statistics: one record per finished client session, kept as JSON
     /// Lines files under `data_dir/sessions/`. Applies live.
@@ -267,6 +270,7 @@ pub struct SubtitleSettings {
     /// `<data_dir>/models` (`gammity models fetch`). Tracks listed with `"source": "dvb"`
     /// use OCR whatever this setting says.
     #[serde(skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub ocr: bool,
     /// Worker threads for OCR, shared by all streams. A subtitle that finds every worker
     /// busy is skipped (counted), so OCR never holds up a stream. Read at start-up.
@@ -334,6 +338,7 @@ pub struct HttpConfig {
     /// `api` role, to API tokens and users of any dashboard role (and to localhost while no
     /// users are configured).
     #[serde(skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub metrics_public: bool,
     /// M3U playlists of the streams (`/playlist.m3u8`) on listeners with the `play` role.
     #[serde(skip_serializing_if = "is_default")]
@@ -359,6 +364,7 @@ pub struct Playlist {
     /// Serve `/playlist.m3u8` and `/playlist.m3u`. Off by default: the playlist lists stream
     /// names to everybody the access policy admits.
     #[serde(skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub enabled: bool,
     /// Which output entries point to when the request has no `?type=hls|ts`. A stream without
     /// that output uses the other one.

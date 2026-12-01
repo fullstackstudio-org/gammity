@@ -233,6 +233,7 @@ pub struct ClusterStandby {
     /// hands it over first, so there are never two actives). Default: false (a returning
     /// node stays passive).
     #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub preempt: bool,
     /// With `preempt`: how long a returning node runs, and its streams with outputs that
     /// send only on the active node must be on air, before it asks for the role, in
@@ -472,11 +473,13 @@ pub struct StreamPlacement {
     /// Higher is placed first when capacity is short (0 to 1000). Default: 0.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     #[schemars(range(max = 1000))]
+    #[schemars(extend("default" = 0))]
     pub priority: u32,
     /// The bitrate the scheduler counts for the stream until its job reports a measured one,
     /// Mbit/s. Default: 8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.01, max = 10_000.0))]
+    #[schemars(extend("default" = 8))]
     pub bitrate_mbps: Option<f64>,
     /// Only nodes with this `zone` may run the stream's jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,6 +512,7 @@ pub struct TranscoderPlacement {
     /// Higher is placed first when capacity is short (0 to 1000). Default: 0.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     #[schemars(range(max = 1000))]
+    #[schemars(extend("default" = 0))]
     pub priority: u32,
     /// CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
     /// from its resolution.

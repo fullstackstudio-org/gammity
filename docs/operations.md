@@ -1016,6 +1016,28 @@ as it is (it only ever holds the one version before the last write).
   (`config_out_of_sync`, alert event `cluster_config_out_of_sync`, metric `gammity_cluster_config_out_of_sync`)
   runs its last good config until its local config or the shared config is fixed.
 
+## Defaults that change between versions
+
+A setting the config file leaves out takes the default of the version that runs, so an update that changes a default
+changes what a config does without anyone touching it. gammity keeps a table of the defaults that changed
+(`CHANGED_DEFAULTS` in `crates/gammity-config/src/changed_defaults.rs`: the setting, the old and the new value and the
+release). At start, the first time a newer version runs (the previous one is kept in `<data_dir>/last-version`), every
+setting of that table that the config file leaves out is logged as a warning:
+
+```text
+WARN gammity::run: the default of settings.update.api changed from false to true in 0.5.0: ... Set it to false to keep the old behaviour
+```
+
+The same list is `GET /api/v1/config/changed-defaults` and is shown under System, Defaults in the dashboard. The check
+reads the file as it is on disk: a setting that is there, with whatever value, is not reported. To keep the old
+behaviour, set the setting to the old value. Pin everything (the whole config as it is today) with **System, Defaults,
+Pin all defaults**; see [the dashboard](dashboard.md#defaults-shown-prefilled-and-pinned).
+
+A value that equals the default of a setting that gammity does not store as an optional value (most numbers, switches
+and enums with a default) is left out of the file when gammity writes the config, like every other default, so such a
+pin is written to the review but is not kept in the file. A setting that is stored as an optional value keeps what you
+pinned: the timeouts of inputs, for example. Releases that change a default add a line to the table.
+
 ## Logging
 
 ```json

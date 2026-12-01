@@ -255,6 +255,7 @@ pub struct UdpInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// Multicast group or unicast address to receive on.
     pub address: IpAddr,
@@ -316,6 +317,7 @@ pub struct HttpInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// `http://` or `https://` URL.
     pub url: String,
@@ -430,6 +432,7 @@ pub struct HlsInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// `http://` or `https://` URL of the playlist.
     pub url: String,
@@ -467,10 +470,12 @@ pub struct HlsInput {
     /// three segments in a row, play the next lower variant of the master playlist; go back
     /// up after a healthy minute. Off by default (the configured `variant` is kept).
     #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
     pub abr: bool,
     /// When the playlist is stuck, also add a `_gammity=<n>` query parameter to its URL to get
     /// past a cache. Never done to a URL that has a query (it may be signed). Off by default.
     #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
     pub cache_buster: bool,
     /// Stable mode for an unstable source: a delay buffer between the input and the stream,
     /// paced by the source's PCR, and optionally redundant sources merged with this one. See
@@ -597,6 +602,7 @@ pub struct SrtInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// `caller` connects to `host`, `listener` waits on `port`.
     pub mode: SrtMode,
@@ -692,6 +698,7 @@ pub struct RtmpInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// `listener`: wait for a publisher on the RTMP server. `caller`: play a stream from the
     /// server at `url`.
@@ -771,6 +778,7 @@ pub struct RtspInput {
     /// timeout. Default: 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 10))]
     pub timeout_s: Option<u32>,
     /// `rtsp://` or `rtsps://` URL. Credentials may be given as user info
     /// (`rtsp://user:pass@host/path`); prefer `username` and `password` for secrets.
@@ -847,6 +855,7 @@ pub struct FileInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// Path of the TS file.
     pub path: String,
@@ -893,6 +902,7 @@ pub struct DvbInput {
     /// Seconds without data before the input counts as failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole
     /// transponder is taken as a multi-program stream.
@@ -934,6 +944,7 @@ pub struct ImageInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// Path of a PNG or JPEG file. Exactly one of `path` and `url` is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1008,6 +1019,7 @@ pub struct StreamInput {
     /// Seconds without data before the input counts as failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// Id of the stream to take as input. Reserved.
     pub stream: String,
@@ -1039,6 +1051,7 @@ pub struct TranscodeInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// Id of the transcoder (`transcoders[]`).
     pub transcoder: String,
@@ -1101,6 +1114,7 @@ pub struct CaptureInput {
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
     /// The V4L2 video device: `/dev/videoN`, or a stable `/dev/v4l/by-id/...` or
     /// `/dev/v4l/by-path/...` path (preferred: the `videoN` numbers change with the plug
@@ -1133,9 +1147,11 @@ pub struct CaptureInput {
     pub profile: Option<String>,
     /// Hardware pipeline for the encode. Default: `auto`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "auto"))]
     pub hw: Option<super::HwKind>,
     /// GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "auto"))]
     pub device: Option<String>,
     /// The video of the output: `"copy"` or an encoder setup, as for a transcoder rendition.
     /// Default: H.264 (`"copy"` for `format: "h264"`).
@@ -1147,6 +1163,7 @@ pub struct CaptureInput {
     /// Keyframe interval in seconds. Default: 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.1, max = 20.0))]
+    #[schemars(extend("default" = 2))]
     pub gop_s: Option<f64>,
 }
 
@@ -1343,6 +1360,7 @@ pub struct GammityInput {
     pub previous_key: Option<Secret>,
     /// Inline form: the link id of the other server. Default: `inline`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "inline"))]
     pub publisher: Option<String>,
     /// Inline form: allow an `http://` URL.
     #[serde(default, skip_serializing_if = "d::is_false")]

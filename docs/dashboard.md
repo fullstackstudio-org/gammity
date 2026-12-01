@@ -92,6 +92,28 @@ config history, so it can be rolled back from Settings > Backup & history.
 
 ![The review dialog of a change](images/dashboard/review-dialog.png)
 
+## Defaults: shown, prefilled and pinned
+
+A setting you leave empty means its default, and the dashboard says which one. Every setting that has a default carries
+it in the config schema (`default` in `schema/gammity.schema.json`), so the forms and the API tell the same story.
+
+- **Shown.** An empty setting has its default as the grey placeholder and a small **Default: 7 days** on the right of
+  its label (with the unit: s, ms, kbit/s, Mbit/s, MHz, days). The hint also stays while the setting holds another
+  value, and goes away when the value is the default.
+- **New entries start pinned.** What you create in the dashboard (a list entry, an input or output, a new stream,
+  multiplex or adapter, the outputs of the DVB scan wizard, an output added in a bulk edit) is prefilled with the
+  default of every setting its form shows first. The values are written to the config with the entry, so the entry
+  keeps them when a later version changes a default. Settings under **More options** stay empty.
+- **Existing entries are never rewritten.** **Pin defaults** (the button at the bottom of a settings section and of a
+  stream, multiplex or adapter page) fills the empty settings of that section or entry with today's defaults. It is an
+  unsaved change: **Save** shows it in the review dialog like any other edit. **System, Defaults, Pin all defaults**
+  does the same for the whole config as one change, and the review says how many defaults it writes per section.
+  Settings that have a value are not touched, a setting that only means something together with another one
+  (`cbr_buffer_ms` without `cbr_kbps`) or that excludes another one (`gop_s` and `gop_frames`) is left out when the
+  other setting says so.
+- **A default that changed.** System, Defaults lists the settings the config file leaves out although their default
+  changed in a release (`GET /api/v1/config/changed-defaults`), with what changed and how to keep the old value.
+
 ## Overview
 
 The start page answers one question: is anything off air or degraded right now, and why.

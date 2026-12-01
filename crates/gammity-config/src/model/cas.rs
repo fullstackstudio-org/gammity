@@ -262,12 +262,14 @@ pub struct CamDescramble {
     /// A lost connection switches at once. Default: 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 100))]
+    #[schemars(extend("default" = 3))]
     pub failover_after: Option<u32>,
     /// Seconds an earlier softcam must be connected and healthy before it takes over again
     /// (also how long a failing softcam is left out). Default: 30; at least 10, so a softcam
     /// that keeps failing cannot flap the input back and forth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 10, max = 3600))]
+    #[schemars(extend("default" = 30))]
     pub return_after_s: Option<u32>,
     /// Only use ECMs of this CAID. Default: the first CAID the softcams accept.
     #[serde(default, skip_serializing_if = "Option::is_none")]

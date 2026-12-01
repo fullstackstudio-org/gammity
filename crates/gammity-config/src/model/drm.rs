@@ -337,10 +337,12 @@ pub struct OutputDrm {
         default = "default_systems",
         skip_serializing_if = "is_default_systems"
     )]
+    #[schemars(extend("default" = ["clearkey"]))]
     pub systems: Vec<DrmSystem>,
     /// A new key every `rotate_s` seconds of media (needs a provider with more than one
     /// key); 0 keeps one key. Default: 0.
     #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(extend("default" = 0))]
     pub rotate_s: u32,
 }
 

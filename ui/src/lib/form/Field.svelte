@@ -22,6 +22,7 @@
   import { OFFERED, PRIMARY, SINGULAR, newItem, refusedTypes, retag, typeLabel } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
   import { plain as wordsOf } from '../plainhint';
+  import { defaultHint, prefillDefaults } from '../defaults';
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
 
@@ -100,6 +101,8 @@
   const invalid = $derived(messages.length > 0);
   const hint = $derived(hintOf(shape.node.description));
   const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
+  /** "Default: 7 days" while the setting is empty or holds something else than its default (task 18.7). */
+  const dflt = $derived(defaultHint(shape, keyName, value));
   const text = $derived(label ?? labelOf(keyName));
   const describedby = $derived(invalid || hint ? `${uid}-m` : undefined);
   const off = $derived(ctx.readonly || locked);
@@ -329,19 +332,21 @@
   const followers = new Map<string, IdFollower>();
   function newObject(taken: string[], list: Record<string, unknown>[]): Record<string, unknown> {
     const props = itemShape?.node.properties ?? {};
+    // A new entry starts with the defaults of the settings its form shows (task 18.7).
+    const fresh = (o: Record<string, unknown>) => prefillDefaults(ctx.model, itemShape?.node, itemShape?.ref ?? '', PRIMARY, o);
     const typeDefault = props.type ? ctx.model.shape(props.type).node.default : undefined;
     const base = typeof typeDefault === 'string' ? typeDefault : slugId(singularOf(keyName));
     if (!props.id) {
       // A list keyed by a required `name` (API tokens, servers, users of a backend) starts with a
       // numbered name (`token-1`) the person can type over; nothing follows it.
       if (props.name && itemShape?.node.required?.includes('name')) {
-        return { name: numberedId(base, list.map((x) => String(x?.name ?? ''))) };
+        return fresh({ name: numberedId(base, list.map((x) => String(x?.name ?? ''))) });
       }
-      return {};
+      return fresh({});
     }
     const id = numberedId(base, taken);
     followers.set(id, new IdFollower(id));
-    return { id };
+    return fresh({ id });
   }
   $effect.pre(() => {
     if (!Array.isArray(value)) return;
@@ -418,6 +423,7 @@
         {:else}max {shape.node.maximum}{/if}
       </span>
     {/if}
+    {#if dflt}<span class="dflt num" data-default>{dflt}</span>{/if}
   </div>
 {/snippet}
 
@@ -475,6 +481,7 @@
         onchange={(e) => (value = e.currentTarget.checked)}
       />
       {text}
+      {#if dflt}<span class="dflt inline num" data-default>{dflt}</span>{/if}
     </label>
     {@render message()}
   </div>
@@ -1010,6 +1017,17 @@
   .range {
     color: var(--ink-3);
     font-weight: 400;
+  }
+  /* The default of an empty setting: small, on the label line, to the right. */
+  .dflt {
+    margin-left: auto;
+    color: var(--ink-3);
+    font-size: var(--t-meta);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+  .dflt.inline {
+    margin-left: var(--s-2);
   }
   .f.check {
     justify-content: center;

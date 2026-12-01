@@ -22,6 +22,7 @@ pub struct T2mi {
     /// PLP to extract (0 to 255). Default: 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     #[schemars(range(min = 0, max = 255))]
+    #[schemars(extend("default" = 0))]
     pub plp: u8,
 }
 

@@ -14,6 +14,8 @@
   import { clashesOf, defaultTemplates, outputsOf, type Clash, type PreviewStream, type Templates } from '../lib/scan';
   import { defaultSetup, requestOf, type SetupState } from '../lib/scansetup';
   import { toasts } from '../lib/toast.svelte';
+  import { newItem } from '../lib/form/layout';
+  import { loadSchema, type SchemaModel } from '../lib/schema';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -172,11 +174,19 @@
 
   const pnrs = $derived([...selected].sort((a, b) => a - b));
 
+  /** The config schema: the outputs this wizard creates start with the defaults of their settings (task 18.7). */
+  let model = $state.raw<SchemaModel | null>(null);
+  void loadSchema().then((m) => (model = m));
+  const withDefaults = (o: Record<string, unknown>): Record<string, unknown> => {
+    const node = model?.def('Output');
+    return model && node ? newItem(model, node, String(o.type), [], o) : o;
+  };
+
   function body(write: boolean): Record<string, unknown> {
     const out: Record<string, unknown> = {
       transponder,
       services: pnrs,
-      outputs: outputsOf(templates),
+      outputs: outputsOf(templates).map(withDefaults),
       write,
     };
     if (templates.prefix !== '') out.id_prefix = templates.prefix;

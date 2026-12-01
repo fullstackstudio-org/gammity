@@ -19,7 +19,13 @@
   } from '../bulkedit';
   import { refOptions } from '../form/refs';
   import TagList from '../form/TagList.svelte';
+  import { newItem } from '../form/layout';
+  import { loadSchema, type SchemaModel } from '../schema';
   import { live } from '../live.svelte';
+
+  /** The config schema: an output added in bulk starts with the defaults of its settings (task 18.7). */
+  let schema = $state.raw<SchemaModel | null>(null);
+  void loadSchema().then((m) => (schema = m));
 
   let {
     ids,
@@ -117,7 +123,8 @@
         item.address = add.address.trim();
         item.port = add.own ? `{${port}+n}` : port;
       } else if (add.path.trim()) item.path = add.path.trim();
-      ops.push({ op: 'add', target: 'outputs', value: item });
+      const outputNode = schema?.def('Output');
+      ops.push({ op: 'add', target: 'outputs', value: schema && outputNode ? newItem(schema, outputNode, add.type, [], item) : item });
     }
     return { ops, errors };
   });

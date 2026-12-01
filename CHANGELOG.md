@@ -61,6 +61,19 @@ All notable changes to gammity are documented in this file. The format is based 
   `POST /api/v1/system/optimize/refresh` (operator) serve the same report. See `docs/operations.md`.
 - `gammity doctor net` and the Optimize page share one implementation (`gammity_api::doctor::net`); the output of the
   command is unchanged.
+- Defaults are visible and can be pinned (task 18.7). Every setting whose description names a literal default
+  (`Default: 7`, `Off by default`, ...) now has it as the `default` of the config JSON schema (about a hundred
+  settings that had it only in their text, among them `epg.sources[].days`); a test fails when a description names a
+  default the schema lacks. The forms show it: an empty setting has the default as its placeholder and a small
+  **Default: 7 days** on the label line, with the unit. What the dashboard creates (list entries, inputs and outputs,
+  new streams, multiplexes and adapters, scan-created streams, outputs of a bulk edit) is prefilled with the defaults
+  of the settings the form shows first. **Pin defaults** (per settings section and per stream, multiplex or adapter)
+  and **System, Defaults, Pin all defaults** fill the empty settings of existing entries with today's defaults,
+  through the review dialog, with the counts per section. Defaults that changed between versions are kept in a small
+  table (`gammity-config::changed_defaults`): the first start of a newer version logs a warning for every changed
+  default the config leaves out, and `GET /api/v1/config/changed-defaults` and System, Defaults list them with how
+  to keep the old value.
+
 - DVB scan wizard: a `This transponder` (`current`) scan now lists the announced transponders of the NIT (actual
   and other networks) with their delivery system tuning (`announced` in `GET /adapters/{id}/scan`), without
   interrupting the adapter. Each is marked "in use by <adapter>" or free, and a free one can be turned into a new

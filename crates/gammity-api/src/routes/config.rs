@@ -20,7 +20,9 @@ use serde_json::Value;
 
 use super::mutate::{self, edit_json_renamed};
 use crate::ApiState;
-use crate::dto::{ConfigIssue, ValidationResult, WriteResult};
+use crate::dto::{
+    ChangedDefaultView, ChangedDefaultsView, ConfigIssue, ValidationResult, WriteResult,
+};
 use crate::router::{fail, ok};
 
 /// Unwraps `{ "config": {...} }`; a body with a `version` key is the config itself.
@@ -233,6 +235,46 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
     ok(&api, &result)
 }
 
+/// `GET /config/changed-defaults`: the settings the config file leaves out although their
+/// default changed in a release (task 18.7). The file is read as it is on disk, because the
+/// running config does not remember which values were written down.
+pub(crate) async fn changed_defaults(State(api): State<ApiState>) -> Response {
+    let path = api.config().path().to_path_buf();
+    let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(path))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let root = text
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    // An unreadable file says nothing about what it leaves out.
+    let view = if root.is_object() {
+        changed_defaults_view(&root)
+    } else {
+        ChangedDefaultsView {
+            changed: Vec::new(),
+        }
+    };
+    ok(&api, &view)
+}
+
+/// The findings of a parsed config file, as the API shows them.
+pub(crate) fn changed_defaults_view(root: &Value) -> ChangedDefaultsView {
+    ChangedDefaultsView {
+        changed: gammity_config::changed_defaults::findings(root)
+            .into_iter()
+            .map(|f| ChangedDefaultView {
+                message: f.message(),
+                path: f.path,
+                from: f.change.from.to_owned(),
+                to: f.change.to.to_owned(),
+                since: f.change.since.to_owned(),
+                effect: f.change.effect.to_owned(),
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +287,28 @@ mod tests {
             json!({ "version": 1 })
         );
         assert_eq!(config_of(json!({ "version": 1 })), json!({ "version": 1 }));
+    }
+
+    #[test]
+    fn changed_defaults_view_names_what_the_file_leaves_out() {
+        let view = changed_defaults_view(
+            &json!({ "version": 1, "settings": { "update": { "api": false } } }),
+        );
+        assert_eq!(view.changed.len(), 1);
+        let one = &view.changed[0];
+        assert_eq!(one.path, "settings.failover.warm_on_degraded");
+        assert_eq!((one.from.as_str(), one.to.as_str()), ("true", "false"));
+        assert!(
+            one.message
+                .contains("Set it to true to keep the old behaviour")
+        );
+    }
+
+    #[test]
+    fn a_pinned_config_has_no_findings() {
+        let view = changed_defaults_view(&json!({
+            "settings": { "failover": { "warm_on_degraded": false }, "update": { "api": true } }
+        }));
+        assert!(view.changed.is_empty());
     }
 }

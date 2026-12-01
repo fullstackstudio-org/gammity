@@ -1810,6 +1810,32 @@ pub struct ReloadResponse {
     pub streams: Vec<String>,
 }
 
+/// A setting the config leaves out whose default changed in a release (`GET /config/changed-defaults`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedDefaultView {
+    /// The setting, with list positions: `settings.update.api`.
+    pub path: String,
+    /// The default before the change, as written in the config.
+    pub from: String,
+    /// The default now.
+    pub to: String,
+    /// The release that changed it.
+    pub since: String,
+    /// What the change means for a config that leaves the setting out.
+    pub effect: String,
+    /// The finding as one sentence, with how to keep the old value.
+    pub message: String,
+}
+
+/// `GET /config/changed-defaults`: the settings the config file leaves out although their default
+/// changed in a release. Setting a value (the old one to keep the old behaviour, or the new one)
+/// ends the finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedDefaultsView {
+    /// The findings; empty when the config is not exposed to a changed default.
+    pub changed: Vec<ChangedDefaultView>,
+}
+
 /// Detail of an error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorDetail {
@@ -3645,6 +3671,7 @@ struct ApiTypes {
     config_view: ConfigView,
     config_status: ConfigStatus,
     reload: ReloadResponse,
+    changed_defaults: ChangedDefaultsView,
     error: ApiError,
     history: HistoryResponse,
     server_message: ServerMessage,

@@ -12,6 +12,7 @@
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { shortRevision } from '../lib/format';
+  import { pinDefaults } from '../lib/defaults';
   import { emptySecretRows, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
   import { keysFor, managedKeys, type Group, type Section } from '../lib/settings';
   import { settingsGuard } from '../lib/settingsguard.svelte';
@@ -272,6 +273,18 @@
     reviewing = true;
   }
 
+  /**
+   * "Pin defaults": the default of every empty setting of this section is written into the form, so
+   * an update that changes a default cannot change what runs. It is an unsaved change: Save shows
+   * it in the review dialog like any other edit.
+   */
+  function pinHere() {
+    if (!model) return;
+    const filled = pinDefaults(model, model.root, draft, keys);
+    if (filled.length === 0) toasts.show('info', 'Nothing to pin: every setting of this section that has a default is set.');
+    else toasts.show('ok', `${filled.length} ${filled.length === 1 ? 'setting' : 'settings'} filled with ${filled.length === 1 ? 'its' : 'their'} default. Review the change and save to keep it.`, 7000);
+  }
+
   /** Where renamed ids were followed, for the review dialog. */
   const renameNote = (r: IdRename[]) =>
     r.map((x) => `${x.kind.replace('_', ' ')} ${x.old} to ${x.new}`).join(', ');
@@ -512,6 +525,14 @@
         <footer class="bar">
           <span class="t-small">{#if saving}Saving.{:else if testing}Testing.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
           <span class="sp"></span>
+          <button
+            type="button"
+            class="btn"
+            data-pin-defaults
+            disabled={saving}
+            title="Write the default of every empty setting of this section into the form, so an update cannot change it. You review the change before it is saved."
+            onclick={pinHere}
+          >Pin defaults</button>
           <button type="button" class="btn" disabled={!dirty || saving} onclick={revert}>Revert</button>
           <SaveButtons
             onsave={() => {

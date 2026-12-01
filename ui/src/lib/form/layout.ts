@@ -4,6 +4,7 @@
 
 import type { SchemaModel, Node } from '../schema';
 import { isTypeId, typeBase, uniqueId } from '../ids';
+import { prefillDefaults } from '../defaults';
 
 export const PRIMARY: Record<string, string[]> = {
   'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble', 't2mi'],
@@ -217,7 +218,8 @@ export function newItem(
   // somebody typed stays.
   if (typeof item.id === 'string' && typeof previous?.type === 'string' && isTypeId(item.id, previous.type)) delete item.id;
   if (item.id === undefined) item.id = uniqueId(typeBase(tag), taken);
-  return item;
+  // The entry starts with the defaults of the settings its form shows (task 18.7), so it is pinned.
+  return prefillDefaults(model, variant, `${model.shape(unionNode).ref ?? ''}:${tag}`, PRIMARY, item);
 }
 
 /** Settings that carry over when the delivery system of a tuning changes. */

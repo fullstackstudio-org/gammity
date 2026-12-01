@@ -143,6 +143,7 @@ impl Eq for LoudnessCheck {}
 pub struct QualityDefaults {
     /// Monitor every stream (a stream's `quality.enabled` overrides it). Default: off.
     #[serde(skip_serializing_if = "is_false")]
+    #[schemars(extend("default" = false))]
     pub enabled: bool,
     /// How the picture is checked. Default: `keyframes`.
     #[serde(skip_serializing_if = "is_default")]

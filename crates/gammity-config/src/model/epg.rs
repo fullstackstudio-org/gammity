@@ -152,16 +152,19 @@ pub struct EpgSource {
     pub input: Option<String>,
     /// `eit` only: which tables to collect (default `both`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "both"))]
     pub tables: Option<EpgTables>,
     /// `eit` only: `"all"` (default) or a list of service ids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub services: Option<EpgServices>,
     /// `eit` only: also collect the schedule tables (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
     pub schedule: Option<bool>,
     /// `eit` only: number of days ahead to keep (default 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
+    #[schemars(extend("default" = 7))]
     pub days: Option<u32>,
     /// Derived sources only: the id of the `link.upstreams` entry whose guide this source
     /// mirrors. The document is fetched over the signed gammity link instead of through
@@ -246,23 +249,29 @@ pub enum EpgCharset {
 pub struct EpgDefaults {
     /// Language of the event texts (ISO 639-2). Built-in default: `eng`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "eng"))]
     pub language: Option<String>,
     /// Generate EIT present/following. Built-in default: true.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
     pub present_following: Option<bool>,
     /// Generate EIT schedule. Built-in default: true.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
     pub schedule: Option<bool>,
     /// Number of days of schedule. Built-in default: 3.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
+    #[schemars(extend("default" = 3))]
     pub schedule_days: Option<u32>,
     /// Text encoding. Built-in default: `utf8`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "utf8"))]
     pub charset: Option<EpgCharset>,
     /// Upper bound of the EIT bitrate in kbit/s. Built-in default: 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 100))]
     pub max_bitrate_kbps: Option<u32>,
 }
 
@@ -279,23 +288,29 @@ pub struct StreamEpg {
     pub xmltv_id: Option<String>,
     /// Language of the event texts (ISO 639-2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "eng"))]
     pub language: Option<String>,
     /// Generate EIT present/following.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
     pub present_following: Option<bool>,
     /// Generate EIT schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
     pub schedule: Option<bool>,
     /// Number of days of schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
+    #[schemars(extend("default" = 3))]
     pub schedule_days: Option<u32>,
     /// Text encoding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "utf8"))]
     pub charset: Option<EpgCharset>,
     /// Upper bound of the EIT bitrate in kbit/s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 100))]
     pub max_bitrate_kbps: Option<u32>,
 }
 
