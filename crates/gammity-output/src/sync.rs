@@ -22,6 +22,10 @@
 //! - a start later in the grid cell of a known segment, that does not follow on from the
 //!   member's previous segment, is *partial* (the member joined mid-segment, or restarted at
 //!   a keyframe after lost data): it is the end of that segment and gets its number;
+//! - a start that follows on from the member's previous segment in an earlier cell, in a
+//!   cell another member already numbered, gets that cell's number: the member's keyframes
+//!   sit elsewhere in the cells (its stream failed over on its own to an unaligned input
+//!   with continuous timestamps, so there was no break and it stays in the epoch);
 //! - any other start gets a number by grid-cell distance from the segment before it (at
 //!   least one more: a segment split at an SCTE-35 cue inside a cell is a segment of its
 //!   own, the same in every member), capped below the segment after it.
@@ -111,10 +115,12 @@ pub struct Start {
     pub started: SystemTime,
 }
 
-/// What one output remembers between calls: the epoch it is in.
+/// What one output remembers between calls: the epoch it is in and where its previous
+/// segment started.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncCursor {
     epoch: Option<u64>,
+    last_pts: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -225,10 +231,16 @@ impl SegmentSync {
                 None => state.open_epoch(),
             },
         };
+        // The start of this output's previous segment, when this one follows on from it in
+        // the same epoch.
+        let previous = cursor
+            .last_pts
+            .filter(|_| start.continuous && current == Some(index));
         let (sequence, program_time, partial) =
-            state.allocate(index, pts, start.continuous, start.started, grid);
+            state.allocate(index, pts, start.continuous, previous, start.started, grid);
         let epoch = state.epochs[index].id;
         cursor.epoch = Some(epoch);
+        cursor.last_pts = Some(pts);
         Numbered {
             sequence,
             epoch,
@@ -268,11 +280,14 @@ impl State {
     }
 
     /// `(number, date, partial)` of the segment that starts at `pts` in epoch `index`.
+    /// `previous` is the start of the member's own previous segment when this one follows
+    /// on from it.
     fn allocate(
         &mut self,
         index: usize,
         pts: u64,
         continuous: bool,
+        previous: Option<u64>,
         started: SystemTime,
         grid: Grid,
     ) -> (u64, SystemTime, bool) {
@@ -293,6 +308,28 @@ impl State {
                 .find(|e| grid.same_cell(pts, e.pts) && delta(pts, e.pts) > 0)
         {
             return (e.sequence, shift(e.time, delta(pts, e.pts)), true);
+        }
+        // A member that follows on from its previous segment in an earlier cell, in a cell
+        // another member already numbered, but not at that member's start: its keyframes sit
+        // elsewhere in the cells (a rendition stream that failed over on its own to an
+        // input whose GOPs are not aligned, with continuous timestamps: no break, so no
+        // epoch of its own). Its segment is the segment of that cell. Numbered "one more
+        // than the segment before it", it would be one ahead of the other member, which
+        // would then be one ahead of it at the next cell, and so on: every member would
+        // clear its store at every segment. (A split at a cue is in the cell of the
+        // member's own previous segment and numbers on below.)
+        if continuous && previous.is_some_and(|p| !grid.same_cell(pts, p)) {
+            let in_cell = |e: &&Entry| grid.same_cell(pts, e.pts);
+            if let Some(e) = epoch
+                .entries
+                .iter()
+                .rev()
+                .filter(in_cell)
+                .find(|e| delta(pts, e.pts) > 0)
+                .or_else(|| epoch.entries.iter().find(in_cell))
+            {
+                return (e.sequence, shift(e.time, delta(pts, e.pts)), false);
+            }
         }
         let after = epoch.entries.iter().position(|e| delta(e.pts, pts) > 0);
         let before = match after {
@@ -526,6 +563,32 @@ mod tests {
         // A member that joins at the cue keyframe gets the split segment, whole.
         let n = sync.number(&mut c, at(cue, false));
         assert_eq!((n.sequence, n.partial), (s + 1, false));
+    }
+
+    #[test]
+    fn a_member_whose_keyframes_moved_in_the_cells_takes_the_cells_numbers() {
+        // B failed over to an unaligned input with continuous timestamps: no restart, its
+        // segments now start 240 ms into the cells. Whoever reports a cell first, both get
+        // one number per cell, so neither has to skip ahead (and clear its store).
+        let sync = SegmentSync::new(6);
+        let (mut a, mut b) = (SyncCursor::default(), SyncCursor::default());
+        let s = num(&sync, &mut a, at(start(0), false));
+        assert_eq!(num(&sync, &mut b, at(start(0), false)), s);
+        let off = 21_600;
+        for n in 1..12 {
+            let (x, y) = if n % 2 == 0 {
+                let x = num(&sync, &mut a, at(start(n), true));
+                (x, num(&sync, &mut b, at(start(n) + off, true)))
+            } else {
+                let y = num(&sync, &mut b, at(start(n) + off, true));
+                (num(&sync, &mut a, at(start(n), true)), y)
+            };
+            assert_eq!((x, y), (s + n, s + n), "cell {n}");
+        }
+        // A cue split inside B's own cell is still a segment of its own.
+        let cue = start(12) + 3 * 90_000;
+        assert_eq!(num(&sync, &mut b, at(start(12) + off, true)), s + 12);
+        assert_eq!(num(&sync, &mut b, at(cue, true)), s + 13);
     }
 
     #[test]

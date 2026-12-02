@@ -772,6 +772,77 @@ async fn splits_at_cues_are_kept_and_numbered_alike_in_grid_mode() {
     sd.stop().await;
 }
 
+/// A rendition stream that fails over on its own (the fallback of an inline transcoder,
+/// AD-75a, or a rendition backup) keeps its timestamps continuous (`processing.timestamps:
+/// continuous`): its outputs see no discontinuity, but the keyframes of the new input sit
+/// somewhere else in the grid cells than those of the other members. Each member still has
+/// one segment per cell, so it keeps its own segments and takes the numbers of the cells;
+/// it must not push the shared numbering forward for the others (which made every member
+/// clear its store at every segment, so no playlist had two segments to list).
+#[tokio::test]
+async fn a_member_whose_keyframes_moved_in_the_cell_keeps_its_segments_and_the_numbers() {
+    let play = play();
+    let hd = Member::hls(&play, "hd", serde_json::json!({ "variants": ["sd"] }));
+    let sd = Member::hls(&play, "sd", serde_json::json!({}));
+    let (mut a, mut b) = (rendition(8), rendition(4));
+    let settle = || tokio::time::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        hd.send(&a.frames(25)).await;
+        settle().await;
+        sd.send(&b.frames(25)).await;
+        settle().await;
+    }
+    // `sd` switches over: the timeline runs on, the keyframes now come 240 ms after the
+    // grid lines (six frames), as the fallback of the inline test on the VM did.
+    b.frame += 19;
+    let store = |p: &str| play.hls().endpoint(p).unwrap().store().clone();
+    let mut fewest = usize::MAX;
+    for second in 0..10 {
+        // Who reports a cell first alternates, as it does between two output tasks.
+        if second % 2 == 0 {
+            hd.send(&a.frames(25)).await;
+            settle().await;
+            sd.send(&b.frames(25)).await;
+        } else {
+            sd.send(&b.frames(25)).await;
+            settle().await;
+            hd.send(&a.frames(25)).await;
+        }
+        settle().await;
+        if second >= 2 {
+            fewest = fewest
+                .min(store("/hls/hd").len())
+                .min(store("/hls/sd").len());
+        }
+    }
+    assert!(
+        fewest >= 2,
+        "a store was cleared while the other member is unaligned: hd {:?}, sd {:?}",
+        hls_get(&play, "/hls/hd/media.m3u8"),
+        hls_get(&play, "/hls/sd/media.m3u8")
+    );
+    // The ladder plays both, and the member that did not switch never broke.
+    let master = playlist(&play, "/hls/hd/index.m3u8");
+    assert!(master.contains("v/sd/media.m3u8"), "{master}");
+    let own = playlist(&play, "/hls/hd/media.m3u8");
+    assert!(!own.lines().any(|l| l == "#EXT-X-DISCONTINUITY"), "{own}");
+    // Equal cells under equal numbers.
+    let (h, s) = (store("/hls/hd"), store("/hls/sd"));
+    let cell = |pts: Option<u64>| pts.unwrap() / 90_000;
+    for x in s.segments() {
+        if let Some(other) = h.get(x.sequence) {
+            assert_eq!(
+                cell(other.segment.start_pts),
+                cell(x.segment.start_pts),
+                "segment {}",
+                x.sequence
+            );
+        }
+    }
+    hd.stop().await;
+    sd.stop().await;
+}
+
 #[tokio::test]
 async fn a_member_started_minutes_later_takes_the_shared_numbers() {
     let play = play();
