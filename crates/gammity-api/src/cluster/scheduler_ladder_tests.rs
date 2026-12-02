@@ -412,6 +412,31 @@ fn ladders_are_not_rebalanced_for_balance() {
 }
 
 #[test]
+fn a_ladder_kept_in_software_stays_when_a_gpu_node_joins_later() {
+    // The GPU node is not up yet when the ladder is placed (a cold start where it joins a
+    // second late): the CPU node gets it, the last resort but the only candidate.
+    let jobs = [tc(
+        "l",
+        &["gpu", "cpu"],
+        ladder(2, HwKind::Auto, OnFull::Cpu),
+    )];
+    let mut nodes = [gpu_node("gpu", 1, 16), cpu_node("cpu", 64.0)];
+    nodes[0].health = Health::Down;
+    nodes[0].seen_ms_ago = None;
+    let placed = run(&jobs, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&placed, "transcode:l"), Some("cpu"));
+    // The GPU node comes up with room for the whole ladder. A kept ladder is not moved for a
+    // better fit (by design, docs/cluster.md "Transcode ladders"): only a degraded GPU, a
+    // failover, a drain or a manual move takes it off the CPU node.
+    nodes[0].health = Health::Up;
+    nodes[0].seen_ms_ago = Some(0);
+    report(&mut nodes, &placed.table, &BTreeMap::new());
+    let out = run(&jobs, &nodes, &placed.table, 20 * MINUTE);
+    assert_eq!(node_of(&out, "transcode:l"), Some("cpu"));
+    assert!(out.moves.is_empty(), "{:?}", out.moves);
+}
+
+#[test]
 fn spare_gpu_capacity_is_not_invented_for_a_node_that_did_not_report() {
     // A node that has not reported its capabilities (no probe yet) is not checked, but a node
     // that is known to have a GPU for the ladder is preferred.

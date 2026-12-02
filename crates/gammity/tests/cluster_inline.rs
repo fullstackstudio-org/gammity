@@ -80,7 +80,6 @@ fn start(tag: &str) -> TestCluster {
             (2, json!(["transcode"])),
             (3, json!(["deliver"])),
         ],
-        extra: (0..4).map(|i| (i, json!({ "streams": streams }))).collect(),
         cluster_extra: (0..4).map(|i| (i, groups.clone())).collect(),
         env: vec![
             (
@@ -98,7 +97,14 @@ fn start(tag: &str) -> TestCluster {
         play_urls: true,
         ..Options::default()
     };
-    TestCluster::start(tag, 4, &options)
+    // The stream is configured once every node is up with its capabilities: the ladder is
+    // placed once and kept, so a GPU node that joins late would never get it.
+    let c = TestCluster::start(tag, 4, &options);
+    c.wait_ready_for_ladders(0, &[1, 2]);
+    for i in 0..4 {
+        c.apply_config(i, &json!({ "streams": streams }));
+    }
+    c
 }
 
 /// `GET path` of the delivery node (n3) as text, when it answers 200.

@@ -741,7 +741,10 @@ not place (the node's sessions minus what its jobs report holding):
 
 Nodes are ranked by how well the ladder fits (whole ladder on GPUs, then some renditions on the CPU, then all of it on
 the CPU), and only then by free capacity. The **CPU is a last resort**: it is chosen only when no node of the group has
-a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved when a better fit appears.
+a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved when a better fit appears
+(by design: a move starts the ladder again on the other node). That includes a cold start where a GPU node joins after the controller
+placed the ladder: it stays on the CPU node until it fails over, its node drains, its GPU is degraded (below) or it is
+moved with `POST /api/v1/cluster/jobs/{id}/move`.
 
 **Measured replaces estimated.** Once a node reports a ladder running, the scheduler counts what its worker holds
 (`jobs[].gpu`, `cpu_cores`) instead of the estimate, on the CPU as on every GPU.
