@@ -11,6 +11,18 @@
 </script>
 
 <table class="tbl pids">
+  <colgroup>
+    <col style="width: 9rem" />
+    <col style="width: 15rem" />
+    <col style="width: 11rem" />
+    <col style="width: 6rem" />
+    <col style="width: 8rem" />
+    <col style="width: 110px" />
+    <col style="width: 6.5rem" />
+    <col style="width: 6.5rem" />
+    {#if hasPcr}<col style="width: 17rem" />{/if}
+    <col style="width: 7rem" />
+  </colgroup>
   <thead>
     <tr>
       <th>PID</th>
@@ -37,6 +49,13 @@
 <style>
   .pids {
     font-variant-numeric: tabular-nums;
+    table-layout: fixed;
+    width: 100%;
+    min-width: 960px;
+  }
+  .pids :global(td) {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .bar {
     width: 110px;

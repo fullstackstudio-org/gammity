@@ -236,9 +236,9 @@
     gap: var(--s-3);
   }
   .nums {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s-2) var(--s-6);
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+    gap: var(--s-3) var(--s-5);
     margin: 0;
     padding: var(--s-3) 0;
     border-top: 1px solid var(--line);
@@ -251,6 +251,9 @@
   .nums dd {
     margin: 0;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    min-width: 7.5ch;
+    white-space: nowrap;
   }
   .bad {
     color: var(--alarm);
