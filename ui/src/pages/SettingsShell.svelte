@@ -17,6 +17,7 @@
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
   import DrmProviders from '../lib/components/DrmProviders.svelte';
+  import TlsBlock from '../lib/components/TlsBlock.svelte';
   import ApiTokens from './ApiTokens.svelte';
   import JoinCluster from './cluster/JoinCluster.svelte';
   import SecretRotation from './cluster/SecretRotation.svelte';
@@ -89,6 +90,8 @@
             </section>
           {:else if block === 'drm'}
             <DrmProviders />
+          {:else if block === 'tls'}
+            <TlsBlock />
           {:else if block === 'updates'}
             <UpdatesBlock />
           {:else if block === 'host'}
@@ -108,6 +111,8 @@
           {/await}
         {:else if section.key === 'optimize'}
           <Optimize />
+        {:else if section.key === 'tls'}
+          <!-- The TLS block above is the whole view. -->
         {:else}
           <Tabs items={views} current={sub ?? ''} href={(key) => settingsHref(section.key, key)} label="Backup and history sections" />
           {#key sub}

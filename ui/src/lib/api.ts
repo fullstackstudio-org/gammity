@@ -2,6 +2,7 @@
 // { ok: false, error }; callers get `data` or an ApiFailure.
 
 import { generated, generatedOf } from './generated.svelte';
+import { listenerChange, type ListenerChange } from './listenerchange.svelte';
 import type { ApiError } from './api-types';
 import { target } from './target.svelte';
 
@@ -101,7 +102,12 @@ async function request<T>(
     revision?: string;
     controller?: ControllerRef;
   } | null;
-  if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '' };
+  if (envelope?.ok === true) {
+    // A write that moved the listener this page uses: ask to reconnect (lock-out protection).
+    const change = (parsed as { listener_change?: ListenerChange }).listener_change;
+    if (change && sameOrigin) listenerChange.show(change);
+    return { data: envelope.data as T, revision: envelope.revision ?? '' };
+  }
   // A refused remote token does not end the session on this server.
   if (response.status === 401 && !path.startsWith('/auth/') && sameOrigin) onUnauthorized?.();
   if (envelope?.error)

@@ -1172,6 +1172,72 @@ Admin. Sends one clearly marked test message through an alert exporter of the ru
 `{ ok, error?, duration_ms }` even when the receiver refuses; `404 not_found`, `400` for an exporter that pushes
 metrics, `422 exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter).
 
+### TLS endpoints
+
+Admin only, reads included (they name key files and the confirmation token). See [tls.md](tls.md).
+
+`GET /api/v1/tls`
+
+The TLS of the listeners: `listeners` (each with `bind`, `roles`, `cert`, `key`, `source` (`uploaded`, `letsencrypt`,
+`file`), `chain` (leaf first: `subject`, `common_name`, `issuer`, `names`, `not_before`, `not_after`,
+`not_after_unix`, `days_left`, `fingerprint_sha256`, `is_ca`, `self_signed`), `key_type`, `errors` and `warnings`
+(`{ kind, message }`)), `plain` (listeners without TLS: `bind`, `roles`), `expiry_days`, `tls_dir`, `acme_webroot`,
+`challenge_listener` and `certbot` (where certbot is, as far as the service can see).
+
+`POST /api/v1/tls/inspect`
+
+What uploaded files hold, without storing anything: `{ analysis, listener }`. `analysis` has `items` (`file`, `kind`:
+`leaf`, `intermediate`, `root`, `unrelated`, `private_key`, `pkcs12`; `detail`), `chain`, `key_type`, `errors` and
+`warnings` (`{ kind, message }`; kinds such as `key_mismatch`, `expired`, `not_yet_valid`, `expiring`,
+`incomplete_chain`, `name_mismatch`, `password`, `unreadable`). Not audited.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `files` | array | yes | 1 to 8 `{ name, data }`, `data` the file in base64 (a `data:` URL prefix is ignored), at most 256 KiB each. |
+| `password` | string | no | The password of a PKCS#12 / PFX file. |
+| `listener` | string | no | The `bind` of the listener; its address counts for the name check. |
+| `hosts` | array | no | Host names clients use (the dashboard sends its own); checked against the certificate's names. |
+
+`POST /api/v1/tls/upload`
+
+The same body with `listener` required, and optionally `name` (the directory under `<data_dir>/tls/`, default the first
+DNS name of the certificate) and `revision` (or `If-Match`; default the running revision). Stores the assembled
+`fullchain.pem` and `privkey.pem` (mode 0600) and points the listener at them through a config write: the answer is that
+of a config change (`data` is `{ analysis, cert, key, listener }`, with `revision`, `plan` and, for the listener of this
+request, `listener_change`). `422 unusable_certificate` with the analysis in `data` when the files cannot be used, `404
+listener_not_found`, `400 cluster_tls` for a cluster listener under `cluster.tls`. Audited as `tls.upload`.
+
+`POST /api/v1/tls/letsencrypt`
+
+Prepares a Let's Encrypt certificate (certbot needs root, so the service does not run it): checks DNS against this host's
+addresses, looks for certbot, creates the webroot and, with `create_http_listener` and no listener on port 80, adds
+`{ "bind": "0.0.0.0:80", "roles": ["acme"] }` (then the answer is that of a config change). `data`: `domains`, `dns`
+(`domain`, `addresses`, `local`, `verdict`, `ok`), `certbot`, `install_hint`, `challenge` (`{ method: "webroot",
+webroot }` or `{ method: "standalone" }`), `created_listener`, `command` (to run as root) and `why_root`. Audited as
+`tls.letsencrypt`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `domains` | array | yes | The domains (no wildcards). |
+| `email` | string | yes | The Let's Encrypt account address. |
+| `listener` | string | no | The listener that gets the certificate. |
+| `staging` | bool | no | The staging CA. |
+| `create_http_listener` | bool | no | Add the challenge listener on port 80 when there is none. |
+
+`GET /api/v1/config/listeners/pending`
+
+`{ pending }`: the listener change that waits for confirmation, or `null`. `pending` has `token`, `expires_in_ms`,
+`expires_at_ms`, `listeners` (`bind`, `tls`, `ui`, `api`), `from` (the listener the change came in on) and
+`confirmable_here` (whether this request came in on one of the new listeners).
+
+`POST /api/v1/config/listeners/confirm`
+
+`{ "token": "..." }`. Keeps the waiting change; it must come in on one of its new listeners: `409 wrong_listener`
+otherwise, `404 not_pending` for another token or when nothing waits (confirmed, or rolled back). Audited as
+`config.listener_confirm`. Every config write that removes or changes the listener its own request came in on answers
+with `listener_change` (the same object as `pending`) and is rolled back by the server after 60 s without this
+confirmation (see [tls.md](tls.md#the-dashboards-own-listener-confirm-or-roll-back)).
+
 ### RTMP and link endpoints
 
 `GET /api/v1/rtmp`
@@ -1676,6 +1742,11 @@ node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}
 `streams/{id}/preview.jpg`, `streams/{id}/dvr/<file>` (catch-up in peer mode, every file form of
 [dvr.md](dvr.md#catch-up-over-hls) including the DASH, HLS-fMP4 and MP4 ones, never encrypted), `catalogue`, `watch`,
 `epg.xml.gz`, `rotate` (key rotation). See [link.md](link.md).
+
+`/.well-known/acme-challenge/{token}` serves the HTTP-01 challenge files of Let's Encrypt from
+`<data_dir>/acme-webroot` (certbot's webroot plugin writes them) on every listener on port 80 and on listeners with the
+`acme` role, which serve nothing else. Unauthenticated, `text/plain`, 404 for an unknown or malformed token. See
+[tls.md](tls.md#lets-encrypt).
 
 `/pair/v1/...` is pairing with a join code, without a signature (the code is the credential): `POST /pair/v1/cluster`
 on listeners with the `cluster` role, `POST /pair/v1/link` on listeners with the `link` role, `GET /pair/v1/hello`.

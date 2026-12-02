@@ -9,6 +9,7 @@
 export type SectionKey =
   | 'general'
   | 'network'
+  | 'tls'
   | 'defaults'
   | 'dvb'
   | 'epg'
@@ -34,7 +35,7 @@ export interface Group {
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'updates' | 'drm';
+export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'updates' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -100,6 +101,15 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true },
           { path: 'settings', title: 'Network tuning', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true },
         ],
+      },
+      {
+        key: 'tls',
+        label: 'TLS',
+        title: 'TLS certificates',
+        context: "HTTPS for the dashboard, the API and playback: the certificate of each listener, uploads and Let's Encrypt.",
+        kind: 'page',
+        admin: true,
+        blocks: ['tls'],
       },
       {
         key: 'defaults',
@@ -202,6 +212,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
         kind: 'form',
         groups: [
           { path: 'monitoring', title: 'Exporters', intro: 'Metrics go to InfluxDB or Zabbix, alerts to a webhook, Slack, Telegram or e-mail. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
+          {
+            path: 'monitoring',
+            title: 'Certificate expiry',
+            intro: 'How many days before the TLS certificate of a listener expires the tls_cert_expiring alert goes out (once more when it expired). 0 turns it off.',
+            only: ['tls_expiry_days'],
+          },
           { path: 'monitoring', title: 'Dashboard link', only: ['dashboard_url'], advanced: true },
         ],
       },

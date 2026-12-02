@@ -14,6 +14,7 @@
   import Rail from './lib/components/Rail.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import GeneratedSecrets from './lib/components/GeneratedSecrets.svelte';
+  import ListenerReconnect from './lib/components/ListenerReconnect.svelte';
   import Epg from './pages/Epg.svelte';
   import Logs from './pages/Logs.svelte';
   import Mosaic from './pages/Mosaic.svelte';
@@ -177,6 +178,7 @@
   </main>
   </div>
 </div>
+<ListenerReconnect />
 
 {/if}
 

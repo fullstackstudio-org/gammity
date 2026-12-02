@@ -83,6 +83,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 
 - [docs/quick-start](docs/quick-start/README.md): install, the dashboard, a first stream, media addresses, updating, the service, backup, hardware requirements and the host tuning script (`packaging/tune.sh`).
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
+- [docs/tls.md](docs/tls.md): TLS certificates for the listeners: upload, Let's Encrypt with certbot, renewal, the expiry alert and lock-out protection of listener changes.
 - [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation and names, the overview, the streams list, the new stream wizard, the stream page, DVB, settings.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/capture.md](docs/capture.md): webcams, HDMI capture sticks and sound cards (V4L2 and ALSA) as inputs: configuration, the device picker, hot-plug, status, permissions (`scripts/capture-loopback-e2e.sh` is an opt-in loopback test). `scripts/capture-loopback-e2e.sh` is an opt-in loopback test (`v4l2loopback`, `snd-aloop`).

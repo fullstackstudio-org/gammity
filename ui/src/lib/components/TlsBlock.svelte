@@ -1,0 +1,618 @@
+<script lang="ts">
+  // Settings > TLS: the certificate of every HTTPS listener (names, issuer, expiry, fingerprint,
+  // what is wrong), an upload that recognises whatever files people have (PEM in any order, a
+  // full chain, separate key, DER, PKCS#12/PFX with its password), and Let's Encrypt through
+  // certbot, which needs root: the dashboard checks DNS and certbot and shows the one command to
+  // run on the server. Changing the TLS of the listener this page uses opens the reconnect dialog
+  // (ListenerReconnect.svelte). Administrators only (the server refuses others as well).
+  import { onMount } from 'svelte';
+  import { api, ApiFailure, errorText } from '../api';
+  import { auth } from '../auth.svelte';
+  import { live } from '../live.svelte';
+  import { toasts } from '../toast.svelte';
+  import { expiryWords, ITEM_WORDS, looksLikePkcs12, splitDomains, toBase64 } from '../tlsview';
+  import CopyField from './CopyField.svelte';
+  import Icon from './Icon.svelte';
+  import '../../pages/link/drawer.css';
+
+  interface Finding {
+    kind: string;
+    message: string;
+  }
+  interface CertSummary {
+    subject: string;
+    common_name?: string | null;
+    issuer: string;
+    names: string[];
+    not_before: string;
+    not_after: string;
+    days_left: number;
+    fingerprint_sha256: string;
+    is_ca: boolean;
+    self_signed: boolean;
+  }
+  interface ListenerTls {
+    bind: string;
+    roles: string[];
+    cert: string;
+    key: string;
+    source: 'uploaded' | 'letsencrypt' | 'file';
+    chain: CertSummary[];
+    key_type?: string | null;
+    errors: Finding[];
+    warnings: Finding[];
+  }
+  interface Overview {
+    listeners: ListenerTls[];
+    plain: { bind: string; roles: string[] }[];
+    expiry_days: number;
+    tls_dir: string;
+    acme_webroot: string;
+    challenge_listener?: string | null;
+    certbot?: string | null;
+  }
+  interface Analysis {
+    items: { file: string; kind: string; detail: string }[];
+    chain: CertSummary[];
+    key_type?: string | null;
+    errors: Finding[];
+    warnings: Finding[];
+  }
+  interface DnsCheck {
+    domain: string;
+    addresses: string[];
+    local: string[];
+    verdict: string;
+    ok: boolean;
+  }
+  interface LetsEncryptPlan {
+    domains: string[];
+    dns: DnsCheck[];
+    certbot?: string | null;
+    install_hint?: string;
+    challenge: { method: 'webroot' | 'standalone'; webroot?: string };
+    created_listener: boolean;
+    command: string;
+    why_root: string;
+  }
+
+  const uid = $props.id();
+  let overview = $state.raw<Overview | null>(null);
+  let failure = $state<string | null>(null);
+
+  async function load() {
+    try {
+      overview = await api.get<Overview>('/tls');
+      failure = null;
+    } catch (e) {
+      failure = e instanceof ApiFailure && e.status === 403 ? 'Only administrators can manage certificates.' : errorText(e);
+    }
+  }
+  onMount(() => void load());
+  let seen = live.configChange.seq;
+  $effect(() => {
+    const seq = live.configChange.seq;
+    if (seq !== seen) {
+      seen = seq;
+      void load();
+    }
+  });
+
+  const allListeners = $derived([...(overview?.listeners.map((l) => l.bind) ?? []), ...(overview?.plain.map((l) => l.bind) ?? [])]);
+  const SOURCE_WORDS: Record<ListenerTls['source'], string> = {
+    uploaded: 'Uploaded here',
+    letsencrypt: "Let's Encrypt (certbot)",
+    file: 'File named in the config',
+  };
+
+  // ---- upload --------------------------------------------------------------------------
+  let target = $state('');
+  let files = $state.raw<File[]>([]);
+  let password = $state('');
+  let analysis = $state.raw<Analysis | null>(null);
+  let checking = $state(false);
+  let installing = $state(false);
+  let uploadError = $state<string | null>(null);
+  let input: HTMLInputElement | undefined = $state();
+  let dragging = $state(false);
+
+  $effect(() => {
+    if (!target && allListeners.length > 0) target = allListeners[0];
+  });
+  const wantsPassword = $derived(files.some((f) => looksLikePkcs12(f.name)));
+
+  function pick(list: FileList | null | undefined) {
+    if (!list || list.length === 0) return;
+    files = [...files, ...Array.from(list)].slice(0, 8);
+    analysis = null;
+    uploadError = null;
+  }
+
+  function removeFile(i: number) {
+    files = files.filter((_, n) => n !== i);
+    analysis = null;
+  }
+
+  async function body() {
+    const encoded = await Promise.all(
+      files.map(async (f) => ({ name: f.name, data: toBase64(new Uint8Array(await f.arrayBuffer())) })),
+    );
+    return {
+      listener: target || undefined,
+      files: encoded,
+      password: password || undefined,
+      hosts: [location.hostname],
+    };
+  }
+
+  async function check() {
+    if (files.length === 0) {
+      uploadError = 'Choose the certificate and key files first.';
+      return;
+    }
+    checking = true;
+    uploadError = null;
+    try {
+      const reply = await api.post<{ analysis: Analysis }>('/tls/inspect', await body());
+      analysis = reply.analysis;
+    } catch (e) {
+      uploadError = errorText(e);
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function install() {
+    installing = true;
+    uploadError = null;
+    try {
+      await api.post('/tls/upload', await body());
+      toasts.show('ok', `Certificate installed on ${target}. The listener uses it within seconds.`);
+      files = [];
+      password = '';
+      analysis = null;
+      await load();
+    } catch (e) {
+      uploadError = errorText(e);
+    } finally {
+      installing = false;
+    }
+  }
+
+  // ---- Let's Encrypt -------------------------------------------------------------------
+  let domains = $state('');
+  let email = $state('');
+  let leListener = $state('');
+  let staging = $state(false);
+  let createHttp = $state(true);
+  let preparing = $state(false);
+  let plan = $state.raw<LetsEncryptPlan | null>(null);
+  let leError = $state<string | null>(null);
+
+  async function prepare() {
+    const list = splitDomains(domains);
+    if (list.length === 0) {
+      leError = 'Enter the domain name of this server.';
+      return;
+    }
+    if (!email.includes('@')) {
+      leError = 'Enter an e-mail address for the Let’s Encrypt account.';
+      return;
+    }
+    preparing = true;
+    leError = null;
+    try {
+      const reqBody = {
+        domains: list,
+        email: email.trim(),
+        listener: leListener || undefined,
+        staging,
+        create_http_listener: !overview?.challenge_listener && createHttp,
+      };
+      plan = await api.post<LetsEncryptPlan>('/tls/letsencrypt', reqBody);
+      await load();
+    } catch (e) {
+      leError = errorText(e);
+    } finally {
+      preparing = false;
+    }
+  }
+</script>
+
+{#if auth.canAdmin}
+  <div class="tls" data-block="tls">
+    <section aria-labelledby="{uid}-certs">
+      <h3 id="{uid}-certs">Certificates</h3>
+      {#if failure}
+        <p class="bad" role="alert">{failure}</p>
+      {:else if overview === null}
+        <p class="muted">Loading the certificates.</p>
+      {:else}
+        {#if overview.listeners.length === 0}
+          <p class="muted">No listener uses TLS yet: every address below speaks plain HTTP. Upload a certificate or get one from Let's Encrypt to serve HTTPS.</p>
+        {/if}
+        {#each overview.listeners as l (l.bind)}
+          {@const leaf = l.chain[0]}
+          {@const exp = leaf ? expiryWords(leaf.days_left, overview.expiry_days) : null}
+          <article class="cert" data-listener={l.bind} aria-label="Certificate of {l.bind}">
+            <header>
+              <span class="lock" class:bad={l.errors.length > 0}><Icon name="lock" size={16} /></span>
+              <span class="mono bind">https://{l.bind}</span>
+              {#if exp}<span class="pill {exp.tone}" data-expiry>{exp.text}</span>{/if}
+              <span class="t-meta muted src">{SOURCE_WORDS[l.source]}</span>
+            </header>
+            {#if leaf}
+              <dl class="facts">
+                <div><dt>Names</dt><dd>{leaf.names.join(', ') || leaf.subject}</dd></div>
+                <div><dt>Issuer</dt><dd>{leaf.self_signed ? 'Self-signed' : leaf.issuer}</dd></div>
+                <div><dt>Valid until</dt><dd class="num">{leaf.not_after.slice(0, 10)}</dd></div>
+                <div><dt>Chain</dt><dd>{l.chain.length} {l.chain.length === 1 ? 'certificate' : 'certificates'}{l.key_type ? `, ${l.key_type} key` : ''}</dd></div>
+              </dl>
+              <div class="fp">
+                <span class="t-meta muted">SHA-256 fingerprint</span>
+                <CopyField value={leaf.fingerprint_sha256} label="SHA-256 fingerprint of {l.bind}" what="Fingerprint copied." />
+              </div>
+            {/if}
+            {#if l.errors.length + l.warnings.length > 0}
+              <ul class="findings">
+                {#each l.errors as f (f.message)}<li class="bad"><Icon name="warn" size={14} /> {f.message}</li>{/each}
+                {#each l.warnings as f (f.message)}<li class="warn"><Icon name="info" size={14} /> {f.message}</li>{/each}
+              </ul>
+            {/if}
+            <p class="t-meta muted paths"><span class="mono">{l.cert}</span></p>
+          </article>
+        {/each}
+        {#if overview.plain.length > 0}
+          <p class="t-small plain">
+            Plain HTTP: {#each overview.plain as p, i (p.bind)}<span class="mono">{p.bind}</span>{i < overview.plain.length - 1 ? ', ' : ''}{/each}
+          </p>
+        {/if}
+        <p class="t-meta muted">
+          An alert (<span class="mono">tls_cert_expiring</span>) goes out {overview.expiry_days > 0 ? `${overview.expiry_days} days before a certificate expires` : 'never: the expiry alert is off'}.
+          Change it in <a href="#/settings/alerts">Settings, Alerts</a>.
+        </p>
+      {/if}
+    </section>
+
+    <section aria-labelledby="{uid}-up" class="panel">
+      <header>
+        <h3 id="{uid}-up">Upload a certificate</h3>
+        <p class="t-meta">Drop all the files you got, in any form: certificate, intermediates or a full chain, the private key, or one PKCS#12/PFX file. gammity sorts them, checks that the key belongs to the certificate and stores them privately.</p>
+      </header>
+      <div class="ld-form">
+        <div class="ld-field">
+          <label class="ld-label" for="{uid}-target">Listener</label>
+          <select id="{uid}-target" class="field mono" bind:value={target}>
+            {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
+          </select>
+        </div>
+        <div
+          class="drop"
+          class:on={dragging}
+          role="button"
+          tabindex="0"
+          aria-label="Choose certificate files"
+          onclick={() => input?.click()}
+          onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), input?.click())}
+          ondragover={(e) => (e.preventDefault(), (dragging = true))}
+          ondragleave={() => (dragging = false)}
+          ondrop={(e) => (e.preventDefault(), (dragging = false), pick(e.dataTransfer?.files))}
+        >
+          <Icon name="download" size={18} />
+          <span>Drop files here or <u>choose files</u></span>
+          <span class="t-meta muted">.pem .crt .cer .key .der .p12 .pfx</span>
+        </div>
+        <input
+          bind:this={input}
+          class="sr-only"
+          type="file"
+          multiple
+          accept=".pem,.crt,.cer,.key,.der,.p12,.pfx,.txt"
+          aria-label="Certificate files"
+          data-testid="tls-files"
+          onchange={(e) => pick((e.currentTarget as HTMLInputElement).files)}
+        />
+        {#if files.length > 0}
+          <ul class="files" aria-label="Chosen files">
+            {#each files as f, i (f.name + i)}
+              <li><span class="mono">{f.name}</span> <button type="button" class="btn ghost small" aria-label="Remove {f.name}" onclick={() => removeFile(i)}><Icon name="close" size={12} /></button></li>
+            {/each}
+          </ul>
+        {/if}
+        {#if wantsPassword}
+          <div class="ld-field">
+            <label class="ld-label" for="{uid}-pw">Password of the PKCS#12/PFX file</label>
+            <input id="{uid}-pw" class="field" type="password" autocomplete="off" bind:value={password} />
+          </div>
+        {/if}
+        {#if analysis}
+          <div class="result" aria-label="What the files hold" data-usable={analysis.errors.length === 0}>
+            <ul class="items">
+              {#each analysis.items as it, i (i)}
+                <li><span class="kind">{ITEM_WORDS[it.kind] ?? it.kind}</span> <span class="t-small">{it.detail}</span> <span class="t-meta muted mono">{it.file}</span></li>
+              {/each}
+            </ul>
+            {#if analysis.chain[0]}
+              {@const leaf = analysis.chain[0]}
+              <p class="t-small">For <strong>{leaf.names.join(', ')}</strong>, issued by {leaf.self_signed ? 'itself (self-signed)' : leaf.issuer}, valid until {leaf.not_after.slice(0, 10)}.</p>
+            {/if}
+            {#if analysis.errors.length + analysis.warnings.length > 0}
+              <ul class="findings">
+                {#each analysis.errors as f (f.message)}<li class="bad"><Icon name="warn" size={14} /> {f.message}</li>{/each}
+                {#each analysis.warnings as f (f.message)}<li class="warn"><Icon name="info" size={14} /> {f.message}</li>{/each}
+              </ul>
+            {:else}
+              <p class="ok"><Icon name="check" size={14} /> The key belongs to the certificate and the chain is complete.</p>
+            {/if}
+          </div>
+        {/if}
+        {#if uploadError}<p class="ld-err" role="alert">{uploadError}</p>{/if}
+        <div class="row">
+          <button type="button" class="btn" disabled={checking || files.length === 0} onclick={check}>{checking ? 'Checking' : 'Check files'}</button>
+          <button type="button" class="btn primary" disabled={installing || !analysis || analysis.errors.length > 0 || !target} onclick={install}>
+            {installing ? 'Installing' : `Install on ${target || 'listener'}`}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="{uid}-le" class="panel">
+      <header>
+        <h3 id="{uid}-le">Let's Encrypt</h3>
+        <p class="t-meta">A free certificate that renews by itself, through certbot on this server. certbot needs root, so gammity prepares and checks everything here and gives you one command to run.</p>
+      </header>
+      <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void prepare())}>
+        <div class="two">
+          <div class="ld-field">
+            <label class="ld-label" for="{uid}-dom">Domain names</label>
+            <input id="{uid}-dom" class="field mono" autocomplete="off" spellcheck="false" placeholder="tv.example.com" bind:value={domains} />
+            <p class="ld-hint">Their DNS must point at this server. Several: separate with commas.</p>
+          </div>
+          <div class="ld-field">
+            <label class="ld-label" for="{uid}-mail">E-mail for the account</label>
+            <input id="{uid}-mail" class="field" type="email" autocomplete="email" placeholder="ops@example.com" bind:value={email} />
+            <p class="ld-hint">Let's Encrypt writes here when a certificate is about to expire.</p>
+          </div>
+        </div>
+        <div class="ld-field">
+          <label class="ld-label" for="{uid}-lel">Listener</label>
+          <select id="{uid}-lel" class="field mono" bind:value={leListener}>
+            <option value="">The listener with TLS, or the one on port 443</option>
+            {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
+          </select>
+        </div>
+        <div class="ld-checks">
+          {#if overview && !overview.challenge_listener}
+            <label class="ld-check">
+              <input type="checkbox" bind:checked={createHttp} />
+              <span>Add a listener on port 80 for the challenge <small>Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check. Without it, certbot answers itself, which needs port 80 free.</small></span>
+            </label>
+          {:else if overview?.challenge_listener}
+            <p class="t-small">Listener <span class="mono">{overview.challenge_listener}</span> answers the challenge.</p>
+          {/if}
+          <label class="ld-check">
+            <input type="checkbox" bind:checked={staging} />
+            <span>Test certificate <small>From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try.</small></span>
+          </label>
+        </div>
+        {#if leError}<p class="ld-err" role="alert">{leError}</p>{/if}
+        <div class="row"><button type="submit" class="btn primary" disabled={preparing}>{preparing ? 'Checking' : 'Check and prepare'}</button></div>
+      </form>
+      {#if plan}
+        <div class="result" aria-label="Let's Encrypt preparation">
+          <ul class="findings">
+            {#each plan.dns as d (d.domain)}
+              <li class={d.ok ? 'ok' : 'bad'}><Icon name={d.ok ? 'check' : 'warn'} size={14} /> <span class="mono">{d.domain}</span> {d.verdict}</li>
+            {/each}
+            {#if plan.certbot}
+              <li class="ok"><Icon name="check" size={14} /> certbot found: <span class="mono">{plan.certbot}</span></li>
+            {:else}
+              <li class="bad"><Icon name="warn" size={14} /> {plan.install_hint}</li>
+            {/if}
+            <li class="ok">
+              <Icon name="check" size={14} />
+              {plan.challenge.method === 'webroot' ? 'gammity answers the challenge on port 80' : 'certbot answers the challenge on port 80 itself (it must be free)'}{plan.created_listener ? '; the challenge listener was added' : ''}.
+            </li>
+          </ul>
+          <p class="t-small">Run this on the server as root:</p>
+          <CopyField value={plan.command} label="Command for Let's Encrypt" what="Command copied." />
+          <p class="t-meta muted">{plan.why_root} Renewals run from certbot's timer; gammity alerts when one is late.</p>
+        </div>
+      {/if}
+    </section>
+  </div>
+{/if}
+
+<style>
+  .tls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+  }
+  h3 {
+    margin: 0 0 var(--s-2);
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    max-width: 760px;
+    padding: var(--s-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-panel);
+    background: var(--paper);
+  }
+  .panel header p {
+    margin: 2px 0 0;
+  }
+  .cert {
+    border: 1px solid var(--line);
+    border-radius: var(--r-panel);
+    background: var(--paper);
+    padding: var(--s-3) var(--s-4);
+    margin-bottom: var(--s-3);
+    max-width: 760px;
+  }
+  .cert header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+  }
+  .lock {
+    display: inline-grid;
+    color: var(--onair);
+  }
+  .lock.bad {
+    color: var(--alarm);
+  }
+  .bind {
+    font-weight: 500;
+  }
+  .src {
+    margin-left: auto;
+  }
+  .pill {
+    font-size: var(--t-meta);
+    line-height: 18px;
+    padding: 0 8px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+  }
+  .pill.ok {
+    color: var(--ink-2);
+  }
+  .pill.warn {
+    color: var(--warn);
+    border-color: currentColor;
+  }
+  .pill.bad {
+    color: var(--alarm);
+    border-color: currentColor;
+  }
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 8px 20px;
+    margin: var(--s-3) 0 0;
+  }
+  .facts dt {
+    font-size: var(--t-meta);
+    color: var(--ink-2);
+  }
+  .facts dd {
+    margin: 2px 0 0;
+    overflow-wrap: anywhere;
+  }
+  .fp {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: var(--s-3);
+  }
+  .paths {
+    margin: var(--s-2) 0 0;
+    overflow-wrap: anywhere;
+  }
+  .plain {
+    margin: 0 0 var(--s-2);
+  }
+  .findings {
+    list-style: none;
+    margin: var(--s-2) 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--t-small);
+  }
+  .findings li {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    overflow-wrap: anywhere;
+  }
+  .drop {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: var(--s-4);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--r-panel);
+    background: var(--sunk);
+    cursor: pointer;
+    text-align: center;
+  }
+  .drop.on {
+    border-color: var(--accent, var(--ink));
+  }
+  .files {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+  }
+  .files li {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    font-size: var(--t-small);
+  }
+  .result {
+    padding: var(--s-3);
+    border-left: 3px solid var(--line-strong);
+    background: var(--sunk);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .items {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kind {
+    font-weight: 500;
+  }
+  .row {
+    display: flex;
+    gap: var(--s-2);
+    flex-wrap: wrap;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: var(--s-4);
+  }
+  .muted {
+    color: var(--ink-2);
+  }
+  .ok {
+    color: var(--onair);
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .bad {
+    color: var(--alarm);
+  }
+  p {
+    margin: 0;
+  }
+  p a {
+    color: inherit;
+    text-decoration: underline;
+  }
+</style>
