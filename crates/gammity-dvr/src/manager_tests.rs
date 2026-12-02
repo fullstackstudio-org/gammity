@@ -642,3 +642,39 @@ fn discontinuities_before_matches_the_segment_flags_across_extents() {
     }
     assert_eq!(expected(t2 + 200_000), 2);
 }
+
+/// A shutdown that lands between an I/O thread's check of the shutdown flag and its wait still
+/// stops the thread. It used to miss the wake-up: the thread slept forever and the join in
+/// `shutdown` (and so every drop of a manager) hung with it.
+#[test]
+fn a_shutdown_while_an_io_thread_goes_to_sleep_does_not_hang() {
+    let (tmp, clock, disk) = setup("m-park");
+    let mut cfg = DvrConfig::new(tmp.path().join("dvr"));
+    cfg.background = false;
+    cfg.io_threads = 1;
+    let (parked_tx, parked_rx) = std::sync::mpsc::sync_channel(1);
+    let first = AtomicBool::new(true);
+    // The first time the thread is about to park, it lingers in the window between the check
+    // and the wait long enough for the whole shutdown to happen there.
+    let hook = move || {
+        if first.swap(false, Ordering::SeqCst) {
+            let _ = parked_tx.try_send(());
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    };
+    let c: Arc<dyn Clock> = clock;
+    let d: Arc<dyn FreeSpace> = disk;
+    let m = DvrManager::with_park_hook(cfg, c, d, Arc::new(hook)).expect("manager");
+    parked_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the I/O thread parks");
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        m.shutdown();
+        let _ = done_tx.send(());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "shutdown hung: the I/O thread missed the wake-up"
+    );
+}
