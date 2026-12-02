@@ -105,14 +105,14 @@ test('every settings key has exactly one home in the Settings menu', async () =>
   // The lists and pages that are top-level keys of their own.
   for (const key of COVERED_TOP_LEVEL) expect(homesOfTopLevel(key), `top-level key ${key}`).toHaveLength(1);
 
-  // A whole object belongs to one section (only `settings` is shared, key by key, checked above).
-  const wanted = ['http', 'rtmp', 'rtsp', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'ui'];
+  // A whole object belongs to one section (only `settings` and `ui` are shared, key by key, checked above).
+  const wanted = ['http', 'rtmp', 'rtsp', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster'];
   for (const key of wanted) {
     const homes = SECTIONS.filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
     expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);
   }
   // Every top-level key of the schema is either one of those, a page of its own, or `settings`.
-  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'settings'];
+  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'settings', 'ui'];
   for (const key of Object.keys(schema.properties)) {
     expect(wanted.includes(key) || pagesOfTheirOwn.includes(key), `top-level key ${key} has no home`).toBe(true);
   }
@@ -226,6 +226,52 @@ test('settings: change the log level and add an http listener, review the diff a
   await expect
     .poll(() => (configInFile().http.listeners as { bind: string }[]).map((l) => l.bind))
     .toEqual([`127.0.0.1:${process.env.GAMMITY_E2E_PORT ?? 18080}`, '127.0.0.1:18099']);
+});
+
+test('settings: Features switches the Transcoders tab on and off', async ({ page }) => {
+  await login(page, 'admin');
+  const tab = page.getByRole('navigation', { name: 'Streams sections' }).getByRole('link', { name: 'Transcoders', exact: true });
+  await page.goto('/#/streams');
+  await expect(page.getByRole('navigation', { name: 'Streams sections' })).toBeVisible();
+  await expect(tab).toHaveCount(0);
+
+  await page.goto('/#/settings/features');
+  await expect(page.getByRole('heading', { name: 'Features', level: 2 })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Transcoders' }).check();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => (configInFile().ui as { features?: { transcoders?: boolean } } | undefined)?.features?.transcoders).toBe(true);
+  await page.goto('/#/streams');
+  await expect(tab).toBeVisible();
+
+  // Multiplexes: on by default; off writes `false` and hides the tab, unless the config has a multiplex (an earlier spec may have left one).
+  const hasMux = ((configInFile().multiplexes as unknown[] | undefined)?.length ?? 0) > 0;
+  const muxTab = page.getByRole('navigation', { name: 'Streams sections' }).getByRole('link', { name: 'Multiplexes', exact: true });
+  await expect(muxTab).toBeVisible();
+  await page.goto('/#/settings/features');
+  await page.getByRole('checkbox', { name: 'Multiplexes' }).uncheck();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => (configInFile().ui as { features?: { multiplexes?: boolean } } | undefined)?.features?.multiplexes).toBe(false);
+  await page.goto('/#/streams');
+  await expect(tab).toBeVisible();
+  if (hasMux) await expect(muxTab).toBeVisible();
+  else await expect(muxTab).toHaveCount(0);
+  await page.goto('/#/settings/features');
+  await page.getByRole('checkbox', { name: 'Multiplexes' }).check();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => (configInFile().ui as { features?: { multiplexes?: boolean } } | undefined)?.features?.multiplexes ?? true).toBe(true);
+
+  // Switch Transcoders off again (the other tests expect no tab).
+  await page.goto('/#/settings/features');
+  await page.getByRole('checkbox', { name: 'Transcoders' }).uncheck();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => (configInFile().ui as { features?: { transcoders?: boolean } } | undefined)?.features?.transcoders ?? false).toBe(false);
+  await page.goto('/#/streams');
+  await expect(page.getByRole('navigation', { name: 'Streams sections' })).toBeVisible();
+  await expect(tab).toHaveCount(0);
 });
 
 test('settings: an access backend keeps its secret when another field is edited', async ({ page }) => {

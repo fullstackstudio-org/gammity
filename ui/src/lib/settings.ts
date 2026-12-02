@@ -20,6 +20,7 @@ export type SectionKey =
   | 'alerts'
   | 'storage'
   | 'system'
+  | 'features'
   | 'optimize'
   | 'backup';
 
@@ -257,8 +258,23 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'settings', title: 'Update settings', only: ['update', 'update_check'] },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
           { path: 'settings', title: 'Transcoding hardware', only: ['ffmpeg_path', 'transcoding'] },
-          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.' },
+          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
           { path: 'settings', title: 'Performance', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
+        ],
+      },
+      {
+        key: 'features',
+        label: 'Features',
+        title: 'Features',
+        context: 'Optional parts of the dashboard. They are hidden until you switch them on.',
+        kind: 'form',
+        groups: [
+          {
+            path: 'ui',
+            title: 'Optional tabs',
+            intro: 'Multiplexes shows the Multiplexes tab under Streams (on by default). Transcoders adds the Transcoders tab, for shared transcoders that several streams use; transcoding inside a stream keeps working without it. A tab always shows while the config has a multiplex or a shared transcoder. Switching one only changes what the dashboard shows; no stream is touched.',
+            only: ['features'],
+          },
         ],
       },
       {

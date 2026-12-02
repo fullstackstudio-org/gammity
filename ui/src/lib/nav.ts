@@ -2,7 +2,7 @@
 // each section, the vertical sub-navigation of Settings and the old addresses that redirect.
 // Pure data and small helpers (no Svelte, no window), so the Playwright tests load this file too.
 
-import { SECTIONS, sectionOf, type Section, type SectionKey } from './settings';
+import { SECTIONS, sectionOf, type Section, type SectionKey } from './settings.ts';
 
 export type RailKey = 'overview' | 'streams' | 'dvb' | 'sessions' | 'epg' | 'mosaic' | 'logs' | 'cluster' | 'servers' | 'settings';
 
@@ -45,14 +45,45 @@ export interface NavTab {
   active: boolean;
 }
 
-/** Tabs of the Streams section: streams, multiplexes, transcoders and the media library. */
-export function streamsTabs(path: string): NavTab[] {
-  return [
-    { key: 'streams', label: 'Streams', href: '#/streams', active: path === '/streams' },
-    { key: 'multiplexes', label: 'Multiplexes', href: '#/multiplexes', active: path === '/multiplexes' },
-    { key: 'transcoders', label: 'Transcoders', href: '#/transcoders', active: path === '/transcoders' },
-    { key: 'media', label: 'Media', href: '#/media', active: path === '/media' },
-  ];
+/**
+ * Whether the Transcoders tab of the Streams section is listed: when `ui.features.transcoders`
+ * is on, or when the config already has a shared transcoder (so an existing setup keeps its tab).
+ * A missing `ui.features` (an older server) counts as off. The page itself stays reachable at
+ * `#/transcoders` either way.
+ */
+export function transcodersTabShown(config: unknown): boolean {
+  const cfg = config as { ui?: { features?: { transcoders?: boolean } }; transcoders?: unknown[] } | null | undefined;
+  if (!cfg) return false;
+  return cfg.ui?.features?.transcoders === true || (Array.isArray(cfg.transcoders) && cfg.transcoders.length > 0);
+}
+
+/**
+ * Whether the Multiplexes tab is listed: on unless `ui.features.multiplexes` is false, and always
+ * while the config has a multiplex. A missing `ui.features` (an older server) or a config that has
+ * not loaded yet counts as on. `#/multiplexes` stays reachable either way.
+ */
+export function multiplexesTabShown(config: unknown): boolean {
+  const cfg = config as { ui?: { features?: { multiplexes?: boolean } }; multiplexes?: unknown[] } | null | undefined;
+  if (!cfg) return true;
+  return cfg.ui?.features?.multiplexes !== false || (Array.isArray(cfg.multiplexes) && cfg.multiplexes.length > 0);
+}
+
+/**
+ * Tabs of the Streams section: streams, multiplexes, transcoders and the media library. The
+ * Transcoders tab is left out unless `showTranscoders` (see `transcodersTabShown`) and the
+ * Multiplexes tab when `showMultiplexes` is false (see `multiplexesTabShown`); each is always
+ * listed while its own page is open, so the page never has an active tab that is missing.
+ */
+export function streamsTabs(path: string, showTranscoders = false, showMultiplexes = true): NavTab[] {
+  const tabs: NavTab[] = [{ key: 'streams', label: 'Streams', href: '#/streams', active: path === '/streams' }];
+  if (showMultiplexes || path === '/multiplexes') {
+    tabs.push({ key: 'multiplexes', label: 'Multiplexes', href: '#/multiplexes', active: path === '/multiplexes' });
+  }
+  if (showTranscoders || path === '/transcoders') {
+    tabs.push({ key: 'transcoders', label: 'Transcoders', href: '#/transcoders', active: path === '/transcoders' });
+  }
+  tabs.push({ key: 'media', label: 'Media', href: '#/media', active: path === '/media' });
+  return tabs;
 }
 
 /** Tabs of the Sessions section: who is watching now, and the viewing statistics. */

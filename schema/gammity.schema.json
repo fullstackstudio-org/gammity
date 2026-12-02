@@ -12199,7 +12199,7 @@
               "type": "null"
             }
           ],
-          "description": "EPG for this stream."
+          "description": "Programme guide for this stream: the EPG source and channel whose programme data gammity\ninserts into the stream as EIT (present/following and schedule) and lists in XMLTV exports."
         },
         "id": {
           "description": "Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs.",
@@ -14451,12 +14451,33 @@
       "additionalProperties": false,
       "description": "Settings of the embedded dashboard.",
       "properties": {
+        "features": {
+          "$ref": "#/$defs/UiFeatures",
+          "description": "Optional dashboard features that are hidden until switched on. They only change what the\ndashboard shows; nothing here starts, stops or restarts a stream."
+        },
         "servers": {
           "description": "Other gammity instances the dashboard can switch to (server switcher in the top bar)\nand that the \"All servers\" page summarises. Each remote server must list the origin of\nthis dashboard in its `http.cors_origins`.",
           "items": {
             "$ref": "#/$defs/UiServer"
           },
           "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "UiFeatures": {
+      "additionalProperties": false,
+      "description": "Optional parts of the dashboard that can be switched on or off.",
+      "properties": {
+        "multiplexes": {
+          "default": true,
+          "description": "Show the Multiplexes tab under Streams. On by default. The tab stays visible while the\nconfig already has a multiplex, so turning this off never hides existing ones.",
+          "type": "boolean"
+        },
+        "transcoders": {
+          "default": false,
+          "description": "Show the Transcoders tab under Streams, for shared transcoders that several streams use.\nOff by default. Transcoding inside a stream works without it, and the tab stays visible\nwhile the config already has a shared transcoder, so existing setups lose nothing.",
+          "type": "boolean"
         }
       },
       "type": "object"

@@ -10,7 +10,7 @@
   import { auth } from '../lib/auth.svelte';
   import { live } from '../lib/live.svelte';
   import { router, streamHref, transcoderHref, transcodersHref } from '../lib/router.svelte';
-  import { streamsTabs } from '../lib/nav';
+  import { multiplexesTabShown, streamsTabs } from '../lib/nav';
   import { TranscodeEdit } from '../lib/transcode/edit.svelte';
   import { numberedId } from '../lib/ids';
   import { transcodeLive } from '../lib/transcode/live.svelte';
@@ -55,7 +55,7 @@
   const view = $derived(router.transcodersView);
   const caps = $derived(transcodeLive.caps);
 
-  const sectionTabs = $derived(streamsTabs('/transcoders'));
+  const sectionTabs = $derived(streamsTabs('/transcoders', true, multiplexesTabShown(live.configRaw)));
   const separate = $derived(separateOffered(caps));
   const separateNote = $derived(caps?.separate_streams?.note ?? null);
   const gpuIds = $derived((caps?.gpus ?? []).map((g) => g.id));

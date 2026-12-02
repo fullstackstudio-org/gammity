@@ -9,6 +9,13 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Settings, Features (`#/settings/features`, [docs/features.md](docs/features.md)): optional dashboard features that
+  are hidden until switched on, backed by the new `ui.features` config object. The first one is
+  `ui.features.transcoders`: the Transcoders tab under Streams is now hidden by default. It stays visible when the
+  config already has a shared transcoder (`transcoders`), and `#/transcoders` keeps working when visited directly.
+  Transcoding inside a stream is not affected. A second switch, `ui.features.multiplexes` (default on, stored only when
+  off), hides the Multiplexes tab the same way: it stays visible while the config has a multiplex. Both are
+  dashboard-only settings; changing them restarts nothing.
 - TLS certificates for the HTTP listeners, with their own docs page [docs/tls.md](docs/tls.md):
   - Upload in the dashboard (Settings, TLS) and through `POST /api/v1/tls/inspect` and `/tls/upload`: any number of
     files at once, each file and PEM block recognised (leaf, intermediates, full chain, root, PKCS#1, PKCS#8 and SEC1

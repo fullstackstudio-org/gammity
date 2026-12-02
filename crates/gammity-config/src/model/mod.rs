@@ -135,7 +135,7 @@ pub use transcode::{
     StreamTranscode, TranscodeFallback, TranscodeProfile, TranscodeRecord, Transcoder,
     TranscodingSettings, Video, VideoCodec, VideoEncode,
 };
-pub use ui::{UiConfig, UiServer};
+pub use ui::{UiConfig, UiFeatures, UiServer};
 
 /// The schema version this build understands.
 pub const SCHEMA_VERSION: u32 = 1;

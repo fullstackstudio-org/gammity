@@ -8,7 +8,8 @@
   // of the view: the header then shrinks to a section heading with its actions, without the
   // status pill, the tabs or the menu button.
   import { getContext, type Snippet } from 'svelte';
-  import { sessionsTabs, streamsTabs, type NavTab } from '../nav';
+  import { live } from '../live.svelte';
+  import { sessionsTabs, streamsTabs, multiplexesTabShown, transcodersTabShown, type NavTab } from '../nav';
   import { router } from '../router.svelte';
   import { servers } from '../servers.svelte';
   import { shell } from '../shell.svelte';
@@ -54,7 +55,7 @@
       case '/multiplexes':
       case '/transcoders':
       case '/media':
-        return { label: 'Streams sections', tabs: streamsTabs(router.path) };
+        return { label: 'Streams sections', tabs: streamsTabs(router.path, transcodersTabShown(live.configRaw), multiplexesTabShown(live.configRaw)) };
       case '/sessions':
         return { label: 'Sessions sections', tabs: sessionsTabs(router.sessionsTab) };
       default:

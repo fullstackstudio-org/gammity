@@ -20,11 +20,14 @@ test('navigation: the rail holds the sections, the tabs the pages, Overview is t
   // Every other page is a tab of its section.
   const tabs = (label: string) => page.getByRole('navigation', { name: label });
   await rail.getByRole('link', { name: 'Streams', exact: true }).click();
-  for (const name of ['Streams', 'Multiplexes', 'Transcoders']) {
+  for (const name of ['Streams', 'Multiplexes']) {
     await expect(tabs('Streams sections').getByRole('link', { name, exact: true })).toBeVisible();
   }
-  await tabs('Streams sections').getByRole('link', { name: 'Transcoders', exact: true }).click();
-  await expect(page).toHaveURL(/#\/transcoders$/);
+  // The Transcoders tab is a feature that is off by default (and this config has no shared transcoder),
+  // but the page itself is still reachable by address, and shows its tab while open.
+  await expect(tabs('Streams sections').getByRole('link', { name: 'Transcoders', exact: true })).toHaveCount(0);
+  await page.goto('/#/transcoders');
+  await expect(tabs('Streams sections').getByRole('link', { name: 'Transcoders', exact: true })).toBeVisible();
   await expect(rail.getByRole('link', { name: 'Streams', exact: true })).toHaveAttribute('aria-current', 'page');
 
   // The name of the page is the name of the rail item and of its tab (B5).

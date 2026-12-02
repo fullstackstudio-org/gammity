@@ -1,0 +1,41 @@
+# Features
+
+**Settings > Features** (`#/settings/features`) holds optional parts of the dashboard that are hidden until you
+switch them on. A feature only changes what the dashboard shows. It never starts, stops or restarts a stream, and
+saving it goes through the usual review dialog like any other setting.
+
+The switches are stored in the `ui.features` object of the config:
+
+```json
+{
+  "ui": {
+    "features": { "multiplexes": false, "transcoders": true }
+  }
+}
+```
+
+## Multiplexes tab
+
+`ui.features.multiplexes` (default `true`) shows the **Multiplexes** tab under Streams, where the multiplexes
+(several streams combined into one constant-bitrate MPTS, see [multiplex.md](multiplex.md)) are managed. Turn it off if
+you never build multiplexes and want a shorter tab bar. Because it is on by default, the config only stores it when it
+is `false`.
+
+- The tab is also shown while the config has at least one multiplex, so turning the switch off never hides existing
+  ones.
+- `#/multiplexes` still opens when you visit it directly, and its tab is listed while you are on it.
+
+## Transcoders tab
+
+`ui.features.transcoders` (default `false`) shows the **Transcoders** tab under Streams. That tab lists shared
+transcoders: a transcoder is defined once and several streams use it, with its profiles and what this machine's ffmpeg
+and GPUs can do (see [transcoding.md](transcoding.md) and the [dashboard](dashboard.md)).
+
+Most setups do not need it. Transcoding inside a stream (the Transcoding tab of the stream itself) works without the
+tab, so leave the switch off unless you manage shared transcoders.
+
+- The tab is also shown while the config already has at least one shared transcoder (`transcoders`), so an existing
+  setup does not lose access to it. The switch matters for setups without one, where it is how you start using them.
+- The page itself is never disabled: `#/transcoders` opens when you visit it directly, and its tab is listed while
+  you are on it.
+- A server older than this setting does not know `ui.features`; the dashboard then treats every feature as off.

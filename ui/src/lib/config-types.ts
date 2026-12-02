@@ -3894,7 +3894,8 @@ export interface Stream {
   dvr?: StreamDvr | null;
   /** Disabled streams are not started. */
   enabled?: boolean;
-  /** EPG for this stream. */
+  /** Programme guide for this stream: the EPG source and channel whose programme data gammity
+   * inserts into the stream as EIT (present/following and schedule) and lists in XMLTV exports. */
   epg?: StreamEpg | null;
   /** Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs. */
   id: string;
@@ -4558,10 +4559,24 @@ export type Tune = {
 
 /** Settings of the embedded dashboard. */
 export interface UiConfig {
+  /** Optional dashboard features that are hidden until switched on. They only change what the
+   * dashboard shows; nothing here starts, stops or restarts a stream. */
+  features?: UiFeatures;
   /** Other gammity instances the dashboard can switch to (server switcher in the top bar)
    * and that the "All servers" page summarises. Each remote server must list the origin of
    * this dashboard in its `http.cors_origins`. */
   servers?: UiServer[];
+}
+
+/** Optional parts of the dashboard that can be switched on or off. */
+export interface UiFeatures {
+  /** Show the Multiplexes tab under Streams. On by default. The tab stays visible while the
+   * config already has a multiplex, so turning this off never hides existing ones. */
+  multiplexes?: boolean;
+  /** Show the Transcoders tab under Streams, for shared transcoders that several streams use.
+   * Off by default. Transcoding inside a stream works without it, and the tab stays visible
+   * while the config already has a shared transcoder, so existing setups lose nothing. */
+  transcoders?: boolean;
 }
 
 /** One remote gammity instance. */

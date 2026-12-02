@@ -42,7 +42,7 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | Rail item | What it holds |
 | --- | --- |
 | Overview (start page) | What is off air or degraded now, and fleet health over the last hour. |
-| Streams | Tabs: Streams, Multiplexes, Transcoders, Media. |
+| Streams | Tabs: Streams, Multiplexes, Media, and Transcoders when it is switched on (see [features.md](features.md)). |
 | DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). Tabs: Adapters, Devices. |
 | Sessions | Tabs: Live (a summary bar with a chip per client, sessions grouped by client, by stream or listed flat, details per session, and closing one or several sessions after a confirmation; clients are named as in [known-clients.md](known-clients.md)), Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
@@ -316,7 +316,7 @@ Outputs, Access, Sessions, Analysis and Advanced; see [multiplex.md](multiplex.m
 
 ![The multiplexes](images/dashboard/multiplexes.png)
 
-The **Transcoders** tab has three views: the running transcoders of both ways of transcoding (state, pipeline, frames
+The **Transcoders** tab (hidden until it is switched on under Settings > Features, see [features.md](features.md)) has three views: the running transcoders of both ways of transcoding (state, pipeline, frames
 per second, speed, restarts, renditions and the streams they feed), the profiles, and what this machine's ffmpeg and
 GPUs can do. The **Kind** column says which way a row is: **Stream** (the stream itself is transcoded; the row is
 named after the stream and opens its Transcoding tab) or **Separate streams** (a transcoder with a stream per
@@ -356,8 +356,8 @@ category or tag, with a full-screen mode for a wall. Logs is the live server log
 ## Settings
 
 Settings has a vertical list of sections and one view per section: General, Network, TLS, Stream defaults, DVB & CAS,
-EPG, Access, Link & cluster, Alerts, Storage & DVR, System, Optimize and Backup & history. Every setting of the config is in
-exactly one of them (Optimize has none: it is a read-only report of how well the host is set up, see
+EPG, Access, Link & cluster, Alerts, Storage & DVR, System, Features, Optimize and Backup & history. Every setting of the config is in
+exactly one of them (Features is described in [features.md](features.md); Optimize has none: it is a read-only report of how well the host is set up, see
 [Optimize page](operations.md#optimize-page)). A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
 sits next to the setting it belongs to (the users in Access, the softcam state in DVB & CAS, the host in System). The
 save bar is a band at the bottom of the page with Revert and Save (review first); where the server can test what
