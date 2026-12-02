@@ -139,7 +139,7 @@
       </ul>
     </div>
   {/if}
-  {#if note}{@render note()}{/if}
+  {#if note}<div class="note-cap">{@render note()}</div>{/if}
   <!-- The one place that scrolls: the diff takes the height the dialog has left. -->
   <div class="fills diffarea" data-review-diff>
     {#if diff}{@render diff()}{:else}<DiffView {before} {after} label="Changes" flat />{/if}
@@ -157,6 +157,10 @@
     margin: 0;
     color: var(--muted);
     font-size: 14px;
+  }
+  .note-cap {
+    max-height: 20dvh;
+    overflow-y: auto;
   }
   .impact-cap {
     max-height: 24dvh;
@@ -202,6 +206,8 @@
     display: block;
   }
   .skipped {
+    max-height: 18dvh;
+    overflow-y: auto;
     padding: 8px 12px;
     font-size: 13.5px;
   }

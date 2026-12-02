@@ -90,9 +90,8 @@ test('Pin all defaults keeps a config with every EPG source type valid and lays 
   await expect(dialog.getByRole('group', { name: 'Changes' })).toBeVisible();
   // Valid: no problems, the button is on.
   await expect(dialog.getByRole('alert').filter({ hasText: /problem/ })).toHaveCount(0);
-  // Pinning writes what is already in force: no channel restarts, and the button does not say so.
-  await expect(dialog).toContainText('no channel restarts');
-  const confirm = dialog.getByRole('button', { name: /^Pin defaults$/ });
+  // The plan is the server's: the button names what saving does to the channels.
+  const confirm = dialog.getByRole('button', { name: /^Pin defaults/ });
   await expect(confirm).toBeEnabled();
 
   // One column: the dialog fits the window, the footer is on screen, and only the diff scrolls.
@@ -119,6 +118,11 @@ test('Pin all defaults keeps a config with every EPG source type valid and lays 
   expect(layout.preScrolls).toBe(false);
   expect(layout.diffHeight).toBeGreaterThan(300);
   await page.screenshot({ path: `${SHOT}/pin-dialog-long.png` });
+  // A short window: nothing is cut off, the footer stays on screen.
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const short = await dialog.evaluate((el) => ({ footer: el.querySelector('footer')?.getBoundingClientRect().bottom ?? 0, h: window.innerHeight }));
+  expect(short.footer).toBeLessThanOrEqual(short.h);
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   await confirm.click();
   await expect(page.getByText(/^Pinned \d+ defaults/)).toBeVisible();

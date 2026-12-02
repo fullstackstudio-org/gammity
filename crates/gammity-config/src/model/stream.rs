@@ -60,6 +60,7 @@ pub struct Stream {
     /// Redundancy between the inputs: overrides of `settings.failover` for this stream.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Backup>)]
+    #[schemars(extend("x-inherits" = true))]
     pub backup: Backup,
     /// Processing of the transport stream.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -83,6 +84,7 @@ pub struct Stream {
     /// never the stream. See `docs/quality.md`.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<StreamQuality>)]
+    #[schemars(extend("x-inherits" = true))]
     pub quality: StreamQuality,
     /// Outputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

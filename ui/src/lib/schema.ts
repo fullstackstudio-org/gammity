@@ -34,7 +34,11 @@ export interface Node {
    * config types; "Pin defaults" leaves such a setting out where it does not apply.
    */
   'x-applies-when'?: Record<string, string[]>;
-  /** Left out it means "as the setting above says" (the EPG settings of a stream follow `epg.defaults`), not the default: never pinned. */
+  /**
+   * Left out, it follows another layer (a profile, `settings.quality`, `settings.failover`,
+   * `epg.defaults`, the audio of the transcoder), so its default is not what it means: nothing in it
+   * or below it is pinned. Generated from the config types.
+   */
   'x-inherits'?: boolean;
   $defs?: Record<string, Node>;
 }

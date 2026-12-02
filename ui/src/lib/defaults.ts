@@ -203,7 +203,9 @@ export function pinDefaults(model: ShapeSource, node: Node, value: unknown, crea
     } else props = shape.node.properties;
     if (!props) return;
     for (const [key, child] of Object.entries(props)) {
-      if (SKIP_KEYS.has(key)) continue;
+      // What is left out follows another layer (a profile, `settings.quality`, `epg.defaults`):
+      // nothing in it or below it is pinned (`x-inherits` in the schema).
+      if (SKIP_KEYS.has(key) || child['x-inherits']) continue;
       const at = join(path, key);
       const here = section === '' ? key : section;
       const cur = obj[key];

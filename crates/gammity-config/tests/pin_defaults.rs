@@ -17,296 +17,7 @@ use serde_json::{Map, Value, json};
 
 mod support;
 
-/// Settings that are never pinned: identity and switches.
-const SKIP: &[&str] = &["id", "type", "enabled", "system", "$schema", "version"];
-/// Tag keys of tagged unions.
-const TAG_KEYS: &[&str] = &["type", "system"];
-/// Schema types the dashboard draws with a control of their own, not as a plain value.
-const SPECIAL: &[&str] = &[
-    "Secret",
-    "PidSelector",
-    "RtpMode",
-    "UnicablePosition",
-    "HlsVariant",
-    "Subtitles",
-    "TsSubtitles",
-    "Require2fa",
-];
-
-#[derive(Clone)]
-enum Kind {
-    Scalar,
-    Array(Value),
-    Map(Value),
-    Object,
-    Union(String, Vec<(String, Value)>),
-    Other,
-}
-
-struct Shape {
-    kind: Kind,
-    node: Value,
-    nullable: bool,
-}
-
-struct Schema {
-    root: Value,
-}
-
-impl Schema {
-    fn resolve(&self, node: &Value) -> (Value, Option<String>) {
-        let Some(r) = node.get("$ref").and_then(Value::as_str) else {
-            return (node.clone(), None);
-        };
-        let name = r.trim_start_matches("#/$defs/").to_owned();
-        let Some(target) = self.root["$defs"].get(&name) else {
-            return (node.clone(), None);
-        };
-        let mut merged = target.as_object().cloned().unwrap_or_default();
-        for (k, v) in node.as_object().unwrap() {
-            if k != "$ref" {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        (Value::Object(merged), Some(name))
-    }
-
-    fn shape(&self, input: &Value) -> Shape {
-        let (mut node, mut name) = self.resolve(input);
-        let mut nullable = false;
-        if let Some(any) = node.get("anyOf").and_then(Value::as_array) {
-            let rest: Vec<&Value> = any.iter().filter(|n| n["type"] != "null").collect();
-            if rest.len() + 1 == any.len() && rest.len() == 1 {
-                nullable = true;
-                let (inner, inner_name) = self.resolve(rest[0]);
-                let mut merged = inner.as_object().cloned().unwrap_or_default();
-                if let Some(d) = node.get("description") {
-                    merged.insert("description".into(), d.clone());
-                }
-                if let Some(d) = node.get("default") {
-                    merged.insert("default".into(), d.clone());
-                }
-                node = Value::Object(merged);
-                name = inner_name;
-            }
-        }
-        if let Some(types) = node.get("type").and_then(Value::as_array).cloned() {
-            let rest: Vec<Value> = types.iter().filter(|t| *t != "null").cloned().collect();
-            nullable = nullable || rest.len() != types.len();
-            if rest.len() == 1 {
-                node["type"] = rest[0].clone();
-            }
-        }
-        let special = name.as_deref().is_some_and(|n| SPECIAL.contains(&n));
-        let kind = if special {
-            Kind::Other
-        } else if node.get("enum").is_some() {
-            Kind::Scalar
-        } else if let Some(one) = node.get("oneOf").and_then(Value::as_array) {
-            if one.iter().all(|n| n.get("const").is_some()) {
-                Kind::Scalar
-            } else {
-                let tagged: Vec<Value> = one.iter().map(|n| self.resolve(n).0).collect();
-                let key = TAG_KEYS.iter().find(|k| {
-                    tagged.iter().all(|n| {
-                        n["properties"]
-                            .get(**k)
-                            .and_then(|p| p.get("const"))
-                            .is_some()
-                    })
-                });
-                match key {
-                    Some(k) => Kind::Union(
-                        (*k).to_owned(),
-                        tagged
-                            .iter()
-                            .map(|n| {
-                                (
-                                    n["properties"][*k]["const"].as_str().unwrap().to_owned(),
-                                    n.clone(),
-                                )
-                            })
-                            .collect(),
-                    ),
-                    None => Kind::Other,
-                }
-            }
-        } else if node.get("anyOf").is_some() {
-            Kind::Other
-        } else {
-            match node.get("type").and_then(Value::as_str) {
-                Some("string" | "integer" | "number" | "boolean") => Kind::Scalar,
-                Some("array") => Kind::Array(node.get("items").cloned().unwrap_or(json!({}))),
-                Some("object") => {
-                    if node.get("properties").is_some() {
-                        Kind::Object
-                    } else if let Some(a) =
-                        node.get("additionalProperties").filter(|a| a.is_object())
-                    {
-                        Kind::Map(a.clone())
-                    } else {
-                        Kind::Other
-                    }
-                }
-                _ => Kind::Other,
-            }
-        };
-        Shape {
-            kind,
-            node,
-            nullable,
-        }
-    }
-
-    /// The default of `child` when it is a plain value or a list of plain values.
-    fn writable(&self, child: &Value, key: &str) -> Option<Value> {
-        if SKIP.contains(&key) {
-            return None;
-        }
-        let shape = self.shape(child);
-        let def = shape.node.get("default")?;
-        match shape.kind {
-            Kind::Scalar if !def.is_object() && !def.is_null() => Some(def.clone()),
-            Kind::Array(_) => def
-                .as_array()
-                .filter(|a| !a.is_empty() && a.iter().all(|x| !x.is_object() && !x.is_array()))
-                .map(|_| def.clone()),
-            _ => None,
-        }
-    }
-
-    /// Whether `child` means something next to the values in `obj` (`x-applies-when`).
-    fn applies(&self, child: &Value, props: &Map<String, Value>, obj: &Map<String, Value>) -> bool {
-        // What is left out follows a profile or `epg.defaults`: not the default.
-        if child.get("x-inherits").is_some_and(|v| v == true) || !unset(obj.get("profile")) {
-            return false;
-        }
-        let Some(when) = child.get("x-applies-when").and_then(Value::as_object) else {
-            return true;
-        };
-        when.iter().all(|(tag_key, values)| {
-            let tag_default = props
-                .get(tag_key)
-                .and_then(|p| self.resolve(p).0.get("default").cloned());
-            let current = obj
-                .get(tag_key)
-                .cloned()
-                .or(tag_default)
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            // `*` stands for any value that is set: "only with a `url`".
-            values.as_array().is_some_and(|v| {
-                v.iter().any(|x| x == current.as_str())
-                    || (v.iter().any(|x| x == "*") && !unset(obj.get(tag_key)))
-            })
-        })
-    }
-}
-
-fn unset(v: Option<&Value>) -> bool {
-    matches!(v, None | Some(Value::Null)) || v.and_then(Value::as_str) == Some("")
-}
-
-/// Pins into every setting under `value`; returns the paths it wrote.
-fn pin(
-    schema: &Schema,
-    node: &Value,
-    value: &mut Value,
-    path: &str,
-    create: &[String],
-    single: bool,
-    out: &mut Vec<String>,
-) {
-    let shape = schema.shape(node);
-    match &shape.kind {
-        Kind::Array(item) => {
-            if let Value::Array(items) = value {
-                for (i, x) in items.iter_mut().enumerate() {
-                    pin(schema, item, x, &format!("{path}[{i}]"), create, false, out);
-                }
-            }
-        }
-        Kind::Map(item) => {
-            if let Value::Object(map) = value {
-                for (k, x) in map.iter_mut() {
-                    pin(schema, item, x, &format!("{path}.{k}"), create, false, out);
-                }
-            }
-        }
-        Kind::Object | Kind::Union(..) => {
-            let Value::Object(obj) = value else { return };
-            let props: Map<String, Value> = match &shape.kind {
-                Kind::Union(tag_key, variants) => {
-                    let tag = obj.get(tag_key).and_then(Value::as_str).unwrap_or_default();
-                    match variants.iter().find(|(t, _)| t == tag) {
-                        Some((_, n)) => n["properties"].as_object().cloned().unwrap_or_default(),
-                        None => return,
-                    }
-                }
-                _ => shape.node["properties"]
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            };
-            for (key, child) in &props {
-                if SKIP.contains(&key.as_str()) {
-                    continue;
-                }
-                let at = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                if unset(obj.get(key)) {
-                    if !schema.applies(child, &props, obj) {
-                        continue;
-                    }
-                    if let Some(def) = schema.writable(child, key) {
-                        if allowed(key, obj) {
-                            obj.insert(key.clone(), def);
-                            out.push(at);
-                        }
-                        continue;
-                    }
-                    let child_shape = schema.shape(child);
-                    // A section that is always there (`default: {}`), the file's own, not of a list entry.
-                    let always = if path.is_empty() {
-                        create.contains(key)
-                    } else {
-                        single
-                            && !child_shape.nullable
-                            && child_shape
-                                .node
-                                .get("default")
-                                .is_some_and(Value::is_object)
-                    };
-                    if always && matches!(child_shape.kind, Kind::Object) {
-                        let mut made = Value::Object(Map::new());
-                        let before = out.len();
-                        pin(schema, child, &mut made, &at, create, single, out);
-                        if out.len() > before {
-                            obj.insert(key.clone(), made);
-                        }
-                    }
-                    continue;
-                }
-                let cur = obj.get_mut(key).unwrap();
-                pin(schema, child, cur, &at, create, single, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// `cbr_buffer_ms` needs `cbr_kbps`; `gop_s` and `gop_frames` exclude each other.
-fn allowed(key: &str, obj: &Map<String, Value>) -> bool {
-    match key {
-        "cbr_buffer_ms" => !unset(obj.get("cbr_kbps")),
-        "gop_s" => unset(obj.get("gop_frames")),
-        "gop_frames" => unset(obj.get("gop_s")),
-        _ => true,
-    }
-}
+use gammity_config::pin::{Kind, Schema, pin_all};
 
 fn errors_of(config: &Value) -> BTreeSet<(String, String)> {
     let parsed =
@@ -316,31 +27,6 @@ fn errors_of(config: &Value) -> BTreeSet<(String, String)> {
         .filter(|i| i.severity == Severity::Error)
         .map(|i| (i.path, i.message))
         .collect()
-}
-
-/// Pins like "Pin all defaults" and returns what it wrote.
-fn pin_all(schema: &Schema, config: &mut Value) -> Vec<String> {
-    let create: Vec<String> = schema.root["properties"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(_, n)| {
-            let s = schema.shape(n);
-            matches!(s.kind, Kind::Object) && !s.nullable
-        })
-        .map(|(k, _)| k.clone())
-        .collect();
-    let mut out = Vec::new();
-    pin(
-        schema,
-        &schema.root.clone(),
-        config,
-        "",
-        &create,
-        true,
-        &mut out,
-    );
-    out
 }
 
 #[track_caller]
@@ -576,73 +262,75 @@ fn pin_all_writes_settings_update_api() {
     assert!(c["streams"][0].get("backup").is_none() && c["streams"][0].get("processing").is_none());
 }
 
-/// Pinning writes values equal to the defaults, so nothing that runs may change: the plan of a
-/// pinned config is empty (no stream restarts, no section, no process restart).
-#[track_caller]
-fn assert_pin_changes_nothing_at_runtime(name: &str, config: &Value) {
-    if let Some(message) = pin_runtime_change(name, config) {
-        panic!("{message}");
-    }
-}
-
-fn pin_runtime_change(name: &str, config: &Value) -> Option<String> {
-    let schema = Schema {
-        root: json_schema(),
-    };
-    let mut pinned = config.clone();
-    let written = pin_all(&schema, &mut pinned);
-    let before = parse_value(config).unwrap();
-    let after = parse_value(&pinned).unwrap();
-    let d = gammity_config::diff(&before, &after);
-    let changed: Vec<String> = d
-        .streams
-        .iter()
-        .filter(|s| s.change != gammity_config::StreamChange::Unchanged)
-        .map(|s| format!("stream {} {:?}", s.id, s.change))
-        .chain(
-            d.sections
-                .iter()
-                .map(|s| format!("section {:?} {:?} {:?}", s.section, s.action, s.fields)),
-        )
-        .chain(
-            d.multiplexes
-                .iter()
-                .filter(|m| m.change != gammity_config::MuxChange::Unchanged)
-                .map(|m| format!("mux {}", m.id)),
-        )
-        .chain(
-            d.adapters
-                .iter()
-                .map(|a| format!("adapter {} {:?}", a.id, a.change)),
-        )
-        .collect();
-    if !changed.is_empty() {
-        return Some(format!(
-            "{name}: pinning {} defaults would change what runs:\n  {}",
-            written.len(),
-            changed.join("\n  ")
-        ));
-    }
-    if !gammity_config::diff::restart_required(&before.settings, &after.settings).is_empty() {
-        return Some(format!("{name}: a process restart would be needed"));
-    }
-    None
-}
-
+/// Pinning must not change what the settings come to once every layer is resolved: a stream's
+/// quality over `settings.quality`, its backup over `settings.failover`, its EPG over `epg.defaults`.
 #[test]
-fn pinning_changes_nothing_that_runs() {
-    let problems: Vec<String> = examples()
-        .iter()
-        .filter_map(|(name, config)| pin_runtime_change(name, config))
-        .collect();
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+fn pinning_keeps_the_resolved_settings_of_every_layer() {
     let mut c = support::base();
-    for i in 0..30 {
-        c["streams"].as_array_mut().unwrap().push(json!({
-            "id": format!("many-{i}"),
-            "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.1", "port": 5000 + i }],
-            "outputs": [{ "id": "o", "type": "http_ts" }, { "id": "h", "type": "hls" }],
-        }));
+    c["settings"] = json!({
+        "quality": {
+            "enabled": true, "video": "full", "audio": "loudness",
+            "black": { "threshold": 0.2, "min_duration_s": 4.0 },
+            "freeze": { "min_duration_s": 9.0 },
+            "silence": { "threshold_db": -50.0 },
+            "loudness": { "target_lufs": -16.0, "tolerance_lu": 2.0 },
+        },
+        "failover": { "down_after_s": 9, "return_after_s": 99 },
+    });
+    c["epg"] = json!({
+        "sources": [{ "id": "x", "url": "https://example.com/g.xml" }],
+        "defaults": { "language": "deu", "schedule": false, "schedule_days": 9, "charset": "iso8859_1", "max_bitrate_kbps": 50 },
+    });
+    // Streams that override some fields and leave the rest to the layer above.
+    c["streams"][0]["quality"] =
+        json!({ "black": { "threshold": 0.1 }, "silence": { "min_duration_s": 7.0 } });
+    c["streams"][0]["backup"] = json!({ "down_after_s": 3 });
+    c["streams"][0]["epg"] = json!({ "source": "x", "channel": "c", "language": "eng" });
+    let mut second = c["streams"][0].clone();
+    second["id"] = json!("b");
+    second["quality"] = json!({ "enabled": true });
+    second["backup"] = json!({});
+    second["epg"] = json!({ "source": "x", "channel": "d" });
+    c["streams"].as_array_mut().unwrap().push(second);
+
+    let before = parse_value(&c).unwrap();
+    let mut pinned = c.clone();
+    let written = pin_all(
+        &Schema {
+            root: json_schema(),
+        },
+        &mut pinned,
+    );
+    assert!(written.len() > 20, "the pin did write: {}", written.len());
+    // Nothing below a layer that something else supplies is written.
+    for p in &written {
+        assert!(
+            !(p.starts_with("streams[") && (p.contains(".quality.") || p.contains(".backup.")))
+                && !p.starts_with("streams[0].epg.")
+                && !p.starts_with("streams[1].epg."),
+            "{p} is written into a setting that follows another layer"
+        );
     }
-    assert_pin_changes_nothing_at_runtime("many streams", &c);
+    let after = parse_value(&pinned).unwrap();
+    assert!(errors_of(&pinned).is_subset(&errors_of(&c)));
+    for (b, a) in before.streams.iter().zip(&after.streams) {
+        assert_eq!(
+            b.quality.resolve(&before.settings.quality),
+            a.quality.resolve(&after.settings.quality),
+            "resolved quality of {}",
+            b.id
+        );
+        assert_eq!(
+            b.backup.resolve(&before.settings.failover),
+            a.backup.resolve(&after.settings.failover),
+            "resolved backup of {}",
+            b.id
+        );
+        assert_eq!(
+            b.epg.as_ref().map(|e| e.resolve(&before.epg.defaults)),
+            a.epg.as_ref().map(|e| e.resolve(&after.epg.defaults)),
+            "resolved epg of {}",
+            b.id
+        );
+    }
 }

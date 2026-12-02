@@ -17,8 +17,6 @@
   const calm = $derived(!strong && !wide);
   const detail = $derived(plan.items.filter((i) => i.severity !== 'none'));
   const line = $derived.by(() => {
-    // An empty plan is a change of the file only (settings written down with their default, ...).
-    if (plan.severity === 'none' && plan.items.length === 0) return 'Nothing running changes: only the configuration file is updated, and no channel restarts.';
     if (plan.summary) return plan.summary;
     if (plan.severity === 'none') return 'Nothing running changes.';
     if (restarted.length === 0) return 'Applied live; no channel restarts.';

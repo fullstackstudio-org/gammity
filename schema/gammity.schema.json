@@ -492,7 +492,8 @@
               "type": "null"
             }
           ],
-          "description": "Loudness normalisation."
+          "description": "Loudness normalisation.",
+          "x-inherits": true
         },
         "sample_rate": {
           "default": 48000,
@@ -547,7 +548,8 @@
               "type": "null"
             }
           ],
-          "description": "How to encode it. Default: the `audio` of the transcoder."
+          "description": "How to encode it. Default: the `audio` of the transcoder.",
+          "x-inherits": true
         },
         "index": {
           "description": "Select the source track by its position among the audio tracks, from 0.",
@@ -10868,7 +10870,8 @@
               "type": "null"
             }
           ],
-          "description": "Audio of this rendition; replaces the `audio` of the transcoder."
+          "description": "Audio of this rendition; replaces the `audio` of the transcoder.",
+          "x-inherits": true
         },
         "id": {
           "description": "Rendition id, unique within the transcoder; `transcode` inputs name it. Lowercase letters,\ndigits, `_` and `-`.",
@@ -12074,7 +12077,8 @@
         "backup": {
           "$ref": "#/$defs/Backup",
           "default": {},
-          "description": "Redundancy between the inputs: overrides of `settings.failover` for this stream."
+          "description": "Redundancy between the inputs: overrides of `settings.failover` for this stream.",
+          "x-inherits": true
         },
         "category": {
           "description": "Category (group) of the stream in M3U playlists (`group-title`).",
@@ -12210,7 +12214,8 @@
         "quality": {
           "$ref": "#/$defs/StreamQuality",
           "default": {},
-          "description": "Picture and audio quality monitoring (black, frozen picture, silence, loudness):\noverrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,\nnever the stream. See `docs/quality.md`."
+          "description": "Picture and audio quality monitoring (black, frozen picture, silence, loudness):\noverrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,\nnever the stream. See `docs/quality.md`.",
+          "x-inherits": true
         },
         "scramble": {
           "anyOf": [
@@ -12656,7 +12661,8 @@
               "type": "null"
             }
           ],
-          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz."
+          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz.",
+          "x-inherits": true
         },
         "audio_tracks": {
           "description": "Explicit mapping of audio tracks. Default: every source track with `audio`.",
@@ -13458,7 +13464,8 @@
               "type": "null"
             }
           ],
-          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz."
+          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz.",
+          "x-inherits": true
         },
         "audio_tracks": {
           "description": "Explicit mapping of audio tracks. Default: every source track with `audio`.",
@@ -13679,7 +13686,8 @@
               "type": "null"
             }
           ],
-          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz."
+          "description": "Default audio encoding. Default: AAC 128 kbit/s at 48 kHz.",
+          "x-inherits": true
         },
         "audio_tracks": {
           "description": "Explicit mapping of audio tracks. Default: every source track with `audio`.",
@@ -14689,7 +14697,6 @@
         },
         "codec": {
           "$ref": "#/$defs/VideoCodec",
-          "default": "aac",
           "description": "Output codec."
         },
         "crf": {

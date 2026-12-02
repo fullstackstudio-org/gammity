@@ -370,10 +370,6 @@ impl ConfigDiff {
 /// Compares two configs. Pure: no I/O, no side effects.
 #[must_use]
 pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
-    // A setting written down with its default is no change ("Pin defaults"): nothing that runs
-    // restarts for it.
-    let settled = crate::canonical::settle(old, new);
-    let new = &settled;
     let sections = sections(old, new);
     let restart_all = sections
         .iter()
@@ -1033,9 +1029,6 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
 /// take effect after a process restart (`settings.threads`, bus sizes).
 #[must_use]
 pub fn restart_required(boot: &Settings, current: &Settings) -> Vec<String> {
-    if crate::canonical::same_property("settings", boot, current) {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     settings(boot, current, &mut out);
     out.into_iter()
@@ -1090,6 +1083,94 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].action, SectionAction::Live);
         assert_eq!(d.sections[0].fields, vec!["settings.quality"]);
+    }
+
+    /// A stream `a` with one file input; `input_extra` is written into the input.
+    fn with_input(input_extra: &str) -> Config {
+        config(
+            &format!(
+                r#"{{ "id": "a", "inputs": [{{ "type": "file", "id": "i", "path": "/x.ts" {input_extra} }}]{OUT_UDP} }}"#
+            ),
+            "",
+        )
+    }
+
+    // The comparison is strict: a setting is compared as written, so one that is left out is not
+    // the same as one written down with its default ("Pin defaults" may restart streams), and a
+    // change back to the default is a change like any other. Settings that merge with a layer
+    // above (quality, audio, EPG) make that the only safe rule.
+    #[test]
+    fn a_setting_written_down_with_its_default_is_a_change() {
+        let left_out = with_input("");
+        let written = with_input(r#", "timeout_s": 5"#);
+        assert_eq!(
+            changes(&diff(&left_out, &written)),
+            vec![("a", StreamChange::Restart)]
+        );
+    }
+
+    #[test]
+    fn changing_a_setting_to_its_default_is_a_change() {
+        let set = with_input(r#", "timeout_s": 9"#);
+        let left_out = with_input("");
+        let written = with_input(r#", "timeout_s": 5"#);
+        assert_eq!(
+            changes(&diff(&set, &left_out)),
+            vec![("a", StreamChange::Restart)]
+        );
+        assert_eq!(
+            changes(&diff(&set, &written)),
+            vec![("a", StreamChange::Restart)]
+        );
+    }
+
+    #[test]
+    fn one_setting_back_to_its_default_and_another_changed_is_a_change() {
+        let old = with_input(r#", "timeout_s": 9, "loop": false"#);
+        let new = with_input(r#", "timeout_s": 5, "loop": true"#);
+        assert_eq!(
+            changes(&diff(&old, &new)),
+            vec![("a", StreamChange::Restart)]
+        );
+        // Only the reverted one: still a change.
+        let reverted = with_input(r#", "timeout_s": 5, "loop": false"#);
+        assert_eq!(
+            changes(&diff(&old, &reverted)),
+            vec![("a", StreamChange::Restart)]
+        );
+    }
+
+    #[test]
+    fn secret_id_and_enabled_changes_are_changes() {
+        let srt = |pass: &str| {
+            config(
+                &format!(
+                    r#"{{ "id": "a", "inputs": [{{ "type": "srt", "id": "i", "mode": "listener", "port": 9000, "passphrase": "{pass}" }}]{OUT_UDP} }}"#
+                ),
+                "",
+            )
+        };
+        assert_eq!(
+            changes(&diff(&srt("0123456789"), &srt("9876543210"))),
+            vec![("a", StreamChange::Restart)]
+        );
+        let a = config(&stream("a", OUT_UDP), "");
+        let renamed = config(&stream("b", OUT_UDP), "");
+        assert_eq!(
+            changes(&diff(&a, &renamed)),
+            vec![("a", StreamChange::Remove), ("b", StreamChange::Add)]
+        );
+        let disabled = config(&stream("a", &format!(r#"{OUT_UDP}, "enabled": false"#)), "");
+        assert_eq!(
+            changes(&diff(&a, &disabled)),
+            vec![("a", StreamChange::Remove)]
+        );
+        // An input switched off restarts the stream; an output switched off only reconciles.
+        let off = with_input(r#", "enabled": false"#);
+        assert_eq!(
+            changes(&diff(&with_input(""), &off)),
+            vec![("a", StreamChange::Restart)]
+        );
     }
 
     #[test]

@@ -189,3 +189,40 @@ test('Pin all writes settings.update.api, also when the file has no settings sec
   pinDefaults(model, defs.Stream, stream);
   assert.equal(stream.processing, undefined);
 });
+
+test('nothing is pinned in a setting that follows another layer', () => {
+  const config: N = {
+    settings: { quality: { black: { threshold: 0.2 } } },
+    transcode_profiles: [{ id: 'p', audio: { codec: 'mp2' } }],
+    transcoders: [
+      {
+        id: 't',
+        source: 's',
+        profile: 'p',
+        audio: { bitrate_kbps: 192, loudness: { true_peak_db: -2 } },
+        audio_tracks: [{ language: 'eng', audio: { codec: 'aac' } }],
+        renditions: [{ id: 'r', video: 'copy', audio: { sample_rate: 48000 } }],
+      },
+    ],
+    streams: [
+      {
+        id: 's',
+        inputs: [],
+        outputs: [],
+        quality: { black: { threshold: 0.1 } },
+        backup: { down_after_s: 3 },
+        epg: { source: 'x', channel: 'c' },
+      },
+    ],
+  };
+  const pinned = pin(config);
+  for (const p of pinned) {
+    assert.ok(!/^streams\[\d+\]\.(quality|backup|epg)\./.test(p.path), p.path);
+    assert.ok(!/\.audio(\.|_tracks)/.test(p.path), p.path);
+    assert.ok(!/^transcoders\[0\]\.(hw|device|decode|deinterlace|gop_s|on_full|subtitles|data)$/.test(p.path), `${p.path}: a transcoder with a profile takes it from the profile`);
+  }
+  // The global layer itself is pinned.
+  assert.ok(pinned.some((p) => p.path === 'settings.quality.keyframe_interval_s'));
+  assert.deepEqual(config.streams[0].quality, { black: { threshold: 0.1 } });
+  assert.deepEqual(config.transcoders[0].renditions[0].audio, { sample_rate: 48000 });
+});

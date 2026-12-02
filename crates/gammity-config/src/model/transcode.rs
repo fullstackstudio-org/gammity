@@ -464,7 +464,6 @@ pub enum Video {
 #[serde(deny_unknown_fields)]
 pub struct VideoEncode {
     /// Output codec.
-    #[schemars(extend("default" = "aac"))]
     pub codec: VideoCodec,
     /// Width in pixels (even). Omit one of `width` and `height` to keep the aspect ratio;
     /// omit both to keep the source size.
@@ -718,6 +717,7 @@ pub struct AudioProfile {
     pub volume: Option<f64>,
     /// Loudness normalisation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-inherits" = true))]
     pub loudness: Option<AudioLoudness>,
     /// Turn every channel of the track into its own mono track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -759,6 +759,7 @@ pub struct AudioTrack {
     pub out_language: Option<String>,
     /// How to encode it. Default: the `audio` of the transcoder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-inherits" = true))]
     pub audio: Option<AudioProfile>,
 }
 
@@ -773,6 +774,7 @@ pub struct Rendition {
     pub video: Video,
     /// Audio of this rendition; replaces the `audio` of the transcoder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-inherits" = true))]
     pub audio: Option<AudioProfile>,
 }
 
@@ -838,6 +840,7 @@ macro_rules! transcode_params {
             pub on_full: Option<OnFull>,
             /// Default audio encoding. Default: AAC 128 kbit/s at 48 kHz.
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[schemars(extend("x-inherits" = true))]
             pub audio: Option<AudioProfile>,
             /// Explicit mapping of audio tracks. Default: every source track with `audio`.
             #[serde(default, skip_serializing_if = "Vec::is_empty")]

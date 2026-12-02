@@ -98,7 +98,8 @@
     flex: 1 1 auto;
     min-height: 0;
     max-height: none;
-    overflow: hidden;
+    /* Only a window too short for everything scrolls the body; normally the child that fills does. */
+    overflow-y: auto;
   }
   .modal.fill header,
   .modal.fill footer {
