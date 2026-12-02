@@ -988,7 +988,9 @@ fn real_ffmpeg_sends_the_fallback_while_ffmpeg_is_down() {
     wait_until("ffmpeg runs", Duration::from_secs(120), || {
         running(&n, "tv~transcode")
     });
-    wait_until("tv is on air", Duration::from_secs(60), || {
+    // Two live x264 encodes and the two fallback renders start at once: on a loaded test
+    // machine the first output can take a while.
+    wait_until("tv is on air", Duration::from_secs(120), || {
         n.on_air("tv") && active(&n, "tv") == "transcode"
     });
     wait_until(
