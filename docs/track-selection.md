@@ -108,7 +108,9 @@ The keys are lower case (`tracks`, `alang`). When a key is given twice, the firs
 not a selection and the caller gets the whole programme, as before.
 
 - A malformed selection is refused **during the handshake** with SRT reject code `1400` (bad request); the caller
-  sees the connection refused and gammity logs the reason. The caller never receives data.
+  sees the connection refused and gammity logs the reason (at most one warning per 10 seconds, since some
+  callers, `srt-live-transmit` among them, retry a refused connection many times a second). The caller never
+  receives data.
 - A caller with a selection gets its own filter: the PAT and PMT are rewritten for it and the continuity counters
   stay continuous. Its media starts with the next PAT and PMT of the stream (they repeat several times a second).
   Callers without a selection share the output's packets as before, at no extra cost.

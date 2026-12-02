@@ -68,6 +68,8 @@ const TICK: Duration = Duration::from_secs(1);
 pub const MAX_PENDING: usize = 64;
 /// Longest wait for an access decision (backends time out well before this).
 const MAX_DECISION_WAIT: Duration = Duration::from_secs(65);
+/// Shortest time between two warnings about callers refused for a malformed selection.
+const BAD_SELECTION_LOG_EVERY: Duration = Duration::from_secs(10);
 /// SRT reject code of a malformed track selection in the stream id (`SRT_REJX_BAD_REQUEST`).
 pub const REJECT_BAD_REQUEST: i32 = 1400;
 
@@ -518,6 +520,10 @@ impl SrtOutputTask {
         let stats = Arc::clone(&self.factory.stats);
         let log_stream = Arc::clone(&self.factory.log_stream);
         let output = self.factory.output.clone();
+        // Callers retry a refused connect many times a second: one warning per
+        // [`BAD_SELECTION_LOG_EVERY`], the rest at debug level (all are counted).
+        let started = Instant::now();
+        let last_warn = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
         Arc::new(move |info: &HandshakeInfo<'_>| {
             let Some(raw) = info.stream_id else {
                 return Handshake::Accept { passphrase: None };
@@ -528,7 +534,16 @@ impl SrtOutputTask {
                     stats.rejected.inc();
                     stats.bad_selections.inc();
                     let peer = info.peer.map_or_else(|| "?".to_owned(), |p| p.to_string());
-                    tracing::warn!(stream = %log_stream, output = %output, "SRT caller {peer} refused: {e} in its stream id (reject code {REJECT_BAD_REQUEST})");
+                    let now = started.elapsed().as_secs();
+                    let last = last_warn.load(std::sync::atomic::Ordering::Relaxed);
+                    let warn = last == u64::MAX
+                        || now.saturating_sub(last) >= BAD_SELECTION_LOG_EVERY.as_secs();
+                    if warn {
+                        last_warn.store(now, std::sync::atomic::Ordering::Relaxed);
+                        tracing::warn!(stream = %log_stream, output = %output, "SRT caller {peer} refused: {e} in its stream id (reject code {REJECT_BAD_REQUEST})");
+                    } else {
+                        tracing::debug!(stream = %log_stream, output = %output, "SRT caller {peer} refused: {e} in its stream id (reject code {REJECT_BAD_REQUEST})");
+                    }
                     Handshake::Reject(REJECT_BAD_REQUEST)
                 }
             }
