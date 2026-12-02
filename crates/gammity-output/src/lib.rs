@@ -55,6 +55,7 @@ pub(crate) mod push;
 pub mod quality;
 mod rtmp;
 mod rtp;
+mod rtsp;
 mod sap;
 mod segmented;
 mod srt;
@@ -98,9 +99,15 @@ pub use push::{PushRegistry, PushStats, PushStatus};
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
+pub use rtsp::{
+    RtspListenerStatus, RtspOutputFactory, RtspOutputStats, RtspPlayInfo, RtspRegistry, RtspServer,
+    RtspServerConfig, RtspServerListener,
+};
 pub use segmented::{ClientSessions, KnownClient, SegmentAdmission, SegmentClient};
 pub use srt::{SrtOutputFactory, SrtOutputStats};
 pub use sync::{Ladder, Numbered, SegmentSync, SyncCursor};
+/// The TLS acceptor of an RTSPS listener ([`RtspServerListener::tls`]).
+pub use tokio_rustls::TlsAcceptor as RtspTlsAcceptor;
 pub use udp::{UdpOutputFactory, UdpOutputStats, warn_without_kernel_pacing};
 
 /// Errors when building an output factory from configuration.
@@ -206,6 +213,7 @@ pub fn factory_for_mux(
         Output::Icecast(_) => Err(OutputBuildError::Unsupported("icecast on a multiplex")),
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
         Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
+        Output::Rtsp(_) => Err(OutputBuildError::Unsupported("rtsp on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
         Output::HttpPush(_) => Err(OutputBuildError::Unsupported("http_push on a multiplex")),
         Output::Link(_) => Err(OutputBuildError::Unsupported("link on a multiplex")),
@@ -278,6 +286,12 @@ fn plain_factory(
             RtmpOutputFactory::new(stream_id, o)?
                 .with_play(play.rtmp().clone(), play.sessions().clone()),
         )),
+        Output::Rtsp(o) => Ok(Arc::new(RtspOutputFactory::new(
+            stream_id,
+            o,
+            play.rtsp().clone(),
+            play.sessions().clone(),
+        )?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
         Output::HttpPush(o) => Ok(Arc::new(HttpPushFactory::new(stream_id, o, play)?)),
         // The link output runs no task (the gammity API serves its peers); the engine never

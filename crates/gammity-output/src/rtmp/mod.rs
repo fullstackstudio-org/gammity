@@ -25,7 +25,7 @@
 //! Both modes convert with the same [`convert::Converter`] (one tag builder); with
 //! `ad_markers` it also turns SCTE-35 cues into `onCuePoint` data messages.
 
-mod convert;
+pub(crate) mod convert;
 mod play;
 
 use std::sync::{Arc, Mutex};

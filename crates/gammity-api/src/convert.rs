@@ -668,6 +668,11 @@ pub fn target_of(config: &Value) -> Option<String> {
             let scheme = if rtp { "rtp" } else { "udp" };
             Some(format!("{scheme}://{}", host_port(addr, port)))
         }
+        // The `rtsp` output has no url (players come to the RTSP server); the input has one.
+        "rtsp" if config.get("url").is_none() => Some(match str_of(config, "name") {
+            Some(name) => format!("rtsp path {name}"),
+            None => "rtsp path".to_owned(),
+        }),
         "http" | "hls" | "rtsp" | "http_push" => str_of(config, "url").map(redact_url),
         // A stream name may be the key of the server: only the server and the application.
         "rtmp" if str_of(config, "mode") == Some("listener") => {

@@ -65,6 +65,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
+| `rtsp` | `restart_rtsp_server`: the RTSP server restarts with the new settings; its players are disconnected and reconnect, the streams keep running | `wide` with RTSP outputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
 | `streams[].dvr` (added, removed or changed) | `reconcile_outputs`: only the recorder of the stream (the output `dvr`) starts, stops or restarts; the stream and its viewers are not affected, and a restart starts a new archive file | `local` |
@@ -696,8 +697,11 @@ https://tv.example.net/embed/news?tracks=a2           the player, with the secon
   copy per selection.
 - **RTMP play refuses a selection**: a player that asks for `tracks` or `alang` (or sends a malformed value) gets
   an `onStatus` error and no stream, never all the tracks. RTMP carries one video and one audio track from a
-  conversion that every player shares, so a per-player selection would need a conversion per selection (planned
-  with the RTSP play; until then use HTTP-TS or HLS for a selection).
+  conversion that every player shares, so a per-player selection would need a conversion per selection (use RTSP,
+  HTTP-TS or HLS for a selection).
+- **RTSP play** ([rtsp.md](rtsp.md#playback-the-rtsp-output)) honours a selection per player with the same syntax and
+  counting: the SDP describes exactly the named tracks that RTSP can carry (the first video stream, AAC and Opus
+  audio). A selection that names none of those gets `404`, a malformed one `400`.
 
 ## "No signal" slate: the `image` input
 

@@ -9410,6 +9410,92 @@
         },
         {
           "additionalProperties": false,
+          "description": "RTSP playback from the RTSP server of gammity (`rtsp.listeners`).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous players. Default: unlimited.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "The path of the stream on the RTSP server: `rtsp://host:port/<name>`. Default: the\nstream id. Letters, digits, `.`, `_` and `-`; unique over all RTSP outputs.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for players of this output; replaces the stream's `play` and\n`auth.play`. `allow` and `backend` apply (`require: \"user\"` cannot be met: there is no\ndashboard login over RTSP). The backend gets the token from `?token=` in the URL, a\nuser name and password from `?user=&password=` or from RTSP Basic authentication."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` serves players only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
+            },
+            "type": {
+              "const": "rtsp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A DVB modulator card (experimental, see `docs/modulators.md`).",
           "properties": {
             "attenuation_db": {
@@ -10924,6 +11010,83 @@
       ],
       "default": "auto",
       "description": "`\"auto\"` detects RTP, `true` always expects RTP, `false` never."
+    },
+    "RtspConfig": {
+      "additionalProperties": false,
+      "description": "The RTSP server. Off until `listeners` has an entry.",
+      "properties": {
+        "listeners": {
+          "description": "Addresses the server accepts players on, for example `0.0.0.0:8554`.",
+          "items": {
+            "$ref": "#/$defs/RtspListener"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 256,
+          "description": "Most connections at the same time over all listeners.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_connections_per_ip": {
+          "default": 16,
+          "description": "Most connections at the same time from one client address.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "session_timeout_s": {
+          "default": 60,
+          "description": "Seconds a session lives without a request or an RTCP report from the player; the\nserver announces it in the `Session` header.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "udp_port_max": {
+          "default": 30999,
+          "description": "Last UDP port of that pool.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1025,
+          "type": "integer"
+        },
+        "udp_port_min": {
+          "default": 30000,
+          "description": "First UDP port of the pool the server sends RTP over UDP from (one even/odd pair per\ntrack of a player that asks for UDP).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1024,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RtspListener": {
+      "additionalProperties": false,
+      "description": "One RTSP listener.",
+      "properties": {
+        "bind": {
+          "description": "Address and port to bind, for example `0.0.0.0:8554` (554 is the standard port and\nneeds privileges).",
+          "type": "string"
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TLS certificate and key: the listener speaks RTSPS (`rtsps://`, media interleaved in\nthe TLS connection). Without it, plain RTSP."
+        }
+      },
+      "required": [
+        "bind"
+      ],
+      "type": "object"
     },
     "RtspTracks": {
       "description": "Which media of an RTSP session to receive.",
@@ -14915,6 +15078,11 @@
       "$ref": "#/$defs/RtmpConfig",
       "default": {},
       "description": "The RTMP server that publishers connect to (inputs of type `rtmp`, mode `listener`)."
+    },
+    "rtsp": {
+      "$ref": "#/$defs/RtspConfig",
+      "default": {},
+      "description": "The RTSP playback server that players connect to (outputs of type `rtsp`)."
     },
     "settings": {
       "$ref": "#/$defs/Settings",

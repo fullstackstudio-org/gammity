@@ -20,6 +20,7 @@ mod pid;
 mod push;
 mod quality;
 mod rtmp;
+mod rtsp;
 mod settings;
 mod stream;
 mod t2mi;
@@ -109,6 +110,7 @@ pub use quality::{
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
 };
 pub use rtmp::{RtmpConfig, RtmpListener};
+pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
     AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
     LogLevel, Logging, NetSettings, Playlist, PlaylistOutput, SessionStats, Settings,
@@ -205,6 +207,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<RtmpConfig>)]
     pub rtmp: RtmpConfig,
+    /// The RTSP playback server that players connect to (outputs of type `rtsp`).
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<RtspConfig>)]
+    pub rtsp: RtspConfig,
     /// Transcoders: one ffmpeg process each that turns a stream into a ladder of renditions
     /// (inputs of type `transcode` make a rendition a stream).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -247,6 +253,7 @@ impl Default for Config {
             multiplexes: Vec::new(),
             ui: UiConfig::default(),
             rtmp: RtmpConfig::default(),
+            rtsp: RtspConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
             cluster: None,

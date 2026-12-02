@@ -50,6 +50,7 @@ fn store(addr: SocketAddr) -> ConfigStore {
                 {{ "type": "http", "id": "php", "url": "http://{addr}/check", "cache_s": 0 }},
                 {{ "type": "static", "id": "list",
                    "tokens": [{{ "token": "tok-tv", "streams": ["tv"] }}] }} ] }},
+              "rtsp": {{ "listeners": [{{ "bind": "127.0.0.1:18554" }}] }},
               "streams": [
                 {{ "id": "tv", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.1.1", "port": 5000 }}],
                    "transcode": {{ "renditions": {renditions} }},
@@ -57,6 +58,8 @@ fn store(addr: SocketAddr) -> ConfigStore {
                    "outputs": [
                      {{ "type": "http_ts", "id": "play" }},
                      {{ "type": "http_ts", "id": "sdts", "rendition": "sd",
+                        "play": {{ "allow": ["10.0.0.0/8"] }} }},
+                     {{ "type": "rtsp", "id": "sdrtsp", "rendition": "sd", "name": "tv-sd",
                         "play": {{ "allow": ["10.0.0.0/8"] }} }},
                      {{ "type": "hls", "id": "hls" }} ] }},
                 {{ "id": "radio", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.1.2", "port": 5000 }}],
@@ -105,6 +108,15 @@ async fn parts_are_decided_as_their_parent_stream() {
     let d = decider
         .decide(&request("tv~sd", "sdts", "10.1.1.1", Some("tok-tv")))
         .await;
+    assert!(d.allow, "{:?}", d.reason);
+    // The same for an RTSP player of an output bound to the rendition (task 16.5).
+    let rtsp = |ip: &str| {
+        let mut r = request("tv~sd", "sdrtsp", ip, None);
+        r.protocol = AccessProtocol::Rtsp;
+        r
+    };
+    assert!(!decider.decide(&rtsp("203.0.113.9")).await.allow);
+    let d = decider.decide(&rtsp("10.1.1.1")).await;
     assert!(d.allow, "{:?}", d.reason);
 
     // The HTTP backend never sees an internal id.

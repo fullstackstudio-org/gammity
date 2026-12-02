@@ -2025,3 +2025,49 @@ fn stable_mode_is_checked() {
     udp["streams"][0]["inputs"][1]["enabled"] = json!(false);
     assert!(warnings(&udp).is_empty());
 }
+
+#[test]
+fn rtsp_outputs_need_the_server_and_unique_path_names() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"] = json!([{ "type": "rtsp", "id": "r" }]);
+    assert_error(&c, "streams[0].outputs[0].type", "rtsp.listeners");
+    c["rtsp"] = json!({ "listeners": [{ "bind": "127.0.0.1:8554" }] });
+    assert_valid(&c);
+    stream(&mut c, 0)["outputs"] = json!([
+        { "type": "rtsp", "id": "a", "name": "tv" },
+        { "type": "rtsp", "id": "b", "name": "tv" }
+    ]);
+    assert_error(&c, "streams[0].outputs[1].name", "already used");
+    stream(&mut c, 0)["outputs"] = json!([{ "type": "rtsp", "id": "a", "name": "a/b" }]);
+    assert_error(&c, "streams[0].outputs[0].name", "letters, digits");
+    stream(&mut c, 0)["outputs"] =
+        json!([{ "type": "rtsp", "id": "a", "play": { "require": "user" } }]);
+    assert_error(
+        &c,
+        "streams[0].outputs[0].play.require",
+        "no dashboard login",
+    );
+}
+
+#[test]
+fn the_rtsp_server_settings_are_checked() {
+    let mut c = base();
+    c["rtsp"] = json!({ "listeners": [{ "bind": "127.0.0.1:8554" }],
+                        "udp_port_min": 30000, "udp_port_max": 30001 });
+    assert_error(&c, "rtsp.udp_port_max", "at least 4 ports");
+    c["rtsp"] = json!({ "listeners": [{ "bind": "127.0.0.1:8554" }], "session_timeout_s": 5 });
+    assert_error(&c, "rtsp.session_timeout_s", "10 to 3600");
+    c["rtsp"] = json!({ "listeners": [{ "bind": "127.0.0.1:8554" }, { "bind": "0.0.0.0:8554" }] });
+    assert_error(
+        &c,
+        "rtsp.listeners[1].bind",
+        "conflicts with rtsp.listeners[0]",
+    );
+    c["rtsp"] = json!({ "listeners": [{ "bind": "127.0.0.1:1935" }] });
+    c["rtmp"] = json!({ "listeners": [{ "bind": "127.0.0.1:1935" }] });
+    assert_error(
+        &c,
+        "rtsp.listeners[0].bind",
+        "conflicts with rtmp.listeners[0]",
+    );
+}

@@ -6,11 +6,11 @@
 import type { CfgStream } from './streamcfg';
 import { partIdOf, renditionIds } from './transcode/inline.ts';
 
-export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'push';
+export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'rtsp' | 'push';
 
 export interface PlayUrl {
   group: PlayGroup;
-  /** Protocol badge: `Player` (the embeddable page), `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `UDP`, `RTP`. */
+  /** Protocol badge: `Player` (the embeddable page), `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `RTSP`, `RTSPS`, `UDP`, `RTP`. */
   protocol: string;
   /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
   output: string;
@@ -22,6 +22,7 @@ export const GROUP_TITLE: Record<PlayGroup, string> = {
   web: 'Playback over HTTP',
   srt: 'Playback over SRT',
   rtmp: 'Playback over RTMP',
+  rtsp: 'Playback over RTSP',
   push: 'Sent to a destination',
 };
 
@@ -129,6 +130,23 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
           protocol: scheme === 'rtmps' ? 'RTMPS' : 'RTMP',
           output: o.id,
           url: `${scheme}://${host}${port && !standard ? `:${port}` : ''}/${rtmp?.app || 'live'}/${str('name') ?? part}`,
+          enabled,
+        });
+        break;
+      }
+      case 'rtsp': {
+        const rtsp = (config as { rtsp?: { listeners?: Listener[] } } | null)?.rtsp;
+        const listener = rtsp?.listeners?.[0];
+        if (!listener?.bind) break;
+        const scheme = listener.tls ? 'rtsps' : 'rtsp';
+        const port = portOf(listener.bind);
+        const standard = (scheme === 'rtsp' && port === 554) || (scheme === 'rtsps' && port === 322);
+        const host = here.hostname.includes(':') ? `[${here.hostname}]` : here.hostname;
+        out.push({
+          group: 'rtsp',
+          protocol: scheme === 'rtsps' ? 'RTSPS' : 'RTSP',
+          output: o.id,
+          url: `${scheme}://${host}${port && !standard ? `:${port}` : ''}/${str('name') ?? stream.id}`,
           enabled,
         });
         break;

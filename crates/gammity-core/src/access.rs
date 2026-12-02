@@ -54,6 +54,11 @@ pub enum AccessProtocol {
     /// Its credentials come from the query of the stream name, which fills
     /// [`AccessRequest::query`] and [`AccessRequest::token`].
     Rtmp,
+    /// RTSP or RTSPS client playing an `rtsp` output (`rtsp://host/<name>?token=..`). Its
+    /// credentials come from the query of the URL and from RTSP Basic authentication (sent
+    /// on as `user` and `password` query parameters), which fill [`AccessRequest::query`]
+    /// and [`AccessRequest::token`].
+    Rtsp,
     /// A client fetching an XMLTV export (`/epg/{id}.xml`). The request's stream is the
     /// fixed name `epg` (so a play token signed for `epg` opens every export) and its output
     /// is the export id.
@@ -62,7 +67,7 @@ pub enum AccessProtocol {
 
 impl AccessProtocol {
     /// Stable lowercase name (`http_ts`, `hls`, `dash`, `icecast`, `srt`, `srt_publish`,
-    /// `rtmp_publish`, `rtmp`, `epg`).
+    /// `rtmp_publish`, `rtmp`, `rtsp`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -74,6 +79,7 @@ impl AccessProtocol {
             Self::SrtPublish => "srt_publish",
             Self::RtmpPublish => "rtmp_publish",
             Self::Rtmp => "rtmp",
+            Self::Rtsp => "rtsp",
             Self::Epg => "epg",
         }
     }
@@ -88,11 +94,11 @@ impl AccessProtocol {
     }
 
     /// Whether the client's credentials arrive as URL query parameters (percent-encoded in
-    /// [`AccessRequest::query`]): HTTP clients, RTMP publishers (the stream key's query) and
-    /// RTMP play clients (the stream name's query).
+    /// [`AccessRequest::query`]): HTTP clients, RTMP publishers (the stream key's query),
+    /// RTMP play clients (the stream name's query) and RTSP clients (the URL's query).
     #[must_use]
     pub fn has_query(self) -> bool {
-        self.is_http() || matches!(self, Self::RtmpPublish | Self::Rtmp)
+        self.is_http() || matches!(self, Self::RtmpPublish | Self::Rtmp | Self::Rtsp)
     }
 
     /// Whether the client publishes to an input rather than receiving a stream.
@@ -466,6 +472,7 @@ impl AccessGate {
                     | AccessProtocol::Icecast
                     | AccessProtocol::Srt
                     | AccessProtocol::Rtmp
+                    | AccessProtocol::Rtsp
             )
             && let Some(hook) = (**self.demand.load()).clone()
         {

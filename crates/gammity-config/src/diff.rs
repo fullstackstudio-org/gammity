@@ -34,7 +34,8 @@
 //! is [`StreamChange::UpdateMeta`] (unless other outputs changed as well).
 //!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
-//! publishers reconnect, streams keep running.
+//! publishers reconnect, streams keep running. `rtsp` likewise restarts only the RTSP server
+//! ([`SectionAction::RestartRtspServer`]): its players reconnect.
 //!
 //! `transcoders`, `transcode_profiles` and `settings.transcoding` are applied live as far as the
 //! config goes (the process supervision is the transcoder manager's); a changed `transcode` input
@@ -191,6 +192,8 @@ pub enum Section {
     Cas,
     /// `rtmp`.
     Rtmp,
+    /// `rtsp`.
+    Rtsp,
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
@@ -221,6 +224,7 @@ impl Section {
             Self::Softcam => "softcam",
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
+            Self::Rtsp => "rtsp",
             Self::Transcoders => "transcoders",
             Self::Cluster => "cluster",
             Self::Link => "link",
@@ -253,6 +257,9 @@ pub enum SectionAction {
     /// The RTMP server restarts with the new settings: connected publishers are
     /// disconnected and reconnect; streams do not restart.
     RestartRtmpServer,
+    /// The RTSP server restarts with the new settings: its players are disconnected and
+    /// reconnect; streams do not restart.
+    RestartRtspServer,
 }
 
 impl SectionAction {
@@ -268,6 +275,7 @@ impl SectionAction {
             Self::ReconnectCam => "reconnect_cam",
             Self::ReconnectCas => "reconnect_cas",
             Self::RestartRtmpServer => "restart_rtmp_server",
+            Self::RestartRtspServer => "restart_rtsp_server",
         }
     }
 }
@@ -611,6 +619,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         Section::Rtmp,
         old.rtmp != new.rtmp,
         SectionAction::RestartRtmpServer,
+    );
+    whole(
+        Section::Rtsp,
+        old.rtsp != new.rtsp,
+        SectionAction::RestartRtspServer,
     );
     whole(Section::Link, old.link != new.link, SectionAction::Live);
     let providers = changed_providers(old, new)
@@ -1549,6 +1562,22 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Rtmp);
         assert_eq!(d.sections[0].fields, vec!["rtmp"]);
+    }
+
+    #[test]
+    fn rtsp_changes_restart_only_the_rtsp_server() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""rtsp": { "listeners": [{ "bind": "127.0.0.1:18554" }] },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert!(d.needs(SectionAction::RestartRtspServer));
+        assert!(!d.needs(SectionAction::RestartStreams));
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Rtsp);
+        assert_eq!(d.sections[0].fields, vec!["rtsp"]);
     }
 
     #[test]

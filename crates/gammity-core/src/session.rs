@@ -113,6 +113,8 @@ pub enum SessionProtocol {
     Rtmp,
     /// Audio over HTTP with ICY metadata (Icecast/SHOUTcast listeners).
     Icecast,
+    /// RTSP or RTSPS client of an `rtsp` output.
+    Rtsp,
 }
 
 impl SessionProtocol {
@@ -126,6 +128,7 @@ impl SessionProtocol {
             Self::Srt => "srt",
             Self::Rtmp => "rtmp",
             Self::Icecast => "icecast",
+            Self::Rtsp => "rtsp",
         }
     }
 }

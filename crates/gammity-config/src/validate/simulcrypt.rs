@@ -207,6 +207,7 @@ impl Validator {
                 Output::Dash(_) => "dash",
                 Output::Icecast(_) => "icecast",
                 Output::Rtmp(_) => "rtmp",
+                Output::Rtsp(_) => "rtsp",
                 Output::Preview(_) => "preview",
                 Output::Udp(u) if u.scramble.is_some() => {
                     self.error(

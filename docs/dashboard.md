@@ -375,7 +375,7 @@ default. Only releases newer than the running version are offered, never a downg
 [operations.md](operations.md#updating-from-the-dashboard).
 
 Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users` and the Auth tab to Access, `#/settings/monitoring`
-to Alerts, `#/settings/http` and `rtmp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.
+to Alerts, `#/settings/http`, `rtmp` and `rtsp` to Network, `#/settings/versions`, `audit`, `import` and `json` to Backup & history.
 
 ![The network settings](images/dashboard/config-settings.png)
 

@@ -48,6 +48,7 @@ export const PRIMARY: Record<string, string[]> = {
   'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
+  'Output:rtsp': ['id', 'name', 'max_clients', 'play'],
   'Output:preview': ['id', 'source', 'mode', 'path', 'interval_s', 'width'],
   'Output:link': ['id', 'share', 'peers', 'transports', 'srt_latency_ms'],
   'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
@@ -73,6 +74,7 @@ export const PRIMARY: Record<string, string[]> = {
   // Settings pages: what each entry of a list shows first.
   Listener: ['bind', 'roles', 'tls'],
   RtmpListener: ['bind', 'tls'],
+  RtspListener: ['bind', 'tls'],
   EpgSource: ['id', 'type', 'url', 'path', 'refresh_s', 'timeout_s', 'stream', 'adapter', 'input', 'days', 'timezone'],
   EpgExport: ['id', 'sources', 'file', 'http', 'gzip', 'days'],
   'AuthBackend:http': ['id', 'url', 'method', 'format', 'headers', 'timeout_ms', 'on_error'],
@@ -107,7 +109,7 @@ export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'transcode'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'http_push', 'preview', 'link', 'modulator'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {

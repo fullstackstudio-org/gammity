@@ -75,6 +75,8 @@ pub struct Engine {
     mux_ca: HashMap<String, crate::mux::MuxCaStats>,
     /// The RTMP server and the publish names of the RTMP listener inputs.
     rtmp: crate::rtmp::RtmpService,
+    /// The RTSP playback server; the `rtsp` outputs register their path names on it.
+    rtsp: crate::rtsp::RtspService,
     /// The DVR manager and its archives (AD-16, AD-18).
     dvr: crate::dvr::DvrService,
     /// The transcoders (AD-35) and the view they have of the streams.
@@ -170,6 +172,7 @@ impl Engine {
             gammity_transcode::TranscoderManager::new(opts)
         };
         let rtmp = crate::rtmp::RtmpService::new(rtmp_registry, sessions.access().clone());
+        let rtsp = crate::rtsp::RtspService::new(play.rtsp().clone(), sessions.access().clone());
         Self {
             supervisor,
             muxes,
@@ -196,6 +199,7 @@ impl Engine {
             cas: gammity_cas::CasRegistry::new(),
             mux_ca: HashMap::new(),
             rtmp,
+            rtsp,
             dvr: crate::dvr::DvrService::new(),
             transcoders,
             transcode_sources,
@@ -535,6 +539,8 @@ impl Engine {
         self.dvr.apply(&config);
         // `rtmp` restarts only the RTMP server; listener inputs wait for their publishers.
         self.rtmp.apply(&config.rtmp).await;
+        // `rtsp` restarts only the RTSP server; the `rtsp` outputs keep their registration.
+        self.rtsp.apply(&config.rtsp).await;
         // Transcoders before the streams: a `transcode` input finds its rendition bus. A
         // changed transcoder restarts only its worker; the rendition streams keep running.
         self.transcode_sources.apply(&config);
@@ -858,6 +864,7 @@ impl Engine {
         // of the sessions that are still open are written by the caller (`finish_sessions`).
         self.sessions.close_all(REASON_SHUTDOWN);
         self.rtmp.stop().await;
+        self.rtsp.stop().await;
         self.quality.shutdown().await;
         for id in self.muxes.ids() {
             self.sessions.close_stream(&id, REASON_SHUTDOWN);
