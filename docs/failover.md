@@ -165,6 +165,11 @@ streams: the fallback then goes through the transcoder and every rendition keeps
 ABR ladder, with silence for audio tracks the fallback lacks ([transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder-task-1312)).
 A non-rendition backup on a rendition stream bypasses the transcoder; the validation warns about it.
 
+A stream that is transcoded itself (`streams[].transcode`) has this by construction: its inputs, backups and
+fallback sit in front of the transcoder, so a failover never changes the PIDs, codecs or numbering of the
+renditions and never restarts the worker. While the transcoder itself is down the stream sends its fallback too,
+rendered for each rendition ([transcoding.md](transcoding.md#when-the-transcoder-is-down)).
+
 ## Settings
 
 All in `settings.failover`; `streams[].backup` overrides any of them per stream. Changes apply to

@@ -1,0 +1,59 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" },
+      { "bind": "0.0.0.0:8080", "roles": ["play"] }
+    ]
+  },
+  "settings": {
+    "transcoding": { "max_processes": 4, "nice": 5 }
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "backup": { "return_after_s": 10 },
+      "inputs": [
+        { "type": "udp", "id": "main", "address": "239.255.10.1", "port": 5000 },
+        { "type": "image", "id": "slate", "path": "/var/lib/gammity/no-signal.png", "text": "No signal" }
+      ],
+      "transcode": {
+        "hw": "auto",
+        "deinterlace": "auto",
+        "gop_s": 2,
+        "fallback": "auto",
+        "record": "output",
+        "audio": { "codec": "aac", "bitrate_kbps": 128, "sample_rate": 48000, "layout": "stereo" },
+        "renditions": [
+          { "id": "hd", "video": { "codec": "h264", "width": 1920, "height": 1080, "bitrate_kbps": 5000, "profile": "high" } },
+          { "id": "md", "video": { "codec": "h264", "width": 1280, "height": 720, "bitrate_kbps": 2800 } },
+          { "id": "sd", "video": { "codec": "h264", "width": 640, "bitrate_kbps": 900, "profile": "main" } }
+        ]
+      },
+      "dvr": { "retention_h": 48 },
+      "outputs": [
+        { "type": "hls", "id": "hls" },
+        { "type": "http_ts", "id": "http" },
+        { "type": "srt", "id": "contribution", "mode": "listener", "port": 9101, "latency_ms": 120, "rendition": "sd" }
+      ]
+    },
+    {
+      "id": "film",
+      "name": "Film channel",
+      "inputs": [
+        { "type": "udp", "id": "main", "address": "239.255.10.2", "port": 5000 }
+      ],
+      "transcode": {
+        "renditions": [
+          { "id": "aac", "video": "copy", "audio": { "codec": "aac", "bitrate_kbps": 192 } }
+        ]
+      },
+      "outputs": [
+        { "type": "udp", "id": "headend", "address": "239.255.20.2", "port": 5000, "ttl": 4 },
+        { "type": "hls", "id": "hls" }
+      ]
+    }
+  ]
+}

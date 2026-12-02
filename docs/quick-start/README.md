@@ -9,12 +9,14 @@ this order; each one stands on its own, so you can also jump to the one you need
 3. [Your first stream](first-stream.md): a UDP multicast in, HLS and HTTP-TS out, from the dashboard and from the
    JSON file.
 4. [Media addresses](addresses.md): how inputs and outputs are written, with one example of each kind.
-5. [Update gammity](update.md): from the dashboard, from the command line, and how to go back.
-6. [Manage the service](service.md): start, stop, reload or restart, and where the logs are.
-7. [Backup and restore](backup.md): what to copy, config history and the DVR archive.
-8. [Hardware requirements](hardware.md): CPU, memory and network for the number of streams you plan, DVB cards and
+5. [Transcode a channel](transcode.md): convert a stream you have to H.264 and AAC, with an adaptive ladder, and keep
+   its id and play addresses.
+6. [Update gammity](update.md): from the dashboard, from the command line, and how to go back.
+7. [Manage the service](service.md): start, stop, reload or restart, and where the logs are.
+8. [Backup and restore](backup.md): what to copy, config history and the DVR archive.
+9. [Hardware requirements](hardware.md): CPU, memory and network for the number of streams you plan, DVB cards and
    GPUs.
-9. [System tune](tune.md): a script that sets the kernel and network settings a restreamer wants, and takes them
+10. [System tune](tune.md): a script that sets the kernel and network settings a restreamer wants, and takes them
    back out again.
 
 Coming from Cesbo Astra? Do the install and first stream here, then read [Migrating from Cesbo

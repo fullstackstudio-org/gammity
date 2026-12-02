@@ -761,6 +761,8 @@ node (an HLS output with `variants`) keeps serving while the ladder restarts els
 
 ### Streams that are transcoded inline
 
+The stream-side settings and what they mean are in [transcoding.md](transcoding.md#two-ways-to-transcode).
+
 A stream with a `transcode` section ([transcoding.md](transcoding.md)) is not tied to one node. Every node lowers the
 shared config itself into the same parts it runs on a single server (the source part `<id>~source`, the transcoder
 `<id>~transcode` and the rendition streams), and the cluster places those parts like a standalone ladder:

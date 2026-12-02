@@ -20,6 +20,11 @@ the DVR work.
 }
 ```
 
+A stream that is [transcoded itself](transcoding.md#two-ways-to-transcode) records one archive, named after the
+stream: its first rendition (`transcode.record: "output"`, the default) or the stream before the transcoder
+(`"source"`). Turning transcoding on or off continues the same archive; the change of codec is a discontinuity in
+it. Catch-up is single bit rate.
+
 ## Configuration
 
 `streams[].dvr`:

@@ -408,6 +408,10 @@ play policies and backends, CAS and softcam data, the HLS key secret and any con
 paths, other peers, listener addresses, and the ids and names of streams outside the grant. The tests
 plant a marker in each of these places of a config and scan every answer, for every peer and share, for it.
 
+A stream that is [transcoded itself](transcoding.md#two-ways-to-transcode) is one stream to a peer: a `link` output
+shares its first rendition under the stream's id (or the untranscoded source with `rendition: "source"`). The
+parts of such a stream, such as `news~sd`, are never in the catalogue, also not for `streams: "all"`.
+
 ## The catalogue
 
 `GET /link/v1/catalogue?cursor=&limit=` lists the streams the peer may see, ordered by id, at most 500 per page

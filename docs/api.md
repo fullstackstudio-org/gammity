@@ -969,7 +969,8 @@ probes again.
 
 `GET /api/v1/transcoders`
 
-Any dashboard role. Every transcoder with its state (see `GET /transcoders/{id}`), by id: the entries of
+Any dashboard role. The two ways to transcode are explained in [transcoding.md](transcoding.md#two-ways-to-transcode).
+Every transcoder with its state (see `GET /transcoders/{id}`), by id: the entries of
 `transcoders[]` (`kind: "standalone"`) and the transcoders of streams that are transcoded themselves (`kind:
 "inline"`, id `<stream>~transcode`, with `stream`). A client that expects every entry to be in `transcoders[]` checks
 `kind`.

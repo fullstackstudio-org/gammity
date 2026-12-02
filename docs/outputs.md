@@ -92,3 +92,27 @@ output, the cluster and every link peer. A checkbox per output and for the clust
 filters are edited there; a `keep` filter shows as such and is edited in the output's form). The link columns show
 what each peer gets: the stream's processing, the `link` output's filter and the peer's own filter together. As
 always, nothing is written before the review dialog.
+
+## Outputs of a stream that is transcoded itself
+
+A stream with a `transcode` section ([transcoding.md](transcoding.md#two-ways-to-transcode)) sends its first
+rendition to its outputs, and every output can pick another picture with `rendition`:
+
+```json
+{ "type": "hls", "id": "hls" }
+{ "type": "udp", "id": "headend", "address": "239.255.20.1", "port": 5000 }
+{ "type": "srt", "id": "contribution", "mode": "listener", "port": 9101, "rendition": "sd" }
+{ "type": "http_ts", "id": "original", "rendition": "source", "path": "/play/news-original" }
+```
+
+- Without `rendition`, an `hls` or `dash` output is the **adaptive ladder** of all renditions, and every other type
+  sends the **first rendition**. A TS output never carries several renditions as one multiplex.
+- `rendition: "<id>"` sends that rendition only; `rendition: "source"` sends the stream before the transcoder,
+  untranscoded.
+- An output on the first rendition keeps the address it had before transcoding. An output bound to another rendition
+  or to the source gets the address with the part in it (`/play/news~sd`) unless it has a `path` of its own.
+- `variants` is an error on such a stream: the ladder is automatic.
+- A `link` output shares the first rendition (or the source); a peer that needs the whole ladder transcodes itself.
+
+The Outputs tab of the stream has a **Rendition** choice per output and shows the address each gets
+([dashboard.md](dashboard.md#the-stream-page)).

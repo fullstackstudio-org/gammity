@@ -2,8 +2,13 @@
 
 gammity transcodes with ffmpeg. All decoding and encoding runs in separate `ffmpeg` processes, never inside
 gammity (AD-33): one process per transcoder decodes the source once and encodes every rendition of its ladder,
-so all renditions share one timeline and their keyframes line up. Each rendition then becomes an ordinary
-stream through an input of type `transcode`.
+so all renditions share one timeline and their keyframes line up.
+
+There are two ways to set it up, and the first is the one to use. You either transcode **the stream itself** (a
+`transcode` section on the stream: one id, one page, the same play URLs) or you make **separate rendition streams**
+(a transcoder with a stream per rendition). [Two ways to transcode](#two-ways-to-transcode) says which to pick and
+how each works. The rest of this page is the reference for the settings, the pipelines and the hardware, which both
+ways share.
 
 > Status: this page describes the configuration, the capability probe (task 13.1), the ffmpeg command
 > builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
@@ -12,6 +17,8 @@ stream through an input of type `transcode`.
 > fallback per rendition and device failure, task 13.6): transcoders run and their renditions are streams. The
 > renditions of one transcoder form ABR ladders behind one HLS playlist or DASH manifest
 > ([Adaptive bitrate](#adaptive-bitrate-task-139), task 13.9).
+> The software encoders run end to end on real media for a stream that is transcoded itself (see
+> [testing.md](testing.md#transcoding-a-stream-itself-testsinline_transcode_e2ers)).
 > **Every hardware family is untested on real hardware**: the command lines are checked against the option tables
 > of the ffmpeg 8.0 filters and encoders and against fake probe scripts, and the VAAPI failure path ran on a render
 > node without a working driver, but no GPU has encoded a frame for gammity yet. A family loses this label when a
@@ -20,6 +27,259 @@ stream through an input of type `transcode`.
 Without ffmpeg (or without a hardware device) nothing else stops: the transcoder is `unavailable` and every
 other stream keeps running. ffmpeg installed later is found within a minute, or at once by
 `POST /transcoding/capabilities/refresh`; the transcoder then starts without a restart. See [examples/transcode.json](../examples/transcode.json).
+
+## Two ways to transcode
+
+| | Transcode the stream itself (default) | Separate rendition streams |
+| --- | --- | --- |
+| Config | `streams[].transcode` | `transcoders[]` plus one stream per rendition |
+| What you see | **One** stream: one id, one page with a Transcoding tab, one row in the list | The source stream, the transcoder and one extra stream per rendition |
+| Play URLs | The ones the stream had before: `/hls/news/index.m3u8`, `/play/news`, push targets | One set per stream: `/hls/news`, `/hls/news_hd`, ... |
+| ABR ladder | Automatic: the HLS and DASH outputs list every rendition | You list the renditions as `variants` of one output |
+| The untranscoded channel | Gone from the outputs, unless an output asks for `rendition: "source"` | Stays a channel of its own |
+| Created by | The Transcoding tab, **Transcode streams** | **New transcoder (separate streams)**, offered only when `settings.transcoding.separate_streams` is on or the config already has `transcoders[]` |
+
+**Use the first way unless one of these applies.** Then use separate streams:
+
+- the untranscoded channel and the renditions must be different channels, each with its own id, access policy, EPG
+  or archive;
+- one source feeds several independent ladders;
+- the renditions need different processing, or different outputs with different settings per rendition;
+- a ladder is made of a subset of the renditions, or an output must list only some of them.
+
+A stream cannot be both. A `transcoders[]` entry whose `source` names a stream that is transcoded itself reads its
+first rendition, which is what the stream is; validation warns about the double encode. You can move a setup from
+one way to the other without breaking a viewer: see [Converting between the two](#converting-between-the-two).
+
+### Transcode the stream itself
+
+Add a `transcode` section to the stream. The first rendition is **the stream**: it keeps the stream's id and URLs.
+With two or more renditions the stream's HLS and DASH outputs become ABR ladders by themselves. Two complete
+examples: [examples/transcode-inline.json](../examples/transcode-inline.json) (a ladder from a profile, with a logo and a
+clock, and an output of the untranscoded source) and
+[examples/transcode-inline-channels.json](../examples/transcode-inline-channels.json) (a slate while the transcoder
+is down, an archive, an SRT feed of one rendition, and a channel that only re-encodes its audio).
+
+```json
+{
+  "id": "news",
+  "inputs": [
+    { "type": "udp", "id": "main", "address": "239.255.10.1", "port": 5000 },
+    { "type": "image", "id": "slate", "path": "/var/lib/gammity/no-signal.png", "text": "No signal" }
+  ],
+  "transcode": {
+    "renditions": [
+      { "id": "hd", "video": { "codec": "h264", "height": 1080, "bitrate_kbps": 5000 } },
+      { "id": "sd", "video": { "codec": "h264", "height": 576, "bitrate_kbps": 1500 } }
+    ]
+  },
+  "outputs": [
+    { "type": "hls", "id": "hls" },
+    { "type": "udp", "id": "headend", "address": "239.255.20.1", "port": 5000 },
+    { "type": "srt", "id": "contribution", "mode": "listener", "port": 9101, "rendition": "sd" }
+  ]
+}
+```
+
+`streams[].transcode` takes every field of a transcoder (the [matrix](#the-matrix): `hw`, `device`, `deinterlace`,
+`gop_s`, `fps`, `logo`, `burn`, `audio`, `audio_tracks`, `subtitles`, `data`, `on_full`, `renditions`, ...) and these:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | `false` keeps the section but runs the stream untranscoded: an off switch that loses nothing. |
+| `profile` | none | A `transcode_profiles[]` id that supplies every field this section does not set. |
+| `renditions` | none | The renditions, the first one being the stream itself. Ids are lowercase letters, digits, `_` and `-`; `source`, `transcode` and `all` are reserved. |
+| `record` | `output` | What the stream's archive records: `output` (the first rendition) or `source` (the stream before transcoding). |
+| `fallback` | `auto` | What viewers get while the transcoder is down: the stream's slate or fallback video (`auto`), or nothing (`off`). See [When the transcoder is down](#when-the-transcoder-is-down). |
+| `placement` | the ingest group | Where the transcoder runs in a cluster. See [In a cluster](#in-a-cluster). |
+
+Turning transcoding on for a running stream restarts that stream once, because its inputs now sit behind the
+transcoder. Its URLs stay; what viewers receive changes codec and PIDs. The review dialog says so before you save.
+
+#### The pipeline
+
+What each setting of the stream means, from input to output:
+
+```text
+inputs (failover, stable mode, slate)
+  -> descrambling and component selection
+  -> [before transcoding]
+  -> transcoder
+  -> service identity, PID layout, PSI/SI, scrambling
+  -> [after transcoding]
+  -> outputs, analyzer, archive, previews, link
+```
+
+| Setting of the stream | Acts |
+| --- | --- |
+| `inputs`, `backup`, stable mode, the fallback slate | Before the transcoder. A failover happens in front of it: the worker keeps running and the renditions keep their PMT, PIDs and codecs. |
+| `processing.ca`, `keep_pids`, `drop_pids`, `languages`, `scte35`, `timestamps` | Before the transcoder: they select what the transcoder reads. |
+| `processing.psi`, `set_pnr`, `set_tsid`, `set_onid`, `service`, `pid_layout`, `pid_map`, `scramble` | On what comes out, for every rendition. |
+| `name`, `tags`, `image`, `quality`, `epg` | On the stream (the first rendition); the EIT generated from `epg` is made on every rendition. |
+| `dvr` | The first rendition, or the stream before the transcoder (`transcode.record`). |
+| `on_demand`, `play`, `enabled` | The whole chain. |
+| `placement` | Where the inputs and the delivery run; `transcode.placement` places the transcoder. |
+
+The input analyzers show the raw input; the analysis of the stream has a selector for **Before transcoding** and
+**After transcoding**, per rendition. NIT, EIT, TDT and TOT that arrive from the input do not survive ffmpeg
+(validation warns when `psi.eit`, `nit` or `tdt` is `pass`); the tables gammity generates, the EIT from `epg` and the
+time tables, are made after the transcoder and work. SCTE-35 passes through; a manual insertion
+(`POST /streams/{id}/scte35`) acts before the transcoder, so every rendition carries the cue.
+
+#### Renditions and the ladder
+
+One rendition makes the stream's own TS the transcoded programme. Two or more
+renditions are an ABR ladder on the stream's `hls` and `dash` outputs: every rendition is a variant, the first is the
+one players start on, and the segments of all renditions are cut at the same keyframes and numbered alike. Use
+`video: "copy"` or `audio.codec: "copy"` in a rendition to pass a track through; a transcoder whose renditions all
+copy both tracks transcodes nothing, and validation says so.
+
+#### Outputs and renditions
+
+Every output has an optional `rendition`:
+
+| `rendition` | What the output sends |
+| --- | --- |
+| absent, on `hls` and `dash` | The ladder of all renditions (with one rendition, a normal output). |
+| absent, on every other type (`udp`, `srt`, `http_ts`, `rtmp`, `http_push`, `icecast`, `modulator`, `preview`, `link`) | The first rendition. A TS output never carries several renditions as one multiplex, because a receiver expects one programme; for a multiplex of renditions use `multiplexes[]` with [rendition addresses](#rendition-addresses). |
+| a rendition id | That rendition only. An `hls` or `dash` output then has a single variant. |
+| `"source"` | The stream before the transcoder: untranscoded, after descrambling and component selection. |
+
+An output on the first rendition keeps its address: `/hls/news/index.m3u8`, `/play/news`, an RTMP name or a push
+target do not change when transcoding is switched on. An output bound to another rendition or to `source`, without
+a `path`, gets the default address with the part in it (`/play/news~sd`); the form shows it, and `path` sets another.
+`variants` on an output of a stream that is transcoded itself is an error: the ladder is automatic. A `link` output
+shares the first rendition (or the source) as the stream `news`; a peer that needs a ladder transcodes itself.
+
+#### Rendition addresses
+
+The parts of a stream have stable names, written `<stream>~<part>`: `news~sd` is the
+rendition `sd` of `news`, and `news~source` is the stream before the transcoder. You meet them in the play URLs of
+renditions that are not the first, in the labels of metrics and in the `part` of events, and you can type them where
+a stream is named: a service of `multiplexes[].services[].stream` (`"stream": "news~sd"`) or a variant of another
+stream's ladder. The first rendition is the stream itself and has no `~` name. The parts are never listed as streams
+in the API, a playlist, the guide, the mosaic or the link catalogue, and writing to one answers `409
+managed_by_stream` naming the stream.
+
+#### The Transcoding tab
+
+On the stream page, next to Processing:
+
+<!-- steps -->
+1. **Choose what to make**
+
+   Open the stream and the **Transcoding** tab. Press **Transcode this stream** and pick a preset: one H.264 and AAC
+   rendition, an adaptive ladder (1080p, 720p, 480p, 360p) or the renditions of a profile. The tab shows what this asks
+   of the node: one process, the GPU sessions it may need and how many are free, and where the renditions go that do
+   not fit.
+2. **Adjust the renditions**
+
+   Each rendition has a picture (codec, size, bit rate) and audio, each set to **Transcode** or **Copy from source**.
+   The hardware family and device offer only what this machine can run. **Advanced** has the keyframe interval, frame
+   rate, deinterlacing, crop, what a full GPU does (`on_full`), what the archive records, the fallback while the
+   transcoder is down, the logo and burned-in texts and, in a cluster, where the transcoder runs.
+3. **Say where it goes**
+
+   On the **Outputs** tab every output has a **Rendition** choice (all renditions as a ladder, one rendition or
+   **Source (not transcoded)**) and shows the address it gets.
+4. **Review and save**
+
+   The review dialog shows the diff and says that the stream restarts once and that its play URLs stay the same.
+5. **Watch it run**
+
+   The tab shows the state of the worker and one row per rendition (picture, encoder, CPU or GPU, frame rate, speed,
+   bit rate, readers, last error). A speed below 0.95 turns amber: this machine cannot keep up. **Restart**, for
+   administrators, restarts the worker. Burned-in texts with a name change on air.
+
+The same tab turns transcoding off again (the switch keeps the settings) and, under Advanced, starts the conversion
+to separate streams. More in [The dashboard](dashboard.md#the-stream-page).
+
+#### The archive
+
+A stream with `dvr` records one archive, named after the stream, with the first rendition
+(`record: "output"`) or the untranscoded source (`"source"`). Switching transcoding on or off continues the same
+archive; the change of codec is a discontinuity in it that catch-up crosses. Catch-up is single bit rate: there is no
+ABR catch-up from the archive. A stream with DRM outputs keeps refusing the clear forms of the archive, whichever
+picture is recorded ([dvr.md](dvr.md)).
+
+#### When the transcoder is down
+
+Without further settings the stream goes down while the worker is down, and `transcoder_down` is raised. With a slate
+or a looping fallback video as the stream's last input, `transcode.fallback: "auto"` sends that instead, in each
+rendition's codec, size and bit rate, rendered once and independent of the failed worker, and goes back to the worker
+when it delivers again. How the loop is rendered and cached is described under
+[While the transcoder is down](#while-the-transcoder-is-down-transcodefallback). In short:
+
+- the picture is an `image` input or a looping `file` input; a file must be given as an absolute path on the server,
+  a picture may also be a `url`;
+- the loops are rendered in the background and cached in `<data_dir>/fallback/`; a render never delays the stream;
+- in a cluster the file must exist on the node that runs the transcoder;
+- a stream without such an input, or with `fallback: "off"`, goes down.
+
+#### Capacity and the queue
+
+A transcoder is one ffmpeg process. `settings.transcoding.max_processes` (default 8) bounds the processes on a node,
+and a GPU has a limit on sessions (`settings.transcoding.gpus[]`, see the [GPU manager](#gpu-manager-task-136)). A
+transcoder that does not fit waits as `queued` with the reason (`max_processes` reached, or a full GPU with
+`on_full: "fail"`) and starts by itself when room appears. With `on_full: "cpu"`, the default, the renditions that do
+not fit on the GPU are encoded on the CPU instead. The Transcoding tab shows the room before you save, and the stream
+says `queued` and why afterwards.
+
+#### In a cluster
+
+A transcoded stream is not tied to one node. The inputs (`placement.ingest`), the transcoder (`transcode.placement`)
+and the delivery run where you place them, like the stages of any stream, so ingest on a headend node, transcoding on
+a GPU group and delivery on edge nodes works. Without `transcode.placement` the transcoder runs in the ingest group,
+and validation names the field to set when that group has no node with the role `transcode`. Edge nodes pull the
+renditions, not the untranscoded source. See [Streams that are transcoded
+inline](cluster.md#streams-that-are-transcoded-inline), which also covers clusters with mixed versions.
+
+#### Metrics, alerts and logs
+
+What the operator reads speaks of the stream. Alerts and WebSocket events carry the stream plus a `part` (`source`,
+a rendition id or `transcode`), one `stream_offair` per stream names the part that keeps it off air, and sessions on
+another rendition are listed under the stream with `rendition`. Metrics keep the real part names as label values
+(`stream="news~sd"`, `transcoder="news~transcode"`), and the `gammity_transcoder_*` series have a `stream` label with
+the stream they belong to. See [alerts.md](alerts.md#streams-that-are-transcoded-themselves),
+[statistics.md](statistics.md#metrics-of-a-stream-that-is-transcoded-itself) and [api.md](api.md).
+
+#### Limits of transcoding a stream
+
+- While the worker is down the stream goes down or sends its fallback; the untranscoded source is not sent instead.
+- An output sends all renditions or one, never a subset of a ladder.
+- NIT, EIT, TDT and TOT that arrive from the input do not pass the transcoder; generated tables do.
+- The archive is single bit rate.
+- A config that uses `streams[].transcode` or `outputs[].rendition` does not load on an older release. Convert to
+  separate streams first to go back.
+
+### Separate rendition streams
+
+The other way keeps the source and every rendition as streams of their own: a `transcoders[]` entry reads the stream
+`source`, and each rendition becomes a stream through an input `{ "type": "transcode" }` ([Configuration](#configuration)
+below, [Adaptive bitrate](#adaptive-bitrate-task-139)). Nothing about it has changed. The setting
+`settings.transcoding.separate_streams` (default off) offers it for new setups: while it is off the dashboard hides
+**New transcoder (separate streams)** and **Create separate rendition streams**. A config that already has
+`transcoders[]` keeps working and shows them, as if the setting were on. Every place that creates them says: "This
+creates new streams (one per rendition), separate from the source stream." See
+[examples/transcode.json](../examples/transcode.json).
+
+### Converting between the two
+
+**Convert to stream transcoding** (on a separate-streams transcoder) and **Convert to separate streams** (on the
+Transcoding tab, under Advanced) propose the change. Nothing is written until you save the reviewed result as one
+audited change (`POST /transcoders/{id}/convert/inline` and `POST /streams/{id}/transcode/convert/standalone`, see
+[api.md](api.md)).
+
+- **Every viewer URL and push target keeps working.** Outputs that move get an explicit `path` equal to their old
+  address, and the converter checks that every HTTP path, RTMP name and push destination still exists afterwards.
+- **What is only different is reported**, not hidden: stream ids in sessions, metrics and tokens bound to a rendition
+  stream, a kept URL of a ladder member, processing that moves behind the transcoder.
+- **What cannot be converted blocks it.** A rendition stream with processing, backup inputs, EPG, an access policy or
+  a placement of its own, a ladder that is not every rendition, or a source that is itself transcoded is a blocker:
+  such a setup is what separate streams are for. A DVR archive on a rendition stream blocks too, until you confirm
+  that it stays on disk under its old name and is no longer served.
+- Converting back writes readable ids (`news`, the transcoder `news`, the renditions `news-hd`), keeps the source's id
+  and every URL, and reports the same things.
 
 ## Configuration
 

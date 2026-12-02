@@ -233,6 +233,47 @@ GAMMITY_TRANSCODE_LONG=1 E2E_REQUIRE=all cargo test -p gammity-e2e --test transc
 The cases of the command builder itself (without gammity around it) are `scripts/transcode-golden-e2e.sh`;
 `scripts/transcode-density.sh` measures the CPU cost per rendition (see [perf.md](perf.md)).
 
+### Transcoding a stream itself (`tests/inline_transcode_e2e.rs`)
+
+A stream with a `transcode` section ([transcoding.md](transcoding.md#two-ways-to-transcode)) on real media: the real
+`gammity` binary (one process per test, loopback ports, a temporary directory), the real ffmpeg of the machine, and
+ffprobe on what a viewer gets from `/play/<id>`, the HLS ladder and the archive. Sources are generated files and
+loopback UDP. The tests skip without ffmpeg (`libx264`, `mpeg2video`, `aac`, `ac3`, `mp2`) and ffprobe, and fail with
+`E2E_REQUIRE=all`. The tests that need a GPU skip unless `GAMMITY_E2E_HW=nvenc`.
+
+| Test | What it proves |
+| --- | --- |
+| `progressive_mpeg2_with_ac3_...`, `interlaced_mpeg2_with_mp2_...`, `interlaced_h264_with_ac3_...`, `progressive_h264_with_mp2_...` | A source (scan type, video codec, audio codec) through a two-rendition ladder: `/play/<id>` is H.264 and AAC, 360 lines and progressive after deinterlacing; the HLS master lists both renditions, their media playlists number the segments alike (equal `EXTINF` per sequence) and the segments start at the same PTS; the second rendition is 180 lines; `GET /streams` lists one stream and no part; the per-rendition status runs. |
+| `teletext_dvb_subtitles_and_scte35_...` | Teletext (0x102) and DVB subtitles (0x103) of `dvbsub_spts.ts` and the SCTE-35 track (0x1F4, read as `scte_35`) of `scte35_spts.ts` arrive in the rendition. |
+| `video_copy_with_audio_transcode` | `video: "copy"` keeps the source's MPEG-2 video and size, the audio is encoded to AAC. |
+| `input_failover_and_slate_...` | A UDP main fails over to a slate image while a two-rendition ladder runs, and back: in both renditions no PID, codec or picture size changes (checked per segment), every audio track keeps packets, the ladder stays aligned, the stream returns to the main in time and the worker is not restarted. |
+| `dvr_records_the_output_or_the_source` | `transcode.record` `output` and `source`: one archive directory named after the stream, the clip export plays as H.264 360 lines or as the source's MPEG-2 720 lines, and the HLS catch-up answers. |
+| `toggling_transcode_keeps_the_play_urls` | Transcoding off, on and off again with `transcode.enabled`: `/play/<id>` and `/hls/<id>` answer every time with the right picture, one stream is listed, and no worker is left behind. |
+| `nvenc_ladder_...` (GPU) | Three renditions with `hw: "nvenc"` from a 1080i source: NVENC encoders, `sw_hops` empty (frames stay on the device), three sizes and progressive output, the status per rendition, and the speed between 0.95 and 1.15 every 10 s for the soak, without a restart. |
+| `a_full_gpu_moves_renditions_to_the_cpu_...`, `a_full_gpu_keeps_the_transcoder_queued_...` (GPU) | The driver's session limit hit on purpose (`GAMMITY_E2E_GPU_SESSIONS`, default 3): with `on_full: "cpu"` some renditions stay on NVENC, the others run on the CPU and the notes say why, sessions never exceed the limit; with `on_full: "fail"` the transcoder is `queued` with the reason, the stream is off air, and it starts after the limit is raised. |
+
+Run everything with the script, which checks the tools first and prints a summary to paste into this page:
+
+```sh
+scripts/inline-transcode-e2e.sh                       # software, every machine with ffmpeg (about a minute)
+scripts/inline-transcode-e2e.sh --hw nvenc --soak-min 30 --keep-log   # on a machine with an NVIDIA GPU
+```
+
+or one test with cargo (`GAMMITY_E2E_HW`, `GAMMITY_E2E_SOAK_S` and `GAMMITY_E2E_GPU_SESSIONS` are the knobs):
+
+```sh
+E2E_REQUIRE=all cargo test -p gammity --test inline_transcode_e2e -- --test-threads=3
+```
+
+The failover test and the NVENC tests are in the slow set of `.config/nextest.toml`; the file is not part of CI.
+
+Last confirmed runs:
+
+| Date | Machine | Result |
+| --- | --- | --- |
+| 2026-12-02 | Linux VM (aarch64, 14 cores, Ubuntu), ffmpeg 8.0.1, software encoders | `scripts/inline-transcode-e2e.sh`: the 9 software tests pass in about a minute (the 3 GPU tests skip). |
+| not yet | Office build server (GeForce GTX 1080 Ti) | Run `scripts/inline-transcode-e2e.sh --hw nvenc --soak-min 30 --keep-log`, paste the summary and the speed samples here, and drop the "untested on real hardware" label in [transcoding.md](transcoding.md) for what passed. |
+
 ### RTMP ingest (`crates/gammity-input/tests/rtmp.rs`, `crates/gammity/tests/rtmp_ingest.rs`)
 
 Both run without external tools. A test publisher built on `gammity-rtmp` publishes generated H.264 and AAC to a
@@ -828,6 +869,11 @@ passed); [transcoding.md](transcoding.md#hardware-pipelines-task-135) drops the 
 | QSV | none |
 | VAAPI | none (the failure path ran on the test VM's `vmwgfx` render node: `tests/hw_real.rs`, which skips render nodes of other drivers, such as the NVIDIA ones) |
 | AMF | none |
+
+A stream that is [transcoded itself](transcoding.md#two-ways-to-transcode) on NVENC (a ladder of three renditions, the
+session limit with `on_full` `cpu` and `fail`, speed for 30 minutes) has its own scripted run, recorded under
+[Transcoding a stream itself](#transcoding-a-stream-itself-testsinline_transcode_e2ers):
+`scripts/inline-transcode-e2e.sh --hw nvenc`.
 
 Common preparation on the machine with the GPU (as the user gammity runs as, see the driver setup in
 transcoding.md):
