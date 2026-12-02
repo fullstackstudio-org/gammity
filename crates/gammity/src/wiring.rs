@@ -173,6 +173,25 @@ pub fn stream_settings(boot: &Settings, current: &Settings) -> StreamSettings {
 /// Directory of the HLS key secret below the data directory (`<data_dir>/keys/hls.key`).
 pub const HLS_KEY_DIR: &str = "keys";
 
+/// Gives the session registry the names of `settings.known_clients`. Sessions that are open
+/// are relabelled at once; nothing restarts.
+pub fn configure_known_clients(
+    sessions: &gammity_core::SessionRegistry,
+    config: &gammity_config::Config,
+) {
+    sessions.set_known_clients(gammity_core::KnownClients::new(
+        config.settings.known_clients.iter().map(|c| {
+            (
+                c.name.as_str(),
+                c.r#match
+                    .iter()
+                    .map(|net| (net.addr(), net.prefix()))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+    ));
+}
+
 /// Points the HLS key source of `play` at `<data_dir>/keys` of `config` (loaded from
 /// `config_path`). The secret itself is read, or created, when the first HLS output with
 /// `encryption` is built (AD-26); a changed `settings.data_dir` takes effect for outputs built

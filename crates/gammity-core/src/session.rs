@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -185,6 +185,151 @@ pub fn sanitize_query(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// One known client: a name and the networks it owns, as `(address, prefix length)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnownClient {
+    name: Arc<str>,
+    nets: Vec<(IpAddr, u8)>,
+}
+
+/// Names for the machines that pull streams, matched on the client address of a session
+/// (`settings.known_clients`). The first entry with a matching network wins. Cheap to clone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownClients {
+    clients: Arc<Vec<KnownClient>>,
+}
+
+impl KnownClients {
+    /// A matcher from `(name, networks)` entries in priority order; a network is an address
+    /// and a prefix length (a prefix longer than the address family allows never matches).
+    pub fn new<N, I>(entries: impl IntoIterator<Item = (N, I)>) -> Self
+    where
+        N: Into<Arc<str>>,
+        I: IntoIterator<Item = (IpAddr, u8)>,
+    {
+        let clients = entries
+            .into_iter()
+            .map(|(name, nets)| KnownClient {
+                name: name.into(),
+                // Written in canonical form so an IPv4-mapped network matches like the IPv4
+                // one it stands for.
+                nets: nets.into_iter().map(canonical_net).collect(),
+            })
+            .collect();
+        Self {
+            clients: Arc::new(clients),
+        }
+    }
+
+    /// True when no client is known.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.clients.is_empty()
+    }
+
+    /// The name of the first known client whose networks contain `ip`. An IPv4-mapped IPv6
+    /// address (`::ffff:192.0.2.7`) is matched as the IPv4 address it carries.
+    #[must_use]
+    pub fn lookup(&self, ip: IpAddr) -> Option<&str> {
+        let ip = ip.to_canonical();
+        self.clients
+            .iter()
+            .find(|c| c.nets.iter().any(|&(net, prefix)| in_net(net, prefix, ip)))
+            .map(|c| &*c.name)
+    }
+}
+
+/// An IPv4-mapped network (`::ffff:a.b.c.d/96+n`) as the IPv4 network it stands for.
+fn canonical_net((addr, prefix): (IpAddr, u8)) -> (IpAddr, u8) {
+    if let IpAddr::V6(v6) = addr
+        && let Some(v4) = v6.to_ipv4_mapped()
+        && prefix >= 96
+    {
+        return (IpAddr::V4(v4), prefix - 96);
+    }
+    (addr, prefix)
+}
+
+/// Whether `ip` lies inside `net/prefix`; different address families never match.
+fn in_net(net: IpAddr, prefix: u8, ip: IpAddr) -> bool {
+    let (net, ip, bits) = match (net, ip) {
+        (IpAddr::V4(n), IpAddr::V4(i)) => (u128::from(u32::from(n)), u128::from(u32::from(i)), 32),
+        (IpAddr::V6(n), IpAddr::V6(i)) => (u128::from(n), u128::from(i), 128),
+        _ => return false,
+    };
+    if prefix > bits {
+        return false;
+    }
+    if prefix == 0 {
+        return true;
+    }
+    let shift = u32::from(bits - prefix);
+    (net >> shift) == (ip >> shift)
+}
+
+/// Longest claimed client name kept on a session, in characters.
+pub const MAX_CLAIMED_CLIENT: usize = 64;
+
+/// A name the client gives itself: the `u` field of an SRT stream id in the access control
+/// syntax (`#!::u=transcoder99,...`), else a `client` query parameter (HTTP, RTSP, RTMP).
+/// Purely informational: it is read after the access decision and never takes part in it,
+/// so anybody can claim any name. Control characters are dropped and the length is capped;
+/// a name equal to the admitted `user` says nothing new and is left out.
+#[must_use]
+pub fn claimed_client(
+    protocol: SessionProtocol,
+    peer_info: Option<&str>,
+    query: &[(String, String)],
+    user: Option<&str>,
+) -> Option<String> {
+    let raw = if protocol == SessionProtocol::Srt {
+        peer_info
+            .and_then(|p| p.strip_prefix("streamid="))
+            .and_then(|id| {
+                crate::access::parse_srt_streamid(id)
+                    .into_iter()
+                    .find(|(k, _)| k == "u")
+                    .map(|(_, v)| v)
+            })
+    } else {
+        None
+    }
+    .or_else(|| {
+        query
+            .iter()
+            .find(|(k, _)| k == "client")
+            .map(|(_, v)| v.clone())
+    })?;
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CLAIMED_CLIENT)
+        .collect();
+    let clean = clean.trim().to_owned();
+    (!clean.is_empty() && Some(clean.as_str()) != user).then_some(clean)
+}
+
+/// The `a` field (application and version, for example `v26.11-0-release`) of an SRT stream id
+/// in the access control syntax, as the caller software sends it. Informational only, cleaned
+/// like [`claimed_client`].
+#[must_use]
+pub fn client_application(protocol: SessionProtocol, peer_info: Option<&str>) -> Option<String> {
+    if protocol != SessionProtocol::Srt {
+        return None;
+    }
+    let id = peer_info?.strip_prefix("streamid=")?;
+    let (_, raw) = crate::access::parse_srt_streamid(id)
+        .into_iter()
+        .find(|(k, _)| k == "a")?;
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CLAIMED_CLIENT)
+        .collect();
+    let clean = clean.trim().to_owned();
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Errors when opening a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
@@ -229,6 +374,12 @@ pub struct Session {
     peer_info: Option<String>,
     user: Option<String>,
     query: Vec<(String, String)>,
+    /// The registry's known clients, read at every snapshot so a reload relabels open sessions.
+    clients: Arc<ArcSwap<KnownClients>>,
+    /// The name the client gave itself, see [`claimed_client`].
+    claimed: Option<String>,
+    /// The application the caller names (SRT stream id `a`), see [`client_application`].
+    app: Option<String>,
     started: Instant,
     started_at: SystemTime,
     /// Bytes delivered to the client.
@@ -294,6 +445,23 @@ impl Session {
     /// Sanitised query parameters of the request.
     pub fn query(&self) -> &[(String, String)] {
         &self.query
+    }
+
+    /// The name of the known client this session's address belongs to, if any.
+    pub fn client(&self) -> Option<String> {
+        let ip = self.remote?.ip();
+        self.clients.load().lookup(ip).map(str::to_owned)
+    }
+
+    /// The name the client claims for itself (SRT stream id `u`, `client` query parameter):
+    /// informational only, never used for access.
+    pub fn client_claimed(&self) -> Option<&str> {
+        self.claimed.as_deref()
+    }
+
+    /// The application the caller names (SRT stream id `a`, for example `v26.11-0-release`).
+    pub fn client_app(&self) -> Option<&str> {
+        self.app.as_deref()
     }
 
     /// Monotonic start time.
@@ -385,6 +553,9 @@ impl Session {
             peer_info: self.peer_info.clone(),
             user: self.user.clone(),
             query: self.query.clone(),
+            client: self.client(),
+            client_claimed: self.claimed.clone(),
+            client_app: self.app.clone(),
             started_at: self.started_at,
             age: self.started.elapsed(),
             bytes_sent: self.bytes_sent.get(),
@@ -416,6 +587,12 @@ pub struct SessionSnapshot {
     pub user: Option<String>,
     /// Sanitised query parameters.
     pub query: Vec<(String, String)>,
+    /// Name of the known client the address belongs to (`settings.known_clients`).
+    pub client: Option<String>,
+    /// The name the client claims for itself (never checked, never used for access).
+    pub client_claimed: Option<String>,
+    /// The application the caller names (SRT stream id `a`); informational only.
+    pub client_app: Option<String>,
     /// Wall-clock start time.
     pub started_at: SystemTime,
     /// Time since the start.
@@ -455,6 +632,7 @@ struct Inner {
     sessions: Mutex<BTreeMap<SessionId, Arc<Session>>>,
     access: AccessGate,
     observer: ArcSwap<Option<Arc<dyn SessionObserver>>>,
+    clients: Arc<ArcSwap<KnownClients>>,
 }
 
 impl Default for Inner {
@@ -464,6 +642,7 @@ impl Default for Inner {
             sessions: Mutex::default(),
             access: AccessGate::default(),
             observer: ArcSwap::from_pointee(None),
+            clients: Arc::new(ArcSwap::from_pointee(KnownClients::default())),
         }
     }
 }
@@ -510,6 +689,18 @@ impl SessionRegistry {
         &self.inner.access
     }
 
+    /// Installs the known clients (`settings.known_clients`). Sessions that are open are
+    /// relabelled at once: the name is looked up whenever a session is read.
+    pub fn set_known_clients(&self, clients: KnownClients) {
+        self.inner.clients.store(Arc::new(clients));
+    }
+
+    /// The known clients in force.
+    #[must_use]
+    pub fn known_clients(&self) -> KnownClients {
+        KnownClients::clone(&self.inner.clients.load())
+    }
+
     /// Installs the observer that is told about every session that opens and ends. It
     /// replaces an earlier one; sessions already open are reported when they end.
     pub fn set_observer(&self, observer: Arc<dyn SessionObserver>) {
@@ -547,6 +738,13 @@ impl SessionRegistry {
             }
         }
         let id = SessionId(self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1);
+        let app = client_application(new.protocol, new.peer_info.as_deref());
+        let claimed = claimed_client(
+            new.protocol,
+            new.peer_info.as_deref(),
+            &new.query,
+            new.user.as_deref(),
+        );
         let session = Arc::new(Session {
             id,
             stream: new.stream,
@@ -557,6 +755,9 @@ impl SessionRegistry {
             peer_info: new.peer_info,
             user: new.user,
             query: new.query,
+            clients: Arc::clone(&self.inner.clients),
+            claimed,
+            app,
             started: Instant::now(),
             started_at: SystemTime::now(),
             bytes_sent: Counter::default(),
@@ -923,5 +1124,177 @@ mod tests {
         assert_eq!(sanitize_query(&many).len(), MAX_QUERY_PARAMS);
         let long = format!("a={}", "x".repeat(1000));
         assert_eq!(sanitize_query(&long)[0].1.len(), MAX_QUERY_TEXT);
+    }
+    fn net(text: &str) -> (IpAddr, u8) {
+        let (addr, prefix) = text.split_once('/').unwrap_or((text, ""));
+        let addr: IpAddr = addr.parse().unwrap();
+        let prefix = prefix
+            .parse()
+            .unwrap_or(if addr.is_ipv4() { 32 } else { 128 });
+        (addr, prefix)
+    }
+
+    fn known() -> KnownClients {
+        KnownClients::new([
+            ("transcoder80", vec![net("172.30.8.20")]),
+            (
+                "DVR server",
+                vec![net("192.168.30.0/28"), net("2001:db8::/48")],
+            ),
+            ("lab", vec![net("172.30.0.0/16")]),
+            ("everything", vec![net("0.0.0.0/0")]),
+        ])
+    }
+
+    #[test]
+    fn known_clients_match_hosts_networks_and_both_families() {
+        let k = known();
+        let name = |ip: &str| k.lookup(ip.parse().unwrap());
+        assert_eq!(name("172.30.8.20"), Some("transcoder80"));
+        assert_eq!(name("192.168.30.15"), Some("DVR server"));
+        assert_eq!(name("192.168.30.16"), Some("everything"));
+        assert_eq!(name("2001:db8:0:1::7"), Some("DVR server"));
+        // Another family never matches an entry of the other one.
+        assert_eq!(name("2001:db9::1"), None);
+        assert!(
+            KnownClients::default()
+                .lookup("10.0.0.1".parse().unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_first_matching_known_client_wins() {
+        let k = known();
+        // Inside both transcoder80's host and lab's /16: the earlier entry names it.
+        assert_eq!(
+            k.lookup("172.30.8.20".parse().unwrap()),
+            Some("transcoder80")
+        );
+        assert_eq!(k.lookup("172.30.8.21".parse().unwrap()), Some("lab"));
+        let reversed = KnownClients::new([
+            ("lab", vec![net("172.30.0.0/16")]),
+            ("transcoder80", vec![net("172.30.8.20")]),
+        ]);
+        assert_eq!(reversed.lookup("172.30.8.20".parse().unwrap()), Some("lab"));
+    }
+
+    #[test]
+    fn an_ipv4_mapped_address_matches_as_ipv4() {
+        let k = known();
+        assert_eq!(
+            k.lookup("::ffff:172.30.8.20".parse().unwrap()),
+            Some("transcoder80")
+        );
+        // A network written in mapped form matches plain IPv4 clients too.
+        let mapped = KnownClients::new([("m", vec![net("::ffff:10.1.0.0/112")])]);
+        assert_eq!(mapped.lookup("10.1.9.9".parse().unwrap()), Some("m"));
+        assert_eq!(mapped.lookup("10.2.0.1".parse().unwrap()), None);
+        // An impossible prefix never matches (and never panics).
+        let bad = KnownClients::new([("bad", vec![(IpAddr::from([10, 0, 0, 1]), 40)])]);
+        assert_eq!(bad.lookup("10.0.0.1".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn open_sessions_are_relabelled_when_the_known_clients_change() {
+        let reg = SessionRegistry::new();
+        let root = CancellationToken::new();
+        let mut n = new("s1", "o1", &root);
+        n.remote = Some("172.30.8.20:5000".parse().unwrap());
+        let a = reg.open(n, None).unwrap();
+        let mut n = new("s1", "o1", &root);
+        n.remote = None;
+        let _b = reg.open(n, None).unwrap();
+        assert_eq!(a.session().snapshot().client, None);
+
+        reg.set_known_clients(known());
+        assert_eq!(a.session().client().as_deref(), Some("transcoder80"));
+        let snaps = reg.snapshots();
+        assert_eq!(snaps[0].client.as_deref(), Some("transcoder80"));
+        // A session without an address stays unnamed.
+        assert_eq!(snaps[1].client, None);
+
+        reg.set_known_clients(KnownClients::default());
+        assert_eq!(reg.snapshots()[0].client, None);
+    }
+    #[test]
+    fn a_claimed_client_comes_from_the_srt_stream_id_or_the_client_parameter() {
+        let q = |k: &str, v: &str| vec![(k.to_owned(), v.to_owned())];
+        let srt = |id: &str| Some(format!("streamid={id}"));
+        let claim = |p, info: Option<&str>, query: &[(String, String)], user| {
+            claimed_client(p, info, query, user)
+        };
+        assert_eq!(
+            claim(
+                SessionProtocol::Srt,
+                srt("#!::r=news,u=transcoder99,s=***").as_deref(),
+                &[],
+                None
+            )
+            .as_deref(),
+            Some("transcoder99")
+        );
+        // A plain stream id has no fields; the query parameter still counts.
+        assert_eq!(
+            claim(SessionProtocol::Srt, srt("news").as_deref(), &[], None),
+            None
+        );
+        assert_eq!(
+            claim(SessionProtocol::HttpTs, None, &q("client", "dvr 1"), None).as_deref(),
+            Some("dvr 1")
+        );
+        // The query parameter is not read as the SRT name when there is a `u`.
+        assert_eq!(
+            claim(
+                SessionProtocol::Srt,
+                srt("#!::u=a").as_deref(),
+                &q("client", "b"),
+                None
+            )
+            .as_deref(),
+            Some("a")
+        );
+        // Sanitised: control characters dropped, capped, empty ones and the admitted user left out.
+        assert_eq!(
+            claim(SessionProtocol::Hls, None, &q("client", "a\u{7}b\n"), None).as_deref(),
+            Some("ab")
+        );
+        let long = "x".repeat(200);
+        assert_eq!(
+            claim(SessionProtocol::Hls, None, &q("client", &long), None)
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_CLAIMED_CLIENT
+        );
+        assert_eq!(
+            claim(SessionProtocol::Hls, None, &q("client", "  "), None),
+            None
+        );
+        assert_eq!(
+            claim(SessionProtocol::Hls, None, &q("client", "ann"), Some("ann")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_session_carries_its_claimed_client() {
+        let reg = SessionRegistry::new();
+        let root = CancellationToken::new();
+        let mut n = new("s1", "o1", &root);
+        n.query = vec![("client".into(), "transcoder99".into())];
+        let a = reg.open(n, None).unwrap();
+        assert_eq!(a.session().client_claimed(), Some("transcoder99"));
+        assert_eq!(a.session().client_app(), None);
+        let mut n = new("s1", "o1", &root);
+        n.protocol = SessionProtocol::Srt;
+        n.peer_info = Some("streamid=#!::a=v26.11-0-release,u=transcoder99,s=***".into());
+        let b = reg.open(n, None).unwrap();
+        assert_eq!(b.session().client_app(), Some("v26.11-0-release"));
+        assert_eq!(b.session().client_claimed(), Some("transcoder99"));
+        assert_eq!(
+            reg.snapshots()[0].client_claimed.as_deref(),
+            Some("transcoder99")
+        );
     }
 }

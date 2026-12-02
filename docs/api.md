@@ -2574,12 +2574,12 @@ DELETE /api/v1/sessions/{id}
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
-the `user` (from the access decision), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+the `user` (from the access decision), the `client` (the [known client](known-clients.md) the address belongs to, `settings.known_clients`; follows the config live), `client_claimed` (the name the client gives itself: the `u` of an SRT stream id or a `client` query parameter; never checked, no part in access) and `client_app` (the `a` of an SRT stream id), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`). For a stream that is
 [transcoded itself](transcoding.md) `stream` is always the stream, never an internal part: a client of another
 rendition has `rendition` (its id, or `source`), a client of the stream's first rendition has none. The same goes for
 `sessions.snapshot` and `sessions.update`, the sessions in the status of the stream, the records of
-`GET /stats/sessions` and the CSV (last column `rendition`).
+`GET /stats/sessions` and the CSV (`rendition`, then the last three columns `client`, `client_claimed` and `client_app`). `GET /sessions?client=a,b` lists only the sessions of those names (a known client or a claimed name). A new list of known clients arrives as a `sessions.update`.
 
 Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second
 and only when something changed, a `sessions.update` follows with `added` (new sessions), `updated` (sessions whose

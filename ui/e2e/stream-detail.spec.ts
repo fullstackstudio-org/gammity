@@ -180,12 +180,10 @@ test('stream page: playback addresses in the rows, sticky footer with Delete and
   await footer.getByRole('button', { name: 'Yes' }).click();
   await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 
-  // The sessions of the stream are on the Sessions tab.
+  // The sessions of the stream are on the Sessions tab: the summary bar and, with nobody watching, its empty state.
   await sectionTab(page, 'Sessions').click();
-  const head = page.getByRole('row').first();
-  for (const name of ['Protocol', 'Address', 'User', 'Player', 'Duration', 'Rate', 'Sent']) {
-    await expect(head.getByRole('columnheader', { name, exact: true })).toBeVisible();
-  }
+  await expect(page.getByRole('region', { name: 'Summary' })).toBeVisible();
+  await expect(page.getByText('Nobody is watching this stream.')).toBeVisible();
 });
 
 test('a stream made by the wizard: its UDP input and HLS output are on the Inputs and Outputs tabs', async ({ page }) => {

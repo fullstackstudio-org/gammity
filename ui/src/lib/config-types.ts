@@ -2016,6 +2016,29 @@ export type Interlace = "tff" | "bff" | "mbaff";
 /** An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family). */
 export type IpRule = string;
 
+/** A machine (or group of machines) that pulls streams from this server, named by its IP
+ * addresses. Sessions whose client address falls inside one of the `match` entries show the
+ * name next to (and in the lists, instead of) the bare address, so "who fetches what" is
+ * readable without any change on the consumer side. The client address is the one every
+ * session already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in
+ * `http.trusted_proxies`.
+ * 
+ * Entries are tried in the order of the list and the first one that matches names the client,
+ * so a narrow entry can sit above a wider network. Changing the list relabels open sessions
+ * at once and restarts nothing. See `docs/known-clients.md`. */
+export interface KnownClient {
+  /** Free text for the operators, shown in the settings only. */
+  description?: string | null;
+  /** IPv4 or IPv6 addresses and networks in CIDR notation (`172.30.8.20`,
+   * `192.168.30.0/28`, `2001:db8::/48`) that belong to this client. A bare address means a
+   * single host. An IPv4-mapped IPv6 client address (`::ffff:192.0.2.7`) is matched as
+   * the IPv4 address it carries. */
+  match: Cidr[];
+  /** Display name, unique within `settings.known_clients` (for example `transcoder80` or
+   * `DVR server`). At most 64 characters of single-line text. */
+  name: string;
+}
+
 /** Which languages to keep, most preferred first. */
 export interface Languages {
   /** Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
@@ -3651,6 +3674,12 @@ export interface Settings {
    * at once, with its queue counted in chunks (the behaviour before the shared reader).
    * At most 100. Applies to clients that connect after the change. */
   http_flush_ms?: number;
+  /** Names for the machines that pull streams, by IP address or network: sessions from a
+   * listed address show the name (API field `client`, the dashboard, the session records
+   * and statistics) without any change on the consumer side. The first matching entry
+   * wins. Changes relabel open sessions at once and restart nothing. Default: none. See
+   * `docs/known-clients.md`. */
+  known_clients?: KnownClient[];
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */

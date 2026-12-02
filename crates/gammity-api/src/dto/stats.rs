@@ -46,6 +46,17 @@ pub struct SessionRecord {
     /// Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
     /// `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`.
     pub end_reason: String,
+    /// Name of the known client the address belonged to when the session ended
+    /// (`settings.known_clients`). Absent for an address that is not listed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client: Option<String>,
+    /// The name the client gave itself (SRT stream id `u`, `client` query parameter); never
+    /// checked, see `SessionInfo`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client_claimed: Option<String>,
+    /// The application the caller named (SRT stream id `a`); informational only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client_app: Option<String>,
 }
 
 /// One page of `GET /stats/sessions`.
@@ -73,6 +84,10 @@ pub struct SummaryRow {
     /// Protocol; present when grouped by `protocol`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub protocol: Option<String>,
+    /// Known client name (empty for sessions from an address that is not listed); present when
+    /// grouped by `client`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client: Option<String>,
     /// Sessions in the group.
     pub sessions: u64,
     /// Distinct users (sessions without a user are not counted).
@@ -83,6 +98,10 @@ pub struct SummaryRow {
     pub avg_watch_seconds: f64,
     /// Bytes delivered.
     pub bytes: u64,
+    /// Distinct streams the sessions of the group watched.
+    pub streams: u64,
+    /// Average delivery rate over the watch time, in bits per second (0 without watch time).
+    pub avg_bitrate_bps: u64,
     /// The most sessions that were open at the same moment, from the records.
     pub peak_concurrent: u64,
 }
@@ -100,6 +119,10 @@ pub struct SummaryTotals {
     pub avg_watch_seconds: f64,
     /// Bytes delivered.
     pub bytes: u64,
+    /// Distinct streams watched.
+    pub streams: u64,
+    /// Average delivery rate over the watch time, in bits per second (0 without watch time).
+    pub avg_bitrate_bps: u64,
     /// The most sessions that were open at the same moment.
     pub peak_concurrent: u64,
 }

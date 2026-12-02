@@ -65,6 +65,12 @@ pub struct SessionStart {
     pub user: Option<String>,
     /// Client address (the network only when `record_ip` is off).
     pub ip: Option<String>,
+    /// The known client the address belongs to (`settings.known_clients`), if any.
+    pub client: Option<String>,
+    /// The name the client gave itself, if it did (informational only).
+    pub client_claimed: Option<String>,
+    /// The application the caller named (SRT stream id `a`).
+    pub client_app: Option<String>,
     /// Start, RFC 3339.
     pub started_at: String,
     /// Start, Unix milliseconds.
@@ -256,6 +262,9 @@ impl SessionObserver for SessionStats {
             ip: session
                 .remote()
                 .map(|a| stored_ip(a.ip(), settings.record_ip)),
+            client: session.client(),
+            client_claimed: session.client_claimed().map(str::to_owned),
+            client_app: session.client_app().map(str::to_owned),
             started_at: rfc3339_ms(started_ms),
             started_at_ms: started_ms,
         };
@@ -673,6 +682,9 @@ pub(crate) mod testutil {
             duration_s: secs,
             bytes: 1000,
             end_reason: "client_closed".into(),
+            client: None,
+            client_claimed: None,
+            client_app: None,
         }
     }
 

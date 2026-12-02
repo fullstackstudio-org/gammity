@@ -16,6 +16,20 @@ All notable changes to gammity are documented in this file. The format is based 
   other rendition of an inline-transcoded stream. The header of the stream page shows the picture class (SD, HD, FHD,
   UHD), the bit rate out and in and the depth of the archive. New `GET /api/v1/streams/{id}/media`; see
   [docs/stream-media-info.md](docs/stream-media-info.md).
+- Known clients: `settings.known_clients` names the machines that pull streams by IP address or CIDR (IPv4 and
+  IPv6, first match wins), so sessions show "transcoder80" or "DVR server" without any change on the consumer. The name
+  is the `client` of every session (`GET /sessions` with a `?client=` filter, WebSocket snapshots and updates, stream
+  status, session records, the CSV as the last columns, `session_start` and `session_end` webhooks) and
+  `group_by=client` with `streams` and `avg_bitrate_bps` per group in the session statistics. Changing the list relabels
+  open sessions and restarts nothing. The dashboard has a Known clients section under Settings, Access, and a Client
+  column and filter in Sessions. See [docs/known-clients.md](docs/known-clients.md).
+- A name a client gives itself, for callers that all arrive from one NAT address: the `u` field of an SRT stream id
+  (`#!::u=transcoder99`) or a `client` query parameter becomes `client_claimed`, shown as "(claimed)" after the known
+  client and the user. The `a` field of an SRT stream id is shown as `client_app` (Flussonic sends `v26.11-0-release`).
+  Both are informational: they never admit or refuse a client.
+- Sessions page: a summary bar (sessions, rate, sent, and a chip per client that filters), sessions grouped by client
+  (or by stream, or flat) with the application and address per group, a details row per session instead of the raw
+  stream id column, a sticky header and cards on a phone.
 
 ### Changed
 
@@ -46,6 +60,8 @@ All notable changes to gammity are documented in this file. The format is based 
   that the form opens is no change.
 - The review dialog (save, pin defaults, conversion) is one column: the diff is the only thing that scrolls, the
   buttons stay in view and a long list of problems folds away behind its count.
+- Closing a session on the Sessions page no longer turns the button into an inline confirmation that ran off the
+  right edge of the table: closing one session, or all that are ticked, asks in a dialog that is always in view.
 
 ## [0.7.0] - 2026-12-02
 

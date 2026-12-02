@@ -16264,6 +16264,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "client": {
+          "description": "Name of the known client the address belongs to (`settings.known_clients`), for\nexample `transcoder80`. Absent for an address that is not listed. Follows the config\nlive: changing the list relabels sessions that are already open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_app": {
+          "description": "The application the caller names, as sent: the `a` field of an SRT stream id (Flussonic\nsends `v26.11-0-release`). Informational only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_claimed": {
+          "description": "The name the client gives itself, when it does: the `u` field of an SRT stream id\n(`#!::u=transcoder99`) or a `client` query parameter. Never checked: anybody can claim\nany name, it plays no part in access, and the dashboard shows it as \"claimed\". The\nadmitted user is left out when it is the same name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dropped_chunks": {
           "description": "Chunks dropped.",
           "format": "uint64",
@@ -16390,6 +16411,27 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "client": {
+          "description": "Name of the known client the address belonged to when the session ended\n(`settings.known_clients`). Absent for an address that is not listed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_app": {
+          "description": "The application the caller named (SRT stream id `a`); informational only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_claimed": {
+          "description": "The name the client gave itself (SRT stream id `u`, `client` query parameter); never\nchecked, see `SessionInfo`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "duration_s": {
           "description": "Seconds between start and end.",
@@ -18745,6 +18787,12 @@
     "SummaryRow": {
       "description": "One row of `GET /stats/summary`: the numbers of one group.",
       "properties": {
+        "avg_bitrate_bps": {
+          "description": "Average delivery rate over the watch time, in bits per second (0 without watch time).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "avg_watch_seconds": {
           "description": "Average watch time of a session, in seconds.",
           "format": "double",
@@ -18755,6 +18803,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "client": {
+          "description": "Known client name (empty for sessions from an address that is not listed); present when\ngrouped by `client`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "day": {
           "description": "UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.",
@@ -18789,6 +18844,12 @@
             "null"
           ]
         },
+        "streams": {
+          "description": "Distinct streams the sessions of the group watched.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "unique_users": {
           "description": "Distinct users (sessions without a user are not counted).",
           "format": "uint64",
@@ -18815,6 +18876,8 @@
         "watch_seconds",
         "avg_watch_seconds",
         "bytes",
+        "streams",
+        "avg_bitrate_bps",
         "peak_concurrent"
       ],
       "type": "object"
@@ -18822,6 +18885,12 @@
     "SummaryTotals": {
       "description": "The numbers over every selected session, without grouping.",
       "properties": {
+        "avg_bitrate_bps": {
+          "description": "Average delivery rate over the watch time, in bits per second (0 without watch time).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "avg_watch_seconds": {
           "description": "Average watch time of a session, in seconds.",
           "format": "double",
@@ -18845,6 +18914,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "streams": {
+          "description": "Distinct streams watched.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "unique_users": {
           "description": "Distinct users.",
           "format": "uint64",
@@ -18864,6 +18939,8 @@
         "watch_seconds",
         "avg_watch_seconds",
         "bytes",
+        "streams",
+        "avg_bitrate_bps",
         "peak_concurrent"
       ],
       "type": "object"

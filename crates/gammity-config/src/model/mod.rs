@@ -4,6 +4,7 @@
 mod adapter;
 mod auth;
 mod cas;
+mod clients;
 mod cluster;
 mod defaults;
 mod drm;
@@ -48,6 +49,9 @@ pub use cas::{
     Ecmg, EffectiveDescramble, Emmg, EmmgProtocol, NoDescramble, OnMissingKey, OutputScramble,
     Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     effective_descramble, hex_bytes,
+};
+pub use clients::{
+    KnownClient, MAX_CLIENT_DESCRIPTION, MAX_CLIENT_MATCHES, MAX_CLIENT_NAME, MAX_KNOWN_CLIENTS,
 };
 pub use cluster::{
     BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,

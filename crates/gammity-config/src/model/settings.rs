@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
 use super::{
+    clients::KnownClient,
     defaults::{self as d, is_default, is_false},
     dvr::DvrSettings,
     net::Cidr,
@@ -159,6 +160,13 @@ pub struct Settings {
     /// control; by default only loopback clients get keys. Default: off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearkey_licence: Option<super::drm::ClearKeyLicence>,
+    /// Names for the machines that pull streams, by IP address or network: sessions from a
+    /// listed address show the name (API field `client`, the dashboard, the session records
+    /// and statistics) without any change on the consumer side. The first matching entry
+    /// wins. Changes relabel open sessions at once and restart nothing. Default: none. See
+    /// `docs/known-clients.md`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub known_clients: Vec<KnownClient>,
 }
 
 /// `settings.update`: updates started from the API (AD-73).
@@ -341,6 +349,7 @@ impl Default for Settings {
             dvr: DvrSettings::default(),
             net: NetSettings::default(),
             clearkey_licence: None,
+            known_clients: Vec::new(),
         }
     }
 }

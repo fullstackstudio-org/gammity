@@ -22,6 +22,8 @@ pub struct Filter {
     pub users: Vec<String>,
     /// Protocols (`http_ts`, `hls`, `dash`, `srt`, `rtmp`).
     pub protocols: Vec<String>,
+    /// Client names: a known client (`settings.known_clients`) or the name a client claimed.
+    pub clients: Vec<String>,
 }
 
 impl Filter {
@@ -35,6 +37,11 @@ impl Filter {
                     .iter()
                     .any(|u| Some(u.as_str()) == r.user.as_deref()))
             && (self.protocols.is_empty() || self.protocols.contains(&r.protocol))
+            && (self.clients.is_empty()
+                || self.clients.iter().any(|c| {
+                    Some(c.as_str()) == r.client.as_deref()
+                        || Some(c.as_str()) == r.client_claimed.as_deref()
+                }))
     }
 }
 
@@ -49,6 +56,8 @@ pub enum Dim {
     User,
     /// The delivery protocol.
     Protocol,
+    /// The known client (`settings.known_clients`), else the name the client claimed.
+    Client,
 }
 
 impl Dim {
@@ -60,6 +69,7 @@ impl Dim {
             Self::Stream => "stream",
             Self::User => "user",
             Self::Protocol => "protocol",
+            Self::Client => "client",
         }
     }
 
@@ -71,6 +81,7 @@ impl Dim {
             "stream" => Self::Stream,
             "user" => Self::User,
             "protocol" => Self::Protocol,
+            "client" => Self::Client,
             _ => return None,
         })
     }
@@ -85,6 +96,12 @@ fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
             Dim::Stream => vec![r.stream.clone()],
             Dim::User => vec![r.user.clone().unwrap_or_default()],
             Dim::Protocol => vec![r.protocol.clone()],
+            Dim::Client => vec![
+                r.client
+                    .clone()
+                    .or_else(|| r.client_claimed.clone())
+                    .unwrap_or_default(),
+            ],
         };
         out = out
             .into_iter()
@@ -105,6 +122,7 @@ fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
 struct Acc {
     sessions: u64,
     users: HashSet<String>,
+    streams: HashSet<String>,
     watch_seconds: u64,
     bytes: u64,
     /// `(time, +1)` at a start and `(time, -1)` at an end.
@@ -117,6 +135,7 @@ impl Acc {
         if let Some(u) = r.user.as_deref().filter(|u| !u.is_empty()) {
             self.users.insert(u.to_owned());
         }
+        self.streams.insert(r.stream.clone());
         self.watch_seconds += r.duration_s;
         self.bytes += r.bytes;
         // A session that lasted less than a millisecond still counts as present for one.
@@ -130,6 +149,14 @@ impl Acc {
 
     fn average(&self) -> f64 {
         average(self.watch_seconds, self.sessions)
+    }
+
+    /// Bits per second over the watch time.
+    fn bitrate(&self) -> u64 {
+        if self.watch_seconds == 0 {
+            return 0;
+        }
+        self.bytes.saturating_mul(8) / self.watch_seconds
     }
 }
 
@@ -187,11 +214,14 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                 stream: None,
                 user: None,
                 protocol: None,
+                client: None,
                 sessions: acc.sessions,
                 unique_users: acc.users.len() as u64,
                 watch_seconds: acc.watch_seconds,
                 avg_watch_seconds: acc.average(),
                 bytes: acc.bytes,
+                streams: acc.streams.len() as u64,
+                avg_bitrate_bps: acc.bitrate(),
                 peak_concurrent: Acc::peak(acc.edges),
             };
             for (dim, value) in dims.iter().zip(key) {
@@ -200,6 +230,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                     Dim::Stream => row.stream = Some(value),
                     Dim::User => row.user = Some(value),
                     Dim::Protocol => row.protocol = Some(value),
+                    Dim::Client => row.client = Some(value),
                 }
             }
             row
@@ -211,6 +242,8 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
         watch_seconds: total.watch_seconds,
         avg_watch_seconds: total.average(),
         bytes: total.bytes,
+        streams: total.streams.len() as u64,
+        avg_bitrate_bps: total.bitrate(),
         peak_concurrent: Acc::peak(total.edges),
     };
     Ok((
@@ -262,6 +295,7 @@ mod tests {
             streams: s.iter().map(|x| (*x).to_owned()).collect(),
             users: u.iter().map(|x| (*x).to_owned()).collect(),
             protocols: pr.iter().map(|x| (*x).to_owned()).collect(),
+            clients: Vec::new(),
         };
         assert!(f(&[], &[], &[]).matches(&r));
         assert!(f(&["x", "news"], &[], &[]).matches(&r));
@@ -269,6 +303,51 @@ mod tests {
         assert!(f(&[], &["ann", "bob"], &["http_ts"]).matches(&r));
         assert!(!f(&[], &["bob"], &[]).matches(&r));
         assert!(!f(&[], &[], &["hls"]).matches(&r));
+        // Known client names narrow like the other lists; a record without one never matches.
+        let mut named = r.clone();
+        named.client = Some("transcoder80".into());
+        let by_client = Filter {
+            clients: vec!["transcoder80".into(), "DVR server".into()],
+            ..Filter::default()
+        };
+        assert!(by_client.matches(&named));
+        assert!(!by_client.matches(&r));
+    }
+
+    #[test]
+    fn a_summary_per_client_counts_streams_and_bandwidth() {
+        let dir = temp_dir("summary-client");
+        let base = 20_400 * DAY;
+        let mut a1 = record("news", "", base + 100_000, 100);
+        let mut a2 = record("sport", "", base + 200_000, 100);
+        let mut a3 = record("news", "", base + 300_000, 100);
+        let other = record("news", "", base + 400_000, 100);
+        for r in [&mut a1, &mut a2, &mut a3] {
+            r.client = Some("transcoder80".into());
+            r.bytes = 1_250_000; // 10 Mbit over 100 s
+        }
+        write(&dir, &[a1, a2, a3, other]);
+        let sel = Select {
+            from_ms: base,
+            to_ms: base + DAY,
+            filter: Filter::default(),
+        };
+        let (by_client, _) = summarize(&dir, &sel, &[Dim::Client]).unwrap();
+        let row = |name: &str| {
+            by_client
+                .rows
+                .iter()
+                .find(|r| r.client.as_deref() == Some(name))
+                .unwrap()
+        };
+        assert_eq!(row("transcoder80").sessions, 3);
+        assert_eq!(row("transcoder80").streams, 2);
+        assert_eq!(row("transcoder80").bytes, 3_750_000);
+        assert_eq!(row("transcoder80").avg_bitrate_bps, 100_000);
+        // Sessions from an address that is not listed are grouped under the empty name.
+        assert_eq!(row("").sessions, 1);
+        assert_eq!(by_client.group_by, ["client"]);
+        assert_eq!(by_client.totals.streams, 2);
     }
 
     fn write(dir: &Path, records: &[crate::dto::SessionRecord]) {
