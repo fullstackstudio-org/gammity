@@ -398,7 +398,7 @@ impl Validator {
                 .find(|t| t.id == transcoder)
                 .map(|t| t.source.as_str());
             for (ii, input) in s.inputs.iter().enumerate() {
-                if !input.enabled() || matches!(input, Input::Transcode(_)) {
+                if !input.enabled() || matches!(input, Input::Transcode(_) | Input::Fallback(_)) {
                     continue;
                 }
                 let advice = match source {

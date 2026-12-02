@@ -4012,6 +4012,12 @@ export interface StreamTranscode {
   device?: string | null;
   /** `false` keeps the section but runs the stream untranscoded. Default: true. */
   enabled?: boolean;
+  /** What viewers get while the transcoder is down (AD-75a): `auto` sends the stream's
+   * fallback (its lowest-priority `image` or looping `file` input), rendered once per
+   * rendition in the rendition's codec, size and bitrate, without the failed worker;
+   * `off` lets the stream go down. A stream without such an input goes down either
+   * way. Default: `auto`. */
+  fallback?: TranscodeFallback;
   /** Frame rate for every rendition that does not set its own. */
   fps?: Fps | null;
   /** Keyframe interval in frames; exclusive with `gop_s`. */
@@ -4184,6 +4190,10 @@ export interface Tls {
 
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
+
+/** What a stream that is transcoded inline sends while its transcoder is down
+ * (`streams[].transcode.fallback`, AD-75a). */
+export type TranscodeFallback = "auto" | "off";
 
 /** A reusable set of transcoder settings that `transcoders[].profile` points at. */
 export interface TranscodeProfile {

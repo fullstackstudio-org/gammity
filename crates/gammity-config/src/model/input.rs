@@ -46,6 +46,12 @@ pub enum Input {
     Transcode(TranscodeInput),
     /// A stream of another gammity, pulled over the signed gammity link (`link.upstreams`).
     Gammity(GammityInput),
+    /// Internal (AD-75a): the fallback of one rendition of a stream that is transcoded
+    /// inline, rendered independently of the transcoder. Only the lowering makes it; a config
+    /// file cannot name it.
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
+    Fallback(FallbackInput),
 }
 
 impl Input {
@@ -66,6 +72,7 @@ impl Input {
             Self::Stream(i) => &i.id,
             Self::Transcode(i) => &i.id,
             Self::Gammity(i) => &i.id,
+            Self::Fallback(i) => &i.id,
         }
     }
 
@@ -86,6 +93,7 @@ impl Input {
             Self::Stream(_) => "stream",
             Self::Transcode(_) => "transcode",
             Self::Gammity(_) => "gammity",
+            Self::Fallback(_) => "fallback",
         }
     }
 
@@ -106,6 +114,7 @@ impl Input {
             Self::Stream(i) => i.enabled,
             Self::Transcode(i) => i.enabled,
             Self::Gammity(i) => i.enabled,
+            Self::Fallback(i) => i.enabled,
         }
     }
 
@@ -126,6 +135,7 @@ impl Input {
             Self::Stream(i) => i.pnr,
             Self::Transcode(i) => i.pnr,
             Self::Gammity(i) => i.pnr,
+            Self::Fallback(_) => None,
         }
     }
 
@@ -146,7 +156,7 @@ impl Input {
             Self::Image(_) => None,
             Self::Stream(i) => i.descramble.as_ref(),
             Self::Transcode(_) => None,
-            Self::Gammity(_) => None,
+            Self::Gammity(_) | Self::Fallback(_) => None,
         }
     }
 
@@ -209,6 +219,7 @@ impl Input {
             Self::Stream(i) => i.priority,
             Self::Transcode(i) => i.priority,
             Self::Gammity(i) => i.priority,
+            Self::Fallback(i) => i.priority,
         }
     }
 
@@ -229,6 +240,7 @@ impl Input {
             Self::Stream(i) => i.timeout_s,
             Self::Transcode(i) => i.timeout_s,
             Self::Gammity(i) => i.timeout_s,
+            Self::Fallback(_) => None,
         }
     }
 }
@@ -1057,6 +1069,36 @@ pub struct TranscodeInput {
     pub transcoder: String,
     /// Id of the rendition of that transcoder.
     pub rendition: String,
+}
+
+/// The fallback of one rendition of a stream transcoded inline (AD-75a, internal: made by the
+/// lowering only). The transcoder's manager renders `source` once in the rendition's codec,
+/// size, GOP, PIDs and bitrate, without the live worker, and the input plays that loop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    pub enabled: bool,
+    /// Failover priority (after the transcoder's rendition).
+    pub priority: Option<u32>,
+    /// The transcoder of the stream.
+    pub transcoder: String,
+    /// The rendition this input stands in for.
+    pub rendition: String,
+    /// What is rendered: the stream's fallback input.
+    pub source: FallbackSource,
+}
+
+/// The input a fallback is rendered from (AD-75a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackSource {
+    /// A still picture (an `image` input).
+    Image(ImageInput),
+    /// A clip (a looping `file` input).
+    File(FileInput),
 }
 
 /// Format requested from a capture device (`format`).

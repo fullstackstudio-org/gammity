@@ -1359,6 +1359,8 @@ impl Validator {
             // Checked together with the other capture inputs, see `capture_inputs`.
             Input::Capture(_) => {}
             Input::Gammity(i) => self.gammity_input(base, i),
+            // Made by the lowering from an input checked where the operator wrote it (AD-75a).
+            Input::Fallback(_) => {}
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),
                 format!("input type \"stream\" is {NOT_SUPPORTED}"),

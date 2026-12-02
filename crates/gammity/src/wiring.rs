@@ -381,6 +381,15 @@ pub fn build_stream(
                         as Arc<dyn gammity_core::SourceFactory>),
                     None => Err("the transcoders are not available".to_owned()),
                 },
+                Input::Fallback(f) => match ctx.transcode {
+                    Some(manager) => Ok(Arc::new(crate::transcode::FallbackFactory::new(
+                        manager,
+                        &f.transcoder,
+                        &f.rendition,
+                    ))
+                        as Arc<dyn gammity_core::SourceFactory>),
+                    None => Err("the transcoders are not available".to_owned()),
+                },
                 Input::Capture(c) => match ctx.transcode {
                     Some(manager) => {
                         Ok(Arc::new(gammity_transcode::TranscodeSourceFactory::capture(

@@ -160,6 +160,7 @@ impl Engine {
                 Ok(Some(fake)) => {
                     opts.launcher = Arc::new(fake.launcher());
                     opts.capabilities = Some(Arc::new(fake.capabilities()));
+                    opts.fallback_runner = Arc::new(fake.fallback_runner());
                     opts.gpu_poll = None;
                 }
                 Ok(None) => {}

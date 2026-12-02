@@ -1231,3 +1231,85 @@ fn every_rendition_carries_the_guide_of_the_stream() {
     }
     assert!(stream(&c, "npo1~source").epg.is_none());
 }
+
+// --- AD-75a: fallback while the transcoder is down -----------------------------------------
+
+fn slate_image(id: &str) -> Value {
+    json!({ "type": "image", "id": id, "path": "/srv/slate.png" })
+}
+
+fn fallback_of(s: &Stream) -> Option<(&str, &str, &gammity_config::model::FallbackSource)> {
+    s.inputs.iter().find_map(|i| match i {
+        Input::Fallback(f) => Some((f.transcoder.as_str(), f.rendition.as_str(), &f.source)),
+        _ => None,
+    })
+}
+
+#[test]
+fn every_encoded_rendition_gets_the_fallback_of_the_stream() {
+    let v = config(json!([
+        { "id": "npo1",
+          "inputs": [udp(5000), slate_image("early"), { "type": "file", "id": "vod", "path": "/srv/loop.ts" }],
+          "transcode": { "renditions": [
+            h264("hd", 1080, 6000), h264("sd", 576, 2000),
+            { "id": "audio", "video": "copy" }
+          ] },
+          "outputs": [{ "type": "hls", "id": "hls" }] }
+    ]));
+    let (c, _) = lowered(&v);
+    for (id, rendition) in [("npo1", "hd"), ("npo1~sd", "sd")] {
+        let s = stream(&c, id);
+        let (t, r, source) = fallback_of(s).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!((t, r), ("npo1~transcode", rendition));
+        // The lowest-priority candidate: the looping file, the last input.
+        assert!(
+            matches!(source, gammity_config::model::FallbackSource::File(f) if f.path == "/srv/loop.ts"),
+            "{source:?}"
+        );
+        // After the rendition in priority.
+        assert_eq!(s.inputs[0].kind(), "transcode");
+        assert_eq!(s.inputs[1].priority(), Some(2));
+    }
+    // A copied video has no fallback; the source part has none either.
+    assert!(fallback_of(stream(&c, "npo1~audio")).is_none());
+    assert!(fallback_of(stream(&c, "npo1~source")).is_none());
+    // No warning about a backup that bypasses the transcoder, no internal path.
+    let w = warnings(&v);
+    assert!(w.iter().all(|w| !w.message.contains("bypasses")), "{w:#?}");
+    assert!(errors(&v).is_empty(), "{:#?}", errors(&v));
+}
+
+#[test]
+fn without_a_candidate_or_with_fallback_off_there_is_no_fallback() {
+    let plain = config(json!([
+        { "id": "npo1", "inputs": [udp(5000), { "type": "file", "id": "once", "path": "/a.ts", "loop": false }],
+          "transcode": { "renditions": ladder() } }
+    ]));
+    let (c, _) = lowered(&plain);
+    assert!(c.streams.iter().all(|s| fallback_of(s).is_none()));
+    let off = config(json!([
+        { "id": "npo1", "inputs": [udp(5000), slate_image("slate")],
+          "transcode": { "fallback": "off", "renditions": ladder() } }
+    ]));
+    let (c, _) = lowered(&off);
+    assert!(c.streams.iter().all(|s| fallback_of(s).is_none()));
+    // `auto` is the default and stays out of the file.
+    let auto = parse(&config(json!([
+        { "id": "npo1", "inputs": [udp(5000)], "transcode": { "fallback": "auto", "renditions": ladder() } }
+    ])));
+    assert!(!auto.to_canonical_json().contains("fallback"));
+}
+
+#[test]
+fn a_config_file_cannot_name_the_internal_fallback_input() {
+    let v = config(json!([
+        { "id": "a", "inputs": [
+            { "type": "fallback", "id": "x", "enabled": true, "priority": 2, "transcoder": "t",
+              "rendition": "hd", "source": { "file": { "id": "f", "path": "/a.ts" } } }
+        ] }
+    ]));
+    assert!(parse_value(&v).is_err());
+    let schema = gammity_config::json_schema_pretty();
+    assert!(!schema.contains("FallbackInput"));
+    assert!(schema.contains("\"auto\""));
+}

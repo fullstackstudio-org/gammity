@@ -12479,6 +12479,11 @@
           "description": "`false` keeps the section but runs the stream untranscoded. Default: true.",
           "type": "boolean"
         },
+        "fallback": {
+          "$ref": "#/$defs/TranscodeFallback",
+          "default": "auto",
+          "description": "What viewers get while the transcoder is down (AD-75a): `auto` sends the stream's\nfallback (its lowest-priority `image` or looping `file` input), rendered once per\nrendition in the rendition's codec, size and bitrate, without the failed worker;\n`off` lets the stream go down. A stream without such an input goes down either\nway. Default: `auto`."
+        },
         "fps": {
           "anyOf": [
             {
@@ -13156,6 +13161,21 @@
         {
           "const": "b",
           "description": "Satellite B (modulated burst).",
+          "type": "string"
+        }
+      ]
+    },
+    "TranscodeFallback": {
+      "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`, AD-75a).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The stream's fallback input, rendered per rendition independently of the worker.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Nothing: the stream goes down until the worker is back.",
           "type": "string"
         }
       ]

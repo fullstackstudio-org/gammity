@@ -554,6 +554,222 @@ fn an_on_demand_stream_wakes_its_chain_through_the_ladder() {
     }
 }
 
+// --- Fallback while the worker is down (AD-75a) ----------------------------------------------
+
+/// The fake backend with an outage of every worker from 8 s after the first start, `for_s`
+/// seconds long.
+fn outage_env(for_s: u64) -> String {
+    format!(
+        r#"fake:{{"outage":{{"after_ms":8000,"for_ms":{}}}}}"#,
+        for_s * 1000
+    )
+}
+
+fn ladder_stream(slate: Value, fallback: &str) -> Value {
+    json!({
+        "id": "tv",
+        "inputs": [file("main"), slate],
+        "transcode": { "gop_s": 2, "fallback": fallback,
+            "renditions": [rendition("hd", 720, 2000), rendition("sd", 360, 800)] },
+        "outputs": [{ "type": "hls", "id": "hls", "segment_s": 2, "window": 6 }]
+    })
+}
+
+fn fallback_state(n: &LinkNode, rendition: usize) -> Value {
+    transcoder(n, "tv~transcode")["renditions"][rendition]["fallback"].clone()
+}
+
+fn active(n: &LinkNode, id: &str) -> Value {
+    n.row(id)["active_input"]["id"].clone()
+}
+
+#[test]
+fn a_dead_worker_is_replaced_by_the_fallback_of_every_rendition() {
+    let rig = LinkRig::new("inline-fb");
+    let env = outage_env(25);
+    let n = node_with(
+        &rig,
+        "n",
+        json!([ladder_stream(
+            json!({ "type": "file", "id": "slate", "path": fixture("h264_aac_spts.ts") }),
+            "auto"
+        )]),
+        &json!({}),
+        &[("GAMMITY_TRANSCODE_BACKEND", env.as_str())],
+    );
+    // The lowering gave every rendition its fallback input.
+    wait_until("tv is on air from the worker", LONG, || {
+        n.on_air("tv") && active(&n, "tv") == "transcode"
+    });
+    wait_until("both fallbacks are rendered", LONG, || {
+        fallback_state(&n, 0)["state"] == "ready" && fallback_state(&n, 1)["state"] == "ready"
+    });
+    // What viewers get: the outgoing transport stream of each rendition.
+    let cc = |id: &str| {
+        let a = &n.data(&format!("/api/v1/streams/{id}/status"))["output_analyzer"];
+        (
+            a["cc_errors"].as_u64().unwrap_or(0),
+            a["pcr_discontinuities"].as_u64().unwrap_or(0),
+        )
+    };
+    // The worker dies. (The fake worker echoes a short looping file, so the live path has PCR
+    // jumps of its own at every wrap; what counts is the switch and the fallback.)
+    wait_until("the worker is down", LONG, || !running(&n, "tv~transcode"));
+    let (hd_down, sd_down) = (cc("tv"), cc("tv~sd"));
+    // Both renditions go on with their fallback.
+    wait_until("both renditions are on their fallback", LONG, || {
+        active(&n, "tv") == "fallback" && active(&n, "tv~sd") == "fallback"
+    });
+    // Longer than one loop: the wrap continues the timeline too.
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(active(&n, "tv"), "fallback", "still on the fallback");
+    assert!(n.on_air("tv") && n.on_air("tv~sd"), "{}", n.row("tv"));
+    assert!(
+        ladder_playlists(&n, "/hls/tv").is_some_and(|l| l.len() == 2),
+        "the ladder keeps playing on the fallback"
+    );
+    // No continuity error and no PCR jump: the switch and the loop continue the timeline.
+    assert_eq!(cc("tv"), hd_down, "no CC or PCR break in tv");
+    assert_eq!(cc("tv~sd"), sd_down, "no CC or PCR break in tv~sd");
+
+    // The worker is back: the renditions return to it, still without a continuity error.
+    wait_until(
+        "both renditions are back on the worker",
+        Duration::from_secs(90),
+        || {
+            running(&n, "tv~transcode")
+                && active(&n, "tv") == "transcode"
+                && active(&n, "tv~sd") == "transcode"
+        },
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(cc("tv").0, hd_down.0, "no CC break in tv");
+    assert_eq!(cc("tv~sd").0, sd_down.0, "no CC break in tv~sd");
+    // The loops are cached in the data directory, one per rendition.
+    let cached = std::fs::read_dir(n.data_dir().join("fallback"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "ts"))
+        .count();
+    assert_eq!(cached, 2);
+}
+
+/// A loopback webhook receiver: every request body, as text.
+fn hook_receiver() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            // Head, then as much body as Content-Length says.
+            while let Ok(n) = conn.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let want = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= want {
+                        store.lock().unwrap().push(body.to_owned());
+                        break;
+                    }
+                }
+            }
+            let _ = conn
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    (port, seen)
+}
+
+fn hook_config(port: u16) -> Value {
+    json!({ "monitoring": { "exporters": [
+        { "type": "webhook", "id": "hook", "url": format!("http://127.0.0.1:{port}/events"),
+          "events": ["transcoder_down"] }
+    ] } })
+}
+
+#[test]
+fn without_a_fallback_the_stream_goes_down_with_the_alert() {
+    let rig = LinkRig::new("inline-nofb");
+    let env = outage_env(20);
+    let (port, alerts) = hook_receiver();
+    let n = node_with(
+        &rig,
+        "n",
+        json!([ladder_stream(file("slate"), "off")]),
+        &hook_config(port),
+        &[("GAMMITY_TRANSCODE_BACKEND", env.as_str())],
+    );
+    wait_until("tv is on air from the worker", LONG, || n.on_air("tv"));
+    assert!(fallback_state(&n, 0).is_null(), "fallback off: none");
+    assert!(
+        n.data("/api/v1/streams/tv/status")
+            .to_string()
+            .contains("\"transcode\"")
+            && !n
+                .data("/api/v1/streams/tv/status")
+                .to_string()
+                .contains("\"fallback\""),
+        "no fallback input"
+    );
+    wait_until("tv goes down", LONG, || !n.on_air("tv"));
+    wait_until("the transcoder_down alert", LONG, || {
+        alerts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("transcoder_down"))
+    });
+}
+
+#[test]
+fn a_fallback_that_cannot_be_rendered_leaves_the_stream_down() {
+    let rig = LinkRig::new("inline-fbfail");
+    let env = outage_env(20);
+    // The fake backend cannot render a picture: the render fails.
+    let slate =
+        json!({ "type": "image", "id": "slate", "path": fixture("h264_aac_spts.ts") + ".png" });
+    let (port, alerts) = hook_receiver();
+    let n = node_with(
+        &rig,
+        "n",
+        json!([ladder_stream(slate, "auto")]),
+        &hook_config(port),
+        &[("GAMMITY_TRANSCODE_BACKEND", env.as_str())],
+    );
+    wait_until("tv is on air from the worker", LONG, || n.on_air("tv"));
+    wait_until("the render failed", LONG, || {
+        fallback_state(&n, 0)["state"] == "failed"
+    });
+    let error = fallback_state(&n, 0)["error"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    assert!(error.contains("cannot render"), "{error}");
+    wait_until("tv goes down", LONG, || !n.on_air("tv"));
+    wait_until("the transcoder_down alert", LONG, || {
+        alerts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("transcoder_down"))
+    });
+}
+
 // --- Real ffmpeg -------------------------------------------------------------------------------
 
 fn has_tools() -> bool {
@@ -707,4 +923,126 @@ fn real_ffmpeg_transcodes_a_stream_inline() {
         Duration::from_secs(60),
         || probe(&url).contains(&("video".to_owned(), Some(540))),
     );
+}
+
+/// A slate picture made with ffmpeg.
+fn slate_png(dir: &std::path::Path) -> String {
+    let path = dir.join("slate.png");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("smptebars=size=1280x720")
+        .args(["-frames:v", "1"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    path.display().to_string()
+}
+
+#[test]
+fn real_ffmpeg_sends_the_fallback_while_ffmpeg_is_down() {
+    if !has_tools() {
+        eprintln!("skipped: no ffmpeg with libx264 or no ffprobe");
+        return;
+    }
+    let rig = LinkRig::new("inline-ffmpeg-fb");
+    let src = source_720p(rig.root(), 30);
+    let slate = slate_png(rig.root());
+    let n = node_with(
+        &rig,
+        "n",
+        json!([{
+            "id": "tv",
+            "inputs": [
+                { "type": "file", "id": "f", "path": src },
+                { "type": "image", "id": "slate", "path": slate, "width": 1280, "height": 720 }
+            ],
+            "transcode": { "gop_s": 2, "renditions": [
+                { "id": "hd", "video": { "codec": "h264", "height": 540, "bitrate_kbps": 1200, "preset": "ultrafast" } },
+                { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 500, "preset": "ultrafast" } }
+            ] },
+            "outputs": [
+                { "type": "http_ts", "id": "ts" },
+                { "type": "hls", "id": "hls", "segment_s": 2, "window": 6 }
+            ]
+        }]),
+        &json!({}),
+        &[],
+    );
+    wait_until("ffmpeg runs", Duration::from_secs(120), || {
+        running(&n, "tv~transcode")
+    });
+    wait_until("tv is on air", Duration::from_secs(60), || {
+        n.on_air("tv") && active(&n, "tv") == "transcode"
+    });
+    wait_until(
+        "both fallbacks are rendered",
+        Duration::from_secs(180),
+        || {
+            let r = &transcoder(&n, "tv~transcode")["renditions"];
+            assert_ne!(r[0]["fallback"]["state"], "failed", "{}", r[0]["fallback"]);
+            r[0]["fallback"]["state"] == "ready" && r[1]["fallback"]["state"] == "ready"
+        },
+    );
+    // ffmpeg keeps dying (`kill -9` of every new worker): the renditions go to their fallback.
+    let stop = Arc::new(AtomicBool::new(false));
+    let killer = {
+        let stop = Arc::clone(&stop);
+        let api = n.api();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let pid = get(api, "/api/v1/transcoders/tv~transcode", &[])
+                    .and_then(|r| r.json()["data"]["pid"].as_u64());
+                if let Some(pid) = pid {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .status();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+    wait_until(
+        "both renditions are on their fallback",
+        Duration::from_secs(60),
+        || active(&n, "tv") == "fallback" && active(&n, "tv~sd") == "fallback",
+    );
+    // What viewers get now is the fallback, at the size of each rendition.
+    let url = format!("http://{}/play/tv", n.api());
+    wait_until(
+        "ffprobe reads the fallback at 540p",
+        Duration::from_secs(60),
+        || probe(&url).contains(&("video".to_owned(), Some(540))),
+    );
+    assert_eq!(active(&n, "tv"), "fallback");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ladder_playlists(&n, "/hls/tv").is_some_and(|l| l.len() == 2) {
+        let last = text(&n, "/hls/tv/index.m3u8");
+        assert!(
+            Instant::now() < deadline,
+            "the ladder does not play on the fallback: {last:?}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    // ffmpeg is left alone again: back to the live renditions.
+    stop.store(true, Ordering::Relaxed);
+    killer.join().unwrap();
+    wait_until(
+        "both renditions are back on ffmpeg",
+        Duration::from_secs(120),
+        || {
+            running(&n, "tv~transcode")
+                && active(&n, "tv") == "transcode"
+                && active(&n, "tv~sd") == "transcode"
+        },
+    );
+    assert!(probe(&url).contains(&("video".to_owned(), Some(540))));
 }

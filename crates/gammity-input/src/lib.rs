@@ -60,8 +60,8 @@ pub use file::{FileFactory, FileStats};
 pub use hls::{HlsFactory, HlsStats, MAX_PLAYLIST_BYTES, MAX_SEGMENT_BYTES};
 pub use http_ts::{HttpFactory, HttpStats, TsBodyReader};
 pub use image::{
-    ImageFactory, ImageStats, LOOP_SECONDS, MAX_PICTURE_BYTES, RenderedLoop, find_ffmpeg,
-    is_png_or_jpeg,
+    ImageFactory, ImageStats, LOOP_SECONDS, LoopFileFactory, MAX_PICTURE_BYTES, RenderedLoop,
+    find_ffmpeg, is_png_or_jpeg,
 };
 pub use net::{NetInterface, list_interfaces};
 pub use rtmp::{

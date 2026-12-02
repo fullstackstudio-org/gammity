@@ -132,6 +132,20 @@ struct FakeInner {
     history: Mutex<Vec<(LaunchRequest, Instant, Arc<Control>)>>,
     controls: Mutex<Vec<Arc<Control>>>,
     next_pid: AtomicU32,
+    /// A scripted outage of every worker and when the first worker started.
+    outage: Mutex<Option<(FakeOutage, Option<Instant>)>>,
+}
+
+/// An outage of the workers of a [`FakeLauncher`], counted from its first launch: workers
+/// echo until `after_ms`, every launch until `after_ms + for_ms` exits at once, later ones
+/// echo again. The multi-process tests use it to take a worker down (AD-75a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeOutage {
+    /// When the outage starts, milliseconds after the first launch.
+    pub after_ms: u64,
+    /// How long it lasts, milliseconds.
+    pub for_ms: u64,
 }
 
 /// Starts fake workers; see the module docs.
@@ -189,6 +203,31 @@ impl FakeLauncher {
             .collect()
     }
 
+    /// Takes the workers down for a while (see [`FakeOutage`]).
+    pub fn set_outage(&self, outage: FakeOutage) {
+        *lock(&self.inner.outage) = Some((outage, None));
+    }
+
+    /// The mode of a launch now under the outage, if one is set.
+    fn outage_mode(&self) -> Option<FakeMode> {
+        let mut guard = lock(&self.inner.outage);
+        let (outage, first) = guard.as_mut()?;
+        let now = Instant::now();
+        let t0 = *first.get_or_insert(now);
+        let start = t0 + Duration::from_millis(outage.after_ms);
+        let end = start + Duration::from_millis(outage.for_ms);
+        if now < start {
+            Some(FakeMode::EchoThenFail {
+                after_ms: u64::try_from((start - now).as_millis()).unwrap_or(u64::MAX),
+                line: "fake outage: the worker dies",
+            })
+        } else if now < end {
+            Some(FakeMode::Exit(1))
+        } else {
+            None
+        }
+    }
+
     /// Kills every running fake worker as `kill -9` would.
     pub fn kill_all(&self) {
         for c in lock(&self.inner.controls).drain(..) {
@@ -203,8 +242,9 @@ impl Launcher for FakeLauncher {
             return Err(LaunchError::NotFound(request.program.display().to_string()));
         }
         lock(&self.inner.launches).push(request.clone());
-        let mode = lock(&self.inner.script)
-            .pop_front()
+        let scripted = lock(&self.inner.script).pop_front();
+        let mode = scripted
+            .or_else(|| self.outage_mode())
             .or(*lock(&self.inner.default))
             .unwrap_or(FakeMode::Echo);
         let (stdin_w, stdin_r) = tokio::io::duplex(64 * 1024);
@@ -592,6 +632,8 @@ pub struct FakeBackend {
     pub gpus: u32,
     /// Video memory of each, MiB (default 8192).
     pub memory_mb: Option<u64>,
+    /// Takes the workers down for a while (see [`FakeOutage`]).
+    pub outage: Option<FakeOutage>,
 }
 
 impl FakeBackend {
@@ -626,10 +668,49 @@ impl FakeBackend {
         caps
     }
 
-    /// The launcher: every worker echoes.
+    /// The launcher: every worker echoes (except during the scripted outage).
     #[must_use]
     pub fn launcher(&self) -> FakeLauncher {
-        FakeLauncher::new(FakeMode::Echo)
+        let l = FakeLauncher::new(FakeMode::Echo);
+        if let Some(outage) = self.outage {
+            l.set_outage(outage);
+        }
+        l
+    }
+
+    /// The runner of the fallback renders (AD-75a): see [`FakeFallbackRunner`].
+    #[must_use]
+    pub fn fallback_runner(&self) -> FakeFallbackRunner {
+        FakeFallbackRunner
+    }
+}
+
+/// Renders fallbacks without ffmpeg (AD-75a): every command copies its input transport stream
+/// (the first `-i` that names a `.ts` file) to its output (the last argument), so a looping
+/// `file` fallback "renders" to itself; a picture cannot be rendered and fails, which is the
+/// render-failure path of the tests.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FakeFallbackRunner;
+
+#[async_trait]
+impl crate::fallback::FallbackRunner for FakeFallbackRunner {
+    async fn run(&self, _program: &std::path::Path, args: &[String]) -> Result<(), String> {
+        let input = args
+            .iter()
+            .position(|a| a == "-i")
+            .and_then(|i| args.get(i + 1))
+            .ok_or("no input")?;
+        let output = args.last().ok_or("no output")?;
+        if !std::path::Path::new(input)
+            .extension()
+            .is_some_and(|x| x == "ts")
+        {
+            return Err(format!("the fake backend cannot render {input}"));
+        }
+        tokio::fs::copy(input, output)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{input}: {e}"))
     }
 }
 

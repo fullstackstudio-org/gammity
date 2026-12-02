@@ -63,6 +63,10 @@ All notable changes to gammity are documented in this file. The format is based 
   only the transcoding restarts just the worker), and the internal parts never appear in lists, playlists or the link
   catalogue; writing to one answers `409 managed_by_stream`. `GET /transcoders` lists both kinds (`kind`), and
   `GET /transcoding/capabilities` says whether separate rendition streams are offered (`separate_streams`).
+- While the transcoder of such a stream is down, every rendition sends the stream's fallback (its lowest-priority
+  `image` or looping `file` input) instead of going off air: `transcode.fallback` (`auto` by default, or `off`).
+  The fallback is rendered once per rendition in the rendition's codec, size and bitrate, independently of the failed
+  worker, cached in `<data_dir>/fallback/`, and the renditions return to the worker when it is back.
 
 ### Fixed
 
