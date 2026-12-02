@@ -607,10 +607,18 @@ impl RenderedLoop {
     pub fn from_ts(data: &Bytes) -> Result<Self, String> {
         let usable = data.len() - data.len() % TS_PACKET_SIZE;
         let data = data.slice(..usable);
-        let packets = data.as_chunks::<TS_PACKET_SIZE>().0;
-        if packets.is_empty() || packets.iter().any(|p| p[0] != 0x47) {
+        if data
+            .as_chunks::<TS_PACKET_SIZE>()
+            .0
+            .iter()
+            .any(|p| p[0] != 0x47)
+            || data.is_empty()
+        {
             return Err("ffmpeg produced no aligned transport stream".into());
         }
+        let video = video_loop(&data);
+        let data = video.as_ref().map_or(data, |(trimmed, _)| trimmed.clone());
+        let packets = data.as_chunks::<TS_PACKET_SIZE>().0;
         // Per PES PID: first decode time, last presentation time and the last PTS step.
         struct Track {
             pid: u16,
@@ -670,7 +678,7 @@ impl RenderedLoop {
             .map(|t| t.last_pts + t.step.max(1))
             .max()
             .unwrap_or(0);
-        let period_90k = end.saturating_sub(start);
+        let period_90k = video.map_or(end.saturating_sub(start), |(_, period)| period);
         if period_90k == 0 || period_90k > 60 * HZ_90K {
             return Err(format!("unusable loop period of {period_90k} ticks"));
         }
@@ -799,6 +807,110 @@ impl RenderedLoop {
         }
         out
     }
+}
+
+/// A loop with video, as it is played: the period is the video's own span, from its first
+/// picture to one frame after its last (by PTS). That is exactly the length the clip was
+/// rendered at (a whole number of GOPs for a fallback), so pass after pass every keyframe
+/// moves on by exactly that much and keeps its place in the GOP grid of the timeline. (The
+/// span of every track, audio included, is longer: AAC frames do not end where the video
+/// does and ffmpeg starts the audio a little earlier. Moving by that span shifted the
+/// keyframes a little at every wrap, and with them the cuts of a ladder member.)
+///
+/// PES packets of the other tracks that start a whole period or more after their track's
+/// first one would overlap the start of the next pass: they are left out (with the packets
+/// that continue them), and the counters of those PIDs are renumbered. Packets with a PCR
+/// are always kept. `None` without video (at least two pictures).
+fn video_loop(data: &Bytes) -> Option<(Bytes, u64)> {
+    let packets = data.as_chunks::<TS_PACKET_SIZE>().0;
+    let pes_start = |p: &TsPacket<'_>| -> Option<(u8, u64)> {
+        if !p.pusi() {
+            return None;
+        }
+        let header = PesHeader::parse(p.payload()?).ok()?;
+        if !stream_id::has_optional_header(header.stream_id) {
+            return None;
+        }
+        Some((header.stream_id, header.pts?))
+    };
+    // The pictures of the first video PID.
+    let mut video_pid = None;
+    let mut pictures = Vec::new();
+    for raw in packets {
+        let p = TsPacket::new(raw);
+        if let Some((sid, pts)) = pes_start(&p)
+            && (0xE0..=0xEF).contains(&sid)
+            && *video_pid.get_or_insert(p.pid()) == p.pid()
+        {
+            pictures.push(pts);
+        }
+    }
+    pictures.sort_unstable();
+    pictures.dedup();
+    let frame = pictures.windows(2).map(|w| w[1] - w[0]).min()?;
+    let first = *pictures.first()?;
+    let period = pictures.last()? - first + frame;
+    // The first PTS of every other PES track.
+    let mut firsts: Vec<(u16, u64)> = Vec::new();
+    for raw in packets {
+        let p = TsPacket::new(raw);
+        if Some(p.pid()) == video_pid {
+            continue;
+        }
+        if let Some((_, pts)) = pes_start(&p) {
+            match firsts.iter_mut().find(|(pid, _)| *pid == p.pid()) {
+                Some((_, f)) => *f = (*f).min(pts),
+                None => firsts.push((p.pid(), pts)),
+            }
+        }
+    }
+    let mut dropping: Vec<u16> = Vec::new();
+    let mut trimmed: Vec<u16> = Vec::new();
+    let mut kept = BytesMut::with_capacity(data.len());
+    for raw in packets {
+        let p = TsPacket::new(raw);
+        let pid = p.pid();
+        if let Some(&(_, track_first)) = firsts.iter().find(|(x, _)| *x == pid) {
+            if let Some((_, pts)) = pes_start(&p) {
+                let late = pts >= track_first + period;
+                dropping.retain(|x| *x != pid);
+                if late {
+                    dropping.push(pid);
+                }
+            }
+            if dropping.contains(&pid) && p.pcr().is_none() {
+                if !trimmed.contains(&pid) {
+                    trimmed.push(pid);
+                }
+                continue;
+            }
+        }
+        kept.extend_from_slice(raw);
+    }
+    // Counters of the trimmed PIDs: on from the first packet, as if nothing was left out.
+    let mut last: Vec<(u16, u8)> = Vec::new();
+    for packet in kept.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+        let p = TsPacket::new(packet);
+        let pid = p.pid();
+        if !trimmed.contains(&pid) {
+            continue;
+        }
+        let payload = p.has_payload();
+        let cc = match last.iter_mut().find(|(x, _)| *x == pid) {
+            None => {
+                last.push((pid, p.cc()));
+                continue;
+            }
+            Some((_, prev)) => {
+                if payload {
+                    *prev = (*prev + 1) & 0x0F;
+                }
+                *prev
+            }
+        };
+        packet[3] = (packet[3] & 0xF0) | cc;
+    }
+    Some((kept.freeze(), period))
 }
 
 /// An adaptation-field-only packet carrying `pcr`.
@@ -1017,6 +1129,165 @@ mod tests {
             }
             last_pts = Some(pts);
         }
+    }
+
+    /// One PES packet on `pid` with stream id `sid` and `pts`, counter `cc`.
+    fn pes_packet(pid: u16, sid: u8, pts: u64, cc: u8) -> [u8; TS_PACKET_SIZE] {
+        let mut p = [0xFFu8; TS_PACKET_SIZE];
+        p[0] = 0x47;
+        p[1] = 0x40 | ((pid >> 8) as u8 & 0x1F);
+        p[2] = pid as u8;
+        p[3] = 0x10 | (cc & 0x0F);
+        p[4..10].copy_from_slice(&[0, 0, 1, sid, 0, 0]);
+        p[10] = 0x80;
+        p[11] = 0x80;
+        p[12] = 5;
+        p[13..18].copy_from_slice(&encode_timestamp(0b0010, pts));
+        p
+    }
+
+    /// 10 frames of 25 fps video (PCR on the video PID) and AAC-like audio (1920 ticks a frame)
+    /// that starts two frames before the video and runs past its end, as ffmpeg muxes a
+    /// rendered fallback.
+    fn clip_with_audio() -> Vec<u8> {
+        let mut out = Vec::new();
+        let v0 = 259_200;
+        let mut a = v0 - 3_840;
+        let mut acc = 0u8;
+        for f in 0..10u64 {
+            let pts = v0 + f * 3_600;
+            while a < pts + 3_600 + if f == 9 { 2 * 1_920 } else { 0 } {
+                out.extend_from_slice(&pes_packet(0x101, 0xC0, a, acc));
+                acc = acc.wrapping_add(1);
+                a += 1_920;
+            }
+            let mut p = synthetic(1, 25);
+            let raw = &mut p[..TS_PACKET_SIZE];
+            raw[3] = 0x30 | (f as u8 & 0x0F);
+            raw[6..12].copy_from_slice(&Pcr::from_27mhz((pts - 1_000) * 300).to_bytes());
+            raw[21..26].copy_from_slice(&encode_timestamp(0b0010, pts));
+            out.extend_from_slice(raw);
+        }
+        out
+    }
+
+    #[test]
+    fn the_period_of_a_clip_with_video_is_the_video_and_its_audio_does_not_overlap_the_wrap() {
+        let rendered = RenderedLoop::from_ts(&Bytes::from(clip_with_audio())).unwrap();
+        // Exactly the ten frames: the keyframes stay on their grid pass after pass.
+        assert_eq!(rendered.period_90k, 36_000);
+        let out = rendered.render_passes(3);
+        let (mut video, mut audio) = (Vec::new(), Vec::new());
+        let mut cc: std::collections::HashMap<u16, u8> = std::collections::HashMap::new();
+        for raw in out.as_chunks::<TS_PACKET_SIZE>().0 {
+            let p = TsPacket::new(raw);
+            if let Some(prev) = cc.insert(p.pid(), p.cc())
+                && p.has_payload()
+            {
+                assert_eq!(
+                    p.cc(),
+                    (prev + 1) & 0x0F,
+                    "counters stay valid on {}",
+                    p.pid()
+                );
+            }
+            let Some(pts) = p
+                .payload()
+                .and_then(|x| PesHeader::parse(x).ok())
+                .and_then(|h| h.pts)
+            else {
+                continue;
+            };
+            match p.pid() {
+                0x100 => video.push(pts),
+                _ => audio.push(pts),
+            }
+        }
+        assert_eq!(video.len(), 30);
+        assert!(video.windows(2).all(|w| w[1] - w[0] == 3_600), "{video:?}");
+        // The audio of a pass ends before the next pass starts it again (less than a frame of
+        // overlap at most), and always moves forward.
+        assert!(audio.windows(2).all(|w| w[1] > w[0]), "{audio:?}");
+        let a0 = audio[0];
+        for (k, w) in audio.windows(2).enumerate() {
+            assert!(w[1] - w[0] <= 1_920, "{k}: {audio:?}");
+        }
+        assert!(audio.iter().all(|&x| x < a0 + 3 * 36_000));
+    }
+
+    /// A fallback-like clip from ffmpeg (10 s, a forced keyframe every 2 s, AAC audio): pass
+    /// after pass the keyframes stay exactly on the 2 s grid of the first pass. Skipped
+    /// without an ffmpeg with libx264.
+    #[test]
+    fn a_rendered_clip_keeps_its_keyframes_on_the_grid_across_wraps() {
+        let Some(ffmpeg) = find_ffmpeg(None) else {
+            eprintln!("skipped: no ffmpeg");
+            return;
+        };
+        let out = std::env::temp_dir().join(format!("gammity-loop-grid-{}.ts", std::process::id()));
+        let status = std::process::Command::new(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25"])
+            .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+            .args([
+                "-t",
+                "10",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "50",
+            ])
+            .args(["-force_key_frames", "expr:gte(t,n_forced*2)"])
+            .args(["-c:a", "aac", "-f", "mpegts"])
+            .arg(&out)
+            .status();
+        let data = std::fs::read(&out);
+        let _ = std::fs::remove_file(&out);
+        let (Ok(status), Ok(data)) = (status, data) else {
+            eprintln!("skipped: ffmpeg could not render");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skipped: ffmpeg could not render (no libx264?)");
+            return;
+        }
+        let rendered = RenderedLoop::from_ts(&Bytes::from(data)).unwrap();
+        assert_eq!(
+            rendered.period_90k,
+            10 * HZ_90K,
+            "the loop is the video's 10 s"
+        );
+        let passes = rendered.render_passes(3);
+        let mut keyframes = Vec::new();
+        let mut video = Vec::new();
+        for raw in passes.as_chunks::<TS_PACKET_SIZE>().0 {
+            let p = TsPacket::new(raw);
+            let Some(h) = p
+                .payload()
+                .filter(|_| p.pusi())
+                .and_then(|x| PesHeader::parse(x).ok())
+                .filter(|h| (0xE0..=0xEF).contains(&h.stream_id))
+            else {
+                continue;
+            };
+            let pts = h.pts.unwrap();
+            video.push(pts);
+            if p.adaptation_field().is_some_and(|a| a.random_access()) {
+                keyframes.push(pts);
+            }
+        }
+        assert_eq!(keyframes.len(), 15, "{keyframes:?}");
+        let k0 = keyframes[0];
+        for (k, &x) in keyframes.iter().enumerate() {
+            assert_eq!(x, k0 + k as u64 * 2 * HZ_90K, "keyframe {k}: {keyframes:?}");
+        }
+        video.sort_unstable();
+        assert!(
+            video.windows(2).all(|w| w[1] - w[0] == 3_600),
+            "even frames across the wraps"
+        );
     }
 
     #[test]
