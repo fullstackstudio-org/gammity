@@ -457,3 +457,56 @@ fn the_gpu_table_of_the_round_follows_the_jobs_it_charged() {
         jobs.len()
     );
 }
+
+/// The ingest job of an inline stream's source and its transcode job, which prefers the node
+/// of that ingest job (AD-75).
+fn inline_pair(ingest_on: &[&str], tc_on: &[&str], t: TranscodeDemand) -> [Job; 2] {
+    let ingest = crate::cluster::scheduler::tests::job("ingest:tv~source", ingest_on);
+    let mut transcode = tc("tv~transcode", tc_on, t);
+    transcode.subject = "tv".to_owned();
+    transcode.near = Some("ingest:tv~source".to_owned());
+    [ingest, transcode]
+}
+
+#[test]
+fn an_inline_transcoder_prefers_the_node_that_ingests_its_source() {
+    // Two equal GPU nodes; the source is ingested on `b` only (its group has one member).
+    let nodes = [gpu_node("a", 1, 6), gpu_node("b", 1, 6)];
+    let ladder2 = || ladder(2, HwKind::Nvenc, OnFull::Fail);
+    let jobs = inline_pair(&["b"], &["a", "b"], ladder2());
+    let out = run(&jobs, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&out, "ingest:tv~source"), Some("b"));
+    assert_eq!(
+        node_of(&out, "transcode:tv~transcode"),
+        Some("b"),
+        "no link hop between ingest and transcoding"
+    );
+    // Without the preference the tie goes to the node with less load (here `a`, which runs
+    // nothing yet): the preference is what puts it on `b`.
+    let mut plain = jobs.clone();
+    plain[1].near = None;
+    let out = run(&plain, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&out, "transcode:tv~transcode"), Some("a"));
+    // The ingest job placed in an earlier round counts too.
+    let mut only_tc = run(&jobs, &nodes, &Table::default(), 0).table;
+    only_tc.entries.remove("transcode:tv~transcode");
+    let out = run(&jobs, &nodes, &only_tc, 0);
+    assert_eq!(node_of(&out, "transcode:tv~transcode"), Some("b"));
+}
+
+#[test]
+fn the_ingest_preference_never_costs_a_gpu_tier_or_clearly_more_load() {
+    let ladder2 = || ladder(2, HwKind::Nvenc, OnFull::Cpu);
+    // The ingest node has no GPU: the ladder goes to the GPU node all the same.
+    let nodes = [gpu_node("gpu", 1, 6), cpu_node("ing", 64.0)];
+    let jobs = inline_pair(&["ing"], &["gpu", "ing"], ladder2());
+    let out = run(&jobs, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&out, "ingest:tv~source"), Some("ing"));
+    assert_eq!(node_of(&out, "transcode:tv~transcode"), Some("gpu"));
+    // The ingest node has clearly less room for the ladder (half of its GPU sessions left
+    // against three quarters on the other): not equally good, so the emptier node wins.
+    let nodes = [gpu_node("a", 1, 12), gpu_node("b", 1, 6)];
+    let jobs = inline_pair(&["b"], &["a", "b"], ladder2());
+    let out = run(&jobs, &nodes, &Table::default(), 0);
+    assert_eq!(node_of(&out, "transcode:tv~transcode"), Some("a"));
+}

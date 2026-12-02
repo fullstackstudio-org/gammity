@@ -786,6 +786,13 @@ impl SharedConfig {
             }
         })?;
         gammity_config::store::check_writable(&loaded.config)?;
+        let view = svc.view();
+        let peers: Vec<(String, String)> = view
+            .peers()
+            .filter(|(_, p)| p.state != crate::dto::NodeState::Incompatible)
+            .filter_map(|(id, p)| Some((id.clone(), p.status.as_ref()?.protocol.clone())))
+            .collect();
+        inline_version_gate(before, &loaded.config, &peers).map_err(MutationError::Invalid)?;
         let handle = tokio::runtime::Handle::current();
         handle
             .block_on(self.write_change(svc, &loaded.config, actor, prepared.base))
@@ -1231,6 +1238,50 @@ fn not_controller(svc: &ClusterService) -> MutationError {
     )
 }
 
+/// The version gate of inline transcoding (AD-75): a change of shared config that adds or
+/// changes a stream with an enabled `transcode` section is refused while a node of the cluster
+/// (`peers`: id and the protocol version its status reports) runs a build that does not lower
+/// it. Every node lowers the shared config itself, and nodes that lower differently would
+/// disagree on the jobs. Changes that leave the inline streams as they are pass, so an old
+/// node that joins later does not block unrelated changes.
+pub fn inline_version_gate(
+    before: &Config,
+    after: &Config,
+    peers: &[(String, String)],
+) -> Result<(), Vec<gammity_config::ConfigProblem>> {
+    let old: Vec<String> = peers
+        .iter()
+        .filter(|(_, protocol)| !super::view::supports_inline_transcoding(protocol))
+        .map(|(id, protocol)| format!("{id} (cluster protocol {protocol})"))
+        .collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    let problems: Vec<gammity_config::ConfigProblem> = after
+        .streams
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.inline_transcode().is_some())
+        .filter(|(_, s)| before.stream(&s.id) != Some(*s))
+        .map(|(i, _)| gammity_config::ConfigProblem {
+            path: format!("streams[{i}].transcode"),
+            message: format!(
+                "not every node of the cluster can run a stream that is transcoded inline yet: {} \
+                 runs an older gammity; update every node first, or transcode with a separate \
+                 transcoder (transcoders[])",
+                old.join(", ")
+            ),
+            line: None,
+            column: None,
+        })
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
 /// Messages for people as an invalid change.
 fn invalid_messages(messages: Vec<String>) -> MutationError {
     MutationError::Invalid(
@@ -1257,5 +1308,45 @@ mod tests {
         assert_eq!(unhex(&hex(&bytes)).unwrap(), bytes);
         assert!(unhex("abc").is_none());
         assert!(unhex("zz").is_none());
+    }
+
+    fn config(transcoded: bool, name: &str) -> Config {
+        let transcode = if transcoded {
+            r#", "transcode": { "renditions": [ { "id": "hd", "video": { "codec": "h264", "height": 720 } } ] }"#
+        } else {
+            ""
+        };
+        gammity_config::parse_str(&format!(
+            r#"{{ "version": 1, "streams": [
+                {{ "id": "other", "name": "{name}", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.2" }} ] }},
+                {{ "id": "tv", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ]{transcode} }} ] }}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_inline_stream_waits_until_every_node_lowers_it() {
+        let plain = config(false, "a");
+        let inline = config(true, "a");
+        let new = [("b".to_owned(), "1.1".to_owned())];
+        let mixed = [
+            ("b".to_owned(), "1.1".to_owned()),
+            ("c".to_owned(), "1.0".to_owned()),
+        ];
+        // Every node lowers inline transcoding: the stream may be transcoded.
+        assert!(inline_version_gate(&plain, &inline, &new).is_ok());
+        // A node of an older build: refused, on the stream's transcode section, naming it.
+        let problems = inline_version_gate(&plain, &inline, &mixed).unwrap_err();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].path, "streams[1].transcode");
+        assert!(
+            problems[0].message.contains("c (cluster protocol 1.0)"),
+            "{}",
+            problems[0].message
+        );
+        // A change that leaves the inline stream as it is passes, so an old node that joins
+        // later does not block other changes; switching transcoding off passes too.
+        assert!(inline_version_gate(&inline, &config(true, "b"), &mixed).is_ok());
+        assert!(inline_version_gate(&inline, &plain, &mixed).is_ok());
     }
 }

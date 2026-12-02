@@ -68,7 +68,7 @@ pub(crate) async fn describe(
     request: Request,
 ) -> Response {
     let link = api.link();
-    let config = api.config().config();
+    let config = link.served_now(&api);
     link.ensure_current(&config);
     // The grant is read from the config of this very moment, not from the last tick: a
     // stream that left the peer's grant is gone at once.
@@ -196,7 +196,7 @@ pub(crate) async fn catalogue(
     request: Request,
 ) -> Response {
     let link = api.link();
-    let config = api.config().config();
+    let config = link.served_now(&api);
     link.ensure_current(&config);
     if grants::peer(&config, &sender.0).is_none() {
         return not_found();

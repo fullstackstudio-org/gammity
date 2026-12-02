@@ -781,3 +781,252 @@ fn a_placed_multiplex_with_only_a_scrambled_service_is_fenced_like_a_tuner_job()
     assert_eq!(run(&file, "b", &t, true).stage.muxes.len(), 1);
     assert!(run(&file, "b", &t, false).stage.muxes.is_empty());
 }
+
+// ---- inline transcoding (AD-75) --------------------------------------------------------
+
+/// Nodes `a`..`d`: `in` = a (ingest), `gpu` = b (transcode), `edge` = c (deliver), `arch` = d
+/// (dvr), `all` = a (every role). One stream `tv` transcoded inline into `hd` (primary) and
+/// `sd`, with a multicast push output, an HLS ladder, an archive and `extra` outputs.
+fn inline_file(placement: serde_json::Value, extra_outputs: serde_json::Value) -> Config {
+    let mut outputs = vec![
+        serde_json::json!({ "type": "udp", "id": "mc", "address": "239.255.2.2", "port": 1234 }),
+        serde_json::json!({ "type": "hls", "id": "hls" }),
+    ];
+    outputs.extend(extra_outputs.as_array().cloned().unwrap_or_default());
+    gammity_config::parse_value(&serde_json::json!({
+        "version": 1,
+        "cluster": {
+            "id": "a", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+            "nodes": [
+                { "id": "a", "url": "http://127.0.0.1:1", "roles": ["controller", "ingest", "dvr", "deliver", "transcode"] },
+                { "id": "b", "url": "http://127.0.0.1:2", "roles": ["transcode"] },
+                { "id": "c", "url": "http://127.0.0.1:3", "roles": ["deliver"] },
+                { "id": "d", "url": "http://127.0.0.1:4", "roles": ["dvr"] }
+            ],
+            "groups": [
+                { "id": "in", "nodes": ["a"], "roles": ["ingest", "transcode"] },
+                { "id": "gpu", "nodes": ["b"], "roles": ["transcode"] },
+                { "id": "edge", "nodes": ["c"], "roles": ["deliver"] },
+                { "id": "arch", "nodes": ["d"], "roles": ["dvr"] },
+                { "id": "all", "nodes": ["a"], "roles": ["ingest", "dvr", "deliver", "transcode"] }
+            ]
+        },
+        "streams": [{
+            "id": "tv",
+            "inputs": [{ "type": "udp", "id": "in", "address": "239.255.1.1", "port": 1234 }],
+            "outputs": outputs,
+            "dvr": { "enabled": true, "retention_h": 2 },
+            "transcode": {
+                "renditions": [
+                    { "id": "hd", "video": { "codec": "h264", "height": 720 } },
+                    { "id": "sd", "video": { "codec": "h264", "height": 360 } }
+                ]
+            },
+            "placement": placement
+        }]
+    }))
+    .unwrap()
+}
+
+/// `(stream id, stage, jobs)` of everything staged, by id.
+fn staged(out: &StageOutput) -> Vec<(String, String, Vec<String>)> {
+    let mut v: Vec<(String, String, Vec<String>)> = out
+        .stage
+        .streams
+        .iter()
+        .map(|s| (s.stream.id.clone(), s.stage.clone(), s.jobs.clone()))
+        .collect();
+    v.sort();
+    v
+}
+
+fn find<'o>(out: &'o StageOutput, id: &str) -> &'o StagedStream {
+    out.stage
+        .streams
+        .iter()
+        .find(|s| s.stream.id == id)
+        .unwrap_or_else(|| panic!("{id} is not staged: {out:#?}"))
+}
+
+fn s(v: &str) -> String {
+    v.to_owned()
+}
+
+#[test]
+fn one_node_holding_every_role_runs_the_whole_inline_chain_without_a_hop() {
+    // Without transcode.placement the transcoder runs in the ingest group.
+    let file = inline_file(
+        serde_json::json!({ "ingest": "all", "deliver": ["all"] }),
+        serde_json::json!([]),
+    );
+    let t = table(&[
+        ("ingest:tv~source", "a", None, false),
+        ("transcode:tv~transcode", "a", None, true),
+    ]);
+    let out = run(&file, "a", &t, true);
+    assert_eq!(out.stage.transcoders, ["tv~transcode"]);
+    assert_eq!(
+        staged(&out),
+        [
+            (s("tv"), s("transcode"), vec![s("transcode:tv~transcode")]),
+            (
+                s("tv~sd"),
+                s("transcode"),
+                vec![s("transcode:tv~transcode")]
+            ),
+            (s("tv~source"), s("ingest"), vec![s("ingest:tv~source")]),
+        ]
+    );
+    // No link hop anywhere: every part reads what it reads standalone.
+    assert!(out.stage.streams.iter().all(|s| pulls_from(s).is_none()));
+    let tv = find(&out, "tv");
+    assert_eq!(outputs_of(tv), [("mc", "udp"), ("hls", "hls")]);
+    // It records where it is transcoded (no placement.dvr).
+    assert!(tv.stream.dvr.is_some());
+    // The source part has no outputs of its own.
+    assert!(find(&out, "tv~source").stream.outputs.is_empty());
+    // The push output of the stream follows the transcode job.
+    assert_eq!(
+        out.gate_rules.get("tv/mc"),
+        Some(&GateRule::Job("transcode:tv~transcode".to_owned()))
+    );
+    // The merge runs every part, the file stays as it is.
+    let file = Arc::new(file);
+    let e = merge(
+        &file,
+        &Overlay {
+            stage: out.stage.clone(),
+            ..Overlay::default()
+        },
+    );
+    for id in ["tv", "tv~source", "tv~sd"] {
+        let s = e.config.stream(id).unwrap();
+        assert!(s.enabled, "{id}");
+        assert!(
+            s.inputs.iter().all(|i| !matches!(i, Input::Gammity(_))),
+            "{id}"
+        );
+    }
+    assert!(
+        e.config
+            .transcoders
+            .iter()
+            .any(|t| t.id == "tv~transcode" && t.enabled)
+    );
+    assert_eq!(e.markers.staged("tv~source").unwrap().stage, "ingest");
+    assert!(e.file.streams[0].transcode.is_some());
+}
+
+#[test]
+fn an_inline_stream_ingests_transcodes_delivers_and_records_on_four_nodes() {
+    let mut file = inline_file(
+        serde_json::json!({ "ingest": "in", "deliver": ["edge"], "dvr": { "group": "arch" } }),
+        serde_json::json!([]),
+    );
+    file.streams[0].transcode.as_mut().unwrap().placement =
+        Some(gammity_config::model::TranscoderPlacement {
+            group: "gpu".to_owned(),
+            priority: 0,
+            cpu: None,
+            zone: None,
+        });
+    let t = table(&[
+        ("ingest:tv~source", "a", None, false),
+        ("transcode:tv~transcode", "b", None, true),
+        ("dvr:tv~source#1", "d", None, false),
+    ]);
+    // a ingests the untranscoded source and sends nothing itself.
+    let a = run(&file, "a", &t, true);
+    assert_eq!(
+        staged(&a),
+        [(s("tv~source"), s("ingest"), vec![s("ingest:tv~source")])]
+    );
+    let src = find(&a, "tv~source");
+    assert!(pulls_from(src).is_none() && src.stream.outputs.is_empty());
+    assert!(src.stream.dvr.is_none());
+    // b transcodes: it pulls the source from the ingest group and runs the renditions.
+    let b = run(&file, "b", &t, true);
+    assert_eq!(b.stage.transcoders, ["tv~transcode"]);
+    assert_eq!(
+        staged(&b),
+        [
+            (s("tv"), s("transcode"), vec![s("transcode:tv~transcode")]),
+            (
+                s("tv~sd"),
+                s("transcode"),
+                vec![s("transcode:tv~transcode")]
+            ),
+            (s("tv~source"), s("deliver"), vec![]),
+        ]
+    );
+    assert_eq!(
+        pulls_from(find(&b, "tv~source")),
+        Some((vec![s("in")], Some(s("ingest"))))
+    );
+    assert!(find(&b, "tv~source").stream.on_demand.is_none());
+    // The archive is recorded on the DVR node, not where it is transcoded.
+    assert!(find(&b, "tv").stream.dvr.is_none());
+    // c delivers the ladder: both renditions from the transcode group, never the source.
+    let c = run(&file, "c", &t, true);
+    assert_eq!(
+        staged(&c),
+        [
+            (s("tv"), s("deliver"), vec![]),
+            (s("tv~sd"), s("deliver"), vec![]),
+        ]
+    );
+    for id in ["tv", "tv~sd"] {
+        assert_eq!(
+            pulls_from(find(&c, id)),
+            Some((vec![s("gpu")], Some(s("transcode")))),
+            "{id}"
+        );
+    }
+    assert_eq!(outputs_of(find(&c, "tv")), [("hls", "hls")]);
+    assert!(
+        find(&c, "tv").stream.dvr.is_none(),
+        "a deliver node does not record"
+    );
+    // d records the primary rendition, pulled from the transcode group.
+    let d = run(&file, "d", &t, true);
+    assert_eq!(
+        staged(&d),
+        [(s("tv"), s("dvr"), vec![s("dvr:tv~source#1")])]
+    );
+    let rec = find(&d, "tv");
+    assert_eq!(
+        pulls_from(rec),
+        Some((vec![s("gpu")], Some(s("transcode"))))
+    );
+    assert!(rec.stream.dvr.is_some() && rec.stream.outputs.is_empty());
+    // A move of the transcoder changes nothing for the consumers (the resolver follows it).
+    let moved = table(&[
+        ("ingest:tv~source", "a", None, false),
+        ("transcode:tv~transcode", "a", None, true),
+        ("dvr:tv~source#1", "d", None, false),
+    ]);
+    assert_eq!(run(&file, "c", &moved, true), c);
+    assert_eq!(run(&file, "d", &moved, true).stage, d.stage);
+}
+
+#[test]
+fn a_deliver_node_pulls_the_source_only_for_an_output_bound_to_it() {
+    let file = inline_file(
+        serde_json::json!({ "ingest": "in", "deliver": ["edge"] }),
+        serde_json::json!([{ "type": "http_ts", "id": "orig", "rendition": "source", "path": "/play/tv-orig" }]),
+    );
+    let t = table(&[
+        ("ingest:tv~source", "a", None, false),
+        ("transcode:tv~transcode", "a", None, true),
+    ]);
+    let c = run(&file, "c", &t, true);
+    let src = find(&c, "tv~source");
+    assert_eq!(src.stage, "deliver");
+    assert_eq!(pulls_from(src), Some((vec![s("in")], Some(s("ingest")))));
+    assert_eq!(outputs_of(src), [("orig", "http_ts")]);
+    // The transcoder defaults to the ingest group, so the renditions come from there too.
+    assert_eq!(
+        pulls_from(find(&c, "tv")),
+        Some((vec![s("in")], Some(s("transcode"))))
+    );
+}

@@ -101,7 +101,7 @@ fn three_nodes_see_each_other_within_three_seconds() {
     assert!(n1["rtt_ms"].as_f64().is_some(), "{n1}");
     assert!(n1["clock_skew_ms"].as_i64().unwrap().abs() < 1000, "{n1}");
     assert_eq!(n1["status"]["node"], "n1");
-    assert_eq!(n1["status"]["protocol"], "1.0");
+    assert_eq!(n1["status"]["protocol"], "1.1");
     assert!(n1["status"]["capacity"]["cpu"].as_f64().unwrap() > 0.0);
     // The catalogue is fetched once its generation is known.
     cluster.wait_until("catalogue of n1 on n0", Duration::from_secs(3), |c| {

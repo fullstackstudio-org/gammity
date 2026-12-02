@@ -4290,8 +4290,10 @@ export interface Transcoder {
   subtitles?: PassThrough | null;
 }
 
-/** Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48): the whole ladder
- * on one node of `group`. */
+/** Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and
+ * `streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on
+ * one node of `group`. A stream transcoded inline without it runs its worker in the group of
+ * `placement.ingest`, with the stream's priority and no zone. */
 export interface TranscoderPlacement {
   /** CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
    * from its resolution. */

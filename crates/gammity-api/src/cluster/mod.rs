@@ -1956,6 +1956,9 @@ pub fn failed_jobs(
                 )
             })
     };
+    // The ingest job of a stream transcoded inline is that of its source part (AD-75).
+    let lowered = jobs::lowered(config);
+    let config: &gammity_config::Config = &lowered;
     let mut out = std::collections::BTreeMap::new();
     for stream in config
         .streams

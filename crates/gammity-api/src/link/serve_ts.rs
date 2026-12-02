@@ -93,7 +93,7 @@ pub(crate) async fn serve(
     request: Request,
 ) -> Response {
     let link = api.link().clone();
-    let config = api.config().config();
+    let config = link.served_now(&api);
     // A peer that is gone or a stream outside its grant: the same 404 as an unknown stream.
     let (Some(peer), Some(stream)) = (grants::peer(&config, &sender.0), config.stream(&id)) else {
         return not_found();

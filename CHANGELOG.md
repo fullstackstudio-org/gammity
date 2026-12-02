@@ -48,6 +48,12 @@ All notable changes to gammity are documented in this file. The format is based 
   only the transcoding restarts just the worker), and the internal parts never appear in lists, playlists or the link
   catalogue; writing to one answers `409 managed_by_stream`. `GET /transcoders` lists both kinds (`kind`), and
   `GET /transcoding/capabilities` says whether separate rendition streams are offered (`separate_streams`).
+- A transcoded stream with `placement` is split across the cluster like a standalone ladder: ingest on a headend
+  node, the worker on a GPU node (`transcode.placement`, else the ingest group), delivery on edge nodes and the
+  archive on DVR nodes. Among equally good nodes the worker goes to the node that ingests the stream. Deliver nodes
+  never pull the untranscoded source unless an output is bound to it. The jobs page and `GET /cluster/streams/{id}`
+  name the stream with the stage of each job. Nodes now speak cluster protocol 1.1; while a node of an older
+  release is in the cluster, the controller refuses a shared change that adds or changes a transcoded stream.
 
 ### Fixed
 

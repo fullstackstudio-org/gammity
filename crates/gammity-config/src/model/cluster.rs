@@ -503,8 +503,10 @@ pub struct DvrPlacement {
     pub replicas: u32,
 }
 
-/// Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48): the whole ladder
-/// on one node of `group`.
+/// Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and
+/// `streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on
+/// one node of `group`. A stream transcoded inline without it runs its worker in the group of
+/// `placement.ingest`, with the stream's priority and no zone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TranscoderPlacement {

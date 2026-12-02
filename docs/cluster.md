@@ -759,6 +759,59 @@ ingest node when the node does not ingest it; the deliver nodes of the source pu
 group, and follow the job to its new node at once ([Stage derivation](#stage-derivation)). An ABR master on a deliver
 node (an HLS output with `variants`) keeps serving while the ladder restarts elsewhere.
 
+### Streams that are transcoded inline
+
+A stream with a `transcode` section ([transcoding.md](transcoding.md)) is not tied to one node. Every node lowers the
+shared config itself into the same parts it runs on a single server (the source part `<id>~source`, the transcoder
+`<id>~transcode` and the rendition streams), and the cluster places those parts like a standalone ladder:
+
+```json
+{ "id": "tv",
+  "inputs": [ { "id": "sat", "type": "dvb", "adapter": "sat1", "pnr": 101 } ],
+  "transcode": { "renditions": [ { "id": "hd", "video": { "codec": "h264", "height": 1080 } },
+                                 { "id": "sd", "video": { "codec": "h264", "height": 576 } } ],
+                 "placement": { "group": "gpu" } },
+  "outputs": [ { "type": "hls", "id": "hls" } ],
+  "placement": { "ingest": "headend", "deliver": ["edge"], "dvr": { "group": "archive" } } }
+```
+
+| Job | What it is |
+| --- | --- |
+| `ingest:tv~source` | The inputs, failover, descrambling and the input side of processing (`streams[].placement.ingest`). |
+| `transcode:tv~transcode` | The worker and every rendition stream (`transcode.placement`). |
+| `dvr:tv~source#<n>` | The archive of the stream (`placement.dvr`), recorded from the primary rendition (or from the source with `transcode.record: "source"`). |
+
+- `streams[].placement` places the stream; `transcode.placement { group, priority, cpu, zone }` places the worker.
+  Without `transcode.placement` the worker runs in the group of `placement.ingest`, with the stream's `priority` and
+  no zone; validation refuses that when the group has no member with the role `transcode` and names
+  `transcode.placement.group` as the field to set.
+- Among candidates that are equally good (the same GPU tier, about as much room: within 5% of the scarcest resource)
+  the worker goes to the node that ingests the stream, so the stream does not cross the link between ingest and
+  transcoding. It never takes a worse GPU tier or a clearly fuller node for that, and a kept worker is not moved for
+  it.
+- Deliver nodes pull the rendition streams from the transcode group. They pull the untranscoded source only for an
+  output bound to it (`rendition: "source"`) that runs at the deliver stage.
+- The archive (`record: "output"`, the default) is the primary rendition's. With `placement.dvr` the DVR nodes pull
+  the primary rendition from the transcode group and record it under the stream's id; without it the stream records
+  where it is transcoded. A node that only delivers never records it.
+- One node that holds every role runs the whole chain locally, without a link hop. A stream without `placement` runs
+  the whole chain on every node that runs it (`cluster.nodes`).
+- Exclusivity follows the rendition streams: a push output or scrambling of the stream makes the transcode job
+  exclusive (its gates follow `transcode:tv~transcode`); the ingest job is exclusive only for a tuner or a push output
+  bound to the source.
+- `GET /cluster/jobs` names the stream as the `subject` of each job and the stage as its `kind`;
+  `GET /cluster/streams/tv` shows the ingest, transcode, DVR and deliver nodes and the hops ingest → transcode →
+  deliver, with `"inline": true`. Events of these jobs name the stream. The internal ids stay in the job ids and in
+  metric labels.
+- In a hot-standby pair both nodes run every part and the worker; a held (Simulcrypt-scrambled) stream holds every
+  part of it.
+
+**Mixed versions.** Nodes that lower differently would disagree on the jobs. A node speaks cluster protocol `1.1`
+from this release on; while any node of the cluster reports an older protocol (`1.0`), the controller refuses a
+change of shared config that adds or changes a stream with `transcode` (`streams[i].transcode`: "not every node of
+the cluster can run a stream that is transcoded inline yet"). Update every node first. Changes that leave the inline
+streams as they are pass, so an older node does not block other changes.
+
 ## Stage derivation
 
 Every node turns the shared config and its assignment table into the streams it runs itself (AD-48):

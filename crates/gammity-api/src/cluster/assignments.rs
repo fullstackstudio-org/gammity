@@ -761,7 +761,7 @@ impl Placement {
             let from = m.from.clone().unwrap_or_default();
             tracing::info!(job = %m.job, from = %from, to = %m.to, cause = m.cause.as_str(), "cluster job moved");
             events.send(StreamEvent {
-                stream: StreamId::new(stream_of(&m.job).unwrap_or("")),
+                stream: StreamId::new(event_stream(&m.job)),
                 kind: StreamEventKind::ClusterJobMoved,
                 input: Some(m.to.clone()),
                 from: Some(from.clone()),
@@ -779,7 +779,7 @@ impl Placement {
             if p.code.unplaced() && st.alerted.insert(id.clone()) {
                 tracing::warn!(job = %id, code = p.code.as_str(), "{}", p.message);
                 events.send(StreamEvent {
-                    stream: StreamId::new(stream_of(id).unwrap_or("")),
+                    stream: StreamId::new(event_stream(id)),
                     kind: StreamEventKind::ClusterJobUnplaced,
                     input: None,
                     from: None,
@@ -997,12 +997,15 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
                 kind: kind_of(id).map_or("unknown", JobKind::as_str).to_owned(),
                 subject: job.map_or_else(
                     || {
-                        id.split_once(':')
-                            .map_or(id, |(_, s)| s)
-                            .split('#')
-                            .next()
-                            .unwrap_or(id)
-                            .to_owned()
+                        // A part of a stream transcoded inline names the stream (AD-75).
+                        gammity_config::inline::owner_id(
+                            id.split_once(':')
+                                .map_or(id, |(_, s)| s)
+                                .split('#')
+                                .next()
+                                .unwrap_or(id),
+                        )
+                        .to_owned()
                     },
                     |j| j.subject.clone(),
                 ),
@@ -1058,27 +1061,44 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
 /// `GET /api/v1/cluster/streams/{id}` (task 15.7): where each stage of a placed stream runs
 /// as this node sees it: the node per stage, its state and bitrate from the node's catalogue,
 /// and the hops between nodes. `None` when the stream does not exist or is not placed.
+///
+/// A stream transcoded inline (AD-75) is shown as the stream: its ingest and DVR jobs are those
+/// of its source part, its transcoder is listed under `transcoders`, and the hops go from the
+/// ingest node to the transcoding node and from there to the nodes that deliver or record it.
 #[must_use]
 pub fn stream_view(
     svc: &ClusterService,
     config: &gammity_config::Config,
     id: &str,
 ) -> Option<serde_json::Value> {
-    let stream = config.stream(id)?;
-    let placement = stream.placement.as_ref()?;
+    use gammity_config::inline::{SOURCE, TRANSCODE, part_id};
+    // Internal ids are not streams of their own here.
+    if gammity_config::inline::split_part(id).is_some() {
+        return None;
+    }
+    let lowered = jobs::lowered(config);
+    let config: &gammity_config::Config = &lowered;
+    config.stream(id)?;
+    let source_id = part_id(id, SOURCE);
+    let inline = config.stream(&source_id).is_some();
+    let placed_id = if inline { source_id.as_str() } else { id };
+    let placement = config.stream(placed_id)?.placement.as_ref()?;
     let cluster = svc.current();
     let table = svc.placement().table();
     let view = svc.view();
     let own = svc.own_catalogue();
-    let entry_of = |node: &str| -> Option<crate::dto::CatalogueEntry> {
+    let entry_of = |node: &str, sid: &str| -> Option<crate::dto::CatalogueEntry> {
         if node == cluster.id {
-            return own.streams.iter().find(|e| e.id == id).cloned();
+            return own.streams.iter().find(|e| e.id == sid).cloned();
         }
         let peer = view.peer(node)?;
         let catalogue = peer.catalogue.as_ref()?;
-        let at = *peer.catalogue_index.get(id)?;
+        let at = *peer.catalogue_index.get(sid)?;
         catalogue.streams.get(at).cloned()
     };
+    // What runs of the stream on a node: the stream itself, else (on a node that only ingests
+    // a stream transcoded inline) its source part.
+    let entry_any = |node: &str| entry_of(node, id).or_else(|| entry_of(node, placed_id));
     let node_state = |node: &str| {
         if node == cluster.id {
             "up".to_owned()
@@ -1089,7 +1109,7 @@ pub fn stream_view(
         }
     };
     let node_json = |node: &str| {
-        let e = entry_of(node);
+        let e = entry_any(node);
         serde_json::json!({
             "node": node,
             "node_state": node_state(node),
@@ -1111,7 +1131,7 @@ pub fn stream_view(
             })),
         })
     };
-    let ingest_job = format!("ingest:{id}");
+    let ingest_job = format!("ingest:{placed_id}");
     let ingest_node = table.entries.get(&ingest_job).map(|e| e.node.clone());
     let dvr_jobs: Vec<String> = table
         .entries
@@ -1119,7 +1139,7 @@ pub fn stream_view(
         .filter(|j| {
             j.strip_prefix("dvr:")
                 .and_then(|r| r.split_once('#'))
-                .is_some_and(|(s, _)| s == id)
+                .is_some_and(|(s, _)| s == placed_id)
         })
         .cloned()
         .collect();
@@ -1132,32 +1152,56 @@ pub fn stream_view(
     let transcoders: Vec<serde_json::Value> = config
         .transcoders
         .iter()
-        .filter(|t| t.source == id && t.placement.is_some())
+        .filter(|t| t.source == placed_id && t.placement.is_some())
         .map(|t| job_json(&format!("transcode:{}", t.id)))
         .collect();
+    // The node that transcodes a stream transcoded inline: the middle of its chain.
+    let transcode_node = inline
+        .then(|| format!("transcode:{}", part_id(id, TRANSCODE)))
+        .and_then(|job| table.entries.get(&job))
+        .map(|e| e.node.clone());
     let mut nodes: BTreeSet<String> = deliver.clone();
     nodes.extend(ingest_node.clone());
+    nodes.extend(transcode_node.clone());
     for j in &dvr_jobs {
         if let Some(e) = table.entries.get(j) {
             nodes.insert(e.node.clone());
         }
     }
-    let hops: Vec<serde_json::Value> = nodes
-        .iter()
-        .filter(|n| Some(*n) != ingest_node.as_ref())
-        .filter_map(|n| {
-            let e = entry_of(n)?;
-            Some(serde_json::json!({
-                "from": ingest_node,
-                "to": n,
-                "stage": e.stage,
-                "on_air": e.on_air,
-                "bitrate_bps": e.bitrate_bps,
-            }))
+    let hop = |from: &Option<String>, to: &str, e: crate::dto::CatalogueEntry| {
+        serde_json::json!({
+            "from": from,
+            "to": to,
+            "stage": e.stage,
+            "on_air": e.on_air,
+            "bitrate_bps": e.bitrate_bps,
         })
-        .collect();
+    };
+    let hops: Vec<serde_json::Value> = match &transcode_node {
+        // ingest -> transcode (the source part), transcode -> every other node (the stream).
+        Some(tc) => {
+            let mut out = Vec::new();
+            if Some(tc) != ingest_node.as_ref()
+                && let Some(e) = entry_of(tc, placed_id)
+            {
+                out.push(hop(&ingest_node, tc, e));
+            }
+            for n in nodes.iter().filter(|n| *n != tc) {
+                if let Some(e) = entry_of(n, id) {
+                    out.push(hop(&transcode_node, n, e));
+                }
+            }
+            out
+        }
+        None => nodes
+            .iter()
+            .filter(|n| Some(*n) != ingest_node.as_ref())
+            .filter_map(|n| Some(hop(&ingest_node, n, entry_any(n)?)))
+            .collect(),
+    };
     Some(serde_json::json!({
         "id": id,
+        "inline": inline,
         "placement": placement,
         "ingest": job_json(&ingest_job),
         "dvr": dvr_jobs.iter().map(|j| job_json(j)).collect::<Vec<_>>(),
@@ -1200,6 +1244,20 @@ pub fn stream_of(job: &str) -> Option<&str> {
         .map(|s| s.split('#').next().unwrap_or(s))
 }
 
+/// The stream an event about `job` names: the stream of [`stream_of`], and for a job of a
+/// stream transcoded inline (its source part, its transcoder) that stream (AD-75); empty for
+/// a standalone transcoder or a multiplex.
+#[must_use]
+pub fn event_stream(job: &str) -> &str {
+    match stream_of(job) {
+        Some(s) => gammity_config::inline::owner_id(s),
+        None => job
+            .strip_prefix("transcode:")
+            .and_then(gammity_config::inline::split_part)
+            .map_or("", |(parent, _)| parent),
+    }
+}
+
 /// The kind of a job from its id.
 #[must_use]
 pub fn kind_of(job: &str) -> Option<JobKind> {
@@ -1234,6 +1292,13 @@ mod tests {
         assert_eq!(stream_of("ingest:tv"), Some("tv"));
         assert_eq!(stream_of("dvr:tv#2"), Some("tv"));
         assert_eq!(stream_of("transcode:ladder"), None);
+        // Events of the jobs of a stream transcoded inline name the stream (AD-75).
+        assert_eq!(event_stream("ingest:tv"), "tv");
+        assert_eq!(event_stream("ingest:tv~source"), "tv");
+        assert_eq!(event_stream("dvr:tv~source#2"), "tv");
+        assert_eq!(event_stream("transcode:tv~transcode"), "tv");
+        assert_eq!(event_stream("transcode:ladder"), "");
+        assert_eq!(event_stream("mux:m"), "");
         assert_eq!(kind_of("dvr:tv#2"), Some(JobKind::Dvr));
         assert_eq!(kind_of("nope"), None);
     }

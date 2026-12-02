@@ -23,13 +23,40 @@ pub const SUSPECT_AFTER_MISSES: u32 = 2;
 /// A clock skew above this is a warning state.
 pub const SKEW_WARNING: Duration = Duration::from_secs(5);
 
-/// The cluster protocol version this build speaks.
-pub const PROTOCOL: &str = "1.0";
+/// The cluster protocol version this build speaks. A newer minor version is compatible; the
+/// minor version says which features of the shared config a node understands:
+///
+/// - `1.1`: inline stream transcoding (`streams[].transcode`, `outputs[].rendition`, AD-75),
+///   lowered by every node itself.
+pub const PROTOCOL: &str = "1.1";
+
+/// The protocol minor version (of major 1) from which a node lowers inline transcoding.
+pub const INLINE_TRANSCODING_MINOR: u32 = 1;
 
 /// The major part of a `major.minor` protocol version.
 #[must_use]
 pub fn protocol_major(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
+}
+
+/// The minor part of a `major.minor` protocol version (`0` when there is none).
+#[must_use]
+pub fn protocol_minor(version: &str) -> Option<u32> {
+    match version.split_once('.') {
+        Some((_, minor)) => minor.parse().ok(),
+        None => version.parse::<u32>().ok().map(|_| 0),
+    }
+}
+
+/// Whether a node that speaks protocol `version` lowers inline transcoding (AD-75) like this
+/// build: nodes that lower differently would disagree on the jobs.
+#[must_use]
+pub fn supports_inline_transcoding(version: &str) -> bool {
+    match (protocol_major(version), protocol_minor(version)) {
+        (Some(1), Some(minor)) => minor >= INLINE_TRANSCODING_MINOR,
+        (Some(major), Some(_)) => major > 1,
+        _ => false,
+    }
 }
 
 /// Why a poll did not produce a usable status.
@@ -532,5 +559,18 @@ mod tests {
         assert_eq!(protocol_major("1.0"), Some(1));
         assert_eq!(protocol_major("12.3"), Some(12));
         assert_eq!(protocol_major("x"), None);
+    }
+
+    #[test]
+    fn the_protocol_says_who_lowers_inline_transcoding() {
+        assert_eq!(protocol_minor("1.1"), Some(1));
+        assert_eq!(protocol_minor("1"), Some(0));
+        assert_eq!(protocol_minor("1.x"), None);
+        assert!(supports_inline_transcoding(PROTOCOL));
+        assert!(supports_inline_transcoding("1.7"));
+        assert!(supports_inline_transcoding("2.0"));
+        assert!(!supports_inline_transcoding("1.0"));
+        assert!(!supports_inline_transcoding("1"));
+        assert!(!supports_inline_transcoding("garbage"));
     }
 }
