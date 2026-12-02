@@ -54,10 +54,15 @@ Astra and 33 581.5 for ffmpeg).
   about +8 %, +11 % and +23 % for the three channels. With UDP and SRT input of the live channels the same Flussonic delivers 95 to
   102 %: it re-muxes there too (0.1 to 0.8 % of its output packets are payload-less), and why it delivers a few percent less
   than the source on UDP was not traced.
-- **gammity delivers 99.1 to 99.3 % on the live channels** in every live scenario from 1 stream on, with zero continuity errors
-  (Astra and TSDuck about 100 %). About 0.8 % of the source's packets do not reach gammity's output; which PIDs that is was not
-  traced in this run.
-- **SRT at 500 streams is not usable for any tool.** The source chain is one `srt-live-transmit` per stream (and one more per
+- **gammity delivers 99.1 to 99.3 % on the live channels** in every live scenario from 1 stream on, with zero continuity
+  errors (Astra and TSDuck about 100 %). This is not loss: gammity passes the elementary streams unchanged and writes its own PSI
+  at its own repetition rate. Checked after the run with one live channel (HTTP-TS in, UDP out, input captured in parallel, about
+  40 s each, `tsp -P analyze` on both): video PID 117 788 packets in and 117 788 out, audio 8 322 in and 8 325 out (different
+  capture edges), but PAT and PMT 999 packets each in the source (about every 40 ms) against 400 each in gammity's output
+  (about every 100 ms), plus an SDT that gammity adds (80 packets). That is 1 118 packets fewer out of 128 108, 0.87 %, which is the
+  gap. This was a diagnostic capture, not a benchmark run; nothing else was running and the files were deleted afterwards.
+- **SRT was measured up to 100 streams on this machine; the 500-stream SRT runs are not usable for any tool**, because the
+  SRT test harness itself saturates there. The source chain is one `srt-live-transmit` per stream (and one more per
   stream for SRT out): 500 to 1000 processes that compete with the tool. Every tool lost data (gammity 49.54 % delivered with
   72 544 continuity errors in SRT in, UDP out; SRT in, SRT out: gammity 0.59 %, Astra 0.09 % with 4 of 500 streams on air,
   Flussonic 199 of 500), and TSDuck and ffmpeg show 228 to 763 % "delivered", which means the bytes-in reference of the
