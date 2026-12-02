@@ -197,6 +197,8 @@ struct KnownClient {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KnownClients {
     clients: Arc<Vec<KnownClient>>,
+    /// `settings.known_players`: a name and its user agent texts, lowercased.
+    players: Arc<Vec<(Arc<str>, Vec<String>)>>,
 }
 
 impl KnownClients {
@@ -218,13 +220,51 @@ impl KnownClients {
             .collect();
         Self {
             clients: Arc::new(clients),
+            players: Arc::new(Vec::new()),
         }
+    }
+
+    /// The same matcher with player names by user agent (`settings.known_players`), in
+    /// priority order. A player matches when the user agent contains one of its texts,
+    /// ignoring case.
+    #[must_use]
+    pub fn with_players<N, P>(mut self, players: impl IntoIterator<Item = (N, P)>) -> Self
+    where
+        N: Into<Arc<str>>,
+        P: IntoIterator<Item = String>,
+    {
+        self.players = Arc::new(
+            players
+                .into_iter()
+                .map(|(name, texts)| {
+                    (
+                        name.into(),
+                        texts.into_iter().map(|t| t.to_lowercase()).collect(),
+                    )
+                })
+                .collect(),
+        );
+        self
+    }
+
+    /// The name of the first known player whose texts occur in `user_agent`.
+    #[must_use]
+    pub fn player_for(&self, user_agent: &str) -> Option<&str> {
+        let ua = user_agent.to_lowercase();
+        self.players
+            .iter()
+            .find(|(_, texts)| {
+                texts
+                    .iter()
+                    .any(|t| !t.is_empty() && ua.contains(t.as_str()))
+            })
+            .map(|(name, _)| &**name)
     }
 
     /// True when no client is known.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.clients.is_empty()
+        self.clients.is_empty() && self.players.is_empty()
     }
 
     /// The name of the first known client whose networks contain `ip`. An IPv4-mapped IPv6
@@ -309,6 +349,42 @@ pub fn claimed_client(
     (!clean.is_empty() && Some(clean.as_str()) != user).then_some(clean)
 }
 
+/// The player a client names on the play URL: a `player` query parameter (HTTP, RTSP, RTMP)
+/// or a `player` field of an SRT stream id (`#!::r=npo1,player=Living room`). Informational
+/// only; cleaned like [`claimed_client`].
+#[must_use]
+pub fn claimed_player(
+    protocol: SessionProtocol,
+    peer_info: Option<&str>,
+    query: &[(String, String)],
+) -> Option<String> {
+    let raw = if protocol == SessionProtocol::Srt {
+        peer_info
+            .and_then(|p| p.strip_prefix("streamid="))
+            .and_then(|id| {
+                crate::access::parse_srt_streamid(id)
+                    .into_iter()
+                    .find(|(k, _)| k == "player")
+                    .map(|(_, v)| v)
+            })
+    } else {
+        None
+    }
+    .or_else(|| {
+        query
+            .iter()
+            .find(|(k, _)| k == "player")
+            .map(|(_, v)| v.clone())
+    })?;
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CLAIMED_CLIENT)
+        .collect();
+    let clean = clean.trim().to_owned();
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// The `a` field (application and version, for example `v26.11-0-release`) of an SRT stream id
 /// in the access control syntax, as the caller software sends it. Informational only, cleaned
 /// like [`claimed_client`].
@@ -380,6 +456,8 @@ pub struct Session {
     claimed: Option<String>,
     /// The application the caller names (SRT stream id `a`), see [`client_application`].
     app: Option<String>,
+    /// The player named on the play URL (`player`), see [`claimed_player`].
+    player_claimed: Option<String>,
     started: Instant,
     started_at: SystemTime,
     /// Bytes delivered to the client.
@@ -462,6 +540,16 @@ impl Session {
     /// The application the caller names (SRT stream id `a`, for example `v26.11-0-release`).
     pub fn client_app(&self) -> Option<&str> {
         self.app.as_deref()
+    }
+
+    /// The player: the name given on the play URL (`player`), else the first known player
+    /// whose texts occur in the user agent (`settings.known_players`).
+    pub fn player(&self) -> Option<String> {
+        if let Some(p) = &self.player_claimed {
+            return Some(p.clone());
+        }
+        let ua = self.user_agent.as_deref()?;
+        self.clients.load().player_for(ua).map(str::to_owned)
     }
 
     /// Monotonic start time.
@@ -556,6 +644,7 @@ impl Session {
             client: self.client(),
             client_claimed: self.claimed.clone(),
             client_app: self.app.clone(),
+            player: self.player(),
             started_at: self.started_at,
             age: self.started.elapsed(),
             bytes_sent: self.bytes_sent.get(),
@@ -593,6 +682,8 @@ pub struct SessionSnapshot {
     pub client_claimed: Option<String>,
     /// The application the caller names (SRT stream id `a`); informational only.
     pub client_app: Option<String>,
+    /// The player: named on the play URL, else matched by user agent; informational only.
+    pub player: Option<String>,
     /// Wall-clock start time.
     pub started_at: SystemTime,
     /// Time since the start.
@@ -745,6 +836,7 @@ impl SessionRegistry {
             &new.query,
             new.user.as_deref(),
         );
+        let player_claimed = claimed_player(new.protocol, new.peer_info.as_deref(), &new.query);
         let session = Arc::new(Session {
             id,
             stream: new.stream,
@@ -758,6 +850,7 @@ impl SessionRegistry {
             clients: Arc::clone(&self.inner.clients),
             claimed,
             app,
+            player_claimed,
             started: Instant::now(),
             started_at: SystemTime::now(),
             bytes_sent: Counter::default(),
@@ -1161,6 +1254,26 @@ mod tests {
                 .lookup("10.0.0.1".parse().unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn known_players_match_the_user_agent_and_a_player_parameter_wins() {
+        let known = KnownClients::default().with_players([
+            ("VLC", vec!["vlc/".to_owned()]),
+            ("Exo", vec!["ExoPlayer".to_owned()]),
+        ]);
+        assert_eq!(known.player_for("VLC/3.0.20 LibVLC/3.0.20"), Some("VLC"));
+        assert_eq!(
+            known.player_for("Mozilla/5.0 exoplayerlib/2.19"),
+            Some("Exo")
+        );
+        assert_eq!(known.player_for("curl/8.0"), None);
+        let q = vec![("player".to_owned(), " Living room ".to_owned())];
+        assert_eq!(
+            claimed_player(SessionProtocol::HttpTs, None, &q).as_deref(),
+            Some("Living room")
+        );
+        assert_eq!(claimed_player(SessionProtocol::HttpTs, None, &[]), None);
     }
 
     #[test]

@@ -135,7 +135,7 @@
     <tbody>
       {#each renditions as r, i (i)}
         <tr data-track="video">
-          <td class="kind"><span class="chip video">Video</span> <span class="mono id">{r.id}</span>{#if i === 0 && renditions.length > 1}<span class="t-meta"> carried by the stream</span>{/if}</td>
+          <td class="kind"><span class="kchip video">Video</span> <span class="mono id">{r.id}</span>{#if i === 0 && renditions.length > 1}<span class="t-meta"> carried by the stream</span>{/if}</td>
           <td class="t-meta">Source video</td>
           <td>{videoSummary(r)}</td>
           <td class="acts">
@@ -150,7 +150,7 @@
         </tr>
       {:else}
         <tr data-track="video">
-          <td class="kind"><span class="chip video">Video</span></td>
+          <td class="kind"><span class="kchip video">Video</span></td>
           <td class="t-meta">Source video</td>
           <td>Copy</td>
           <td class="acts"></td>
@@ -159,7 +159,7 @@
 
       {#if audioTracks.length === 0}
         <tr data-track="audio">
-          <td class="kind"><span class="chip audio">Audio</span></td>
+          <td class="kind"><span class="kchip audio">Audio</span></td>
           <td class="t-meta">Every source audio track</td>
           <td>{audioSummary(entry.audio, undefined)}</td>
           <td class="acts">{#if !disabled}<button type="button" class="btn small" onclick={() => edit('ad')}>Edit</button>{/if}</td>
@@ -167,7 +167,7 @@
       {:else}
         {#each audioTracks as t, i (i)}
           <tr data-track="audio">
-            <td class="kind"><span class="chip audio">Audio</span>{#if t.out_language}<span class="t-meta"> {t.out_language}</span>{/if}</td>
+            <td class="kind"><span class="kchip audio">Audio</span>{#if t.out_language}<span class="t-meta"> {t.out_language}</span>{/if}</td>
             <td>{audioSource(t)}</td>
             <td>{audioSummary(t.audio, entry.audio)}</td>
             <td class="acts">
@@ -298,20 +298,23 @@
   .acts > * + * {
     margin-left: var(--s-1);
   }
-  .chip {
-    display: inline-block;
+  .kchip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
     min-width: 64px;
-    padding: 2px 8px;
-    border-radius: var(--r-pill);
+    padding: 0 10px;
+    border-radius: 999px;
     font-size: var(--t-small);
     font-weight: 600;
-    text-align: center;
+    line-height: 1;
   }
-  .chip.video {
+  .kchip.video {
     background: #e6effa;
     color: #1f4f8a;
   }
-  .chip.audio {
+  .kchip.audio {
     background: #e7f4ec;
     color: #1d6b40;
   }

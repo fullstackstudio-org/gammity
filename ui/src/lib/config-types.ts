@@ -2039,6 +2039,21 @@ export interface KnownClient {
   name: string;
 }
 
+/** A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends. A session whose
+ * user agent contains one of the `user_agent` texts (case does not matter) shows this name as
+ * its player in the dashboard, the API (field `player`) and the session records. Purely
+ * informational: it plays no part in access. A `player` query parameter on the play URL names
+ * the player directly and wins over this list. Entries are tried in order; the first match
+ * wins. Changes apply to sessions that start afterwards. */
+export interface KnownPlayer {
+  /** Display name, unique within `settings.known_players` (for example `VLC` or
+   * `Living room box`). At most 64 characters of single-line text. */
+  name: string;
+  /** Texts to look for in the `User-Agent` header, for example `VLC/` or `ExoPlayer`. A
+   * session matches when its user agent contains any of them, ignoring case. */
+  user_agent: string[];
+}
+
 /** Which languages to keep, most preferred first. */
 export interface Languages {
   /** Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
@@ -3691,6 +3706,10 @@ export interface Settings {
    * wins. Changes relabel open sessions at once and restart nothing. Default: none. See
    * `docs/known-clients.md`. */
   known_clients?: KnownClient[];
+  /** Names for players by their `User-Agent`: sessions whose user agent contains one of an
+   * entry's texts show its name as the player. A `player` query parameter on the play URL
+   * wins. Informational only. Default: none. See `docs/known-clients.md`. */
+  known_players?: KnownPlayer[];
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */

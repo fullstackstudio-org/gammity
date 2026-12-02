@@ -5174,6 +5174,10 @@ export interface SessionInfo {
   output: string;
   /** Protocol specific peer details, such as the SRT stream id and peer version. */
   peer_info?: string | null;
+  /** The player: the name given with a `player` query parameter (or SRT stream id field),
+   * else the first `settings.known_players` entry whose texts occur in the user agent.
+   * Informational only. */
+  player?: string | null;
   /** How the client receives the stream: `http_ts`, `hls`, `dash`, `srt` or `rtmp`. */
   protocol: string;
   /** Query parameters of the request, with credentials redacted. */

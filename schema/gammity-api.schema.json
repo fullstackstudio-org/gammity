@@ -16643,6 +16643,13 @@
             "null"
           ]
         },
+        "player": {
+          "description": "The player: the name given with a `player` query parameter (or SRT stream id field),\nelse the first `settings.known_players` entry whose texts occur in the user agent.\nInformational only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "protocol": {
           "description": "How the client receives the stream: `http_ts`, `hls`, `dash`, `srt` or `rtmp`.",
           "type": "string"

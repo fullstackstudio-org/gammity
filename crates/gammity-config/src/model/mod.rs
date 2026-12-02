@@ -51,7 +51,8 @@ pub use cas::{
     effective_descramble, hex_bytes,
 };
 pub use clients::{
-    KnownClient, MAX_CLIENT_DESCRIPTION, MAX_CLIENT_MATCHES, MAX_CLIENT_NAME, MAX_KNOWN_CLIENTS,
+    KnownClient, KnownPlayer, MAX_CLIENT_DESCRIPTION, MAX_CLIENT_MATCHES, MAX_CLIENT_NAME,
+    MAX_KNOWN_CLIENTS, MAX_KNOWN_PLAYERS, MAX_PLAYER_PATTERN, MAX_PLAYER_PATTERNS,
 };
 pub use cluster::{
     BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,

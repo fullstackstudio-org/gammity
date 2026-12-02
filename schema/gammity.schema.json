@@ -6749,6 +6749,28 @@
       ],
       "type": "object"
     },
+    "KnownPlayer": {
+      "additionalProperties": false,
+      "description": "A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends. A session whose\nuser agent contains one of the `user_agent` texts (case does not matter) shows this name as\nits player in the dashboard, the API (field `player`) and the session records. Purely\ninformational: it plays no part in access. A `player` query parameter on the play URL names\nthe player directly and wins over this list. Entries are tried in order; the first match\nwins. Changes apply to sessions that start afterwards.",
+      "properties": {
+        "name": {
+          "description": "Display name, unique within `settings.known_players` (for example `VLC` or\n`Living room box`). At most 64 characters of single-line text.",
+          "type": "string"
+        },
+        "user_agent": {
+          "description": "Texts to look for in the `User-Agent` header, for example `VLC/` or `ExoPlayer`. A\nsession matches when its user agent contains any of them, ignoring case.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "user_agent"
+      ],
+      "type": "object"
+    },
     "Languages": {
       "additionalProperties": false,
       "description": "Which languages to keep, most preferred first.",
@@ -11694,6 +11716,13 @@
           "description": "Names for the machines that pull streams, by IP address or network: sessions from a\nlisted address show the name (API field `client`, the dashboard, the session records\nand statistics) without any change on the consumer side. The first matching entry\nwins. Changes relabel open sessions at once and restart nothing. Default: none. See\n`docs/known-clients.md`.",
           "items": {
             "$ref": "#/$defs/KnownClient"
+          },
+          "type": "array"
+        },
+        "known_players": {
+          "description": "Names for players by their `User-Agent`: sessions whose user agent contains one of an\nentry's texts show its name as the player. A `player` query parameter on the play URL\nwins. Informational only. Default: none. See `docs/known-clients.md`.",
+          "items": {
+            "$ref": "#/$defs/KnownPlayer"
           },
           "type": "array"
         },

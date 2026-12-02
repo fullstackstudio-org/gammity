@@ -100,7 +100,7 @@
 
   const showStream = $derived(!streamId && mode !== 'stream');
   const showClient = $derived(mode !== 'client');
-  const columns = $derived((auth.canOperate ? 1 : 0) + (showStream ? 1 : 0) + 1 + (showClient ? 1 : 0) + 4);
+  const columns = $derived((auth.canOperate ? 1 : 0) + (showStream ? 1 : 0) + 1 + (showClient ? 1 : 0) + 5);
 
   const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
   const userChoices = $derived(
@@ -173,6 +173,23 @@
     const next = new Set(set);
     if (!next.delete(key)) next.add(key);
     return next;
+  }
+  /** The session whose details are shown in the dialog. */
+  let shownId = $state<number | null>(null);
+  let detailOpen = $state(false);
+  const shownSession = $derived(shownId == null ? undefined : live.sessions.find((x) => x.id === shownId));
+  function showDetail(id: number) {
+    shownId = id;
+    detailOpen = true;
+  }
+  /** A click on the row opens the details, unless it was on a control inside the row. */
+  function rowClick(e: MouseEvent, id: number) {
+    if ((e.target as HTMLElement).closest('a, button, input, label')) return;
+    showDetail(id);
+  }
+  /** The player of a session: the name it was given, else its user agent. */
+  function playerOf(x: { player?: string | null; user_agent?: string | null }): string {
+    return x.player ?? x.user_agent ?? '';
   }
   function toggleDetail(id: number) {
     const next = new Set(detailed);
@@ -279,6 +296,7 @@
           {#if showStream}<th class="c-stream">Stream</th>{/if}
           <th class="c-proto">Protocol</th>
           {#if showClient}<th class="c-client">Client</th>{/if}
+          <th class="c-ua">Player</th>
           <th class="c-dur r">Duration</th>
           <th class="c-rate r">Rate</th>
           <th class="c-sent r">Sent</th>
@@ -316,18 +334,18 @@
             {#each g.sessions as s (s.id)}
               {@const who = clientLabel(s)}
               {@const open = detailed.has(s.id)}
-              <tr class="row" class:picked={sel.has(String(s.id))}>
+              <tr class="row" class:picked={sel.has(String(s.id))} onclick={(e) => rowClick(e, s.id)}>
                 {#if auth.canOperate}
                   <td class="chk"><SelectCheck selection={sel} {order} id={String(s.id)} label="Select session {s.id}" /></td>
                 {/if}
                 {#if showStream}
                   <td class="c-stream">
-                    <button type="button" class="more" aria-expanded={open} aria-label="Details of session {s.id}" onclick={() => toggleDetail(s.id)}><Icon name="chevron" size={14} /></button>
+                    <button type="button" class="more" aria-haspopup="dialog" aria-label="Details of session {s.id}" onclick={() => showDetail(s.id)}><Icon name="info" size={14} /></button>
                     <a href={streamHref(s.stream)} class="sname" title={s.stream}>{streamName(s.stream)}</a>{#if s.rendition}<span class="t-meta" title="This client watches the {s.rendition} rendition"> {s.rendition}</span>{/if}
                   </td>
                 {/if}
                 <td class="c-proto">
-                  {#if !showStream}<button type="button" class="more" aria-expanded={open} aria-label="Details of session {s.id}" onclick={() => toggleDetail(s.id)}><Icon name="chevron" size={14} /></button>{/if}<span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span>
+                  {#if !showStream}<button type="button" class="more" aria-haspopup="dialog" aria-label="Details of session {s.id}" onclick={() => showDetail(s.id)}><Icon name="info" size={14} /></button>{/if}<span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span>
                 </td>
                 {#if showClient}
                   <td class="c-client" title={who.kind === 'claimed' ? 'The name the client gives itself. It is not checked: anybody can claim any name.' : ''}>
@@ -335,6 +353,7 @@
                     {#if who.kind !== 'ip' && addressOf(s)}<div class="addr mono">{addressOf(s)}</div>{/if}
                   </td>
                 {/if}
+                <td class="c-ua" title={s.user_agent ?? ''}>{#if playerOf(s)}<span class="ua">{playerOf(s)}</span>{:else}<span class="t-meta">-</span>{/if}</td>
                 <td class="c-dur r num" title="Since {dateTime(s.started_at_ms)}">{duration(age(s))}</td>
                 <td class="c-rate r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
                 <td class="c-sent r num">{bytes(s.bytes_sent)}</td>
@@ -344,26 +363,6 @@
                   {/if}
                 </td>
               </tr>
-              {#if open}
-                <tr class="det">
-                  <td colspan={columns}>
-                    <dl class="kv">
-                      <div><dt>Stream</dt><dd>{streamName(s.stream)} <span class="mono t-meta">{s.stream}</span></dd></div>
-                      <div><dt>Output</dt><dd class="mono">{s.output}</dd></div>
-                      <div><dt>Address</dt><dd class="mono">{s.remote ?? s.ip ?? '-'}</dd></div>
-                      {#if s.client}<div><dt>Known client</dt><dd>{s.client}</dd></div>{/if}
-                      {#if s.client_claimed}<div><dt>Claimed name</dt><dd>{s.client_claimed} <span class="t-meta">not checked</span></dd></div>{/if}
-                      {#if s.user}<div><dt>User</dt><dd>{s.user}</dd></div>{/if}
-                      {#if s.client_app}<div><dt>Application</dt><dd>{appLabel(s.client_app)} <span class="mono t-meta">{s.client_app}</span></dd></div>{/if}
-                      {#if s.user_agent}<div><dt>Player</dt><dd>{s.user_agent}</dd></div>{/if}
-                      {#if s.peer_info}<div><dt>Peer</dt><dd class="mono">{s.peer_info}</dd></div>{/if}
-                      {#if queryText(s)}<div><dt>Request</dt><dd class="mono">{queryText(s)}{#if hasToken(s)} <span class="t-meta">(token values are never shown)</span>{/if}</dd></div>{/if}
-                      <div><dt>Started</dt><dd>{dateTime(s.started_at_ms)}</dd></div>
-                      <div><dt>Session</dt><dd class="mono">{s.id}</dd></div>
-                    </dl>
-                  </td>
-                </tr>
-              {/if}
             {/each}
           {/if}
         </tbody>
@@ -383,6 +382,36 @@
     {/if}
   {/if}
 </div>
+
+
+<Modal title="Session details" bind:open={detailOpen} wide>
+  {#if shownSession}
+    {@const d = shownSession}
+    <dl class="kv">
+                      <div><dt>Stream</dt><dd>{streamName(d.stream)} <span class="mono t-meta">{d.stream}</span></dd></div>
+                      <div><dt>Output</dt><dd class="mono">{d.output}</dd></div>
+                      <div><dt>Address</dt><dd class="mono">{d.remote ?? d.ip ?? '-'}</dd></div>
+                      {#if d.client}<div><dt>Known client</dt><dd>{d.client}</dd></div>{/if}
+                      {#if d.client_claimed}<div><dt>Claimed name</dt><dd>{d.client_claimed} <span class="t-meta">not checked</span></dd></div>{/if}
+                      {#if d.user}<div><dt>User</dt><dd>{d.user}</dd></div>{/if}
+                      {#if d.client_app}<div><dt>Application</dt><dd>{appLabel(d.client_app)} <span class="mono t-meta">{d.client_app}</span></dd></div>{/if}
+                      {#if d.player}<div><dt>Player</dt><dd>{d.player}</dd></div>{/if}
+      {#if d.user_agent}<div><dt>User agent</dt><dd class="mono wrap">{d.user_agent}</dd></div>{/if}
+                      {#if d.peer_info}<div><dt>Peer</dt><dd class="mono">{d.peer_info}</dd></div>{/if}
+                      {#if queryText(d)}<div><dt>Request</dt><dd class="mono">{queryText(d)}{#if hasToken(d)} <span class="t-meta">(token values are never shown)</span>{/if}</dd></div>{/if}
+                      <div><dt>Started</dt><dd>{dateTime(d.started_at_ms)}</dd></div>
+                      <div><dt>Session</dt><dd class="mono">{d.id}</dd></div>
+                    </dl>
+  {:else}
+    <p class="t-meta">This session has ended.</p>
+  {/if}
+  {#snippet footer()}
+    {#if auth.canOperate && shownSession}
+      <button type="button" class="btn danger" onclick={() => { detailOpen = false; ask([shownSession!]); }}>Close session</button>
+    {/if}
+    <button type="button" class="btn primary" onclick={() => (detailOpen = false)}>Done</button>
+  {/snippet}
+</Modal>
 
 <Modal title={question.title} bind:open={confirmOpen}>
   <p class="ask">{question.text}</p>
@@ -506,7 +535,7 @@
   .tbl td {
     padding-top: 0;
     padding-bottom: 0;
-    height: 48px;
+    height: 64px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -542,6 +571,27 @@
   }
   .c-client {
     line-height: 1.25;
+  }
+  .row {
+    cursor: pointer;
+  }
+  .row:hover td {
+    background: var(--sunk);
+  }
+  .c-ua {
+    max-width: 280px;
+  }
+  .ua {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 32ch;
+    color: var(--ink-2);
+  }
+  .wrap {
+    white-space: normal;
+    word-break: break-word;
   }
   .row.picked td {
     background: var(--navy-tint);
@@ -629,17 +679,8 @@
     color: var(--ink);
   }
   .fold[aria-expanded='true'] :global(svg),
-  .more[aria-expanded='true'] :global(svg) {
-    transform: rotate(90deg);
-  }
 
   /* Details of one session */
-  .det td {
-    height: auto;
-    padding: var(--s-3) var(--s-4) var(--s-3) 52px;
-    background: var(--sunk);
-    white-space: normal;
-  }
   .kv {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -712,9 +753,6 @@
       border-bottom: 1px solid var(--line);
     }
     .tbl tbody tr.grp,
-    .tbl tbody tr.det {
-      display: block;
-    }
     .tbl tbody td {
       display: block;
       height: auto;
@@ -736,10 +774,7 @@
       flex-basis: 100%;
       padding-left: 26px;
     }
-    .det td {
-      padding: var(--s-3);
-    }
-    .tbl .chk {
+      .tbl .chk {
       grid-area: chk;
       width: auto;
     }

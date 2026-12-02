@@ -271,6 +271,7 @@ mod tests {
                 client: Some("transcoder80".into()),
                 client_claimed: None,
                 client_app: None,
+                player: None,
                 started_at: started,
                 age: Duration::from_secs(95),
                 bytes_sent: 1234,

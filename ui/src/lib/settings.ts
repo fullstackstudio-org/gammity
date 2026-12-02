@@ -180,6 +180,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Name the machines that pull streams, by IP address or network, so the sessions show who fetches what (a transcoder, a DVR server). Nothing changes on those machines. The first entry that matches names the client. Changes apply at once, to sessions that are already open too.',
             only: ['known_clients'],
           },
+          {
+            path: 'settings',
+            title: 'Known players',
+            intro: 'Name players by their user agent, so the sessions show which app or box plays a stream (for example VLC, ExoPlayer, a set-top box). A session matches when its user agent contains one of the texts, ignoring case. A player parameter on the play URL (?player=Living room) names the player directly and wins. For information only.',
+            only: ['known_players'],
+          },
           { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
           { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
         ],

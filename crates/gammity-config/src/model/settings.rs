@@ -172,6 +172,11 @@ pub struct Settings {
     /// `docs/known-clients.md`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub known_clients: Vec<KnownClient>,
+    /// Names for players by their `User-Agent`: sessions whose user agent contains one of an
+    /// entry's texts show its name as the player. A `player` query parameter on the play URL
+    /// wins. Informational only. Default: none. See `docs/known-clients.md`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub known_players: Vec<super::clients::KnownPlayer>,
 }
 
 /// `settings.update`: updates started from the API (AD-73).
@@ -377,6 +382,7 @@ impl Default for Settings {
             net: NetSettings::default(),
             clearkey_licence: None,
             known_clients: Vec::new(),
+            known_players: Vec::new(),
         }
     }
 }

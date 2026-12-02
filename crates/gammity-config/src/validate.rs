@@ -407,6 +407,7 @@ impl Validator {
         self.multiplexes(c);
         self.ui(c);
         self.known_clients(c);
+        self.known_players(c);
         self.outputs_across_streams(c);
         self.cas_systems(c);
         self.scrambles(c);

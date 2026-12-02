@@ -40,3 +40,27 @@ pub struct KnownClient {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
+
+/// Most known players a config may list.
+pub const MAX_KNOWN_PLAYERS: usize = 256;
+/// Most user agent patterns one known player may list.
+pub const MAX_PLAYER_PATTERNS: usize = 32;
+/// Longest user agent pattern, in characters.
+pub const MAX_PLAYER_PATTERN: usize = 128;
+
+/// A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends. A session whose
+/// user agent contains one of the `user_agent` texts (case does not matter) shows this name as
+/// its player in the dashboard, the API (field `player`) and the session records. Purely
+/// informational: it plays no part in access. A `player` query parameter on the play URL names
+/// the player directly and wins over this list. Entries are tried in order; the first match
+/// wins. Changes apply to sessions that start afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnownPlayer {
+    /// Display name, unique within `settings.known_players` (for example `VLC` or
+    /// `Living room box`). At most 64 characters of single-line text.
+    pub name: String,
+    /// Texts to look for in the `User-Agent` header, for example `VLC/` or `ExoPlayer`. A
+    /// session matches when its user agent contains any of them, ignoring case.
+    pub user_agent: Vec<String>,
+}

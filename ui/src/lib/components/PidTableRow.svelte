@@ -21,7 +21,7 @@
 <tr class:quiet={!media}>
   <td class="pid nowrap"><span class="num dec">{row.pid}</span> <span class="mono muted">{hex(row.pid)}</span></td>
   <td class="type nowrap">
-    <span class="chip {chip}">{kindName[row.kind]}</span>
+    <span class="kchip {chip}">{kindName[row.kind]}</span>
     {#if !media && row.label}<span class="muted lbl">{row.label}</span>{/if}
   </td>
   <td class="nowrap" title={codecTitle}>{row.codec && !row.codec.startsWith('type ') ? row.codec : media ? (row.codec ?? '-') : ''}</td>
@@ -84,24 +84,27 @@
   .lbl {
     margin-left: 8px;
   }
-  .chip {
-    display: inline-block;
+  .kchip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
     min-width: 64px;
-    padding: 2px 8px;
+    padding: 0 10px;
     border-radius: 999px;
     font-size: var(--t-small);
     font-weight: 600;
-    text-align: center;
+    line-height: 1;
   }
-  .chip.video {
+  .kchip.video {
     background: #e6effa;
     color: #1f4f8a;
   }
-  .chip.audio {
+  .kchip.audio {
     background: #e7f4ec;
     color: #1d6b40;
   }
-  .chip.data {
+  .kchip.data {
     background: var(--sunk, #f2f4f7);
     color: var(--ink, #111);
   }

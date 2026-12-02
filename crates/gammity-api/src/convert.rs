@@ -583,6 +583,7 @@ pub fn session_info(s: &SessionSnapshot, bitrate_bps: u64) -> SessionInfo {
         client: s.client.clone(),
         client_claimed: s.client_claimed.clone(),
         client_app: s.client_app.clone(),
+        player: s.player.clone(),
         user_agent: s.user_agent.clone(),
         peer_info: s.peer_info.clone(),
         user: s.user.clone(),

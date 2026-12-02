@@ -179,8 +179,8 @@ pub fn configure_known_clients(
     sessions: &gammity_core::SessionRegistry,
     config: &gammity_config::Config,
 ) {
-    sessions.set_known_clients(gammity_core::KnownClients::new(
-        config.settings.known_clients.iter().map(|c| {
+    sessions.set_known_clients(
+        gammity_core::KnownClients::new(config.settings.known_clients.iter().map(|c| {
             (
                 c.name.as_str(),
                 c.r#match
@@ -188,8 +188,15 @@ pub fn configure_known_clients(
                     .map(|net| (net.addr(), net.prefix()))
                     .collect::<Vec<_>>(),
             )
-        }),
-    ));
+        }))
+        .with_players(
+            config
+                .settings
+                .known_players
+                .iter()
+                .map(|p| (p.name.as_str(), p.user_agent.clone())),
+        ),
+    );
 }
 
 /// Points the HLS key source of `play` at `<data_dir>/keys` of `config` (loaded from

@@ -107,3 +107,28 @@ cannot admit or refuse a client, and it never selects a known client. Use the ac
 is cleaned before it is stored (control characters removed, at most 64 characters) and left out when it is the
 admitted user's own name. An SRT stream id without the `#!::` prefix has no fields and gives no name; the `client`
 query parameter is read for the other protocols.
+
+## Known players
+
+Sessions can also show which player plays a stream: an app, a set-top box or a DVR. There are two
+ways, and both are for information only (they never take part in access):
+
+- **On the play URL.** Add `player=<name>` to the URL, for example
+  `http://tv.example.net:8000/hls/npo1/index.m3u8?player=Living%20room`. For SRT, put a `player`
+  field in the stream id: `#!::r=npo1,player=Living room`.
+- **By user agent.** List players in `settings.known_players`. A session whose `User-Agent` contains
+  one of an entry's texts (case does not matter) gets that name. The first matching entry wins, and
+  a `player` on the URL wins over the list.
+
+```json
+"settings": {
+  "known_players": [
+    { "name": "VLC", "user_agent": ["VLC/", "LibVLC"] },
+    { "name": "Android app", "user_agent": ["ExoPlayer"] }
+  ]
+}
+```
+
+The dashboard shows the player in the sessions list (the full user agent is in the session
+details), and the API returns it as `player` on every session. In the dashboard the list is under
+Settings › Access › Known players.

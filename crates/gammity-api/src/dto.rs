@@ -1416,6 +1416,11 @@ pub struct SessionInfo {
     /// sends `v26.11-0-release`). Informational only.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub client_app: Option<String>,
+    /// The player: the name given with a `player` query parameter (or SRT stream id field),
+    /// else the first `settings.known_players` entry whose texts occur in the user agent.
+    /// Informational only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub player: Option<String>,
     /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
