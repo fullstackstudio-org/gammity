@@ -812,7 +812,8 @@ any node of the cluster reports an older protocol (`1.0`), or its protocol is no
 down or refuses the cluster key), the controller refuses a change of shared config that brings in a key of inline
 transcoding: `streams[].transcode` (also a disabled one), `outputs[].rendition` and
 `settings.transcoding.separate_streams` ("not every node of the cluster can run ... yet"). Update every node first and
-wait until each answers. Changes that leave those keys as they are pass, so an older node does not block other
+wait until each answers. A node that is down blocks these changes until it is back: bring it up again (with this
+release), or remove it from the cluster (`cluster.nodes`) if it stays away. Changes that leave those keys as they are pass, so an older node does not block other
 changes.
 
 ## Stage derivation

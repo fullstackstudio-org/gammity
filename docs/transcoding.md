@@ -613,8 +613,10 @@ ladders keep playing) and returns to the worker when it delivers again. `"off"`,
 lets the stream go down while the worker is down; `transcoder_down` is raised either way.
 
 - The render runs in the background after the first start of the worker (it needs the source's track layout), one at
-  a time and in software (`libx264`/`libx265`: same codec as the rendition, not necessarily the same encoder), in a
-  process slot of `settings.transcoding.max_processes` and at the lowest CPU priority (nice 19), so live workers win.
+  a time and in software (`libx264`/`libx265`: same codec as the rendition, not necessarily the same encoder), at the
+  lowest CPU priority (nice 19). A render counts against `settings.transcoding.max_processes` but only starts in a slot
+  that is free; without one it tries again after 5 s. A live worker never waits for a render: it may start beside a
+  render that took the last slot.
   It never delays the worker or the stream. A loop is a whole number of GOPs and at least 10 s long; the audio is
   silence on every audio track of the source; logos and burn-ins are not drawn on it. A rendition with
   `video: "copy"` has no fallback.

@@ -367,34 +367,65 @@ impl Drop for RenditionLease {
     }
 }
 
-/// The process slots of `settings.transcoding.max_processes`.
+/// The process slots of `settings.transcoding.max_processes`. Live workers and fallback
+/// renders (AD-75a) share the limit, but a live worker never waits for a render: a render
+/// starts only while `workers + renders` is below the limit, and a worker only looks at the
+/// workers (it may run beside a render that took the last slot; the render is short).
 #[derive(Debug)]
 struct Slots {
-    /// `(in use, limit)`.
-    state: Mutex<(usize, usize)>,
+    state: Mutex<SlotState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SlotState {
+    workers: usize,
+    renders: usize,
+    limit: usize,
 }
 
 impl Slots {
-    fn lock(&self) -> MutexGuard<'_, (usize, usize)> {
+    fn new(limit: usize) -> Self {
+        Self {
+            state: Mutex::new(SlotState {
+                workers: 0,
+                renders: 0,
+                limit,
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SlotState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A slot for a live worker: renders do not count.
     fn try_acquire(self: &Arc<Self>) -> Option<SlotGuard> {
         let mut s = self.lock();
-        if s.0 < s.1 {
-            s.0 += 1;
-            Some(SlotGuard(Arc::clone(self)))
+        if s.workers < s.limit {
+            s.workers += 1;
+            Some(SlotGuard(Arc::clone(self), false))
+        } else {
+            None
+        }
+    }
+
+    /// A slot for a fallback render: only a slot that is free of workers and renders.
+    fn try_acquire_render(self: &Arc<Self>) -> Option<SlotGuard> {
+        let mut s = self.lock();
+        if s.workers + s.renders < s.limit {
+            s.renders += 1;
+            Some(SlotGuard(Arc::clone(self), true))
         } else {
             None
         }
     }
 
     fn set_limit(&self, limit: usize) {
-        self.lock().1 = limit.max(1);
+        self.lock().limit = limit.max(1);
     }
 
     fn in_use(&self) -> usize {
-        self.lock().0
+        self.lock().workers
     }
 }
 
@@ -405,19 +436,23 @@ struct RenderSlotsOf(Arc<Slots>);
 impl crate::fallback::RenderSlots for RenderSlotsOf {
     fn try_acquire(&self) -> Option<Box<dyn Send>> {
         self.0
-            .try_acquire()
+            .try_acquire_render()
             .map(|slot| Box::new(slot) as Box<dyn Send>)
     }
 }
 
-/// One taken process slot; released on drop.
+/// One taken process slot (`true`: of a render); released on drop.
 #[derive(Debug)]
-struct SlotGuard(Arc<Slots>);
+struct SlotGuard(Arc<Slots>, bool);
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         let mut s = self.0.lock();
-        s.0 = s.0.saturating_sub(1);
+        if self.1 {
+            s.renders = s.renders.saturating_sub(1);
+        } else {
+            s.workers = s.workers.saturating_sub(1);
+        }
     }
 }
 
@@ -651,9 +686,7 @@ impl TranscoderManager {
     #[must_use]
     pub fn new(options: ManagerOptions) -> Self {
         let cancel = CancellationToken::new();
-        let slots = Arc::new(Slots {
-            state: Mutex::new((0, 8)),
-        });
+        let slots = Arc::new(Slots::new(8));
         // A render runs in a process slot like a worker (`max_processes`).
         let fallback = crate::fallback::FallbackRenderer::new(
             options.fallback_runner,
@@ -2956,6 +2989,27 @@ impl fmt::Display for TranscoderState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_live_worker_never_waits_for_a_fallback_render() {
+        use crate::fallback::RenderSlots;
+        let slots = Arc::new(Slots::new(2));
+        let renders = RenderSlotsOf(Arc::clone(&slots));
+        let one = slots.try_acquire().expect("a worker");
+        // One slot is free: a render takes it.
+        let render = renders.try_acquire().expect("the free slot");
+        // A worker that starts now is not held up by the render...
+        let two = slots.try_acquire().expect("a worker beside the render");
+        assert_eq!(slots.in_use(), 2);
+        // ...and while the workers fill the limit, no render starts.
+        drop(render);
+        assert!(renders.try_acquire().is_none(), "no slot free of workers");
+        drop(one);
+        let render = renders.try_acquire().expect("a slot is free again");
+        drop(two);
+        assert!(slots.try_acquire().is_some());
+        drop(render);
+    }
+
     use super::*;
 
     #[test]

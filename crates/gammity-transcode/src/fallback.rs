@@ -13,8 +13,9 @@
 //!   tracks the worker maps), so it runs in the background as soon as a worker of the
 //!   transcoder has been built for the first time with a given layout. It never delays the
 //!   worker or the stream. Renders run one at a time, in software, each in a process slot of
-//!   `settings.transcoding.max_processes` (so they never run beside a full set of live
-//!   workers) and at the lowest CPU priority (nice 19), so live workers win.
+//!   `settings.transcoding.max_processes` taken only when one is free (a live worker never
+//!   waits for a render; without a free slot a render tries again after [`SLOT_BACKOFF`]),
+//!   and at the lowest CPU priority (nice 19).
 //! - **What.** A picture given as `url` is fetched first like the 13.12 image input does it
 //!   (PNG or JPEG only, at most [`MAX_PICTURE_BYTES`]) into a temporary file; a picture or clip
 //!   given as `path` must be an absolute local path. ffmpeg reads and writes files only
@@ -63,8 +64,9 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
 /// The nice value of a render: the lowest priority, so live workers win the CPU.
 pub const RENDER_NICE: i32 = 19;
-/// How often a render that waits for a process slot looks again.
-const SLOT_POLL: Duration = Duration::from_secs(1);
+/// How long a render that found no free process slot waits before it looks again (it never
+/// queues for one: live workers always win).
+pub const SLOT_BACKOFF: Duration = Duration::from_secs(5);
 /// The placeholder socket the builder is given; its URL is replaced by the output file.
 const PLACEHOLDER: &str = "/gammity-fallback-render.sock";
 
@@ -207,6 +209,7 @@ pub struct FallbackRenderer {
     runner: Arc<dyn FallbackRunner>,
     fetcher: Arc<dyn PictureFetcher>,
     slots: Option<Arc<dyn RenderSlots>>,
+    slot_backoff: Duration,
     state: Arc<Mutex<State>>,
     /// One render at a time.
     gate: Arc<Semaphore>,
@@ -243,6 +246,7 @@ impl FallbackRenderer {
             runner,
             fetcher: Arc::new(NoPictureFetcher),
             slots: None,
+            slot_backoff: SLOT_BACKOFF,
             state: Arc::new(Mutex::new(State::default())),
             gate: Arc::new(Semaphore::new(1)),
             tracker,
@@ -431,7 +435,7 @@ impl FallbackRenderer {
                 if let Some(slot) = slots.try_acquire() {
                     break Some(slot);
                 }
-                tokio::time::sleep(SLOT_POLL).await;
+                tokio::time::sleep(self.slot_backoff).await;
             },
             None => None,
         };
@@ -1217,6 +1221,7 @@ mod tests {
             .renderer
             .clone()
             .with_slots(Arc::clone(&slots) as Arc<dyn RenderSlots>);
+        rig.renderer.slot_backoff = Duration::from_millis(100);
         let t = resolved(1);
         rig.renderer
             .configure(vec![("t".into(), "r0".into(), image(&rig.picture()))]);
@@ -1229,7 +1234,7 @@ mod tests {
             program: Path::new("/usr/bin/ffmpeg"),
             data_dir: &rig.dir,
         });
-        tokio::time::sleep(SLOT_POLL + SLOT_POLL / 2).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
             rig.runner.runs.load(Ordering::SeqCst),
             0,
