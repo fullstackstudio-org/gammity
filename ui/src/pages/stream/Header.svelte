@@ -6,7 +6,8 @@
   import { auth } from '../../lib/auth.svelte';
   import { bitrate, duration, int } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
-  import { muxHref, newStreamHref } from '../../lib/router.svelte';
+  import { muxHref, newStreamHref, streamHref } from '../../lib/router.svelte';
+  import { depthWords, firstVideo, qualityClass } from '../../lib/mediainfo';
   import { setStreamEnabled, switchReason } from '../../lib/streamactions';
   import CaBadge from '../../lib/components/CaBadge.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
@@ -41,6 +42,15 @@
     }
   });
 
+  /** SD, HD, FHD or UHD from the picture the stream sends; known once the Overview has read the media info. */
+  const picture = $derived.by(() => {
+    const v = firstVideo(st.media.data?.output.tracks ?? []);
+    const cls = qualityClass(v?.width, v?.height);
+    return cls && v ? { cls, size: v.width && v.height ? `${v.width}x${v.height}` : '' } : null;
+  });
+  /** How far back the archive reaches, while it holds anything. */
+  const depth = $derived(row?.dvr?.from_ms ? depthWords((live.now - row.dvr.from_ms) / 1000) : null);
+
   const canEdit = $derived(auth.canAdmin && live.canEditConfig);
   let menuOpen = $state(false);
   let previewOpen = $state(false);
@@ -71,8 +81,13 @@
       <StatusMark status={row.status} word={false} />
       <span>{word}</span>
     </span>
+    {#if picture}
+      <span class="class" title="The picture the stream sends: {picture.size}" data-picture-class={picture.cls}>{picture.cls}</span>
+    {/if}
     <span class="facts num">
-      <span>{row.status === 'off' ? '-' : bitrate(row.bitrate_bps)}</span>
+      <span title="Bit rate of the stream that is sent">{row.status === 'off' ? '-' : bitrate(row.bitrate_bps)} out</span>
+      <span title="Bit rate of the input on air">{row.status === 'off' ? '-' : bitrate(row.input_bitrate_bps)} in</span>
+      {#if depth}<a class="depth" href={streamHref(st.id, 'archive')} title="How far back the archive reaches">DVR {depth}</a>{/if}
       <span>{int(row.sessions)} {row.sessions === 1 ? 'viewer' : 'viewers'}</span>
       <span class:bad={row.cc_errors_1m > 0}>CC {int(row.cc_errors_1m)}/min</span>
     </span>
@@ -196,6 +211,22 @@
     display: inline-flex;
     gap: var(--s-4);
     color: var(--ink-2);
+  }
+  .class {
+    padding: 1px 8px;
+    border: 1px solid var(--navy-edge);
+    border-radius: var(--r-control);
+    background: var(--navy-tint);
+    color: var(--navy);
+    font-size: var(--t-meta);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .depth {
+    color: inherit;
+  }
+  .facts {
+    flex-wrap: wrap;
   }
   .facts .bad {
     color: var(--alarm);

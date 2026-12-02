@@ -7,6 +7,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Input media info and Output media info on the Overview of a stream: one line per track (id, codec, picture size,
+  frame rate, interlaced or progressive, channels, sample rate, language, bit rate, PID), the ids being the selectors
+  of `?tracks=` and the `track_id` of `media_info.json`. A click opens the track with all its fields and the selector
+  and SRT stream id to copy. The output side shows the PID a track had at the input where it differs, and a line per
+  other rendition of an inline-transcoded stream. The header of the stream page shows the picture class (SD, HD, FHD,
+  UHD), the bit rate out and in and the depth of the archive. New `GET /api/v1/streams/{id}/media`; see
+  [docs/stream-media-info.md](docs/stream-media-info.md).
+
+### Changed
+
+- `media_info.json` now has `is_progressive` for MPEG-2 video as well (from the sequence extension).
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

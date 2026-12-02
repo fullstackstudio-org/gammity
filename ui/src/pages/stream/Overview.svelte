@@ -17,6 +17,7 @@
   import DvrPanel from '../../lib/components/DvrPanel.svelte';
   import EpgChannelField from '../../lib/components/EpgChannelField.svelte';
   import KeySettings from '../../lib/components/KeySettings.svelte';
+  import MediaInfo from '../../lib/components/MediaInfo.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import PlacementForm from '../../lib/components/PlacementForm.svelte';
   import PictureControl from '../../lib/components/PictureControl.svelte';
@@ -81,6 +82,9 @@
   const takenAs = $derived((live.configRaw ? (s.kind.takenIds?.() ?? []) : []).includes(newId.trim()) && newId.trim() !== st.id);
 
   const recent = $derived(st.events.slice(0, 20));
+
+  // The tracks in and out: read now and every few seconds while this page is visible.
+  $effect(() => st.media.start());
 </script>
 
 {#if auth.canOperate && st.cfg?.processing?.scte35?.insert}
@@ -113,6 +117,10 @@
       />
     </section>
   {/if}
+
+  <section class="media" aria-label="Media info">
+    <MediaInfo stream={st.id} media={st.media.data} failure={st.media.failure} />
+  </section>
 
   <div class="two">
     <section aria-label="Events">
@@ -263,6 +271,10 @@
 
 <style>
   .pipeline {
+    padding-bottom: var(--s-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .media {
     padding-bottom: var(--s-5);
     border-bottom: 1px solid var(--line);
   }

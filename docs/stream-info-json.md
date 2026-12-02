@@ -71,7 +71,8 @@ DVB subtitle stream and `t{n}` the n-th teletext stream in both places. Data str
 | `bitrate` | bit rate per PID from the analyzer of the outgoing stream (last window), in kbit/s, rounded |
 | `width`, `height`, `pixel_width`, `pixel_height` | the SPS of the first video stream (H.264, HEVC), the sequence header (MPEG-2); the displayed size, cropping applied |
 | `profile`, `level`, `pix_fmt` | the SPS (H.264 and HEVC; MPEG-2 gives none of them) |
-| `sar_width`, `sar_height`, `is_progressive`, `num_refs_frames` | the SPS (H.264 only) |
+| `sar_width`, `sar_height`, `num_refs_frames` | the SPS (H.264 only) |
+| `is_progressive` | the SPS (H.264) or the sequence extension (MPEG-2); HEVC and MPEG-4 part 2 do not tell |
 | `fps`, `avg_fps` (video) | the presentation time stamps of the sample: the median spacing in presentation order, two decimals |
 | `last_gop`, `avg_gop` | pictures from keyframe to keyframe in the sample; left out when the sample holds fewer than two keyframes |
 | `bframes` | the longest run of pictures shown before a picture that was decoded earlier |

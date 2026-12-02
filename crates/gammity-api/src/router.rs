@@ -231,6 +231,7 @@ pub fn router_with_api(
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
+                .route("/streams/{id}/media", get(stream_media))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
                 .route(
                     "/streams/{id}/image",
@@ -1156,6 +1157,15 @@ async fn stream_pids(
             analyzer: convert::analyzer_info(&handle.snapshot(), false),
         },
     )
+}
+
+/// `GET /streams/{id}/media`: the tracks the active input delivers and the tracks the stream
+/// sends (see [`play::stream_media`]).
+async fn stream_media(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    match play::stream_media::stream_media(&api, &id).await {
+        Some(media) => ok(&api, &media),
+        None => stream_not_found(&id),
+    }
 }
 
 /// `POST /streams/{id}/restart`: a stream that is transcoded inline restarts as a whole (its

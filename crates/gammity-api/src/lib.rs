@@ -132,6 +132,8 @@ struct ApiInner {
     probes: routes::testing::Limits,
     captures: routes::capture::Captures,
     pairing: Arc<pairing::Pairing>,
+    /// The samples of the media of the streams, for `media_info.json` and `GET /streams/{id}/media`.
+    media: Arc<play::media_sample::MediaCache>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -198,6 +200,7 @@ impl ApiState {
                 probes: routes::testing::Limits::default(),
                 captures: routes::capture::Captures::default(),
                 pairing: Arc::new(pairing::Pairing::new()),
+                media: Arc::default(),
             }),
         };
         (state, rx)
@@ -236,6 +239,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -274,6 +278,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -329,6 +334,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -368,6 +374,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -405,6 +412,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -443,6 +451,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -508,6 +517,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -591,6 +601,7 @@ impl ApiState {
                 probes: inner.probes.clone(),
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
+                media: Arc::clone(&inner.media),
             }),
         }
     }
@@ -675,6 +686,11 @@ impl ApiState {
     #[must_use]
     pub fn audit(&self) -> &audit::AuditLog {
         &self.inner.audit
+    }
+
+    /// The samples of the media of the streams.
+    pub(crate) fn media(&self) -> &play::media_sample::MediaCache {
+        &self.inner.media
     }
 
     /// The join codes and the lockout of the pairing routes (task 18.6).

@@ -205,8 +205,8 @@ async fn media_info(
             .unwrap_or(stream),
         &analyzer.snapshot().pids,
     );
-    let sample = state
-        .media
+    let sample = api
+        .media()
         .sample(
             &target,
             Targets::signature(&entry.pmt),
@@ -310,7 +310,7 @@ fn video_codec(codec: Codec) -> &'static str {
 }
 
 /// The Flussonic name of an audio codec; `layer` is the MPEG audio layer when known.
-fn audio_codec(codec: Codec, layer: Option<u8>) -> &'static str {
+pub(super) fn audio_codec(codec: Codec, layer: Option<u8>) -> &'static str {
     match codec {
         Codec::AacAdts | Codec::AacLatm => "aac",
         Codec::Ac3 => "ac3",
@@ -330,7 +330,7 @@ fn two_decimals(v: f64) -> Value {
     json!((v * 100.0).round() / 100.0)
 }
 
-fn captions(bits: u8) -> Vec<&'static str> {
+pub(super) fn captions(bits: u8) -> Vec<&'static str> {
     ["CC1", "CC2", "CC3", "CC4", "CEA-708"]
         .into_iter()
         .enumerate()

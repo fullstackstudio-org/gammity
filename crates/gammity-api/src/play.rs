@@ -55,9 +55,11 @@ mod hls;
 #[path = "play_icecast.rs"]
 mod icecast;
 #[path = "play_media_sample.rs"]
-mod media_sample;
+pub(crate) mod media_sample;
 #[path = "play_preview.rs"]
 mod preview;
+#[path = "play_stream_media.rs"]
+pub(crate) mod stream_media;
 
 /// Path prefix of the default play routes; an unknown path below it is a 404, not the SPA.
 const PLAY_PREFIX: &str = "/play/";
@@ -83,9 +85,6 @@ pub struct PlayState {
     cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
     /// The DVR catch-up routes (`/dvr/{stream}/...`), see [`PlayState::with_dvr`].
     dvr: Option<Arc<dvr::DvrPlay>>,
-    /// The samples of the media of the streams for `/{stream}/media_info.json`, see
-    /// [`mod@flussonic`]. Shared by all clones.
-    media: Arc<media_sample::MediaCache>,
     /// Asked once before a play path answers `404`, see [`PlayState::with_miss`].
     miss: Option<Arc<dyn PlayMiss>>,
     /// The streams a passive node of a hot-standby pair does not serve (task 15.12), see
@@ -110,7 +109,6 @@ impl PlayState {
                 HeaderValue::from_static("*"),
             )),
             dvr: None,
-            media: Arc::default(),
             miss: None,
             standby: Arc::new(std::sync::OnceLock::new()),
         }
