@@ -252,6 +252,7 @@ pub fn capabilities() -> Capabilities {
         .map(String::from)
         .to_vec(),
         hwaccels: Vec::new(),
+        options: Default::default(),
         devices: Vec::new(),
         tests: Vec::new(),
         device_tests: Vec::new(),

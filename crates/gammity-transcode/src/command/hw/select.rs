@@ -271,6 +271,25 @@ fn cpu_reason(
     if v.codec == VideoCodec::H264 && (ten_bit || v.profile.as_deref() == Some("high10")) {
         return Some("10-bit H.264 is encoded on the CPU".into());
     }
+    if family == HwFamily::Nvidia && super::nvidia::legacy_scaler(caps) {
+        // ffmpeg 4.4: `scale_cuda` has no `format` and does not apply crop fields.
+        if ten_bit {
+            return Some(
+                "this ffmpeg's scale_cuda cannot convert pixel formats (10-bit output \
+                 needs a newer ffmpeg)"
+                    .into(),
+            );
+        }
+        if v.width.is_some()
+            && v.height.is_some()
+            && v.resize == Some(gammity_config::model::Resize::Crop)
+        {
+            return Some(
+                "this ffmpeg's scale_cuda cannot crop to fill (resize \"crop\" needs a newer ffmpeg)"
+                    .into(),
+            );
+        }
+    }
     if v.interlace.is_some() {
         if matches!(family, HwFamily::Vaapi | HwFamily::Amf) {
             return Some(format!("{} has no interlaced encoding", family.as_str()));
@@ -383,6 +402,16 @@ fn try_device(
             (DecodeOn::Device, None)
         }
     };
+
+    // ffmpeg 4.4's `scale_cuda` cannot apply the crop fields of a frame: the shared crop
+    // would not take effect on device frames.
+    if family == HwFamily::Nvidia && t.crop.is_some() && super::nvidia::legacy_scaler(caps) {
+        return Err(
+            "the transcoder crops the picture, which this ffmpeg's scale_cuda cannot apply \
+             on the device (it needs a newer ffmpeg)"
+                .into(),
+        );
+    }
 
     // The scaler every device chain uses (AMF with software decoding filters on the CPU).
     if family != HwFamily::Amf || decode == DecodeOn::Device {

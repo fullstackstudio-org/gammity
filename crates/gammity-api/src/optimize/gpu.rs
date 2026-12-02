@@ -465,6 +465,7 @@ mod tests {
             decoders: Vec::new(),
             filters: Vec::new(),
             hwaccels: Vec::new(),
+            options: Default::default(),
             devices,
             tests: Vec::new(),
             device_tests: Vec::new(),

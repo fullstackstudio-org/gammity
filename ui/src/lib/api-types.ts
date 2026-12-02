@@ -1208,6 +1208,15 @@ export interface CodecEntry {
 /** Kind of an ffmpeg codec entry. */
 export type CodecKind = "video" | "audio" | "subtitle" | "other";
 
+/** The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or
+ * `-h filter=<name>`. */
+export interface ComponentOptions {
+  /** The encoder or filter name. */
+  name: string;
+  /** Names of its options (`preset`, `cbr_padding`, `format`). */
+  options: string[];
+}
+
 /** A new config is running (`config.changed`). */
 export interface ConfigChanged {
   /** Multiplexes whose config changed. */
@@ -3849,6 +3858,19 @@ export interface OptimizeSummary {
   warn: number;
 }
 
+/** The options of the encoders and filters whose option set differs between ffmpeg versions.
+ * 
+ * ffmpeg 4.4 (Ubuntu 22.04, the last build that still drives a Kepler GPU on the legacy 470
+ * driver) lacks options that 8.x has: `scale_cuda` has no `format`, `h264_nvenc` has no
+ * `cbr_padding`. The command builder asks [`Capabilities::encoder_takes`] and
+ * [`Capabilities::filter_takes`] before it writes such an option. */
+export interface OptionProbe {
+  /** Encoders that were probed (only those the build lists). */
+  encoders: ComponentOptions[];
+  /** Filters that were probed (only those the build lists). */
+  filters: ComponentOptions[];
+}
+
 /** The segment encryption of an output, in the stream detail. */
 export interface OutputEncryption {
   /** The key period new segments use now (`floor(now / rotate_s)`; 0 with one key). */
@@ -5990,6 +6012,8 @@ export interface TranscodingCapabilities {
   gpus: GpuStatus[];
   /** Hardware acceleration methods, as `ffmpeg -hwaccels` lists them. */
   hwaccels: string[];
+  /** Options of the encoders and filters that differ between ffmpeg versions. */
+  options?: OptionProbe;
   /** When the probe ran, in milliseconds since the Unix epoch. */
   probed_at_ms: number;
   /** Whether the separate-streams model (`transcoders[]`) is offered next to transcoding a

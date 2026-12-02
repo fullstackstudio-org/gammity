@@ -3756,6 +3756,27 @@
         }
       ]
     },
+    "ComponentOptions": {
+      "description": "The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or\n`-h filter=<name>`.",
+      "properties": {
+        "name": {
+          "description": "The encoder or filter name.",
+          "type": "string"
+        },
+        "options": {
+          "description": "Names of its options (`preset`, `cbr_padding`, `format`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "options"
+      ],
+      "type": "object"
+    },
     "ConfigChanged": {
       "description": "A new config is running (`config.changed`).",
       "properties": {
@@ -12066,6 +12087,30 @@
       ],
       "type": "object"
     },
+    "OptionProbe": {
+      "description": "The options of the encoders and filters whose option set differs between ffmpeg versions.\n\nffmpeg 4.4 (Ubuntu 22.04, the last build that still drives a Kepler GPU on the legacy 470\ndriver) lacks options that 8.x has: `scale_cuda` has no `format`, `h264_nvenc` has no\n`cbr_padding`. The command builder asks [`Capabilities::encoder_takes`] and\n[`Capabilities::filter_takes`] before it writes such an option.",
+      "properties": {
+        "encoders": {
+          "description": "Encoders that were probed (only those the build lists).",
+          "items": {
+            "$ref": "#/$defs/ComponentOptions"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "description": "Filters that were probed (only those the build lists).",
+          "items": {
+            "$ref": "#/$defs/ComponentOptions"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "encoders",
+        "filters"
+      ],
+      "type": "object"
+    },
     "OutputEncryption": {
       "description": "The segment encryption of an output, in the stream detail.",
       "properties": {
@@ -19161,6 +19206,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "options": {
+          "$ref": "#/$defs/OptionProbe",
+          "default": {
+            "encoders": [],
+            "filters": []
+          },
+          "description": "Options of the encoders and filters that differ between ffmpeg versions."
         },
         "probed_at_ms": {
           "description": "When the probe ran, in milliseconds since the Unix epoch.",

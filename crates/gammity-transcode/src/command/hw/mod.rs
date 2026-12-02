@@ -39,7 +39,7 @@ use gammity_config::model::{
 use super::filters::{self, ChainSpec, Shared};
 use super::video::{self, EncodePlan, KeyframePlan, Rate};
 use super::{BuildError, BuildNote, BuildRequest, SourceFacts, VideoPart};
-use crate::probe::{DeviceHandle, HwApi, hw_decode_args, hw_device_args};
+use crate::probe::{Capabilities, DeviceHandle, HwApi, hw_decode_args, hw_device_args};
 use crate::profile::ResolvedTranscoder;
 
 /// A hardware family (`hw` other than `auto` and `none`).
@@ -298,9 +298,9 @@ pub(super) struct Scale {
 }
 
 /// A device scaler of `api`.
-fn scaler(api: HwApi, s: &Scale) -> String {
+fn scaler(api: HwApi, caps: &Capabilities, s: &Scale) -> String {
     match api {
-        HwApi::Cuda => nvidia::scale(s),
+        HwApi::Cuda => nvidia::scale(caps, s),
         HwApi::Vaapi => vaapi::scale(s),
         HwApi::Qsv => qsv::scale(s),
     }
@@ -322,21 +322,26 @@ fn upload(api: HwApi, format: &str) -> [String; 2] {
 
 /// A device format conversion (so the download format is known), the download, and the
 /// software format.
-fn download(api: HwApi, format: &'static str) -> [String; 3] {
-    [
-        scaler(
-            api,
-            &Scale {
-                w: None,
-                h: None,
-                keep: Keep::Exact,
-                format,
-                after_crop: false,
-            },
-        ),
-        "hwdownload".into(),
-        format!("format={format}"),
-    ]
+fn download(api: HwApi, caps: &Capabilities, format: &'static str) -> Vec<String> {
+    let convert = scaler(
+        api,
+        caps,
+        &Scale {
+            w: None,
+            h: None,
+            keep: Keep::Exact,
+            format,
+            after_crop: false,
+        },
+    );
+    let mut ops = Vec::new();
+    // A `scale_cuda` that cannot convert formats (ffmpeg 4.4) has nothing to do here.
+    if convert != "scale_cuda" {
+        ops.push(convert);
+    }
+    ops.push("hwdownload".into());
+    ops.push(format!("format={format}"));
+    ops
 }
 
 /// Everything the graph builder needs about the transcoder.
@@ -601,7 +606,7 @@ pub(in crate::command) fn video(
                                 // No device deinterlacer in this build: download, deinterlace
                                 // on the CPU, upload.
                                 let sw = filters::deinterlacer(caps)?;
-                                head.extend(download(api, up_fmt));
+                                head.extend(download(api, caps, up_fmt));
                                 head.push(sw_deint(sw, plan, field));
                                 head.extend(upload(api, up_fmt));
                                 ctx.hops.push(SwHop {
@@ -619,7 +624,7 @@ pub(in crate::command) fn video(
                     let mut tails = device_tails;
                     if !cpu_tails.is_empty() {
                         // One download feeds every CPU rendition.
-                        let mut dl: Vec<String> = download(api, dl_fmt).to_vec();
+                        let mut dl: Vec<String> = download(api, caps, dl_fmt).to_vec();
                         if matches!(api, HwApi::Cuda | HwApi::Vaapi)
                             && let Some(c) = &crop
                         {
@@ -829,7 +834,7 @@ fn device_chain(
     let out_sar = filters::output_sar(&spec, both)?;
     let mut scaled = false;
     let push_scale = |chain: &mut Vec<String>, s: Scale| {
-        chain.push(scaler(api, &s));
+        chain.push(scaler(api, caps, &s));
     };
     if let Some(factor) = filters::aspect_factor(out_sar, ctx.src.sar) {
         push_scale(
@@ -974,6 +979,7 @@ fn keep_aspect(
     };
     ops.push(scaler(
         via,
+        caps,
         &Scale {
             w: Some(w.to_string()),
             h: Some(h.to_string()),
@@ -996,7 +1002,7 @@ fn keep_aspect(
                     ops.push("hwmap=derive_device=qsv".into());
                     ops.push("format=qsv".into());
                 }
-                ops.extend(download(api, format));
+                ops.extend(download(api, caps, format));
                 ops.push(format!("format={sw_fmt}"));
                 ops.push(sw_pad(w, h, color));
                 ops.extend(upload(api, format));
@@ -1015,6 +1021,7 @@ fn keep_aspect(
         ops.push(format!("crop=w={w}:h={h}"));
         ops.push(scaler(
             via,
+            caps,
             &Scale {
                 w: Some(w.to_string()),
                 h: Some(h.to_string()),
@@ -1048,7 +1055,7 @@ fn sw_keep_aspect(
     } else {
         "yuv420p"
     };
-    let mut ops: Vec<String> = download(api, format).to_vec();
+    let mut ops: Vec<String> = download(api, ctx.req.capabilities, format).to_vec();
     ops.push(format!("format={sw_fmt}"));
     match resize {
         Resize::Fit => {
@@ -1152,6 +1159,8 @@ fn device_plan(
         rc: &rc,
         key: &key,
         ten_bit,
+        caps,
+        encoder,
     };
     let mut notes = Vec::new();
     let mut args = vec!["-c:v".to_owned(), encoder.to_owned()];
@@ -1191,6 +1200,10 @@ pub(super) struct Encode<'a> {
     pub rc: &'a Rate,
     pub key: &'a KeyframePlan,
     pub ten_bit: bool,
+    /// What this ffmpeg can do (options that older builds lack are left out).
+    pub caps: &'a Capabilities,
+    /// The ffmpeg encoder name.
+    pub encoder: &'static str,
 }
 
 impl Encode<'_> {

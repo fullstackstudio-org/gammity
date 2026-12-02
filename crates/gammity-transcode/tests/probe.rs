@@ -103,6 +103,7 @@ case "$all" in
   *-decoders*) cat "{d}/decoders.txt"; exit 0;;
   *-filters*) cat "{d}/filters.txt"; exit 0;;
   *-hwaccels*) cat "{d}/hwaccels.txt"; exit 0;;
+  *"-hide_banner -h "*) f="{d}/h-${{all##*=}}.txt"; if [ -f "$f" ]; then cat "$f"; fi; exit 0;;
 esac
 case "$all" in
   *"-gpu 1"*) echo "OpenEncodeSessionEx failed: out of memory (10)" >&2; exit 1;;
@@ -648,4 +649,87 @@ fn the_selection_follows_the_probe() {
     };
     assert_eq!(hw.decode, DecodeOn::Software);
     assert!(hw.decode_reason.as_deref().unwrap().contains("MFX session"));
+}
+
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn the_option_lists_of_ffmpeg_4_4_and_8_are_told_apart() {
+    use gammity_transcode::probe::parse_options;
+
+    // Real `ffmpeg -h` output of Ubuntu 22.04's 4.4.2 and of 8.0.1.
+    let old_scaler = parse_options(&fixture("ffmpeg44-h-filter-scale_cuda.txt"));
+    let new_scaler = parse_options(&fixture("ffmpeg8-h-filter-scale_cuda.txt"));
+    assert!(old_scaler.contains(&"w".to_owned()));
+    assert!(old_scaler.contains(&"force_original_aspect_ratio".to_owned()));
+    assert!(!old_scaler.contains(&"format".to_owned()), "{old_scaler:?}");
+    assert!(old_scaler.contains(&"force_divisible_by".to_owned()));
+    assert!(new_scaler.contains(&"format".to_owned()), "{new_scaler:?}");
+    assert!(new_scaler.contains(&"force_divisible_by".to_owned()));
+    // Enum constants and the description line are not options.
+    for list in [&old_scaler, &new_scaler] {
+        assert!(!list.contains(&"nearest".to_owned()));
+        assert!(!list.iter().any(|o| o.contains("GPU")));
+    }
+
+    let old_nvenc = parse_options(&fixture("ffmpeg44-h-encoder-h264_nvenc.txt"));
+    let new_nvenc = parse_options(&fixture("ffmpeg8-h-encoder-h264_nvenc.txt"));
+    for option in [
+        "preset",
+        "rc",
+        "cq",
+        "no-scenecut",
+        "forced-idr",
+        "b_ref_mode",
+    ] {
+        assert!(old_nvenc.contains(&option.to_owned()), "4.4 {option}");
+        assert!(new_nvenc.contains(&option.to_owned()), "8 {option}");
+    }
+    assert!(!old_nvenc.contains(&"cbr_padding".to_owned()));
+    assert!(new_nvenc.contains(&"cbr_padding".to_owned()));
+    assert!(!old_nvenc.contains(&"p4".to_owned()));
+}
+
+#[test]
+fn a_build_without_the_options_is_probed_and_one_not_probed_is_assumed_current() {
+    let dir = Scratch::new("options44");
+    let opts = options(&dir);
+    for (file, text) in [
+        (
+            "h-h264_nvenc.txt",
+            fixture("ffmpeg44-h-encoder-h264_nvenc.txt"),
+        ),
+        (
+            "h-scale_cuda.txt",
+            fixture("ffmpeg44-h-filter-scale_cuda.txt"),
+        ),
+    ] {
+        fs::write(dir.path().join(file), text).unwrap();
+    }
+    let caps = probe(&opts);
+    assert!(!caps.filter_takes("scale_cuda", "format"));
+    assert!(caps.filter_takes("scale_cuda", "passthrough"));
+    assert!(!caps.encoder_takes("h264_nvenc", "cbr_padding"));
+    assert!(caps.encoder_takes("h264_nvenc", "preset"));
+    // `hevc_nvenc` is listed but the fake printed nothing for it: assumed.
+    assert!(caps.encoder_takes("hevc_nvenc", "cbr_padding"));
+    assert!(caps.filter_takes("pad_cuda", "anything"));
+
+    let dir = Scratch::new("options8");
+    let caps = probe(&options(&dir));
+    assert!(caps.filter_takes("scale_cuda", "format"));
+    assert!(caps.options.filters.is_empty());
+}
+
+#[test]
+fn ffmpeg_releases_are_read_from_the_version_string() {
+    use gammity_transcode::probe::parse_release;
+    assert_eq!(parse_release("4.4.2-0ubuntu0.22.04.1"), Some((4, 4)));
+    assert_eq!(parse_release("8.0.1"), Some((8, 0)));
+    assert_eq!(parse_release("N-117000-gabcdef"), None);
 }

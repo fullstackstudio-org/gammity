@@ -17,8 +17,8 @@
 
 use gammity_config::{model::Config, parse_value};
 use gammity_transcode::probe::{
-    Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, DeviceTest, DeviceTestKind,
-    EncodeTest, EncoderFamily, FfmpegInfo, GpuDevice, GpuVendor,
+    Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, ComponentOptions, DeviceTest,
+    DeviceTestKind, EncodeTest, EncoderFamily, FfmpegInfo, GpuDevice, GpuVendor, OptionProbe,
 };
 use gammity_transcode::{
     BuildError, BuildRequest, FfmpegCommand, FieldOrder, OutputTarget, ResolvedTranscoder,
@@ -174,6 +174,7 @@ pub fn capabilities() -> Capabilities {
         .map(String::from)
         .to_vec(),
         hwaccels: ["cuda", "qsv", "vaapi"].map(String::from).to_vec(),
+        options: Default::default(),
         devices: vec![
             GpuDevice {
                 id: NVIDIA.into(),
@@ -267,6 +268,74 @@ pub struct Case {
 }
 
 fn same(_: &mut Capabilities) {}
+
+/// The ffmpeg 4.4.2 of Ubuntu 22.04 (nv-codec-headers 11.1, the newest NVENC API that Kepler
+/// GPUs on the legacy 470 driver accept), as `ffmpeg -h` of the jammy package lists it:
+/// `scale_cuda` takes `w`, `h`, `interp_algo`, `passthrough`, `param` and
+/// `force_original_aspect_ratio` and `force_divisible_by` but no `format`; `h264_nvenc` and
+/// `hevc_nvenc` have no `cbr_padding`; there is no `bwdif_cuda`, no `pad_cuda` and no SVT-AV1.
+pub fn ffmpeg44(c: &mut Capabilities) {
+    c.ffmpeg.version = Some("4.4.2-0ubuntu0.22.04.1".into());
+    c.filters.retain(|f| f != "bwdif_cuda" && f != "pad_cuda");
+    c.device_tests
+        .retain(|t| t.name != "bwdif_cuda" && t.name != "pad_cuda");
+    c.encoders.retain(|e| e.name != "libsvtav1");
+    let list = |name: &str, options: &[&str]| ComponentOptions {
+        name: name.into(),
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+    };
+    let nvenc = [
+        "preset",
+        "tune",
+        "profile",
+        "level",
+        "rc",
+        "rc-lookahead",
+        "surfaces",
+        "cbr",
+        "2pass",
+        "gpu",
+        "delay",
+        "no-scenecut",
+        "forced-idr",
+        "b_adapt",
+        "spatial-aq",
+        "temporal-aq",
+        "zerolatency",
+        "nonref_p",
+        "strict_gop",
+        "aq-strength",
+        "cq",
+        "aud",
+        "bluray-compat",
+        "init_qpP",
+        "init_qpB",
+        "init_qpI",
+        "qp",
+        "weighted_pred",
+        "coder",
+        "b_ref_mode",
+        "a53cc",
+        "dpb_size",
+        "multipass",
+        "ldkfs",
+    ];
+    c.options = OptionProbe {
+        encoders: vec![list("h264_nvenc", &nvenc), list("hevc_nvenc", &nvenc)],
+        filters: vec![list(
+            "scale_cuda",
+            &[
+                "w",
+                "h",
+                "interp_algo",
+                "passthrough",
+                "param",
+                "force_original_aspect_ratio",
+                "force_divisible_by",
+            ],
+        )],
+    };
+}
 
 /// Resolves a transcoder given as JSON (the fields of `transcoders[]` except `id`/`source`).
 pub fn resolved(fields: &Value) -> ResolvedTranscoder {
@@ -483,6 +552,39 @@ pub fn curated() -> Vec<Case> {
             Src::Progressive,
             json!({ "hw": "nvenc", "renditions": one("a", json!({ "codec": "h264", "width": 800, "height": 600, "resize": "fit", "background": "#ffffff", "bitrate_kbps": 1500 })) }),
             |c| c.filters.retain(|f| f != "pad_cuda"),
+        ),
+        with(
+            "nvenc_ffmpeg44_ladder",
+            Src::Progressive,
+            json!({ "hw": "nvenc", "device": "0", "renditions": [
+                { "id": "hd", "video": { "codec": "h264", "width": 1280, "height": 720, "rc": "cbr", "bitrate_kbps": 4000, "profile": "high", "level": "4.1", "preset": "slow", "b_frames": 2, "refs": 3 } },
+                { "id": "sd", "video": { "codec": "h264", "width": 640, "height": 360, "bitrate_kbps": 1200, "max_bitrate_kbps": 1500, "fps": 25 } },
+                { "id": "q", "video": { "codec": "hevc", "width": 960, "height": 540, "rc": "crf", "crf": 26, "max_bitrate_kbps": 3000 } }
+            ] }),
+            ffmpeg44,
+        ),
+        with(
+            "nvenc_ffmpeg44_interlaced_source_field_rate",
+            Src::Interlaced,
+            json!({ "hw": "nvenc", "deinterlace": "on", "deinterlace_rate": "field",
+                    "renditions": one("a", json!({ "codec": "h264", "width": 640, "height": 360, "rc": "cbr", "bitrate_kbps": 1500 })) }),
+            ffmpeg44,
+        ),
+        with(
+            "nvenc_ffmpeg44_fit_pads_on_the_cpu",
+            Src::Progressive,
+            json!({ "hw": "nvenc", "renditions": one("a", json!({ "codec": "h264", "width": 800, "height": 600, "resize": "fit", "background": "#ffffff", "bitrate_kbps": 1500 })) }),
+            ffmpeg44,
+        ),
+        with(
+            "nvenc_ffmpeg44_crop_to_fill_and_ten_bit_go_to_the_cpu",
+            Src::Progressive,
+            json!({ "hw": "nvenc", "renditions": [
+                { "id": "scale", "video": { "codec": "h264", "width": 640, "height": 360, "bitrate_kbps": 1200 } },
+                { "id": "fill", "video": { "codec": "h264", "width": 480, "height": 480, "resize": "crop", "bitrate_kbps": 900 } },
+                { "id": "deep", "video": { "codec": "hevc", "pix_fmt": "p010le", "width": 640, "height": 360, "bitrate_kbps": 1200 } }
+            ] }),
+            ffmpeg44,
         ),
         case(
             "qsv_full_device_ladder",
