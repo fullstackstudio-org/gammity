@@ -5,10 +5,10 @@
 //!
 //! 1. `allow`: when the list is not empty the client address must match one of its entries
 //!    (an address, a network or a range). Without an address the client is refused;
-//! 2. `require` (HTTP protocols and RTMP players): `none` admits, `user` needs a logged-in
-//!    dashboard user or an API token (session cookie or `Authorization: Bearer`) of any role.
-//!    It is not enforced for SRT callers and SRT and RTMP publishers (no login there), and an
-//!    RTMP player can never satisfy `user`;
+//! 2. `require` (HTTP protocols, RTMP and RTSP players): `none` admits, `user` needs a
+//!    logged-in dashboard user or an API token (session cookie or `Authorization: Bearer`) of
+//!    any role. It is not enforced for SRT callers and SRT and RTMP publishers (no login
+//!    there), and an RTMP or RTSP player can never satisfy `user`;
 //! 3. the `backend` (an entry of `auth.backends`, see [`super::backend`]) must admit the
 //!    client as well. Its answer supplies the session's user (else the user of step 2), the
 //!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session.
@@ -176,6 +176,7 @@ pub fn effective_policy<'a>(config: &'a Config, stream: &str, output: &str) -> &
         Output::HttpTs(h) if h.id == output => h.play.as_ref(),
         Output::Srt(r) if r.id == output => r.play.as_ref(),
         Output::Rtmp(r) if r.id == output => r.play.as_ref(),
+        Output::Rtsp(r) if r.id == output => r.play.as_ref(),
         _ => None,
     });
     from_output.or(s.play.as_ref()).unwrap_or(&config.auth.play)
@@ -199,7 +200,12 @@ fn decide_policy(policy: &PlayPolicy, request: &AccessRequest) -> (Decision, &'s
             return (Decision::forbidden("address not allowed"), "allow_list");
         }
     }
-    if !request.protocol.is_http() && request.protocol != AccessProtocol::Rtmp {
+    if !request.protocol.is_http()
+        && !matches!(
+            request.protocol,
+            AccessProtocol::Rtmp | AccessProtocol::Rtsp
+        )
+    {
         // SRT callers and SRT and RTMP publishers: `require` does not apply (no cookie); the
         // backend may decide.
         return (Decision::allow(None), "policy");
@@ -288,8 +294,28 @@ mod tests {
         assert_eq!(d.user.as_deref(), Some("ann"));
         // SRT: `require` is not enforced (the allow list and the backend decide).
         assert!(decide_with(&p, &request("192.0.2.1", AccessProtocol::Srt)).allow);
-        // There is no login over RTMP.
+        // There is no login over RTMP or RTSP.
         assert!(!decide_with(&p, &request("192.0.2.1", AccessProtocol::Rtmp)).allow);
+        assert!(!decide_with(&p, &request("192.0.2.1", AccessProtocol::Rtsp)).allow);
+    }
+
+    #[test]
+    fn rtsp_players_use_the_policy_of_the_output() {
+        let config: Config = gammity_config::parse_str(
+            r#"{ "version": 1,
+                "rtsp": { "listeners": [{ "bind": "127.0.0.1:18554" }] },
+                "streams": [
+                  { "id": "s1", "inputs": [], "outputs": [
+                      { "type": "rtsp", "id": "r", "play": { "allow": ["10.0.0.0/8"] } } ] } ] }"#,
+        )
+        .unwrap();
+        let mut inside = request("10.1.1.1", AccessProtocol::Rtsp);
+        inside.output = OutputId::new("r");
+        let mut outside = request("192.0.2.1", AccessProtocol::Rtsp);
+        outside.output = OutputId::new("r");
+        assert_eq!(request_policy(&config, &inside).allow.len(), 1);
+        assert!(decide_with(request_policy(&config, &inside), &inside).allow);
+        assert!(!decide_with(request_policy(&config, &outside), &outside).allow);
     }
 
     #[test]

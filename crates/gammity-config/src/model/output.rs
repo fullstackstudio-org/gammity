@@ -12,6 +12,7 @@ use super::{
     input::SrtMode,
     link::LinkOutput,
     push::{HttpPush, HttpPushOutput},
+    rtsp::RtspOutput,
 };
 use crate::secret::Secret;
 
@@ -36,6 +37,8 @@ pub enum Output {
     Preview(PreviewOutput),
     /// RTMP(S) push to a server (YouTube, Twitch, another gammity).
     Rtmp(RtmpOutput),
+    /// RTSP playback from the RTSP server of gammity (`rtsp.listeners`).
+    Rtsp(RtspOutput),
     /// A DVB modulator card (experimental, see `docs/modulators.md`).
     Modulator(ModulatorOutput),
     /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
@@ -58,6 +61,7 @@ impl Output {
             Self::Srt(o) => &o.id,
             Self::Preview(o) => &o.id,
             Self::Rtmp(o) => &o.id,
+            Self::Rtsp(o) => &o.id,
             Self::Modulator(o) => &o.id,
             Self::HttpPush(o) => &o.id,
             Self::Link(o) => &o.id,
@@ -76,6 +80,7 @@ impl Output {
             Self::Srt(o) => &o.filter,
             Self::Preview(o) => &o.filter,
             Self::Rtmp(o) => &o.filter,
+            Self::Rtsp(o) => &o.filter,
             Self::Modulator(o) => &o.filter,
             Self::HttpPush(o) => &o.filter,
             Self::Link(o) => &o.filter,
@@ -100,6 +105,7 @@ impl Output {
             Self::Srt(_) => "srt",
             Self::Preview(_) => "preview",
             Self::Rtmp(_) => "rtmp",
+            Self::Rtsp(_) => "rtsp",
             Self::Modulator(_) => "modulator",
             Self::HttpPush(_) => "http_push",
             Self::Link(_) => "link",
@@ -118,6 +124,7 @@ impl Output {
             Self::Srt(o) => o.enabled,
             Self::Preview(o) => o.enabled,
             Self::Rtmp(o) => o.enabled,
+            Self::Rtsp(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
             Self::HttpPush(o) => o.enabled,
             Self::Link(o) => o.enabled,
@@ -137,6 +144,7 @@ impl Output {
             Self::Udp(_)
             | Self::Srt(_)
             | Self::Rtmp(_)
+            | Self::Rtsp(_)
             | Self::Modulator(_)
             | Self::HttpPush(_)
             | Self::Link(_) => return None,
@@ -175,6 +183,7 @@ impl Output {
             Self::Srt(o) => o.stage,
             Self::Preview(o) => o.stage,
             Self::Rtmp(o) => o.stage,
+            Self::Rtsp(o) => o.stage,
             Self::Modulator(o) => o.stage,
             Self::HttpPush(o) => o.stage,
             Self::Link(o) => o.stage,
@@ -202,6 +211,7 @@ impl Output {
             Self::Srt(o) => &o.rendition,
             Self::Preview(o) => &o.rendition,
             Self::Rtmp(o) => &o.rendition,
+            Self::Rtsp(o) => &o.rendition,
             Self::Modulator(o) => &o.rendition,
             Self::HttpPush(o) => &o.rendition,
             Self::Link(o) => &o.rendition,
@@ -218,6 +228,7 @@ impl Output {
             Self::Srt(o) => &mut o.rendition,
             Self::Preview(o) => &mut o.rendition,
             Self::Rtmp(o) => &mut o.rendition,
+            Self::Rtsp(o) => &mut o.rendition,
             Self::Modulator(o) => &mut o.rendition,
             Self::HttpPush(o) => &mut o.rendition,
             Self::Link(o) => &mut o.rendition,
@@ -274,6 +285,7 @@ impl Output {
             Self::Srt(o) => o.standby,
             Self::Preview(o) => o.standby,
             Self::Rtmp(o) => o.standby,
+            Self::Rtsp(o) => o.standby,
             Self::Modulator(o) => o.standby,
             Self::HttpPush(o) => o.standby,
             Self::Link(_) => None,

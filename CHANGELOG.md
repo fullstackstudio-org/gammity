@@ -19,6 +19,18 @@ All notable changes to gammity are documented in this file. The format is based 
   `/dvr/{stream}/recording_status.json` keeps its own shape; **the alias `/{stream}/recording_status.json` of a
   stream with an archive changed from that shape to Flussonic's.** The track ids of `media_info.json` are the
   selectors of `?tracks=`.
+- RTSP playback: with the new RTSP server (`rtsp.listeners`, optional TLS for RTSPS) an output of type `rtsp` makes a
+  stream playable at `rtsp://host:port/<name>` for players, set-top boxes and recorders. H.264 and H.265 video, AAC and
+  Opus audio go over RTP interleaved in the RTSP connection or over UDP (from a configurable port pool, only to the
+  player's own address), with RTCP sender reports; every player starts at a keyframe. `?tracks=` and `?alang=` pick the
+  tracks as on the HTTP routes (a malformed selection is refused). On a stream that is transcoded itself the output
+  takes `rendition`, keeps the stream id as its path and follows the access policy and session attribution of the
+  stream. Players are admitted through the access policy with protocol `rtsp`: `?token=`, `?user=&password=` or RTSP
+  Basic authentication; they are sessions (`rtsp`), honour `max_clients`, and a player that does not keep up is
+  dropped as a slow consumer. A connection that is not admitted within 30 s (or 32 requests) ends, a client that
+  pipelines requests without reading holds a bounded buffer, and a track whose codec or audio parameters change under
+  a player (failover to a source with other audio) ends its session so the player describes the stream again. A
+  changed `rtsp` section restarts only the RTSP server. See docs/rtsp.md.
 - Embeddable player: `/embed/{stream}` (also `/{stream}/embed.html`) is a small light page with a `<video>` that
   plays a stream's HLS output in a browser, for an `<iframe>` on any site. It takes `token`, `tracks`/`alang`,
   `from` (plays the archive from that moment, with a seek bar), `mode=realtime` (WebRTC when the stream offers
@@ -100,6 +112,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- An RTMP listener output on a rendition of a stream transcoded itself registered its play name under the internal
+  part id (`news~sd`) instead of the stream id that validation and the dashboard use.
 - An ABR ladder of an on-demand stream now wakes its on-demand variant streams with it and keeps them running while
   the ladder is watched; before, a player of the ladder only saw the master's own variant.
 

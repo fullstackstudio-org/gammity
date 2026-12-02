@@ -39,7 +39,7 @@ cleanly are written with `end_reason` `shutdown`; sessions open at a crash are l
 | `id` | Start time in milliseconds and the session number, unique across restarts. |
 | `stream`, `stream_name` | Stream id and its name. |
 | `rendition` | Only for a stream that is [transcoded itself](transcoding.md): the rendition (or `source`) the client watched when it is not the stream's first rendition. The record is the stream's either way, so the sessions of a stream, its summary and its CSV rows stay together. |
-| `output`, `protocol` | Output id; `http_ts`, `hls`, `dash`, `icecast`, `srt` or `rtmp`. |
+| `output`, `protocol` | Output id; `http_ts`, `hls`, `dash`, `icecast`, `srt`, `rtmp` or `rtsp`. |
 | `user` | The user or token name the access policy admitted the client as (absent when unknown). |
 | `ip`, `user_agent` | Client address (see `record_ip`) and `User-Agent`. |
 | `started_at`, `ended_at` | RFC 3339, UTC, milliseconds. |

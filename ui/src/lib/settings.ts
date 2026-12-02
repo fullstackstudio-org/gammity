@@ -88,9 +88,16 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Without a listener the RTMP server is off. Add TLS for RTMPS; plain RTMP sends the stream key in clear text.',
             only: ['listeners'],
           },
+          {
+            path: 'rtsp',
+            title: 'RTSP server',
+            intro: 'Without a listener the RTSP server is off. Players open rtsp://host:port/<name> of an RTSP output; add TLS for RTSPS.',
+            only: ['listeners'],
+          },
           { path: 'http', title: 'Playlist', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true },
+          { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true },
           { path: 'settings', title: 'Network tuning', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true },
         ],
       },
@@ -308,7 +315,7 @@ export const CLUSTER_SECTION: Section = {
 };
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'link', 'cluster', 'drm'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'link', 'cluster', 'drm'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
 export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];

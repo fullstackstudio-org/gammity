@@ -941,7 +941,8 @@ export interface DvrSettings {
   export_tmp_dir?: string | null;
   /** Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to
    * `/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is
-   * shadowed. Takes effect at once (no restart). */
+   * shadowed. This also switches the Flussonic-shaped `/{stream}/media_info.json` and
+   * `/{stream}/recording_status.json` of every stream. Takes effect at once (no restart). */
   flussonic_urls?: boolean;
   /** Threads that write the archives (shared by all streams). Default: half the CPU cores,
    * at least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two
@@ -2991,6 +2992,38 @@ export type Output = {
    * no stream; without `key` it ends in the stream name (and its query). */
   url?: string;
 } | {
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Maximum number of simultaneous players. Default: unlimited. */
+  max_clients?: number | null;
+  /** The path of the stream on the RTSP server: `rtsp://host:port/<name>`. Default: the
+   * stream id. Letters, digits, `.`, `_` and `-`; unique over all RTSP outputs. */
+  name?: string | null;
+  /** Access policy for players of this output; replaces the stream's `play` and
+   * `auth.play`. `allow` and `backend` apply (`require: "user"` cannot be met: there is no
+   * dashboard login over RTSP). The backend gets the token from `?token=` in the URL, a
+   * user name and password from `?user=&password=` or from RTSP Basic authentication. */
+  play?: PlayPolicy | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `deliver`. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` serves players only
+   * on the active node, `always` on both. Default: `always`. Without `cluster.standby` it
+   * has no effect. */
+  standby?: OutputStandby | null;
+  type: "rtsp";
+} | {
   /** Output attenuation in dB, 0 to 31 (switched resistor network). */
   attenuation_db?: number | null;
   /** The modulator driver. */
@@ -3432,6 +3465,34 @@ export type RtmpOutputMode = "push" | "listener";
 
 /** `"auto"` detects RTP, `true` always expects RTP, `false` never. */
 export type RtpMode = "auto" | boolean;
+
+/** The RTSP server. Off until `listeners` has an entry. */
+export interface RtspConfig {
+  /** Addresses the server accepts players on, for example `0.0.0.0:8554`. */
+  listeners?: RtspListener[];
+  /** Most connections at the same time over all listeners. */
+  max_connections?: number;
+  /** Most connections at the same time from one client address. */
+  max_connections_per_ip?: number;
+  /** Seconds a session lives without a request or an RTCP report from the player; the
+   * server announces it in the `Session` header. */
+  session_timeout_s?: number;
+  /** Last UDP port of that pool. */
+  udp_port_max?: number;
+  /** First UDP port of the pool the server sends RTP over UDP from (one even/odd pair per
+   * track of a player that asks for UDP). */
+  udp_port_min?: number;
+}
+
+/** One RTSP listener. */
+export interface RtspListener {
+  /** Address and port to bind, for example `0.0.0.0:8554` (554 is the standard port and
+   * needs privileges). */
+  bind: string;
+  /** TLS certificate and key: the listener speaks RTSPS (`rtsps://`, media interleaved in
+   * the TLS connection). Without it, plain RTSP. */
+  tls?: Tls | null;
+}
 
 /** Which media of an RTSP session to receive. */
 export type RtspTracks = "all" | "video" | "audio";

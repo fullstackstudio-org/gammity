@@ -166,6 +166,24 @@ test('the addresses of a transcoded stream follow the part its outputs carry', (
   assert.equal(url('first'), 'http://gammity.example:8000/play/tv');
 });
 
+test('an rtsp output on a rendition keeps the stream id as its path', () => {
+  const stream = {
+    id: 'tv',
+    inputs: [],
+    transcode: { renditions: [{ id: 'hd' }, { id: 'sd' }] },
+    outputs: [
+      { id: 'r', type: 'rtsp' },
+      { id: 'rsd', type: 'rtsp', rendition: 'sd', name: 'tv-sd' },
+      { id: 'rsrc', type: 'rtsp', rendition: 'source' },
+    ],
+  };
+  const config = { rtsp: { listeners: [{ bind: '0.0.0.0:8554' }] } };
+  const url = (output: string) => playUrls(stream, config, here).find((u) => u.output === output)?.url;
+  assert.equal(url('r'), 'rtsp://gammity.example:8554/tv');
+  assert.equal(url('rsd'), 'rtsp://gammity.example:8554/tv-sd');
+  assert.equal(url('rsrc'), 'rtsp://gammity.example:8554/tv', 'no internal id in an RTSP address');
+});
+
 test('a switched-off section does not move any address', () => {
   const stream = {
     id: 'tv',

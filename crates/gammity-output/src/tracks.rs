@@ -142,6 +142,23 @@ impl TrackSelection {
             .collect()
     }
 
+    /// Whether the selection names the `n`-th video stream (counted from 0 in PMT order). For
+    /// a reader that picks elementary streams itself instead of filtering the transport stream
+    /// (RTSP play); an empty selection names nothing.
+    #[must_use]
+    pub fn names_video(&self, n: u32) -> bool {
+        self.items.contains(&(Kind::Video, n))
+    }
+
+    /// Whether the selection names the `n`-th audio stream (counted from 0 in PMT order) with
+    /// language `lang`: by `aN` or by `alang`, with the same matching as [`Self::filter`]
+    /// (languages ignore case). An empty selection names nothing.
+    #[must_use]
+    pub fn names_audio(&self, n: u32, lang: Option<[u8; 3]>) -> bool {
+        self.items.contains(&(Kind::Audio, n))
+            || lang.is_some_and(|l| self.langs.iter().any(|x| x.eq_ignore_ascii_case(&l)))
+    }
+
     /// The component filter that delivers exactly the selected streams; `None` for an empty
     /// selection.
     #[must_use]

@@ -55,6 +55,7 @@ fn schema_is_strict_and_complete() {
         "multiplexes",
         "ui",
         "rtmp",
+        "rtsp",
         "transcoders",
         "transcode_profiles",
     ] {
@@ -63,12 +64,6 @@ fn schema_is_strict_and_complete() {
             "missing top-level key {key}"
         );
     }
-    assert!(
-        !schema["properties"]
-            .as_object()
-            .unwrap()
-            .contains_key("rtsp")
-    );
     assert_eq!(schema["required"], serde_json::json!(["version"]));
 
     let input_types = type_consts(&schema["$defs"]["Input"]["oneOf"]);
@@ -102,6 +97,7 @@ fn schema_is_strict_and_complete() {
             "srt",
             "preview",
             "rtmp",
+            "rtsp",
             "modulator",
             "http_push",
             "link"

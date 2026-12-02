@@ -9,7 +9,7 @@
   let { urls, outputs = [] }: { urls: PlayUrl[]; outputs?: OutputInfo[] } = $props();
 
   const groups = $derived(
-    (['web', 'srt', 'rtmp', 'push'] as PlayGroup[])
+    (['web', 'srt', 'rtmp', 'rtsp', 'push'] as PlayGroup[])
       .map((group) => ({ group, rows: urls.filter((u) => u.group === group) }))
       .filter((g) => g.rows.length > 0),
   );

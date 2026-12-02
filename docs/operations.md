@@ -65,6 +65,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
+| `rtsp` | `restart_rtsp_server`: the RTSP server restarts with the new settings; its players are disconnected and reconnect, the streams keep running | `wide` with RTSP outputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
 | `streams[].dvr` (added, removed or changed) | `reconcile_outputs`: only the recorder of the stream (the output `dvr`) starts, stops or restarts; the stream and its viewers are not affected, and a restart starts a new archive file | `local` |
@@ -665,7 +666,7 @@ Keyboard: space or `k` plays and pauses, the arrow keys seek 10 seconds, `m` mut
 ### Track selection: `tracks` and `alang`
 
 `?tracks=v1a2` and `?alang=nld` deliver only the chosen streams of a programme, per viewer, on HTTP-TS, HLS with TS
-segments, DVR catch-up, the player page and (in the stream id) SRT listener outputs. The grammar, what a selection
+segments, DVR catch-up, the player page, RTSP play and (in the stream id) SRT listener outputs. The grammar, what a selection
 that matches nothing returns, where a selection is refused and examples per protocol are in
 [track-selection.md](track-selection.md).
 

@@ -1143,6 +1143,7 @@ dependencies = [
  "gammity-ocr",
  "gammity-output",
  "gammity-rtmp",
+ "gammity-rtsp",
  "gammity-segment",
  "gammity-srt",
  "gammity-ts",
@@ -1151,6 +1152,7 @@ dependencies = [
  "http-body",
  "jiff",
  "libc",
+ "proptest",
  "quick-xml",
  "rcgen",
  "reqwest",
@@ -1184,6 +1186,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "md-5 0.11.0",
+ "proptest",
  "sha2",
  "thiserror",
 ]

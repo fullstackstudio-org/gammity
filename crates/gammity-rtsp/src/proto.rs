@@ -54,12 +54,24 @@ impl Response {
     }
 }
 
-/// A request the server sent to us (servers may send `OPTIONS`, `GET_PARAMETER`,
-/// `SET_PARAMETER` or `ANNOUNCE` on the same connection).
+/// A request read from the connection: on a client connection one the server sent to us
+/// (servers may send `OPTIONS`, `GET_PARAMETER`, `SET_PARAMETER` or `ANNOUNCE`), on a server
+/// connection one a client sent (see [`crate::server`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerRequest {
     pub method: String,
     pub cseq: Option<String>,
+    /// The request URI as sent (at most [`MAX_HEAD_BYTES`]).
+    pub uri: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+}
+
+impl ServerRequest {
+    /// The first header with this name (case-insensitive).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header(&self.headers, name)
+    }
 }
 
 /// One item read from the connection.
@@ -208,7 +220,8 @@ impl Reader {
         }
         let mut parts = start.split_whitespace();
         let method = parts.next().unwrap_or("");
-        let is_request = parts.nth(1).is_some_and(|v| v.starts_with("RTSP/"))
+        let uri = parts.next().unwrap_or("");
+        let is_request = parts.next().is_some_and(|v| v.starts_with("RTSP/"))
             && !method.is_empty()
             && method.len() <= 32
             && method.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
@@ -218,6 +231,9 @@ impl Reader {
         Ok(Some(Item::Request(ServerRequest {
             method: method.to_owned(),
             cseq: header(&headers, "CSeq").map(str::to_owned),
+            uri: uri.to_owned(),
+            headers,
+            body,
         })))
     }
 }

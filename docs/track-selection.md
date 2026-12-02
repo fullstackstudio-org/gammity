@@ -9,6 +9,7 @@ with a PAT and PMT that list exactly those.
 https://tv.example.net/play/news?tracks=v1a2          HTTP-TS: the first video and the second audio stream
 https://tv.example.net/hls/news/index.m3u8?alang=nld  HLS: the Dutch audio only (add tracks=v1 for the video)
 srt://tv.example.net:9001?streamid=#!::r=news,tracks=v1a2,alang=nld   SRT: selection in the stream id
+rtsp://tv.example.net:8554/news?tracks=v1&alang=eng               RTSP: the video and the English audio
 ```
 
 ## The parameters
@@ -64,7 +65,7 @@ viewer's PMT when it returns.
 
 A malformed value is refused, never ignored: a player that asks for one audio stream must not get all of them.
 Malformed means a letter other than `v`, `a`, `l` or `t`, a selector without a number, the number 0, a language
-that is not three letters, or more than 16 selectors (`tracks=a0`, `tracks=x1`, `alang=nl`). HTTP answers `400`,
+that is not three letters, or more than 16 selectors (`tracks=a0`, `tracks=x1`, `alang=nl`). HTTP and RTSP answer `400`,
 SRT refuses the caller during the handshake (see below), RTMP answers with an error status.
 
 ## Where it works
@@ -76,6 +77,7 @@ SRT refuses the caller during the handshake (see below), RTMP answers with an er
 | DVR catch-up | on the `/dvr/{stream}/...` playlist and segments | Also when the archive is relayed from another server (a `dvr.sync` proxy or the cluster fallback): the relayed segment is read whole (at most 64 MiB) and filtered here. |
 | Embeddable player | on `/embed/{stream}` | Passed on to every media request. |
 | SRT listener output | in the caller's stream id | See [SRT](#srt). Each caller chooses for itself. |
+| RTSP play | `?tracks=` and `?alang=` on the `rtsp://` URL | The SDP describes exactly the named tracks RTSP can carry (the first video stream, AAC and Opus audio). A selection that names none of those gets `404`. See [rtsp.md](rtsp.md#playback-the-rtsp-output). |
 
 A selection is part of the URL, so a CDN caches one copy per selection.
 
@@ -85,7 +87,7 @@ Everything that cannot be filtered per viewer refuses a selection instead of del
 
 - **RTMP play**: a player that asks for `tracks` or `alang` (or sends a malformed value) gets an `onStatus` error
   and no stream. RTMP carries one video and one audio track from a conversion that every player shares. Use HTTP-TS,
-  HLS or SRT for a selection.
+  HLS, RTSP or SRT for a selection.
 - **HLS with fMP4 segments and DASH**: `400`.
 - **Encrypted output**: HLS with `encryption` and an archive with `encryption`: `400`.
 - **The archive's other forms** (`timeshift_*.ts`, `archive-*.ts`, MP4, DASH): `400`.

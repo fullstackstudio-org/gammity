@@ -224,7 +224,7 @@ struct AudioState {
 
 /// Maps the 33-bit time stamps of the tracks onto one timeline (see the module docs).
 #[derive(Debug, Default)]
-struct Clock {
+pub(crate) struct Clock {
     /// The raw time stamp that is zero on the timeline (before `base`).
     origin: u64,
     /// 90 kHz offset of the origin: where the previous timeline ended, plus a frame.
@@ -241,7 +241,7 @@ struct Clock {
     jumps: u64,
 }
 
-fn signed33(delta: u64) -> i64 {
+pub(crate) fn signed33(delta: u64) -> i64 {
     let d = delta & MASK_33;
     if d >= 1 << 32 {
         d as i64 - (1 << 33)
@@ -257,7 +257,7 @@ fn is_step(step: i64) -> bool {
 
 impl Clock {
     /// Starts a timeline whose zero is `raw`, continuing after what was sent before.
-    fn start(&mut self, raw: u64) {
+    pub(crate) fn start(&mut self, raw: u64) {
         self.origin = raw & MASK_33;
         self.base = if self.end > 0 {
             self.end + JUMP_FILL
@@ -277,7 +277,7 @@ impl Clock {
     }
 
     /// The place of `raw` of track `t` on the timeline (90 kHz).
-    fn place(&mut self, t: usize, raw: u64) -> i64 {
+    pub(crate) fn place(&mut self, t: usize, raw: u64) -> i64 {
         let raw = raw & MASK_33;
         let ext = match self.tracks[t] {
             None => {

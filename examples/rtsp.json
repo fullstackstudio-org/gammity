@@ -1,0 +1,48 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "auth": {
+    "backends": [
+      {
+        "type": "static",
+        "id": "boxes",
+        "tokens": [
+          { "token": "${env:BOX1_TOKEN}", "user": "box1" }
+        ],
+        "users": [
+          { "name": "recorder", "password": "${env:RECORDER_PASSWORD}" }
+        ]
+      }
+    ]
+  },
+  "rtsp": {
+    "listeners": [
+      { "bind": "0.0.0.0:8554" }
+    ],
+    "udp_port_min": 30000,
+    "udp_port_max": 30999
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "inputs": [
+        { "type": "udp", "id": "feed", "url": "udp://239.255.0.1:1234" }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" },
+        {
+          "type": "rtsp",
+          "id": "rtsp",
+          "max_clients": 50,
+          "play": { "backend": "boxes" }
+        }
+      ]
+    }
+  ]
+}

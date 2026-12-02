@@ -10,6 +10,7 @@ pub mod http;
 pub mod logging;
 pub mod mux;
 pub mod rtmp;
+pub mod rtsp;
 pub mod run;
 pub mod transcode;
 pub mod update_check;

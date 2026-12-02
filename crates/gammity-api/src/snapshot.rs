@@ -14,13 +14,14 @@ use crate::dto::{InputHealth, MuxServiceState, MuxState, OutputState, StreamStat
 use crate::{ApiState, convert, sys};
 
 /// Delivery protocols, in the order they are reported.
-pub const PROTOCOLS: [SessionProtocol; 6] = [
+pub const PROTOCOLS: [SessionProtocol; 7] = [
     SessionProtocol::HttpTs,
     SessionProtocol::Hls,
     SessionProtocol::Dash,
     SessionProtocol::Srt,
     SessionProtocol::Rtmp,
     SessionProtocol::Icecast,
+    SessionProtocol::Rtsp,
 ];
 
 /// Error counters of one analyzer.

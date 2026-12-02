@@ -35,6 +35,7 @@ mod modulator;
 mod monitoring;
 mod push;
 mod rtmp;
+mod rtsp;
 mod simulcrypt;
 mod transcode;
 mod ui;
@@ -408,6 +409,7 @@ impl Validator {
         self.cas_systems(c);
         self.scrambles(c);
         self.rtmp(c);
+        self.rtsp(c);
         self.transcoding(c);
         self.capture_inputs(c);
         self.ladders(c);
@@ -1771,6 +1773,7 @@ impl Validator {
             }
             Output::Modulator(o) => self.modulator_output(base, o),
             Output::Rtmp(o) => self.rtmp_output(base, o),
+            Output::Rtsp(o) => self.rtsp_output(base, o),
             Output::HttpPush(o) => self.http_push_output(base, o),
             Output::Link(o) => self.link_output(base, o),
             Output::HttpTs(o) => {
