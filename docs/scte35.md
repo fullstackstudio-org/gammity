@@ -43,9 +43,9 @@ descriptors. A section with a wrong `CRC_32` is ignored. Senders repeat a cue a 
 its splice time; a repeat within 10 seconds is counted once. `splice_null` heartbeats are counted
 but not listed.
 
-- Every new cue is logged and sent as a `stream.event` of kind `scte35`, with the cue in `scte35`
-  (command, event id, out/in, duration, PTS, segmentation type and UPID, the section in hex). The
-  stream page lists these events with the other events.
+- Every new cue is sent as a `stream.event` of kind `scte35` (and logged at `debug` level), with the
+  cue in `scte35` (command, event id, out/in, duration, PTS, segmentation type and UPID, the section in
+  hex). The stream page lists these events with the other events.
 - The Analysis tab of a stream shows the latest cues of the outgoing stream.
 - `GET /api/v1/streams/{id}/scte35` returns the latest 50 cues and the counts per command.
 - Prometheus: `gammity_scte35_cues_total{stream,command}`.

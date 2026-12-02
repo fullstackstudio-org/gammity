@@ -163,7 +163,8 @@ impl Scte35Hub {
                     continue;
                 }
                 let info = cue_info(&record);
-                tracing::info!(stream = %id, pid = record.pid, "SCTE-35 cue: {}", info.summary);
+                // Cues can arrive every few seconds per stream; the `scte35` event carries them.
+                tracing::debug!(stream = %id, pid = record.pid, "SCTE-35 cue: {}", info.summary);
                 let _ = self.inner.relay.send(Arc::new(StreamEventInfo {
                     stream: id.to_string(),
                     part: None,
