@@ -151,7 +151,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   await expect(hlsBlock).not.toContainText('DRM needs fMP4 segments');
   // The HLS output was only a check: it goes again, the DASH output is saved.
   await hls.getByRole('button', { name: 'Remove output' }).click();
-  await hls.getByRole('button', { name: 'Yes' }).click();
+  await hls.locator('[data-confirm-action]').click();
   await reviewAndSave(page);
   await expect.poll(() => (streamsInFile().find((x) => x.id === 'demo')?.outputs ?? []).map((o) => o.type)).toEqual(['http_ts', 'dash']);
   expect((streamsInFile().find((x) => x.id === 'demo')?.outputs?.[1] as unknown as { drm: Record<string, unknown> }).drm).toMatchObject({ provider: 'e2e-kms', scheme: 'cbcs', systems: ['widevine'] });
@@ -184,7 +184,7 @@ test('the DRM output and providers are removed again', async ({ page }) => {
   await page.getByRole('button', { name: /^Edit output dash/ }).click();
   const drawer = page.getByRole('dialog').last();
   await drawer.getByRole('button', { name: 'Remove output' }).click();
-  await drawer.getByRole('button', { name: 'Yes' }).click();
+  await drawer.locator('[data-confirm-action]').click();
   await reviewAndSave(page);
   await expect.poll(() => (streamsInFile().find((x) => x.id === 'demo')?.outputs ?? []).map((o) => o.type)).toEqual(['http_ts']);
 

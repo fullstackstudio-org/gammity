@@ -68,12 +68,18 @@ test.beforeAll(async ({ playwright }) => {
       { type: 'dvb', id: 'dvb', adapter: adapterId, pnr: 101 },
       { type: 'file', id: 'backup', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true },
       { type: 'udp', id: 'spare', address: '127.0.0.1', port: 15999 },
+      // A still picture as the fallback: its file does not exist, so it shows as failing.
+      { type: 'image', id: 'slate', path: '/nonexistent/slate.png', text: 'Back soon' },
     ],
     outputs: [{ type: 'http_ts', id: 'ts' }],
     processing: { set_pnr: 101, service: { name: 'MTV', provider: 'Demo' } },
   };
   const reply = await api.post('/api/v1/streams', { data: stream, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   expect(reply.ok(), await reply.text()).toBe(true);
+  // A stream with one input: the failover section says it needs a second one.
+  const solo = { id: 'solo', name: 'Solo', inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true }], outputs: [{ type: 'http_ts', id: 'ts' }] };
+  const made = await api.post('/api/v1/streams', { data: solo, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  expect(made.ok(), await made.text()).toBe(true);
   // The default of a new install: Save applies at once, with Undo.
   await setReview(api, csrf, false);
   await api.dispose();
@@ -82,6 +88,7 @@ test.beforeAll(async ({ playwright }) => {
 test.afterAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   await api.delete('/api/v1/streams/mtv', { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await api.delete('/api/v1/streams/solo', { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   if (ownAdapter) await api.delete(`/api/v1/adapters/${adapterId}`, { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   await setReview(api, csrf, true);
   await api.dispose();
@@ -144,7 +151,7 @@ test('screenshots of the pilot screens', async ({ browser }) => {
     await page.keyboard.press('Escape');
 
     // The Add input wizard: the illustrated choices and the check step (cancelled).
-    await page.getByRole('button', { name: 'Add input' }).click();
+    await page.getByRole('button', { name: 'Add input', exact: true }).first().click();
     const wiz = page.getByRole('dialog', { name: 'Add input' });
     await expect(wiz.getByRole('radio', { name: /^DVB/ })).toBeVisible();
     await page.waitForTimeout(500);
@@ -155,6 +162,14 @@ test('screenshots of the pilot screens', async ({ browser }) => {
     await wiz.getByRole('button', { name: 'Next' }).click();
     await shoot(page, `wizard-check-${w}`, { fullPage: false });
     await wiz.getByRole('button', { name: 'Cancel' }).click();
+
+    // A stream with one input.
+    await page.goto('/#/streams/solo/inputs');
+    await expect(page.getByRole('button', { name: 'Edit input main' })).toBeVisible();
+    await page.waitForTimeout(1500);
+    await shoot(page, `inputs-one-${w}`);
+    await page.goto('/#/streams/mtv/inputs');
+    await expect(page.getByRole('button', { name: 'Edit input dvb' })).toBeVisible();
 
     // The confirmation of a switch by hand (cancelled).
     const switchTo = page.getByRole('button', { name: 'Switch to input backup' });
@@ -196,7 +211,7 @@ test('Processing: sections with plain labels, and More options per section', asy
   await expect(ads.getByLabel('Ad marker PID')).toBeVisible();
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
   await bar.getByRole('button', { name: 'Discard' }).click();
-  await bar.getByRole('button', { name: 'Yes' }).click();
+  await bar.locator('[data-confirm-action]').click();
 });
 
 test('Inputs: Switch to asks first, then the list shows the new input on air', async ({ page, browser }) => {
@@ -211,7 +226,7 @@ test('Inputs: Switch to asks first, then the list shows the new input on air', a
   await login(page, 'operator');
   await page.goto('/#/streams/mtv/inputs');
   const dvbRow = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Edit input dvb' }) });
-  await expect(dvbRow.getByText('On air', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(dvbRow.getByText(/On air/).first()).toBeVisible({ timeout: 15_000 });
   // Every row that is not on air has the button; the one on air has none.
   await expect(dvbRow.getByRole('button', { name: /^Switch to/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Switch to input spare' })).toBeVisible();
@@ -222,49 +237,74 @@ test('Inputs: Switch to asks first, then the list shows the new input on air', a
   await expect(dialog).toContainText('Viewers get a short splice.');
   // Cancel changes nothing.
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await expect(dvbRow.getByText('On air', { exact: true }).first()).toBeVisible();
+  await expect(dvbRow.getByText(/On air/).first()).toBeVisible();
 
   await page.getByRole('button', { name: 'Switch to input backup' }).click();
   await page.getByRole('dialog', { name: 'Switch MTV to input 2 (backup)?' }).getByRole('button', { name: 'Switch to input 2' }).click();
   const backupRow = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Edit input backup' }) });
-  await expect(backupRow.getByText('On air', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(backupRow.getByText(/On air/).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: 'Switch to input dvb' })).toBeVisible();
 
   // Back to automatic selection.
   await page.getByRole('switch', { name: 'Automatic input selection' }).click();
-  await expect(dvbRow.getByText('On air', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(dvbRow.getByText(/On air/).first()).toBeVisible({ timeout: 20_000 });
 });
 
-test('Inputs: the failover section says what Follow global, Custom and Return after mean', async ({ page }) => {
+test('Inputs: the failover section says what failover is, what the global values are, and groups the rest', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/mtv/inputs');
   const failover = page.getByRole('region', { name: 'Failover', exact: true });
-  await expect(failover.getByText(/Follow global: the conditions set for every stream/)).toBeVisible();
-  await expect(failover.getByText(/now no data and no pat\/pmt/i)).toBeVisible();
-  const ret = failover.getByLabel('Return after (seconds healthy)');
-  await expect(ret).toBeVisible();
-  await expect(failover.getByText(/once it has been healthy for this many seconds\. Empty: the global setting\. 0: return immediately\./)).toBeVisible();
-  await expect(failover.locator('[data-setting="backup.return_after_s"] [data-default]')).toHaveText(/^Global: \d+ s$/);
+  await expect(failover.getByText(/gammity switches to the next healthy input in the list/)).toBeVisible();
+  await expect(failover.getByText(/it only plays when every input has failed/)).toBeVisible();
+  // The order as a chain, the fallback last.
+  await expect(failover.getByRole('list', { name: 'Failover order' }).getByRole('listitem')).toHaveCount(4);
+  await expect(failover.getByRole('list', { name: 'Failover order' })).toContainText('Fallback');
+  // Follow global says what the global values are.
+  await expect(failover.getByText(/^Switches after \d+ s of no data or no PAT\/PMT, and goes back to a higher input after \d+ s healthy\.$/)).toBeVisible();
+  await expect(failover.getByRole('link', { name: 'Change them in Stream defaults' })).toBeVisible();
 
+  // Custom: the same settings, prefilled with the global values.
   await failover.getByRole('button', { name: 'Custom' }).click();
-  await expect(failover.getByText(/Custom: this stream fails over when any of the checked conditions holds/)).toBeVisible();
   for (const name of ['No data', 'No PAT/PMT', 'Scrambled', 'CC errors', 'Low bit rate']) await expect(failover.getByLabel(name, { exact: true })).toBeVisible();
+  await expect(failover.getByLabel('No data', { exact: true })).toBeChecked();
   await expect(failover.getByText('10 or more continuity errors per second: packets are being lost.')).toBeVisible();
-  await failover.getByRole('button', { name: /More options/ }).click();
-  await expect(failover.getByLabel('How the input on air is chosen')).toBeVisible();
-  await expect(failover.getByLabel('Fail over after')).toBeVisible();
+  const ret = failover.getByLabel('Go back to a higher input after it is healthy for');
+  await expect(ret).toHaveValue(/^\d+$/);
+  await expect(failover.getByText(/once it has been healthy for this many seconds\. Empty: the global setting\. 0: return immediately\./)).toBeVisible();
+  await expect(failover.getByLabel('Switch after an input has failed for')).toHaveValue(/^\d+$/);
 
+  // More options: grouped by purpose, each empty field says what it inherits.
+  await failover.getByRole('button', { name: /More options/ }).click();
+  for (const name of ['When an input counts as failed', 'Switching', 'Backups kept ready', 'If everything fails']) await expect(failover.getByRole('heading', { name })).toBeVisible();
+  await expect(failover.getByLabel('How the input on air is chosen')).toBeVisible();
+  await expect(failover.getByLabel('Keep every backup running').locator('option:checked')).toHaveText('Inherit (currently: off)');
+  await expect(failover.locator('[data-setting="backup.warm_grace_s"] [data-default]')).toHaveText(/^Inherited: \d+ s$/);
+  await expect(failover.getByRole('searchbox')).toHaveCount(0);
+
+  // Follow global drops the custom values again.
+  await failover.getByRole('button', { name: 'Follow global' }).click();
+  await expect(failover.getByLabel('Go back to a higher input after it is healthy for')).toHaveCount(0);
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
-  await bar.getByRole('button', { name: 'Discard' }).click();
-  await bar.getByRole('button', { name: 'Yes' }).click();
+  if (await bar.getByRole('button', { name: 'Discard' }).isVisible()) {
+    await bar.getByRole('button', { name: 'Discard' }).click();
+    await bar.locator('[data-confirm-action]').click();
+  }
+
+  // One input: failover needs a second one.
+  await page.goto('/#/streams/solo/inputs');
+  const solo = page.getByRole('region', { name: 'Failover', exact: true });
+  await expect(solo.getByText(/Failover needs a second input/)).toBeVisible();
+  await solo.getByRole('button', { name: 'Add backup input' }).click();
+  await expect(page.getByRole('dialog', { name: 'Add input' })).toBeVisible();
+  await page.getByRole('dialog', { name: 'Add input' }).getByRole('button', { name: 'Cancel' }).click();
 });
 
 test('Inputs: Add input is a guided flow, Save applies at once with Undo, and every row has Remove', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/mtv/inputs');
-  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(3);
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
 
-  await page.getByRole('button', { name: 'Add input' }).click();
+  await page.getByRole('button', { name: 'Add input', exact: true }).first().click();
   const wiz = page.getByRole('dialog', { name: 'Add input' });
   // Step 1: the kinds as large choices; picking one goes on by itself.
   for (const name of [/^DVB/, /^SRT/, /^UDP \/ multicast/, /^HTTP \/ HLS/, /^File/, /^Picture/]) await expect(wiz.getByRole('radio', { name })).toBeVisible();
@@ -277,9 +317,9 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await wiz.getByRole('button', { name: 'Next' }).click();
   // Step 3: check, a generated name, the place in the list.
   await expect(wiz.getByLabel('Name')).toHaveValue('file');
-  await expect(wiz).toContainText('Input 4, a backup');
+  await expect(wiz).toContainText('Input 5, a backup');
   await wiz.getByRole('button', { name: 'Add input' }).click();
-  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(5);
 
   // Save writes at once (review is off) and offers Undo and Details.
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
@@ -291,16 +331,17 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await toast.getByRole('button', { name: 'Details' }).click();
   await expect(page.getByRole('dialog', { name: 'The saved change' })).toContainText('/srv/slate.ts');
   await page.getByRole('dialog', { name: 'The saved change' }).getByRole('button', { name: 'Done' }).click();
-  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
+  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(5);
 
-  // Remove on the row, with a confirmation in place; then Save, and Undo puts it back.
-  await page.getByRole('button', { name: 'Remove input file' }).click();
-  await page.getByRole('group', { name: 'Remove input file?' }).getByRole('button', { name: 'Yes' }).click();
-  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(3);
+  // Remove from the row menu, with a confirmation in place; then Save, and Undo puts it back.
+  await page.getByRole('button', { name: 'More actions for input file' }).click();
+  await page.getByRole('menuitem', { name: 'Remove input file' }).click();
+  await page.getByRole('dialog', { name: 'Remove input file?' }).locator('[data-confirm-action]').click();
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
   await bar.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(3);
+  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
   await page.getByRole('status').filter({ hasText: /Saved, / }).last().getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByText('Change undone.')).toBeVisible();
-  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
-  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
+  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(5);
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(5);
 });

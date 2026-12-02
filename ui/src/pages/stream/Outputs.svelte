@@ -92,7 +92,7 @@
       <h2 class="t-section">Outputs</h2>
       <span class="t-meta">Where the stream is delivered. Addresses are the ones viewers and receivers use.</span>
       <span class="sp"></span>
-      {#if s.editable}<button type="button" class="btn" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add output</button>{/if}
+      {#if s.editable}<button type="button" class="btn primary" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add output</button>{/if}
     </div>
 
     {#if items.length === 0}

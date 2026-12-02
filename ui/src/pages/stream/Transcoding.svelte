@@ -234,7 +234,7 @@
         </p>
         <div class="acts">
           <button type="button" class="btn primary" disabled={!s.editable} onclick={turnOn}>Switch transcoding on</button>
-          <ConfirmButton label="Remove the settings" confirmText="Remove the transcoding settings?" detail="The transcoding settings are removed when you save the page." dialog danger small disabled={!s.editable} onconfirm={discardSettings} />
+          <ConfirmButton label="Remove the settings" confirmText="Remove the transcoding settings?" detail="The transcoding settings are removed when you save the page." danger small disabled={!s.editable} onconfirm={discardSettings} />
         </div>
       {/if}
     </section>

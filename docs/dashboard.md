@@ -46,7 +46,18 @@ Settings screens are being moved to one form design; the Processing and Inputs t
 - **Guided flows.** Adding something is a short wizard (`WizardDialog`): "What kind?" as large illustrated choices
   (`ChoiceCards`), then only the essential fields of that kind, then a check step with a generated name. Everything
   else waits in the item's drawer; no step needs a tab switch.
-- **Delete.** Every list row and every detail panel has a visible Remove or Delete, with a confirmation in place.
+- **Delete.** Every list row and every detail panel has a visible Remove or Delete.
+- **Confirmations.** Always a dialog (`ConfirmButton`, `Modal`), never an inline "Yes / No" or a second click: the
+  question as the title ("Remove input backup?"), one sentence on the effect, Cancel and the action itself, in the
+  danger style when it destroys something.
+- **Buttons.** The add or create action at the top of a page or section ("Add input", "New multiplex", "Create
+  token") is the one primary (filled navy) button there; everything else stays neutral.
+- **Selects.** Every select draws one chevron 12 px from its right edge, with room so the text never runs under it.
+- **Inherited values.** A per-stream override that is empty shows what it inherits: the value as placeholder, an
+  "Inherited: 10 s" marker where the default goes, and "Inherit (currently: on)" as the empty option of a select.
+- **List rows.** An entry with live state (an input) is a roomy row: an icon of its kind, its name and role with its
+  state as one badge, its address (copyable, the whole of it on hover) and a muted line of live facts; its actions
+  ("Switch to", Edit, and a menu with Turn off/on and Remove) on the right.
 - **Illustrations.** One flat line set in the dashboard palette (`ui/src/assets/illustrations`, `lib/illustrations/art.ts`),
   decorative, used on choice cards, empty states and finished steps.
 
@@ -111,7 +122,7 @@ Status is always a shape and a word, never colour alone.
 ## Saving: at once with Undo, or through the review dialog
 
 Nothing is written to the config file straight from a form field: changes collect in the page and **Save** writes them.
-By default (Settings > General, **Saving changes**: `ui.review_changes` off) Save on a stream page applies the change at
+By default (Settings > System, **Saving changes**: `ui.review_changes` off) Save on a stream page applies the change at
 once and a message says what happened ("Saved, MTV restarts") with **Undo** (administrators: it restores the previous
 config version) and **Details** (the diff of what was written). A change that needs a decision still asks first, in a
 short plain sentence instead of the diff: a rename, or a change that restarts other channels or the whole server.

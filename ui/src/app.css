@@ -512,6 +512,25 @@ a {
   border-color: var(--alarm);
 }
 
+/*
+  Every select: the browser arrow is replaced by one chevron, 12px from the right edge, with room
+  so the text never runs under it; the same in every browser. Height and radius come from .field.
+*/
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%236b7585' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px 12px;
+  text-overflow: ellipsis;
+}
+select:not([multiple]):not([size])::-ms-expand {
+  display: none;
+}
+
 /* Filter chips with counts (the filter toggles: they are counts first, controls second). */
 .chip {
   display: inline-flex;

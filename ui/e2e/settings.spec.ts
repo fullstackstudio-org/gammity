@@ -420,7 +420,7 @@ test('access: users show their two-factor state and an admin can reset it', asyn
   await expect(table.getByRole('row').filter({ hasText: 'bob' }).getByRole('button', { name: 'Reset 2FA' })).toHaveCount(0);
   const row = table.getByRole('row').filter({ hasText: 'ann' });
   await row.getByRole('button', { name: 'Reset 2FA' }).click();
-  await row.getByRole('button', { name: 'Yes' }).click();
+  await row.locator('[data-confirm-action]').click();
   await expect(page.getByText('Two-factor authentication of ann is off.')).toBeVisible();
   expect(reset).toHaveLength(1);
   await expect(table.getByRole('row').filter({ hasText: 'ann' })).toContainText('Off');

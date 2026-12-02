@@ -102,7 +102,6 @@
           busy={st.restarting}
           disabled={!row.enabled}
           title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
-          dialog
           detail="The stream task and its inputs start again. Viewers see a short interruption."
           onconfirm={() => void st.restart()}
         >
@@ -115,7 +114,6 @@
             busy={switching}
             disabled={switchReason() !== undefined}
             title={switchReason() ?? 'Stop the stream and disconnect its viewers'}
-            dialog
             danger
             detail="The stream stops and its viewers are disconnected. It stays in the config and can be turned on again."
             onconfirm={() => void setEnabled(false)}

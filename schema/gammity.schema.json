@@ -4322,7 +4322,7 @@
       "properties": {
         "down_after_s": {
           "default": 5,
-          "description": "Seconds the active input must be unavailable without a break before the stream fails\nover.",
+          "description": "How long the input on air must be failing without a break before the stream switches\nto a backup.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
@@ -4332,7 +4332,7 @@
             "no_data",
             "no_psi"
           ],
-          "description": "Conditions that make an input unavailable. Default: `no_data` and `no_psi`.",
+          "description": "What makes an input count as failed. Default: no data, or no PAT/PMT.",
           "items": {
             "$ref": "#/$defs/FailOn"
           },
@@ -4340,7 +4340,7 @@
           "type": "array"
         },
         "initial_delay_s": {
-          "description": "Seconds after an input starts before it may count as unavailable. Default per input\ntype: udp, srt and file 5, http and hls 10, dvb 120.",
+          "description": "Grace time after an input starts before it can count as failed, so a slow start is not a\nfailure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -4350,7 +4350,7 @@
         },
         "low_bitrate_percent": {
           "default": 50,
-          "description": "`low_bitrate`: the share of the recent average bitrate, in percent, below which an\ninput counts as degraded.",
+          "description": "For \"low bit rate\": the input counts as degraded below this share of its recent\naverage bit rate.",
           "format": "uint8",
           "maximum": 99,
           "minimum": 1,
@@ -4358,13 +4358,13 @@
         },
         "low_bitrate_s": {
           "default": 3,
-          "description": "`low_bitrate`: seconds the bitrate must stay below that share.",
+          "description": "For \"low bit rate\": how long the bit rate must stay below that share.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
         },
         "no_data_after_ms": {
-          "description": "Milliseconds without data (or without elementary-stream data) after which an input\ncounts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs\n(http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit\nvalue applies to every input.",
+          "description": "How long an input may deliver no data before it counts as failed. Empty: 2000 ms for\nnetwork inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.\n\n200 to 30000. An explicit value applies to every input.",
           "format": "uint32",
           "maximum": 30000,
           "minimum": 200,
@@ -4376,25 +4376,25 @@
         "on_all_failed": {
           "$ref": "#/$defs/OnAllFailed",
           "default": "keep_last",
-          "description": "Behaviour when every input has failed."
+          "description": "What the outputs do when every input has failed: keep sending the last input, or stop."
         },
         "return_after_s": {
           "default": 10,
-          "description": "Seconds a higher priority input must be healthy without a break before the stream\nreturns to it.",
+          "description": "After a failover, go back to a higher-priority input once it has been healthy for this\nmany seconds. 0: return immediately.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "start_delay_s": {
           "default": 5,
-          "description": "Seconds the active input must be unavailable before standby inputs are started.",
+          "description": "How long the input on air must be failing before the backups are started.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "switch_max_wait_s": {
           "default": 10,
-          "description": "Seconds after which a switch happens anyway, also when the new input never delivered\na keyframe.",
+          "description": "A switch waits for a keyframe of the new input, but at most this long.",
           "format": "uint32",
           "maximum": 60,
           "minimum": 1,
@@ -4402,7 +4402,7 @@
         },
         "switch_settle_ms": {
           "default": 300,
-          "description": "Milliseconds the new input must deliver data before it may go on air.",
+          "description": "How long the new input must deliver data before it goes on air.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 0,
@@ -4410,7 +4410,7 @@
         },
         "warm_grace_s": {
           "default": 10,
-          "description": "Seconds a standby input started for a degraded input keeps running after it recovered.",
+          "description": "How long a backup started for a degraded input keeps running after the input on air\nhas recovered.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -4421,7 +4421,7 @@
           "type": "boolean"
         },
         "warm_standby": {
-          "description": "Keep every input running and analyzed, so a switch is instant.",
+          "description": "Keep every backup running and analyzed all the time, so a switch is instant. Costs the\nbandwidth and CPU of every input.",
           "type": "boolean"
         }
       },

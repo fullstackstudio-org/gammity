@@ -84,7 +84,7 @@ test('administrators delete the archive up to a time', async ({ page }) => {
   await page.locator('details', { hasText: 'Delete recordings' }).getByRole('button', { name: 'Now', exact: true }).click();
   await expect(del).toBeEnabled();
   await del.click();
-  await page.getByRole('button', { name: 'Yes' }).click();
+  await page.locator('[data-confirm-action]').click();
   // The answer comes as a message; the files being written stay, so there may be nothing to delete.
   await expect(page.getByText(/Nothing of Second channel to delete|Deleted \d+ recording file/)).toBeVisible();
 });
