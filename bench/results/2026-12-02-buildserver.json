@@ -121,7 +121,7 @@
     "restored": "Astra, Flussonic and flussonic-epmd stayed stopped and disabled for the whole run and after it, at the owner's request"
   },
   "tool_versions": {
-    "gammity": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+    "gammity": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
     "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
     "tsduck": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
     "astra": "Astra (commit:c8d87eba date:2025-06-12)",
@@ -132,7 +132,7 @@
       "id": "cdn-stability/gammity/3",
       "scenario": "cdn-stability",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "streams": 3,
         "input": "hls",
@@ -469,7 +469,7 @@
       "id": "cdn-stability/gammity/100",
       "scenario": "cdn-stability",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "streams": 100,
         "input": "hls",
@@ -806,7 +806,7 @@
       "id": "http-fanout/gammity/1",
       "scenario": "http-fanout",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "clients": 1,
         "source_mbit_s": null,
@@ -867,7 +867,7 @@
       "id": "http-fanout/gammity/10",
       "scenario": "http-fanout",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "clients": 10,
         "source_mbit_s": null,
@@ -928,7 +928,7 @@
       "id": "http-fanout/gammity/100",
       "scenario": "http-fanout",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "clients": 100,
         "source_mbit_s": null,
@@ -989,7 +989,7 @@
       "id": "http-fanout/gammity/500",
       "scenario": "http-fanout",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "clients": 500,
         "source_mbit_s": null,
@@ -1050,7 +1050,7 @@
       "id": "http-fanout/gammity/1000",
       "scenario": "http-fanout",
       "tool": "gammity",
-      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "tool_version": "gammity (main build, released as v0.7.0): release build of main at 2092cac1 for the live-channel runs (rebuilt 2026-12-02 08:13 UTC), of f3176e48 for the CDN runs",
       "params": {
         "clients": 1000,
         "source_mbit_s": null,

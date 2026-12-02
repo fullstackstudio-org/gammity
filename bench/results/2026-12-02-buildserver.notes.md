@@ -14,9 +14,9 @@ placeholder.
   waited for an idle machine (idle level before each run: 0.0 to 0.22 busy cores) and dropped the page cache before the memory
   baseline. No md RAID resync ran. `other_cores` (CPU of everything else during the window) was below 0.4 cores except for
   CDN 100 streams Astra (0.86) and Flussonic (1.03), UDP 500 streams gammity (1.69) and SRT-buffers 30 streams Flussonic (0.79).
-- gammity: release build of main, workspace version 0.6.0. The benchmark tree has no `.git`, so the commit is not recorded. The
-  binary was rebuilt from main on 2026-12-02 08:13 UTC: the CDN runs (2026-12-01 23:23 to 2026-12-02 04:09 UTC) used the build
-  before that, every other run the rebuilt one.
+- gammity (main build, released as v0.7.0): release build of main. The live-channel runs used main at 2092cac1 (rebuilt
+  on 2026-12-02 08:13 UTC), the CDN runs (2026-12-01 23:23 to 2026-12-02 04:09 UTC) the earlier build of f3176e48. The benchmark
+  tree has no `.git`, so the commits are not in the raw records; they are the main HEADs at build time.
 - Astra: one process, `settings.udp_threads: true` (a thread per UDP stream). Flussonic 23.09 with defaults. TSDuck 3.45, ffmpeg 8.0.1;
   both one process per stream.
 
