@@ -1,4 +1,4 @@
-# Capture devices: webcams, capture cards and sound cards (AD-74)
+# Capture devices: webcams, capture cards and sound cards
 
 A `capture` input turns a **V4L2 video device** (a USB webcam, an HDMI-to-USB capture stick, a PCIe capture card) and an
 optional **ALSA audio device** (the sound card of the same stick, a line-in) into the input of a stream. Linux only.

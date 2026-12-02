@@ -252,7 +252,7 @@
 # note m2: OnCpu { reason: "nvenc has no Mpeg2 encoder" }
 # note m2: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
 # note m2: DataAsPrivateStream { pid: None }
-# note av: OnCpu { reason: "AV1 hardware encoders are not enabled yet (task 13.10)" }
+# note av: OnCpu { reason: "AV1 hardware encoders are not enabled yet" }
 # note av: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
 # note av: DataAsPrivateStream { pid: None }
 # note copy: DataAsPrivateStream { pid: None }

@@ -36,7 +36,7 @@ More about HLS elsewhere:
   segments): [track-selection.md](track-selection.md).
 - Testing in a browser (hls.js): [testing.md](testing.md#hls-in-hlsjs).
 - ABR ladders (`variants`): [below](#abr-ladders-variants) and
-  [transcoding.md](transcoding.md#adaptive-bitrate-task-139).
+  [transcoding.md](transcoding.md#adaptive-bitrate).
 
 ## AES-128 encryption
 
@@ -318,6 +318,6 @@ token opens the whole ladder. Each variant stream needs an enabled HLS output wi
 - **Encryption**: every variant keeps its own keys (`v/{stream}/key/{period}.key`).
 - **Alignment**: the renditions of one transcoder are cut on one grid and numbered alike, so equal segments have
   equal media sequence numbers, durations and `EXT-X-PROGRAM-DATE-TIME`s in every media playlist (see
-  [transcoding.md](transcoding.md#adaptive-bitrate-task-139)). Another stream (the untranscoded source) may be a
+  [transcoding.md](transcoding.md#adaptive-bitrate)). Another stream (the untranscoded source) may be a
   variant; the validation warns that it is not aligned.
 - A variant that is down is left out of the playlist until it is back.

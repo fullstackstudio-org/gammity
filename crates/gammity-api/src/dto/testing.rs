@@ -1,4 +1,4 @@
-//! Types of the test, probe and helper endpoints (task 18.5, B1): "does this entry work?"
+//! Types of the test, probe and helper endpoints: "does this entry work?"
 //! without saving it, and the lists the settings forms pick from. Nothing here changes state.
 
 use schemars::JsonSchema;

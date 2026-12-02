@@ -1,4 +1,4 @@
-//! The gammity link (`link`, AD-72): a signed, read-only server-to-server protocol under
+//! The gammity link (`link`): a signed, read-only server-to-server protocol under
 //! `/link/v1/` that offers streams to named peers.
 //!
 //! This module holds the publisher side: who may read what (`peers`). Without `peers` nothing
@@ -83,7 +83,7 @@ pub struct Link {
     /// without either no listener is started. The other nodes of a cluster pull over it too. Default: none (HTTP-TS only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srt_port: Option<u16>,
-    /// Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams
+    /// Mirror rules: for every stream in the catalogue of the named upstreams
     /// that matches, this server derives a stream with one `gammity` input and the rule's
     /// outputs and policy. Derived streams are never written to this file and are read-only
     /// in the API; a configured stream with the same id wins.
@@ -168,7 +168,7 @@ pub struct LinkPeer {
 }
 
 impl LinkPeer {
-    /// The implicit peer entry of the cluster node `id` (task 15.4): every stream, every
+    /// The implicit peer entry of the cluster node `id`: every stream, every
     /// share including `dvr_mirror`, no address list, no filter and no limit on concurrent
     /// pulls. Its key is never used: the keys of cluster nodes come from the cluster secret.
     #[must_use]
@@ -220,7 +220,7 @@ impl LinkPull {
     }
 }
 
-/// One upstream: another gammity this server pulls streams from (AD-72 point 1). The other
+/// One upstream: another gammity this server pulls streams from. The other
 /// side must list this server as a peer (`link.peers[]`) with the same key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -284,7 +284,7 @@ impl LinkUpstream {
     }
 }
 
-/// What a peer may read of a stream (AD-72 point 3).
+/// What a peer may read of a stream.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -407,7 +407,7 @@ impl MirrorOnDemand {
     }
 }
 
-/// A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every
+/// A mirror rule: whole servers without per-stream config. Every
 /// stream that one of the upstreams in `from` offers this server and that matches `include`
 /// and not `exclude` becomes a derived stream: one `gammity` input with every matching
 /// upstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,
@@ -492,7 +492,7 @@ pub enum LinkTransport {
     Srt,
 }
 
-/// The `link` output: offers the stream to the link peers (AD-72 point 3). It starts no task:
+/// The `link` output: offers the stream to the link peers. It starts no task:
 /// the stream is read only while a peer pulls it, and changing the output restarts nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -507,7 +507,7 @@ pub struct LinkOutput {
     /// `filter` is applied on top (a component passes only when both let it through).
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for

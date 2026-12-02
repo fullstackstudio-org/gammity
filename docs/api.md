@@ -1114,7 +1114,7 @@ Any dashboard role. The `text` burn-ins of a transcoder: `name`, `text` (current
 Operator. Changes the text of the `text` burn-in `name` while the worker runs: it is on the picture within about 0.1 s
 and ffmpeg is not restarted. Kept across restarts of the worker until the configured text changes; nothing is written
 to the config. `404 transcoder_not_found` or `burn_not_found`, `422 burn_text_invalid`. See
-[transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles-task-137).
+[transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1228,7 +1228,7 @@ for 5 s, at most 4 s of waiting each), merged and filtered by the search words. 
 
 ### Secret, token and pairing endpoints
 
-Admin routes (task 18.6): nobody types or copies a shared secret. Answers that carry a secret or a join code have
+Admin routes: nobody types or copies a shared secret. Answers that carry a secret or a join code have
 `Cache-Control: no-store`, show it once, and never log it.
 
 `POST /api/v1/secrets/generate`
@@ -1479,7 +1479,7 @@ Any dashboard role. The background update check (`settings.update_check`): `enab
 
 `POST /api/v1/system/update`
 
-Admin only, audited as `system.update`. Asks the root update helper to install an official signed release (AD-73); the
+Admin only, audited as `system.update`. Asks the root update helper to install an official signed release; the
 service installs nothing itself. `202` with `id`, `from`, `to`, `state: "requested"`. Refusals: `400 invalid_version`,
 `404 release_not_found`, `409 update_api_disabled` (`settings.update.api` off), `409 update_helper_missing` (no helper:
 containers, `--no-api-update`), `409 update_in_progress`, `409 prerelease_refused`, `409 up_to_date`,
@@ -1689,7 +1689,7 @@ The test and probe routes (`POST /softcams/test`, `POST /epg/sources/test`, `POS
 
 ## Changing the config
 
-Every change from the API is written back to the config file (AD-11); the file stays the source of truth.
+Every change from the API is written back to the config file; the file stays the source of truth.
 
 > [!IMPORTANT]
 > Every mutation names the revision it is based on (`If-Match` or a `revision` field). Without one the answer is

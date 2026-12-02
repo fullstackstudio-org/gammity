@@ -1,7 +1,7 @@
 # Transcoding
 
 gammity transcodes with ffmpeg. All decoding and encoding runs in separate `ffmpeg` processes, never inside
-gammity (AD-33): one process per transcoder decodes the source once and encodes every rendition of its ladder,
+gammity: one process per transcoder decodes the source once and encodes every rendition of its ladder,
 so all renditions share one timeline and their keyframes line up.
 
 There are two ways to set it up, and the first is the one to use. You either transcode **the stream itself** (a
@@ -10,13 +10,13 @@ There are two ways to set it up, and the first is the one to use. You either tra
 how each works. The rest of this page is the reference for the settings, the pipelines and the hardware, which both
 ways share.
 
-> Status: this page describes the configuration, the capability probe (task 13.1), the ffmpeg command
-> builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
-> identity part (task 13.3), the process supervision with the `transcode` source (task 13.4), the hardware
-> pipelines for NVENC/CUDA, QSV, VAAPI and AMF (task 13.5) and the GPU manager (placement, session accounting, CPU
-> fallback per rendition and device failure, task 13.6): transcoders run and their renditions are streams. The
+> Status: this page describes the configuration, the capability probe, the ffmpeg command
+> builder for software video pipelines and its audio, track mapping, ancillary track and
+> identity part, the process supervision with the `transcode` source, the hardware
+> pipelines for NVENC/CUDA, QSV, VAAPI and AMF and the GPU manager (placement, session accounting, CPU
+> fallback per rendition and device failure): transcoders run and their renditions are streams. The
 > renditions of one transcoder form ABR ladders behind one HLS playlist or DASH manifest
-> ([Adaptive bitrate](#adaptive-bitrate-task-139), task 13.9).
+> ([Adaptive bitrate](#adaptive-bitrate)).
 > The software encoders run end to end on real media for a stream that is transcoded itself (see
 > [testing.md](testing.md#transcoding-a-stream-itself-testsinline_transcode_e2ers)).
 > **NVENC/CUDA ran on real hardware** (two GeForce GTX 1080 Ti): H.264 ladders with CUDA decode, `bwdif_cuda` and
@@ -222,7 +222,7 @@ when it delivers again. How the loop is rendered and cached is described under
 #### Capacity and the queue
 
 A transcoder is one ffmpeg process. `settings.transcoding.max_processes` (default 8) bounds the processes on a node,
-and a GPU has a limit on sessions (`settings.transcoding.gpus[]`, see the [GPU manager](#gpu-manager-task-136)). A
+and a GPU has a limit on sessions (`settings.transcoding.gpus[]`, see the [GPU manager](#gpu-manager)). A
 transcoder that does not fit waits as `queued` with the reason (`max_processes` reached, or a full GPU with
 `on_full: "fail"`) and starts by itself when room appears. With `on_full: "cpu"`, the default, the renditions that do
 not fit on the GPU are encoded on the CPU instead. The Transcoding tab shows the room before you save, and the stream
@@ -259,7 +259,7 @@ the stream they belong to. See [alerts.md](alerts.md#streams-that-are-transcoded
 
 The other way keeps the source and every rendition as streams of their own: a `transcoders[]` entry reads the stream
 `source`, and each rendition becomes a stream through an input `{ "type": "transcode" }` ([Configuration](#configuration)
-below, [Adaptive bitrate](#adaptive-bitrate-task-139)). Nothing about it has changed. The setting
+below, [Adaptive bitrate](#adaptive-bitrate)). Nothing about it has changed. The setting
 `settings.transcoding.separate_streams` (default off) offers it for new setups: while it is off the dashboard hides
 **New transcoder (separate streams)** and **Create separate rendition streams**. A config that already has
 `transcoders[]` keeps working and shows them, as if the setting were on. Every place that creates them says: "This
@@ -303,7 +303,7 @@ audited change (`POST /transcoders/{id}/convert/inline` and `POST /streams/{id}/
 - `settings.transcoding`: `max_processes` (default 8), `nice` (default 5), `start_grace_s` (default 30, 1 to 300)
   and `max_concurrent_starts` (default 4, 1 to 256; see [Cold starts](#cold-starts-start-grace-and-start-pacing))
   and `gpus[]` (`device`, `enabled`, `max_sessions`, `max_memory_mb`; a GPU without an entry gets 16 sessions and
-  the memory the probe finds; see [GPU manager](#gpu-manager-task-136)).
+  the memory the probe finds; see [GPU manager](#gpu-manager)).
 - Input `{ "type": "transcode", "transcoder": "<id>", "rendition": "<id>" }`: the rendition as a stream, with
   failover, analyzer, outputs and access like any input. A transcoder must not read a stream that is fed by one
   of its own renditions, directly or through other transcoders (validation refuses the loop).
@@ -314,37 +314,36 @@ shell. The two escape hatches are `encoder_options` and `extra_args` (see
 
 ## The matrix
 
-What the transcoder covers, field by field. "Task" is the package that makes it work; the configuration of every
-row is accepted and validated now.
+What the transcoder covers, field by field.
 
-| Capability | Field(s) | Task |
-| --- | --- | --- |
-| Video codecs out | `codec`: `h264`, `hevc`, `mpeg2` (software only), `av1` (where the chain can carry it) | 13.2, 13.5, 13.10 |
-| Audio codecs out | `audio.codec`: `aac`, `mp2`, `opus`, `ac3`, `eac3`, `alaw`, `mulaw`, `copy` | 13.3 |
-| Multi-bitrate ladder | `renditions[]`, each a stream through a `transcode` input | 13.4, 13.9 |
-| Copy track | `video: "copy"`, `audio.codec: "copy"` | 13.2, 13.3 |
-| Size and resize | `width`, `height` (even; one may be omitted), `resize`: `scale`, `fit`, `crop`; `background` | 13.2 |
-| Aspect ratio | `sar`, `dar` (square pixels by default) | 13.2 |
-| Crop after decode | `crop { x, y, width, height }` | 13.2 |
-| Deinterlace | `deinterlace`: `off`, `on`, `adaptive`, `auto`; `deinterlace_rate`: `frame`, `field` | 13.2, 13.5 |
-| Interlaced output | `interlace`: `tff`, `bff`, `mbaff` | 13.2, 13.5 |
-| Frame rate | `fps`: a number or an exact rational (`"30000/1001"`), globally or per rendition | 13.2 |
-| GOP | `gop_s` (default 2) or `gop_frames`; `open_gop` (software encoders, not in a ladder that feeds `variants`) | 13.2 |
-| Keyframe alignment | forced on the source timeline (AD-36) | 13.9 |
-| Bitrate control | `rc`: `cbr`, `vbr`, `crf`; `bitrate_kbps`, `max_bitrate_kbps`, `buffer_ms`, `crf` | 13.2 |
-| Profile, level, preset, refs, B-frames | `profile`, `level`, `preset`, `refs`, `b_frames` (checked per codec) | 13.2 |
-| 10-bit | `pix_fmt`: `yuv420p`, `nv12`, `yuv420p10le`, `p010le` | 13.2, 13.5 |
-| Extra encoder options | `encoder_options` (key/value), `extra_args` (separate ffmpeg arguments, video and audio) | 13.2 |
-| Hardware | `hw`: `auto`, `none`, `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decode`: `auto`, `hw`, `sw` | 13.5 |
-| GPU selection and limits | `device`: `auto`, an index or a render node; `settings.transcoding.gpus[]`; `on_full`: `cpu`, `split`, `fail` | 13.6 |
-| Logo | `logo { file, when, position, offset, opacity }`, per rendition too ([Overlays](#overlays-logo-text-clock-and-subtitles-task-137)) | 13.7 |
-| Burn-in | `burn[]`: `text` (changeable through the API), `time` (`format`, `timezone`), `subtitles` (`track`); `font`, `size`, `color`, `position`, `offset`, `box` | 13.7 |
-| Audio settings | `audio { codec, bitrate_kbps, sample_rate, channels or layout, volume_db or volume, loudness, split_channels }` | 13.3 |
-| Track mapping | `audio_tracks[]`: select by `index`, `language` or `pid`, `out_pid`, `out_language`, its own `audio` | 13.3 |
-| Teletext, DVB subtitles, SCTE-35 | `subtitles`, `data`: `copy` or `drop` | 13.3 |
-| Separate process, on demand | always a separate process; runs while a rendition has demand | 13.4 |
-| Settings reuse | `transcode_profiles[]` | 13.1 |
-| Transcode jobs in a cluster | placed by the scheduler with GPU capacity | 15.8 |
+| Capability | Field(s) |
+| --- | --- |
+| Video codecs out | `codec`: `h264`, `hevc`, `mpeg2` (software only), `av1` (where the chain can carry it) |
+| Audio codecs out | `audio.codec`: `aac`, `mp2`, `opus`, `ac3`, `eac3`, `alaw`, `mulaw`, `copy` |
+| Multi-bitrate ladder | `renditions[]`, each a stream through a `transcode` input |
+| Copy track | `video: "copy"`, `audio.codec: "copy"` |
+| Size and resize | `width`, `height` (even; one may be omitted), `resize`: `scale`, `fit`, `crop`; `background` |
+| Aspect ratio | `sar`, `dar` (square pixels by default) |
+| Crop after decode | `crop { x, y, width, height }` |
+| Deinterlace | `deinterlace`: `off`, `on`, `adaptive`, `auto`; `deinterlace_rate`: `frame`, `field` |
+| Interlaced output | `interlace`: `tff`, `bff`, `mbaff` |
+| Frame rate | `fps`: a number or an exact rational (`"30000/1001"`), globally or per rendition |
+| GOP | `gop_s` (default 2) or `gop_frames`; `open_gop` (software encoders, not in a ladder that feeds `variants`) |
+| Keyframe alignment | forced on the source timeline |
+| Bitrate control | `rc`: `cbr`, `vbr`, `crf`; `bitrate_kbps`, `max_bitrate_kbps`, `buffer_ms`, `crf` |
+| Profile, level, preset, refs, B-frames | `profile`, `level`, `preset`, `refs`, `b_frames` (checked per codec) |
+| 10-bit | `pix_fmt`: `yuv420p`, `nv12`, `yuv420p10le`, `p010le` |
+| Extra encoder options | `encoder_options` (key/value), `extra_args` (separate ffmpeg arguments, video and audio) |
+| Hardware | `hw`: `auto`, `none`, `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decode`: `auto`, `hw`, `sw` |
+| GPU selection and limits | `device`: `auto`, an index or a render node; `settings.transcoding.gpus[]`; `on_full`: `cpu`, `split`, `fail` |
+| Logo | `logo { file, when, position, offset, opacity }`, per rendition too ([Overlays](#overlays-logo-text-clock-and-subtitles)) |
+| Burn-in | `burn[]`: `text` (changeable through the API), `time` (`format`, `timezone`), `subtitles` (`track`); `font`, `size`, `color`, `position`, `offset`, `box` |
+| Audio settings | `audio { codec, bitrate_kbps, sample_rate, channels or layout, volume_db or volume, loudness, split_channels }` |
+| Track mapping | `audio_tracks[]`: select by `index`, `language` or `pid`, `out_pid`, `out_language`, its own `audio` |
+| Teletext, DVB subtitles, SCTE-35 | `subtitles`, `data`: `copy` or `drop` |
+| Separate process, on demand | always a separate process; runs while a rendition has demand |
+| Settings reuse | `transcode_profiles[]` |
+| Transcode jobs in a cluster | placed by the scheduler with GPU capacity |
 
 ### Rules the validation enforces
 
@@ -414,7 +413,7 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
   interlaced DCT and the `setfield` order. For HEVC x265 only signals field coding (`field=1`); ffprobe cannot
   read a field order from that stream, so it is not verified there. AV1 has no interlaced output.
 - `open_gop` is refused when more than one rendition is encoded. AV1 is refused when the probe says this ffmpeg
-  cannot write AV1 into MPEG-TS (the Ubuntu ffmpeg 8 build cannot, AD-64).
+  cannot write AV1 into MPEG-TS (the Ubuntu ffmpeg 8 build cannot).
 - Output: `-f mpegts -mpegts_flags +resend_headers -pcr_period 40 -pat_period 0.1 -sdt_period 0.5` and the
   service name and provider as metadata, to `unix:<path>`. The caller gives the paths (at most 107 bytes).
 - `encoder_options` come last as `-<key>:v <value>`, so they can refine what the builder set; `extra_args` come
@@ -423,7 +422,7 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
   outside H.264, `b_frames` or `refs` where the codec has none, 10-bit MPEG-2, `crf` for MPEG-2, `dar` without
   a size, a bad colour or ratio, a crop outside the source, a missing output.
 
-### Audio, tracks and identity (task 13.3)
+### Audio, tracks and identity
 
 The output streams of a rendition are always in this order: video, audio, subtitle tracks, data tracks.
 
@@ -520,7 +519,7 @@ to every rendition that has none of its own):
 Per audio track, one copied and one transcoded: `"audio_tracks": [{ "index": 0, "audio": { "codec": "copy" } },
 { "index": 1, "audio": { "codec": "aac", "bitrate_kbps": 64 } }]`. `subtitles` and `data` stay `copy` or `drop`.
 
-A copied video keeps its codec, size and keyframes, so an HLS or DASH ladder that needs aligned keyframes (AD-36)
+A copied video keeps its codec, size and keyframes, so an HLS or DASH ladder that needs aligned keyframes
 should encode the video. A transcoder whose renditions all copy both the video and the audio transcodes nothing:
 validation warns, and the dashboard shows the same hint above the ladder.
 
@@ -626,7 +625,7 @@ keys pass, and their values are numbers and words.
 ### Why keyframe and timestamp options are not allowed
 
 Every rendition of a ladder must cut at the same points on the source timeline, or an HLS or DASH player cannot
-switch between them (AD-36). gammity owns that grid: `-g`, `-keyint_min`, `-force_key_frames`, `-forced-idr`,
+switch between them. gammity owns that grid: `-g`, `-keyint_min`, `-force_key_frames`, `-forced-idr`,
 `-sc_threshold`, `-strict_gop`, `-no-scenecut` and `-intra-refresh` are refused with a pointer to the typed `gop_s`
 (and `gop_frames`, `open_gop`). Timestamps are gammity's too: `-copyts`, `-nocopyts`, `-vsync`, `-fps_mode` and the
 bitstream filters (`-bsf`, `-absf`, `-vbsf`, which can rewrite timestamps after the encoder, such as `setts`) are
@@ -637,7 +636,7 @@ device (`-init_hw_device`, `-vaapi_device`, `-qsv_device`) or add inputs and out
 An argument that passes can still make ffmpeg fail (a combination the encoder refuses); then the transcoder shows
 `failed` with the ffmpeg message and retries like for any other error.
 
-## Running transcoders (task 13.4)
+## Running transcoders
 
 The transcoder manager runs one ffmpeg process per transcoder and supervises it. A rendition becomes a stream
 through an input `{ "type": "transcode", "transcoder": "<id>", "rendition": "<id>" }`; from there on it is an
@@ -663,7 +662,7 @@ and DVB subtitles, data PIDs such as SCTE-35) and program number come from the P
 service name and provider from the stream's `processing.service` (else its `name`); the command builder uses them to
 select tracks and keep PIDs (see above). Picture size, frame rate and field order are not taken from the PSI: the
 command uses expressions ffmpeg evaluates at run time instead. The tracks are those of the source's **main input**
-(the track layout, see [Fallback](#fallback-picture-and-video-through-the-transcoder-task-1312)): a failover inside
+(the track layout, see [Fallback](#fallback-picture-and-video-through-the-transcoder)): a failover inside
 the source stream does not rebuild the command; when the main input's own tracks change, the command is built
 again and the worker restarted.
 
@@ -683,11 +682,11 @@ stays across worker restarts and config changes, so the rendition streams keep r
 input while there is no data).
 
 **Continuous timeline.** ffmpeg runs with `-copyts`, so forced keyframes and the segment grid stay on the source
-timeline (AD-36). ffmpeg with `-copyts` cannot cope with a timeline that jumps: when the PCR/PTS/DTS of the source go
+timeline. ffmpeg with `-copyts` cannot cope with a timeline that jumps: when the PCR/PTS/DTS of the source go
 back (a looping `file` input starting over, an upstream encoder restart, a failover inside the source stream) it
 reports "Non-monotonic DTS", drops frames and stalls until the output watchdog restarts the worker. The feeder
 therefore passes every chunk through a timeline rewriter (`gammity_ts::timeline`) before ffmpeg's stdin, and
-before the overlay planes are added (task 13.7), so the planes are stamped on the continuous timeline as well:
+before the overlay planes are added, so the planes are stamped on the continuous timeline as well:
 
 - It follows the PCR of every PCR PID and the PTS/DTS of every elementary PID. Every timestamp is shifted by one
   offset for the whole stream (33-bit, wrap aware), so audio, video and PCR keep their distances.
@@ -702,10 +701,10 @@ before the overlay planes are added (task 13.7), so the planes are stamped on th
 - Folded jumps are counted (`timeline_jumps` in the status, `gammity_transcoder_timeline_jumps_total`) and logged.
   The worker is not restarted for a jump.
 
-The renditions, and so the keyframe grid and the grid cuts of the outputs (AD-36), are on this continuous timeline:
+The renditions, and so the keyframe grid and the grid cuts of the outputs, are on this continuous timeline:
 it equals the source timeline until the first jump and is the source timeline plus the offset after it. All
 renditions come out of the same worker, so they stay aligned with each other, and segment sequence numbers derived
-from the PTS (the `SegmentSync` of AD-36, task 13.9) keep counting through a jump instead of going back. Every worker start begins with offset zero again (a restart is a new epoch anyway).
+from the PTS (the `SegmentSync`) keep counting through a jump instead of going back. Every worker start begins with offset zero again (a restart is a new epoch anyway).
 
 **Watching.** stderr is read line by line with a bounded buffer (1 KiB per line): `-progress` blocks give frame,
 fps and speed; the other lines are kept (the last 50, in the status) and logged at most 10 per 10 s. The worker is
@@ -793,7 +792,7 @@ contexts come up quickly, lower it (or raise `start_grace_s`) when workers still
 their first output; the time from start to `running` is visible per transcoder (`started_ms` and `since_ms` in the
 status).
 
-## Fallback picture and video through the transcoder (task 13.12)
+## Fallback picture and video through the transcoder
 
 A channel's fallback (a "no signal" slate, an `image` input, or a looping `file` with a VOD clip) belongs on the
 **source stream** of the transcoder, as its last input. The transcoder reads the source stream, so while the stream
@@ -839,7 +838,7 @@ PID:
   decoder, and the scaler of each rendition keeps its configured size. Set `fps` on the transcoder when a fallback
   may have another frame rate than the main; otherwise the output follows the source's frame rate.
 - The timeline rewriter folds the timestamp jump of the switch for every track at once (see Continuous timeline),
-  so the PTS-derived segment numbers of the ladder (`SegmentSync`, task 13.9) keep counting and stay aligned.
+  so the PTS-derived segment numbers of the ladder (`SegmentSync`) keep counting and stay aligned.
 
 **When the worker does restart.** Only a change the decoder cannot follow: the fallback's video codec differs from
 the main's (MPEG-2 main, H.264 slate). The worker then restarts at once with the same layout (only the video stream
@@ -895,7 +894,7 @@ lets the stream go down while the worker is down; `transcoder_down` is raised ei
 - `GET /transcoders/{id}` shows per rendition `fallback.state` (`waiting` until the worker has run once,
   `rendering`, `ready`, `failed` with `error`). A failed render leaves the rendition without a fallback.
 
-## GPU manager (task 13.6)
+## GPU manager
 
 > **Untested on real hardware.** Placement, accounting, the CPU fallback per rendition and the reaction to device
 > errors are tested against probe data, fake device tables, fake workers and a fake `nvidia-smi`; no GPU has run a
@@ -903,7 +902,7 @@ lets the stream go down while the worker is down; `transcoder_down` is raised ei
 > not from our own runs. Treat this as untested until a run is recorded in
 > [testing.md](testing.md#hardware-transcoding-on-real-gpus).
 
-GPUs are resources with accounting (AD-61): a full or failing GPU degrades a rendition, not the stream.
+GPUs are resources with accounting: a full or failing GPU degrades a rendition, not the stream.
 
 **Device table.** Every GPU the probe found (`nvidia:<index>` or a render node), with its limits from
 `settings.transcoding.gpus[]`: `max_sessions` (default 16), `max_memory_mb` (default: the memory the probe reports;
@@ -932,7 +931,7 @@ younger than 15 s also caps the free memory placement sees (`total - used`), so 
   QSV, VAAPI, AMF) for such a device.
 - When no device fits the whole ladder, `on_full` decides per rendition, within the first family that can run it:
   - `cpu` (default): the device that takes the most renditions gets them (first fit, in ladder order); the others are
-    encoded in software in the same process, with the shared download of task 13.5. When no device has room for even
+    encoded in software in the same process, with the shared download of the hardware pipeline. When no device has room for even
     one rendition, the whole ladder runs on the CPU.
   - `split`: like `cpu`, but the renditions that do not fit go to a second NVIDIA GPU (the one that takes most of
     them) before the CPU: the frames reach it through system memory, with the download that also feeds CPU
@@ -960,7 +959,7 @@ it waits for a healthy GPU). Placement avoids degraded GPUs until the 5 minutes 
 | `device lost` | `CUDA_ERROR_LAUNCH_FAILED`, `CUDA_ERROR_ILLEGAL_ADDRESS`, `MFX_ERR_DEVICE_LOST`, `Failed to sync surface`, a GPU hang |
 | `device open failed` | `Cannot load libcuda`, `Device creation failed`, `Failed to create a VAAPI device` |
 
-A software worker never marks a GPU: its errors keep the rules of task 13.4.
+A software worker never marks a GPU: its errors keep the rules of the process supervision.
 
 **API and metrics.** `GET /api/v1/transcoding/capabilities` has, next to the probe result, `gpus`: per GPU the
 limits (`max_sessions`, `max_sessions_configured`, `max_memory_mb`, `enabled`), the reserved `sessions`
@@ -978,7 +977,7 @@ worker to the other GPU and raises `gpu_degraded`; on the only GPU it restarts o
 worker runs and released after it exits; a full GPU moves renditions to the CPU; `on_full: "fail"` waits until the
 other ladder stops).
 
-### In a cluster (task 15.8)
+### In a cluster
 
 A node of a [cluster](cluster.md#transcode-ladders) reports its GPUs, its capability set and what each transcoder holds
 in its status, and the controller places a ladder (`transcoders[].placement`) on a node of its group by them: the
@@ -1007,7 +1006,7 @@ fallback on air. `gammity run` therefore sets `CUDA_CACHE_PATH` to `<data_dir>/c
 it starts (an explicit `CUDA_CACHE_PATH` in the environment wins). The probe's filter tests fill it at the first start;
 after that a worker starts in about 3 s, with or without `HOME`.
 
-## Overlays: logo, text, clock and subtitles (task 13.7)
+## Overlays: logo, text, clock and subtitles
 
 A transcoder can put a logo, a text, a clock and the subtitles of the source into the picture of its renditions.
 Everything is drawn by gammity; the ffmpeg of the node needs no `drawtext`, `freetype`, `libass` or `libzvbi`, only
@@ -1138,7 +1137,7 @@ The probe tells what this node's ffmpeg and devices can really do. It reads `ffm
 `-decoders`, `-filters` and `-hwaccels`; finds GPUs with `nvidia-smi` and the render nodes in `/dev/dri` (vendor
 from sysfs); and runs one short test graph (five frames of a generated picture into the null muxer, 5 s
 timeout) for every encoder on the CPU and on every device it can drive: NVENC on NVIDIA, QSV and VAAPI on Intel,
-VAAPI and AMF on AMD. It also test-muxes AV1 into MPEG-TS (AD-64): `supported`, `unsupported` or `untested`
+VAAPI and AMF on AMD. It also test-muxes AV1 into MPEG-TS: `supported`, `unsupported` or `untested`
 (no software AV1 encoder to make test frames with).
 
 - A failing test or device is recorded (`ok: false` and the last line ffmpeg printed) and never hides the
@@ -1191,7 +1190,7 @@ cannot open the encoder. Use an ffmpeg built with nv-codec-headers 11.1 or older
 and set `settings.ffmpeg_path` to it if the system also has a newer one. A K600 encodes H.264 only (no HEVC). The
 Optimize page warns about drivers older than 535 and ffmpeg older than 6.1; both are expected on such a host.
 
-## Hardware pipelines (task 13.5)
+## Hardware pipelines
 
 > **Untested on real hardware.** NVENC/CUDA, QSV, VAAPI and AMF: every family below is built from the ffmpeg 8.0
 > documentation and sources of its filters and encoders, golden-tested and checked against fake probe scripts. The
@@ -1199,7 +1198,7 @@ Optimize page warns about drivers older than 535 and ffmpeg older than 6.1; both
 > recorded in [testing.md](testing.md#hardware-transcoding-on-real-gpus), treat a hardware transcoder as a
 > configuration to try, not one that is known to work.
 
-A hardware pipeline keeps the frames on the GPU from decoding to encoding (AD-60). The command builder has one graph
+A hardware pipeline keeps the frames on the GPU from decoding to encoding. The command builder has one graph
 per family; frames go through system memory only where a step has no device version, and the transcoder status lists
 every such copy in `sw_hops`.
 
@@ -1212,10 +1211,10 @@ The supervisor picks the pipeline from the probe each time it starts a worker:
   transcoder is `failed` with the reason (the probe's error line for the device), retried every 60 s.
 - A device is usable when it matches `device` (an index for NVIDIA, a render node such as `/dev/dri/renderD128` for
   the others, `auto` for any device that works, placed by free sessions and memory by the
-  [GPU manager](#gpu-manager-task-136)), the probe's encoder test passed for at least one rendition's codec, and the family's device
+  [GPU manager](#gpu-manager)), the probe's encoder test passed for at least one rendition's codec, and the family's device
   scaler is in the build and did not fail its test on that device.
-- Renditions the device cannot encode run on the CPU in the same process (a mixed ladder): MPEG-2 (CPU only,
-  AD-59), AV1 (hardware AV1 encoders come with task 13.10), 10-bit H.264, interlaced output with a size change
+- Renditions the device cannot encode run on the CPU in the same process (a mixed ladder): MPEG-2 (CPU only),
+  AV1 (hardware AV1 encoders are not supported yet), 10-bit H.264, interlaced output with a size change
   (the device scalers are not field-aware) or on VAAPI and AMF (no interlaced encoding), MBAFF, and a codec whose
   encoder test failed on the device. The rendition's status notes say so.
 - `open_gop` needs a software encoder: with `hw: "auto"` such a transcoder runs on the CPU.
@@ -1277,7 +1276,7 @@ These steps copy frames and are listed in the status:
 
 ### Encoder options per family
 
-Every setting of task 13.2 is mapped; a setting a family cannot honour is either an error that names it or a note on
+Every setting of the software pipeline is mapped; a setting a family cannot honour is either an error that names it or a note on
 the rendition.
 
 | Setting | NVENC | QSV | VAAPI | AMF |
@@ -1297,7 +1296,7 @@ the rendition.
 | `encoder_options` | last, scoped to the stream, as on the CPU | same | same | same |
 
 Hardware AV1 (`av1_nvenc`, `av1_qsv`, `av1_vaapi`) is not used yet: AV1 renditions are encoded with SVT-AV1 on the
-CPU until task 13.10.
+CPU until then.
 
 ### Status
 
@@ -1354,7 +1353,7 @@ gammity only needs to see the device nodes and the vendor's user-space libraries
   such a source may fail at run time on the device. Set `decode: "sw"` for it.
 - QSV deinterlaces by the frames' field flags: `deinterlace: "on"` and `"adaptive"` behave the same.
 - The 10-bit encode is not probed separately: a device whose HEVC test passed is assumed to encode 10-bit HEVC.
-- Spreading ladders over GPUs and moving renditions off a full GPU is the [GPU manager](#gpu-manager-task-136).
+- Spreading ladders over GPUs and moving renditions off a full GPU is the [GPU manager](#gpu-manager).
 
 Tests: `crates/gammity-transcode/tests/hw_goldens.rs` with `tests/common/hw_matrix.rs` writes
 `tests/goldens/hw.golden` (full command lines of curated cases: each family's full-device ladder, crop and
@@ -1370,7 +1369,7 @@ recorded) and the selection from a fake probe. `tests/hw_real.rs` runs on a mach
 with a working VAAPI driver it runs the VAAPI command and checks the output; without one (the test VM) it checks the
 failure path with the real ffmpeg (skipped with a message when there is no render node).
 
-## Adaptive bitrate (task 13.9)
+## Adaptive bitrate
 
 A ladder is one URL with a multivariant HLS playlist, or one DASH manifest, over the renditions of one transcoder.
 Every rendition is an ordinary stream with a `transcode` input and its own HLS or DASH output; the output of one of
@@ -1472,7 +1471,7 @@ throttling in hls.js and Shaka is checked by hand: open the master playlist in t
 in the Shaka demo, throttle the browser's network to a rate between two renditions and watch the level switch
 without a stall.
 
-## Dashboard (task 13.11)
+## Dashboard
 
 The dashboard has a **Transcoders** page (Streams, tab Transcoders; `#/transcoders`) with three views:
 

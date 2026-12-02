@@ -515,7 +515,7 @@ impl JsonSchema for SuperCasId {
     }
 }
 
-/// What a Simulcrypt service does when no ECM can be had (CAS-AD-9).
+/// What a Simulcrypt service does when no ECM can be had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CasFail {

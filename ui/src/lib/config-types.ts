@@ -150,7 +150,7 @@ export interface AudioProfile {
   volume_db?: number | null;
 }
 
-/** One entry of `audio_tracks[]` (AD-63): which source track and how to encode it. */
+/** One entry of `audio_tracks[]`: which source track and how to encode it. */
 export interface AudioTrack {
   /** How to encode it. Default: the `audio` of the transcoder. */
   audio?: AudioProfile | null;
@@ -298,7 +298,7 @@ export interface Backup {
 /** How the active input is chosen. */
 export type BackupMode = "active" | "passive" | "disabled";
 
-/** How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes
+/** How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes
  * with the `balancer` role, and the settings are read per request, so a change applies live. */
 export interface BalancerSettings {
   /** A node whose scarcest resource (CPU, outgoing bandwidth or viewer sessions, as far as
@@ -332,7 +332,7 @@ export interface BlackCheck {
 }
 
 /** Text, clock or subtitles burned into the picture. gammity renders the overlay itself and
- * gives it to ffmpeg as a second input (AD-62). */
+ * gives it to ffmpeg as a second input. */
 export interface Burn {
   /** A box behind the text. */
   box?: BurnBox | null;
@@ -416,7 +416,7 @@ export interface Cas {
   super_cas_id: SuperCasId;
 }
 
-/** What a Simulcrypt service does when no ECM can be had (CAS-AD-9). */
+/** What a Simulcrypt service does when no ECM can be had. */
 export type CasFail = "closed" | "open";
 
 /** Channel layout of an output track (downmix and upmix are explicit). */
@@ -442,12 +442,12 @@ export interface Cluster {
   /** Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the
    * network (requests stay signed): only for a private network. */
   allow_plaintext?: boolean;
-  /** The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`. */
+  /** The balancer: how nodes with the `balancer` role answer `/lb/`. */
   balancer?: BalancerSettings;
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
   /** What a node does with a catch-up (DVR) request for a range its own archive lacks when
-   * another node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`
+   * another node's archive holds it: `redirect` (default) answers `302`
    * to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
    * that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
    * Read per request, so a change applies live. */
@@ -470,7 +470,7 @@ export interface Cluster {
    * answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
    * secret becomes `secret`, the old one moves here. A change applies at once. */
   previous_secret?: Secret | null;
-  /** The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and
+  /** The scheduler of the controller: how jobs of placed streams and
    * transcoders are moved between nodes. */
   scheduler?: SchedulerSettings;
   /** The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
@@ -482,12 +482,12 @@ export interface Cluster {
    * uses the larger of this and what the providing node offers. Default: what the
    * providing node offers (200 ms unless its link output says otherwise). */
   srt_latency_ms?: number | null;
-  /** The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the
+  /** The hot-standby pair: two nodes run every stream warm, and the
    * outputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP
    * push, Simulcrypt) send only on the active one. Exclusive with `placement` and with the
    * `controller` role. Changing it needs a restart. */
   standby?: ClusterStandby | null;
-  /** What every node shares through the controller (AD-55, task 15.3): sections and
+  /** What every node shares through the controller: sections and
    * selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
    * `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
    * local to the node. A group's `sync` wins for its members, section by section. Absent
@@ -497,7 +497,7 @@ export interface Cluster {
    * `cluster` role present `cert` and require a client certificate that chains to `ca`;
    * the client presents the same certificate and verifies peers against `ca`. */
   tls?: ClusterTls | null;
-  /** How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;
+  /** How a node pulls a stream from another node: `http` (default;
    * HTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It
    * is the default for every hop; `transport_rules` override it per pair of nodes, groups
    * or zones. A `gammity` input with its own `transport` other than `auto` wins over both. */
@@ -533,8 +533,8 @@ export interface ClusterNode {
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
   /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
-   * hex digits, `:` between the bytes allowed). Filled in by joining with a join code
-   * (task 18.6): the cluster client accepts that certificate from any node even when the
+   * hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
+   * the cluster client accepts that certificate from any node even when the
    * system does not trust it (a self-signed one); a certificate the system trusts is
    * accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`. */
   fingerprint?: string | null;
@@ -551,11 +551,11 @@ export interface ClusterNode {
   zone?: string | null;
 }
 
-/** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
+/** What a node may do. Roles are composable; a small setup gives one node all of
  * them. */
 export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
 
-/** The hot-standby pair (`cluster.standby`, AD-56).
+/** The hot-standby pair (`cluster.standby`).
  * 
  * The two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`
  * for its peer: when the peer is active it becomes passive; when the peer does not answer
@@ -587,7 +587,7 @@ export interface ClusterStandby {
   witness?: string[];
 }
 
-/** What a cluster or a group shares through the controller (AD-55 as amended). */
+/** What a cluster or a group shares through the controller. */
 export interface ClusterSync {
   /** Parts of what `share` names that stay local: a part of a shared section
    * (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`). */
@@ -1409,7 +1409,7 @@ export interface FreezeCheck {
 /** What happens to the catch-up archive of a stream that arrives over the gammity link. */
 export type GammityDvrMirror = "proxy" | "mirror" | "off";
 
-/** Which facilities of the upstream's stream this server takes over (AD-72 point 7). An
+/** Which facilities of the upstream's stream this server takes over. An
  * explicit local setting of the stream always wins. */
 export interface GammityMirror {
   /** What to do with the catch-up archive. Default: `proxy`. */
@@ -1450,7 +1450,7 @@ export type HlsAdMarkers = "none" | "daterange" | "cue" | "both";
 /** Segment container of an HLS output. */
 export type HlsContainer = "ts" | "fmp4";
 
-/** AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media
+/** AES-128 encryption of an HLS output: whole segments (TS, or the fMP4 media
  * segments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence
  * number as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`. */
 export interface HlsEncryption {
@@ -1501,7 +1501,7 @@ export interface HlsKeyServer {
   url: string;
 }
 
-/** Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
+/** Low-latency HLS of an output: every segment is also offered as parts of about
  * `part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,
  * `{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a
  * player can stay a few parts behind the live edge. */
@@ -1550,7 +1550,7 @@ export interface HttpConfig {
   trusted_proxies?: Cidr[];
 }
 
-/** Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then
+/** Push delivery of an HLS or DASH output: every new segment and init segment, then
  * the playlists or the manifest that name them, is uploaded to `url`, and optionally
  * deleted again when it leaves the window. The output still serves the same files on its
  * own play path. */
@@ -2038,7 +2038,7 @@ export interface Link {
    * `<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so
    * the subscribers' config does not depend on a generated value. */
   id?: string | null;
-  /** Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams
+  /** Mirror rules: for every stream in the catalogue of the named upstreams
    * that matches, this server derives a stream with one `gammity` input and the rule's
    * outputs and policy. Derived streams are never written to this file and are read-only
    * in the API; a configured stream with the same id wins. */
@@ -2059,7 +2059,7 @@ export interface Link {
   upstreams?: LinkUpstream[];
 }
 
-/** A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every
+/** A mirror rule: whole servers without per-stream config. Every
  * stream that one of the upstreams in `from` offers this server and that matches `include`
  * and not `exclude` becomes a derived stream: one `gammity` input with every matching
  * upstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,
@@ -2147,7 +2147,7 @@ export interface LinkSelector {
   tags?: string[];
 }
 
-/** What a peer may read of a stream (AD-72 point 3). */
+/** What a peer may read of a stream. */
 export type LinkShare = "ts" | "meta" | "epg" | "preview" | "dvr" | "dvr_mirror";
 
 /** Which streams a peer may see. */
@@ -2159,7 +2159,7 @@ export type LinkStreamsKeyword = "linked" | "all";
 /** A transport the `link` output offers. */
 export type LinkTransport = "http" | "srt";
 
-/** One upstream: another gammity this server pulls streams from (AD-72 point 1). The other
+/** One upstream: another gammity this server pulls streams from. The other
  * side must list this server as a peer (`link.peers[]`) with the same key. */
 export interface LinkUpstream {
   /** Allow an `http://` URL. Requests and answers are signed either way, but over plain
@@ -2373,7 +2373,7 @@ export interface Multiplex {
   /** Output PID assignment. */
   pids?: MuxPids;
   /** In a cluster: the group whose nodes may run the multiplex; the controller's scheduler
-   * picks one and moves it when that node fails (AD-48). Exclusive with `cluster.nodes`
+   * picks one and moves it when that node fails. Exclusive with `cluster.nodes`
    * and with a hot-standby pair (`cluster.standby`). */
   placement?: MuxPlacement | null;
   /** Access policy for this multiplex; replaces `auth.play`. */
@@ -2424,7 +2424,7 @@ export interface MuxPids {
   start?: number;
 }
 
-/** Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):
+/** Where a multiplex runs in a cluster (`multiplexes[].placement`):
  * the whole multiplex (its multiplexer and every output) on exactly one node of `group`,
  * chosen by the controller's scheduler and moved when that node fails. A multiplex with a
  * push output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node
@@ -2522,7 +2522,7 @@ export type NitMode = "generate" | "off";
 /** Which transport streams the NIT lists. */
 export type NitScope = "network" | "self";
 
-/** Declared capacity of a node (AD-47). Every field is optional. */
+/** Declared capacity of a node. Every field is optional. */
 export interface NodeCapacity {
   /** CPU cores available to gammity (default: the cores of the machine). */
   cpu?: number | null;
@@ -2610,13 +2610,13 @@ export type Output = {
    * `net.ipv4.ip_nonlocal_bind = 1` (`net.ipv6.ip_nonlocal_bind` for IPv6) on both nodes
    * so the passive node can open its socket before the address is on it. */
   source_address?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2650,13 +2650,13 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2669,7 +2669,7 @@ export type Output = {
   ad_markers?: HlsAdMarkers;
   /** Segment container. */
   container?: HlsContainer;
-  /** DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
+  /** DRM: common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
    * a key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /
    * `SAMPLE-AES`) per system. Needs `container: "fmp4"`; cannot be combined with
    * `encryption`. See docs/drm.md. Default: off. */
@@ -2712,13 +2712,13 @@ export type Output = {
    * a quarter second), so ad boundaries fall on segment boundaries. Never cuts without a
    * keyframe; segments stay at least one second long. */
   split_at_cues?: boolean;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2738,7 +2738,7 @@ export type Output = {
 } | {
   /** SCTE-35 ad cues in the manifest. Default: `none`. */
   ad_markers?: DashAdMarkers;
-  /** DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key
+  /** DRM: common encryption (`cenc` or `cbcs`) of the segments with keys from a key
    * provider (`drm.providers`), signalled with `ContentProtection` elements per system.
    * See docs/drm.md. Default: off. */
   drm?: OutputDrm | null;
@@ -2772,13 +2772,13 @@ export type Output = {
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
    * HLS output). */
   split_at_cues?: boolean;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2820,13 +2820,13 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2881,13 +2881,13 @@ export type Output = {
   rendition?: string | null;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2927,13 +2927,13 @@ export type Output = {
    * upstream of the stream (`link`, needs a `gammity` input; the picture is fetched when a
    * viewer asks for it). */
   source?: PreviewSource;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -2976,13 +2976,13 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -3015,11 +3015,11 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the primary (first)
    * rendition. */
   rendition?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `deliver`. Only for streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` serves players only
+  /** In a hot-standby pair (`cluster.standby`): `active_only` serves players only
    * on the active node, `always` on both. Default: `always`. Without `cluster.standby` it
    * has no effect. */
   standby?: OutputStandby | null;
@@ -3059,7 +3059,7 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -3067,7 +3067,7 @@ export type Output = {
   stage?: OutputStage | null;
   /** Broadcast standard. */
   standard?: ModulatorStandard;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -3099,13 +3099,13 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
    * streams with `placement`. */
   stage?: OutputStage | null;
-  /** In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
    * active node, `always` on both. Default: `active_only` for push outputs (`udp`,
    * `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
    * `always` for the others. Without `cluster.standby` it has no effect. */
@@ -3136,7 +3136,7 @@ export type Output = {
   share?: LinkShare[] | null;
   /** SRT latency offered to subscribers, in milliseconds. Default: 200. */
   srt_latency_ms?: number;
-  /** The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
    * `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -3147,7 +3147,7 @@ export type Output = {
   type: "link";
 };
 
-/** Common encryption of an HLS (fMP4) or DASH output (AD-67). */
+/** Common encryption of an HLS (fMP4) or DASH output. */
 export interface OutputDrm {
   /** Id of the key provider (`drm.providers[].id`). */
   provider: string;
@@ -3171,11 +3171,10 @@ export type OutputScramble = {
   type: "biss";
 };
 
-/** `outputs[].stage`: which stage of a placed stream an output runs with (AD-48). */
+/** `outputs[].stage`: which stage of a placed stream an output runs with. */
 export type OutputStage = "ingest" | "deliver";
 
-/** `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair
- * (AD-56). */
+/** `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair. */
 export type OutputStandby = "active_only" | "always";
 
 /** Pass or drop a table. */
@@ -3532,7 +3531,7 @@ export interface Satip {
 /** How the RTP stream of a SAT>IP server reaches gammity. */
 export type SatipTransport = "udp" | "tcp";
 
-/** The scheduler of the controller (`cluster.scheduler`, AD-49). */
+/** The scheduler of the controller (`cluster.scheduler`). */
 export interface SchedulerSettings {
   /** When jobs move to even out the load of a group. `manual` (default): only on
    * `POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and
@@ -3619,7 +3618,7 @@ export interface Settings {
   /** The audit log: who changed what, when and from where, kept as JSON Lines files under
    * `data_dir/audit/` (one per month). Applies live. */
   audit?: AuditSettings;
-  /** The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.
+  /** The ClearKey licence endpoint of the outputs with `drm`: present switches it on.
    * It hands out content keys in the clear, so it is for tests and players under your
    * control; by default only loopback clients get keys. Default: off. */
   clearkey_licence?: ClearKeyLicence | null;
@@ -3842,7 +3841,7 @@ export interface Stream {
   /** Category (group) of the stream in M3U playlists (`group-title`). */
   category?: string | null;
   /** Cluster settings of this stream: the components intra-cluster replication copies to
-   * other nodes (task 15.x). Absent: the filter of the stream's `link` output. */
+   * other nodes. Absent: the filter of the stream's `link` output. */
   cluster?: StreamCluster | null;
   /** Free-form description. */
   description?: string | null;
@@ -3871,9 +3870,9 @@ export interface Stream {
   on_demand?: OnDemand | null;
   /** Outputs. */
   outputs?: Output[];
-  /** Where the stages of this stream run in a cluster (AD-48): the group that ingests it,
+  /** Where the stages of this stream run in a cluster: the group that ingests it,
    * the groups that deliver it and its DVR replicas. The controller's scheduler assigns
-   * each job to a node (task 15.6). Absent: the stream runs on every node that has it. */
+   * each job to a node. Absent: the stream runs on every node that has it. */
   placement?: StreamPlacement | null;
   /** Access policy for this stream; replaces `auth.play`. */
   play?: PlayPolicy | null;
@@ -3888,7 +3887,7 @@ export interface Stream {
   scramble?: Scramble | null;
   /** Free-form tags for grouping and filtering. */
   tags?: string[];
-  /** Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries
+  /** Transcode this stream itself: the stream keeps its id and play URLs and carries
    * the first rendition; with two or more renditions its HLS and DASH outputs become ABR
    * ladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded
    * `source`. See "Two ways to transcode" in docs/transcoding.md. */
@@ -3899,13 +3898,13 @@ export interface Stream {
 }
 
 /** The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster
- * replication (task 15.x). Replication is not built yet; the setting is accepted and shown,
+ * replication. Replication is not built yet; the setting is accepted and shown,
  * and takes effect when the cluster data plane copies streams between nodes. */
 export interface StreamCluster {
   /** The components replication copies to other nodes. Absent or empty: the filter of the
    * stream's `link` output. A replica cannot serve what the filter removes. */
   filter?: ComponentFilter;
-  /** The cluster nodes that run the stream (AD-55): on any other node it is kept in the
+  /** The cluster nodes that run the stream: on any other node it is kept in the
    * config but not started. Empty: every node that has it. A stream that a node holds
    * through the shared config can so be limited to the nodes meant to run it. */
   nodes?: string[];
@@ -3953,7 +3952,7 @@ export interface StreamDvr {
   /** Target length of an archived segment in seconds. Segments end at a keyframe, so they
    * can be longer. */
   segment_s?: number;
-  /** Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
+  /** Catch-up from another gammity over the link. With `mode: "proxy"`
    * every catch-up request this archive cannot answer itself is authorised here and
    * relayed from the upstream: with `enabled: false` the stream keeps no archive at all,
    * with `enabled: true` it records and only the ranges it lacks come from the upstream.
@@ -3983,9 +3982,9 @@ export interface StreamEpg {
   xmltv_id?: string | null;
 }
 
-/** Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The
+/** Where the stages of a stream run in a cluster (`streams[].placement`). The
  * controller's scheduler places the ingest stage on one node of the `ingest` group and each
- * DVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on
+ * DVR replica on a node of the DVR group. Without `placement` a stream runs on
  * every node that has it in its config, as without a cluster. */
 export interface StreamPlacement {
   /** The bitrate the scheduler counts for the stream until its job reports a measured one,
@@ -4049,7 +4048,7 @@ export interface StreamTot {
   timezone?: string | null;
 }
 
-/** Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is
+/** Inline transcoding of a stream (`streams[].transcode`): the stream itself is
  * converted. The operator keeps one stream (one id, the same play URLs); the first
  * rendition is what the stream carries, and with two or more renditions its HLS and
  * DASH outputs become ABR ladders. See "Two ways to transcode" in docs/transcoding.md. */
@@ -4077,7 +4076,7 @@ export interface StreamTranscode {
   /** When the transcoder stops, viewers get the stream's slate or fallback video instead
    * of nothing. `auto` sends the stream's fallback (its lowest-priority `image` or
    * looping `file` input), rendered once per rendition in the rendition's codec, size
-   * and bitrate, without the failed worker (AD-75a); `off` lets the stream go down. A
+   * and bitrate, without the failed worker; `off` lets the stream go down. A
    * stream without such an input goes down either way. Default: `auto`. */
   fallback?: TranscodeFallback;
   /** Frame rate for every rendition that does not set its own. */
@@ -4254,7 +4253,7 @@ export interface Tls {
 export type ToneBurst = "a" | "b";
 
 /** What a stream that is transcoded inline sends while its transcoder is down
- * (`streams[].transcode.fallback`, AD-75a). */
+ * (`streams[].transcode.fallback`). */
 export type TranscodeFallback = "auto" | "off";
 
 /** A reusable set of transcoder settings that `transcoders[].profile` points at. */
@@ -4307,7 +4306,7 @@ export interface TranscodeProfile {
 export type TranscodeRecord = "output" | "source";
 
 /** A transcoder: one ffmpeg process that decodes a stream once and encodes all its
- * renditions (AD-34). Each rendition becomes a normal stream through a `transcode`
+ * renditions. Each rendition becomes a normal stream through a `transcode`
  * input. */
 export interface Transcoder {
   /** Default audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
@@ -4348,8 +4347,8 @@ export interface Transcoder {
   /** Open GOPs (software encoders only, not in a ladder that feeds `variants`).
    * Default: closed. */
   open_gop?: boolean | null;
-  /** Where the transcoder runs in a cluster (AD-48): one node of a group that shares
-   * the role `transcode`, chosen by the controller's scheduler (task 15.6). */
+  /** Where the transcoder runs in a cluster: one node of a group that shares
+   * the role `transcode`, chosen by the controller's scheduler. */
   placement?: TranscoderPlacement | null;
   /** Id of a `transcode_profiles[]` entry that supplies every field this transcoder
    * does not set itself. */
@@ -4362,8 +4361,8 @@ export interface Transcoder {
   subtitles?: PassThrough | null;
 }
 
-/** Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and
- * `streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on
+/** Where a transcoder runs in a cluster (`transcoders[].placement` and
+ * `streams[].transcode.placement` of a stream transcoded inline): the whole ladder on
  * one node of `group`. A stream transcoded inline without it runs its worker in the group of
  * `placement.ingest`, with the stream's priority and no zone. */
 export interface TranscoderPlacement {
@@ -4558,7 +4557,7 @@ export type UnicableLetter = "a" | "b";
 /** The satellite position of a Unicable tuner. */
 export type UnicablePosition = number | UnicableLetter;
 
-/** `settings.update`: updates started from the API (AD-73). */
+/** `settings.update`: updates started from the API. */
 export interface UpdateSettings {
   /** Let admins start an update from the API and the dashboard. The service only writes a
    * request; the root helper `gammity-update.service` downloads, verifies and installs the
@@ -4638,7 +4637,7 @@ export interface VideoEncode {
    * allow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.
    * gammity adds the stream specifier (`-bf:v`) and places them after its own options;
    * `-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's
-   * own. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most
+   * own. Options that move keyframes or timestamps are refused: set `gop_s`. At most
    * 32 items of at most 256 printable ASCII characters. */
   extra_args?: string[];
   /** Output frame rate. Default: the source rate. */

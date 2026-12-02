@@ -1,5 +1,5 @@
 //! The cluster (`cluster`): the nodes this gammity works with, how it authenticates them and
-//! how it watches them (AD-44 membership, AD-45, AD-46, AD-47).
+//! how it watches them.
 //!
 //! Without a `cluster` section gammity behaves exactly as a single server. With one, it polls
 //! every other node once a second over listeners with the `cluster` role, signs every
@@ -102,18 +102,18 @@ pub struct Cluster {
     /// member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ClusterGroup>,
-    /// What every node shares through the controller (AD-55, task 15.3): sections and
+    /// What every node shares through the controller: sections and
     /// selectors such as `"softcam"`, `"epg.sources"`, `"settings.failover"`,
     /// `"streams:tag=news"`, `"streams:id=npo-*"` or `"defaults"`. Everything not listed stays
     /// local to the node. A group's `sync` wins for its members, section by section. Absent
     /// here and on every group: nothing is shared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<ClusterSync>,
-    /// The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and
+    /// The scheduler of the controller: how jobs of placed streams and
     /// transcoders are moved between nodes.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub scheduler: SchedulerSettings,
-    /// How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;
+    /// How a node pulls a stream from another node: `http` (default;
     /// HTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It
     /// is the default for every hop; `transport_rules` override it per pair of nodes, groups
     /// or zones. A `gammity` input with its own `transport` other than `auto` wins over both.
@@ -134,17 +134,17 @@ pub struct Cluster {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transport_rules: Vec<TransportRule>,
     /// What a node does with a catch-up (DVR) request for a range its own archive lacks when
-    /// another node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`
+    /// another node's archive holds it: `redirect` (default) answers `302`
     /// to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
     /// that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
     /// Read per request, so a change applies live.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     #[schemars(transform = super::defaults::default_schema::<DvrFallback>)]
     pub dvr_fallback: DvrFallback,
-    /// The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`.
+    /// The balancer: how nodes with the `balancer` role answer `/lb/`.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub balancer: BalancerSettings,
-    /// The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the
+    /// The hot-standby pair: two nodes run every stream warm, and the
     /// outputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP
     /// push, Simulcrypt) send only on the active one. Exclusive with `placement` and with the
     /// `controller` role. Changing it needs a restart.
@@ -155,7 +155,7 @@ pub struct Cluster {
 /// Most `cluster.balancer.zones`.
 pub const MAX_BALANCER_ZONES: usize = 64;
 
-/// How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes
+/// How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes
 /// with the `balancer` role, and the settings are read per request, so a change applies live.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -208,7 +208,7 @@ pub const MAX_STANDBY_PREEMPT_DELAY_MS: u32 = 3_600_000;
 /// Longest allowed `cluster.standby.dead_after_ms`.
 pub const MAX_STANDBY_DEAD_AFTER_MS: u32 = 60_000;
 
-/// The hot-standby pair (`cluster.standby`, AD-56).
+/// The hot-standby pair (`cluster.standby`).
 ///
 /// The two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`
 /// for its peer: when the peer is active it becomes passive; when the peer does not answer
@@ -423,7 +423,7 @@ pub struct Hop {
     pub source: HopSource,
 }
 
-/// The scheduler of the controller (`cluster.scheduler`, AD-49).
+/// The scheduler of the controller (`cluster.scheduler`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulerSettings {
@@ -454,9 +454,9 @@ pub const MAX_DVR_REPLICAS: u32 = 8;
 
 default_value!(dvr_replicas: u32 = 1);
 
-/// Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The
+/// Where the stages of a stream run in a cluster (`streams[].placement`). The
 /// controller's scheduler places the ingest stage on one node of the `ingest` group and each
-/// DVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on
+/// DVR replica on a node of the DVR group. Without `placement` a stream runs on
 /// every node that has it in its config, as without a cluster.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -503,8 +503,8 @@ pub struct DvrPlacement {
     pub replicas: u32,
 }
 
-/// Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and
-/// `streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on
+/// Where a transcoder runs in a cluster (`transcoders[].placement` and
+/// `streams[].transcode.placement` of a stream transcoded inline): the whole ladder on
 /// one node of `group`. A stream transcoded inline without it runs its worker in the group of
 /// `placement.ingest`, with the stream's priority and no zone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -527,7 +527,7 @@ pub struct TranscoderPlacement {
     pub zone: Option<String>,
 }
 
-/// Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):
+/// Where a multiplex runs in a cluster (`multiplexes[].placement`):
 /// the whole multiplex (its multiplexer and every output) on exactly one node of `group`,
 /// chosen by the controller's scheduler and moved when that node fails. A multiplex with a
 /// push output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node
@@ -560,7 +560,7 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
-/// What a cluster or a group shares through the controller (AD-55 as amended).
+/// What a cluster or a group shares through the controller.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterSync {
@@ -602,7 +602,7 @@ impl Cluster {
         self.node(&self.id)
     }
 
-    /// Whether this node is one of a hot-standby pair (`standby`, AD-56).
+    /// Whether this node is one of a hot-standby pair (`standby`).
     #[must_use]
     pub fn is_standby(&self) -> bool {
         self.standby.is_some()
@@ -614,7 +614,7 @@ impl Cluster {
         self.nodes.iter().find(|n| n.id == id)
     }
 
-    /// How `consumer` pulls a stream from `provider` (task 15.13): the most specific
+    /// How `consumer` pulls a stream from `provider`: the most specific
     /// `transport_rules` entry that covers the hop, else `transport`. See [`TransportRule`]
     /// for the precedence.
     #[must_use]
@@ -691,7 +691,7 @@ impl Cluster {
 
     /// The parts that only take effect after a restart of gammity: the node's identity, the
     /// TLS material and the hot-standby pair. The secrets take effect at once (a running
-    /// node derives its keys again, task 18.6).
+    /// node derives its keys again).
     #[must_use]
     pub fn identity_eq(&self, other: &Self) -> bool {
         self.id == other.id && self.tls == other.tls && self.standby == other.standby
@@ -710,7 +710,7 @@ pub struct ClusterTls {
     pub key: String,
 }
 
-/// What a node may do (AD-47). Roles are composable; a small setup gives one node all of
+/// What a node may do. Roles are composable; a small setup gives one node all of
 /// them.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -776,8 +776,8 @@ pub struct ClusterNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
     /// The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
-    /// hex digits, `:` between the bytes allowed). Filled in by joining with a join code
-    /// (task 18.6): the cluster client accepts that certificate from any node even when the
+    /// hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
+    /// the cluster client accepts that certificate from any node even when the
     /// system does not trust it (a self-signed one); a certificate the system trusts is
     /// accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -792,7 +792,7 @@ impl ClusterNode {
     }
 }
 
-/// Declared capacity of a node (AD-47). Every field is optional.
+/// Declared capacity of a node. Every field is optional.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeCapacity {

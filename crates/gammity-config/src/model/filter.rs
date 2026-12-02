@@ -1,4 +1,4 @@
-//! Component filters (task 15L.13): which components of a stream travel down the chain, by
+//! Component filters: which components of a stream travel down the chain, by
 //! type, per output, per link peer, per `gammity` input and mirror rule, and for the cluster.
 //!
 //! One vocabulary for every level: the role selectors of [`PidSelector`] (`video`, `audio`,
@@ -219,7 +219,7 @@ impl ComponentFilter {
 }
 
 /// The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster
-/// replication (task 15.x). Replication is not built yet; the setting is accepted and shown,
+/// replication. Replication is not built yet; the setting is accepted and shown,
 /// and takes effect when the cluster data plane copies streams between nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -228,7 +228,7 @@ pub struct StreamCluster {
     /// stream's `link` output. A replica cannot serve what the filter removes.
     #[serde(default, skip_serializing_if = "ComponentFilter::is_empty")]
     pub filter: ComponentFilter,
-    /// The cluster nodes that run the stream (AD-55): on any other node it is kept in the
+    /// The cluster nodes that run the stream: on any other node it is kept in the
     /// config but not started. Empty: every node that has it. A stream that a node holds
     /// through the shared config can so be limited to the nodes meant to run it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

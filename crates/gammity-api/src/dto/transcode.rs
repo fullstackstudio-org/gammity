@@ -1,4 +1,4 @@
-//! Types of inline stream transcoding in the API (AD-75): the transcoding of a stream at a
+//! Types of inline stream transcoding in the API: the transcoding of a stream at a
 //! glance in its row, its parts in the stream status, `GET /streams/{id}/transcode`, the
 //! kind of a transcoder and whether the separate-streams model is offered.
 

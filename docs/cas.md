@@ -431,7 +431,7 @@ UDP). It scrambles a whole stream or single services of a multiplex.
 - ECM PIDs come from the CA range 0x1F00..0x1FFE of the multiplex: explicit `ecm_pid`s there, automatic ones from
   0x1F00 up, one per service and CA system, never twice. An explicit ECM or EMM PID outside that range is a validation
   error (the PID blocks of the services take the PIDs below), and so is one ECM PID on two services. ECM packets get
-  SI priority in the slots (MUX-AD-5).
+  SI priority in the slots.
 - **EMMs go once per multiplex.** Every CA system with an `emmg` that a service with `scramble.emm` names gets one EMM
   PID and one CA descriptor in the CAT of the multiplex; its EMMs go only into slots that would otherwise carry a
   null packet, within `max_kbps`.

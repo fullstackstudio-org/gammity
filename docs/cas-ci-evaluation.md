@@ -35,8 +35,8 @@ Findings:
 - **Criterion 4 fails.** Both crates build on their own TS and SI crates (`mpeg-ts`, `dvb-si`, `broadcast-common`):
   a second packet and table layer in the binary next to `gammity-ts`, and the `ca_pmt` builder takes their PMT type,
   not our raw sections. The runtime brings its own poll loop and hot-plug notifications; our adapter tasks, the
-  `CaHook` of DVB-AD-10 and the status model would sit beside it instead of driving it. This is the reason the CAS
-  design builds protocols itself (CAS-AD-2).
+  `CaHook` and the status model would sit beside it instead of driving it. This is the reason the CAS
+  design builds protocols itself.
 - **Criterion 3 fails for now.** About 30 releases in five months, with breaking version bumps every few weeks; a pin
   would need a full re-review at almost every update. Together with three support crates the code to read is several
   times the size of what gammity needs.

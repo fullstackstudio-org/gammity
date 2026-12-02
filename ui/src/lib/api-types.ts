@@ -423,7 +423,7 @@ export interface ApiError {
   message: string;
 }
 
-/** `GET /system/update` `api`: updates started from the API and the dashboard (AD-73). */
+/** `GET /system/update` `api`: updates started from the API and the dashboard. */
 export interface ApiUpdateInfo {
   /** `settings.update.api`. */
   enabled: boolean;
@@ -435,9 +435,9 @@ export interface ApiUpdateInfo {
   run?: UpdateStatusFile | null;
 }
 
-/** An assignment table (task 15.6): `(term, generation)` orders tables; in
+/** An assignment table: `(term, generation)` orders tables; in
  * `controller_table` also how long ago the controller last heard from each node (the nodes
- * fence their exclusive jobs with it, AD-49). */
+ * fence their exclusive jobs with it). */
 export interface AssignmentsRef {
   /** The generation of the table. */
   generation?: number;
@@ -541,7 +541,7 @@ export interface AuthOptions {
   remember_days: number;
 }
 
-/** Whether AV1 can be muxed into MPEG-TS (AD-64). */
+/** Whether AV1 can be muxed into MPEG-TS. */
 export interface Av1TsMux {
   /** Why it is unsupported or untested. */
   detail?: string | null;
@@ -718,7 +718,7 @@ export interface CaptureDevices {
   warnings: string[];
 }
 
-/** The state and figures of a `capture` input (AD-74): the device, what it negotiated and how
+/** The state and figures of a `capture` input: the device, what it negotiated and how
  * the worker is doing. */
 export interface CaptureInfo {
   /** The negotiated audio format. */
@@ -838,7 +838,7 @@ export interface ChangePasswordRequest {
 export interface ChangePlan {
   /** The short revision the plan was computed against (for a write: the revision before it). */
   base_revision: string;
-  /** What the change means for the shared config of the cluster (task 15.3); absent on a
+  /** What the change means for the shared config of the cluster; absent on a
    * node that shares no config. */
   cluster?: PlanCluster | null;
   /** What happens, most severe first. */
@@ -900,7 +900,7 @@ export type ClientMessage = {
   type: "ping";
 };
 
-/** `GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the
+/** `GET /api/v1/cluster/balancer`: how the balancer of this node weighs the
  * delivery nodes now, its counters and the last decisions. */
 export interface ClusterBalancer {
   /** Redirects counted per target node (`none` when nothing could serve) and reason. */
@@ -963,7 +963,7 @@ export interface ClusterBalancerSample {
   reason: string;
 }
 
-/** `GET /api/v1/cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster,
+/** `GET /api/v1/cluster/dvr`: per stream with an archive anywhere in the cluster,
  * what every node holds and how the copies stand, from this node's own table and the range
  * tables fetched from the others (never a request to a peer). */
 export interface ClusterDvr {
@@ -1077,7 +1077,7 @@ export interface ClusterJobView {
   subject: string;
 }
 
-/** `GET /api/v1/cluster/jobs` (task 15.6): the jobs of the placed streams and transcoders
+/** `GET /api/v1/cluster/jobs`: the jobs of the placed streams and transcoders
  * and where they run, from the assignment table this node has (the controller's own, else
  * the last one fetched from it). */
 export interface ClusterJobs {
@@ -1099,7 +1099,7 @@ export interface ClusterJobs {
   term: number;
 }
 
-/** What the `cluster` WebSocket topic carries (task 15.14, AD-58): the answers of
+/** What the `cluster` WebSocket topic carries: the answers of
  * `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so
  * the dashboard updates every view from one "latest wins" state. */
 export interface ClusterLive {
@@ -1173,7 +1173,7 @@ export interface ClusterNodeView {
 
 /** Answer of `GET /api/v1/cluster`. */
 export interface ClusterOverview {
-  /** The controller election as this node sees it (task 15.2). */
+  /** The controller election as this node sees it. */
   controller?: ControllerView | null;
   /** Whether this node has a `cluster` section. */
   enabled: boolean;
@@ -1185,13 +1185,13 @@ export interface ClusterOverview {
   nodes: ClusterNodeView[];
   /** Cluster protocol version of this node. */
   protocol: string;
-  /** The hot-standby pair (task 15.12), when `cluster.standby` is set. */
+  /** The hot-standby pair, when `cluster.standby` is set. */
   standby?: StandbyView | null;
   /** Nodes per state. */
   states: StateCount[];
 }
 
-/** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
+/** What a node may do. Roles are composable; a small setup gives one node all of
  * them. */
 export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
 
@@ -1433,7 +1433,7 @@ export interface CreateUserRequest {
   role: Role;
 }
 
-/** Where a derived stream or part comes from (AD-72 point 7). */
+/** Where a derived stream or part comes from. */
 export interface DerivedOrigin {
   /** What derived it: `link` (the gammity link). */
   origin: string;
@@ -2398,7 +2398,7 @@ export interface GpuDevice {
   vendor: GpuVendor;
 }
 
-/** One GPU of a node: its limits, what is reserved on it and what it can run (task 15.8). */
+/** One GPU of a node: its limits, what is reserved on it and what it can run. */
 export interface GpuReport {
   /** Source codecs it decodes on the device. */
   decoders?: string[];
@@ -2583,7 +2583,7 @@ export interface InputInfo {
   adapter?: string | null;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
-  /** The device state of a `capture` input (AD-74). */
+  /** The device state of a `capture` input. */
   capture?: CaptureInfo | null;
   /** Descrambling of this input, when it has `descramble`. */
   descramble?: DescrambleInfo | null;
@@ -2651,7 +2651,7 @@ export interface JobGpu {
   memory_mb?: number;
 }
 
-/** A job a node runs: one assigned to it by the controller's table (task 15.6). */
+/** A job a node runs: one assigned to it by the controller's table. */
 export interface JobReport {
   /** A transcode job: the CPU cores its worker takes right now. */
   cpu_cores?: number | null;
@@ -2793,7 +2793,7 @@ export interface LinkEpgBlock {
   tot_in_ts?: boolean;
 }
 
-/** What the publisher removes from the transport stream it sends this peer (task 15L.13): the
+/** What the publisher removes from the transport stream it sends this peer: the
  * filter of the stream's `link` output and the peer's own, by type. It applies to the live
  * transport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered. */
 export interface LinkFilterBlock {
@@ -2842,7 +2842,7 @@ export interface LinkInputView {
   bitrate_bps?: number;
   /** Bytes received. */
   bytes: number;
-  /** The provider is another node of this server's cluster (a stage hop; task 15.4). */
+  /** The provider is another node of this server's cluster (a stage hop). */
   cluster_hop?: boolean;
   /** The generation of the descriptor of the stream at the provider when the pull started. */
   generation?: number | null;
@@ -2931,7 +2931,7 @@ export interface LinkPeerView {
   /** Most concurrent TS pulls. */
   max_streams: number;
   /** A key rotation is under way: the peer's key before it is still accepted until the
-   * peer signs with the new one (task 18.6). */
+   * peer signs with the new one. */
   rotating?: boolean;
   /** Its running pulls. */
   sessions: number;
@@ -3153,7 +3153,7 @@ export interface LinkUpstreamView {
   /** The upstream's clock minus this server's, in milliseconds (from `hello`). */
   clock_skew_ms?: number | null;
   /** The upstream is another node of this server's cluster (implicit, keys from the
-   * cluster secret; task 15.4). */
+   * cluster secret). */
   cluster_node?: boolean;
   /** Descriptor requests since the start. */
   descriptor_fetches: number;
@@ -3172,7 +3172,7 @@ export interface LinkUpstreamView {
   /** The link id requests are signed to. */
   publisher: string;
   /** A key rotation is under way: the key before it is kept until the upstream confirmed
-   * the new one (task 18.6). */
+   * the new one. */
   rotating?: boolean;
   /** What the upstream lets this server read. */
   share: string[];
@@ -3769,7 +3769,7 @@ export interface NodeLoad {
   streams_onair?: number;
 }
 
-/** An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or
+/** An amount per resource, as capacity or as usage. Absent values are unknown or
  * unlimited. */
 export interface NodeResources {
   /** CPU cores. */
@@ -3777,7 +3777,7 @@ export interface NodeResources {
   /** Archive space, GB (capacity: the declared limit or the free space; usage: the space
    * the archive takes). */
   dvr_gb?: number | null;
-  /** GPUs, with their limits, what is reserved on them and what they can run (task 15.8).
+  /** GPUs, with their limits, what is reserved on them and what they can run.
    * Only in `capacity`; `usage.gpus` stays empty. */
   gpus?: GpuReport[];
   /** Incoming bandwidth, Mbit/s. */
@@ -3786,21 +3786,21 @@ export interface NodeResources {
   mbps_out?: number | null;
   /** Viewer sessions. */
   sessions?: number | null;
-  /** What this node's ffmpeg can do and the cores its transcoders take (task 15.8). */
+  /** What this node's ffmpeg can do and the cores its transcoders take. */
   transcode?: TranscodeReport | null;
   /** Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
    * enabled streams use). */
   tuners?: string[];
 }
 
-/** State of a node as seen from this node (AD-46). */
+/** State of a node as seen from this node. */
 export type NodeState = "up" | "suspect" | "down" | "draining" | "incompatible" | "unauthorized";
 
 /** The status document of a node (`GET /cluster/v1/status`), polled by every other node once
  * a second. Small by design: the catalogue and the DVR ranges are fetched separately and
  * only when their generation changed. */
 export interface NodeStatus {
-  /** The assignment table the node's `jobs` were read from (task 15.6), from the same
+  /** The assignment table the node's `jobs` were read from, from the same
    * snapshot. */
   assignments?: AssignmentsRef | null;
   /** Capacity per resource: declared in the config or probed. */
@@ -3836,7 +3836,7 @@ export interface NodeStatus {
   protocol?: string;
   /** Roles of the node (from its config). */
   roles?: ClusterRole[];
-  /** The shared config of the cluster on this node (task 15.3). */
+  /** The shared config of the cluster on this node. */
   shared?: SharedSync;
   /** Seconds since the node started. */
   uptime_s?: number;
@@ -3962,7 +3962,7 @@ export interface OutputInfo {
   encryption?: OutputEncryption | null;
   /** Times the output task failed. */
   failures: number;
-  /** For a push output of a placed stream in a cluster (task 15.7): whether its send gate
+  /** For a push output of a placed stream in a cluster: whether its send gate
    * is open (`true`) or closed (`false`: the node's fence or table holds it, it sends
    * nothing). Absent for every other output. */
   gate_open?: boolean | null;
@@ -4722,7 +4722,7 @@ export interface ScrambleCasInfo {
 }
 
 /** The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex
- * service (`scramble` in the service rows). Counters, states and PIDs only (CAS-AD-10). */
+ * service (`scramble` in the service rows). Counters, states and PIDs only. */
 export interface ScrambleInfo {
   /** The CA systems. */
   cas: ScrambleCasInfo[];
@@ -5175,7 +5175,7 @@ export interface SharedRev {
   term: number;
 }
 
-/** The shared config of the cluster as one node has it (AD-55, task 15.3). */
+/** The shared config of the cluster as one node has it. */
 export interface SharedSync {
   /** The revision this node applied last. */
   applied?: SharedRev | null;
@@ -5275,7 +5275,7 @@ export interface SoftcamUser {
 }
 
 /** `GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity
- * servers, the other nodes of its cluster and its link upstreams together (task 15.4), for
+ * servers, the other nodes of its cluster and its link upstreams together, for
  * the new-stream wizard. Names streams and providers only: no URL, address or key. */
 export interface SourceCatalogue {
   /** The kind of source (`gammity`). */
@@ -5402,10 +5402,10 @@ export interface StandbyPeerView {
   up: boolean;
 }
 
-/** The role of a node of a hot-standby pair (AD-56). */
+/** The role of a node of a hot-standby pair. */
 export type StandbyRole = "init" | "active" | "passive";
 
-/** `GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it (task 15.12). */
+/** `GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it. */
 export interface StandbyView {
   /** `cluster.standby.dead_after_ms`. */
   dead_after_ms: number;
@@ -6071,7 +6071,7 @@ export interface TotInfo {
   descriptors: DescriptorInfo[];
 }
 
-/** The transcoding part of a node's status (AD-48, task 15.8): the capability set of the
+/** The transcoding part of a node's status: the capability set of the
  * probe, as the scheduler constrains placement with it, and the software cores in use. */
 export interface TranscodeReport {
   /** In `usage`: the CPU cores the transcoder workers take (software renditions by
@@ -6085,13 +6085,13 @@ export interface TranscodeReport {
   filters?: string[];
 }
 
-/** `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6). */
+/** `GET /transcoding/capabilities`: the cached probe plus the live GPU table. */
 export interface TranscodingCapabilities {
   /** AV1 in MPEG-TS. */
   av1_ts: Av1TsMux;
   /** Decoders, as `ffmpeg -decoders` lists them. */
   decoders: CodecEntry[];
-  /** Decode and filter tests per device (task 13.5). */
+  /** Decode and filter tests per device. */
   device_tests?: DeviceTest[];
   /** GPUs. */
   devices: GpuDevice[];
@@ -6413,7 +6413,7 @@ export interface VideoFormat {
 /** Data of a successful `PUT /config`. */
 export interface WriteResult {
   /** Secrets the server generated because the body left them out (a new link peer
-   * without `key`, a new cluster section without `secret`; task 18.6): shown in this
+   * without `key`, a new cluster section without `secret`): shown in this
    * answer only, never again by a GET. */
   generated?: GeneratedSecret[];
   /** The new short revision. */

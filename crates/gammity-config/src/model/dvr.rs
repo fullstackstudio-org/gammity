@@ -1,5 +1,5 @@
-//! DVR: the per-stream archive of the outgoing transport stream (`streams[].dvr`, AD-16) and
-//! the settings shared by all archives (`settings.dvr`, AD-18).
+//! DVR: the per-stream archive of the outgoing transport stream (`streams[].dvr`) and
+//! the settings shared by all archives (`settings.dvr`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,7 @@ pub struct StreamDvr {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(extend("default" = false))]
     pub allow_clear: bool,
-    /// Catch-up from another gammity over the link (AD-72 point 7). With `mode: "proxy"`
+    /// Catch-up from another gammity over the link. With `mode: "proxy"`
     /// every catch-up request this archive cannot answer itself is authorised here and
     /// relayed from the upstream: with `enabled: false` the stream keeps no archive at all,
     /// with `enabled: true` it records and only the ranges it lacks come from the upstream.
@@ -199,7 +199,7 @@ impl StreamDvr {
 
     /// Whether catch-up of a range the local archive lacks is relayed from a link upstream:
     /// in `proxy` mode, and in `repair` mode until the repair filled the range (the range
-    /// fallback of AD-72 point 7).
+    /// fallback).
     #[must_use]
     pub fn falls_back(&self) -> bool {
         self.proxies() || self.repairs()

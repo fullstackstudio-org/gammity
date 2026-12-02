@@ -177,7 +177,7 @@ Playlists:
 - Ranges snap outward to segment boundaries: the segment that contains `from` is the first one listed.
 - `EXT-X-MEDIA-SEQUENCE` is the archive sequence number of the first listed segment. Archive numbers never restart,
   so the sequence of a sliding playlist only grows. After every outage and every pause while the stream was off air
-  the numbers jump by the length of the hole in seconds (AD-17's reservation), which leaves room for a gap repair
+  the numbers jump by the length of the hole in seconds (the numbers are reserved for it), which leaves room for a gap repair
   (`sync.mode: "repair"`) to fill the hole later.
 - `EXT-X-PROGRAM-DATE-TIME` is on the first segment and after every discontinuity: players and tools can map every
   segment to wall-clock time.
@@ -316,7 +316,7 @@ and a browser `<video>` with the `?faststart=1` export.
 
 ### DRM and the archive
 
-When an output of a stream encrypts with `drm` (AD-67), the archive keeps that promise:
+When an output of a stream encrypts with `drm`, the archive keeps that promise:
 
 - The DASH forms are encrypted with the `drm` block of the stream's `dash` output, the HLS-fMP4 forms with that of its
   `hls` output with `container: "fmp4"`: the same key provider, scheme, systems and rotation (a `cenc` DASH and a `cbcs`

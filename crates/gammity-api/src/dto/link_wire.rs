@@ -1,4 +1,4 @@
-//! What a link peer reads (AD-72 points 4 and 5, task 15L.3): the wire types of
+//! What a link peer reads: the wire types of
 //! `GET /link/v1/streams/{id}`, `/catalogue` and `/watch`.
 //!
 //! They are built field by field from runtime state (see `link::descriptor`), never from a
@@ -54,7 +54,7 @@ pub struct LinkDescriptor {
     pub filter: Option<LinkFilterBlock>,
 }
 
-/// What the publisher removes from the transport stream it sends this peer (task 15L.13): the
+/// What the publisher removes from the transport stream it sends this peer: the
 /// filter of the stream's `link` output and the peer's own, by type. It applies to the live
 /// transport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
