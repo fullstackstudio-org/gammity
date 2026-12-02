@@ -939,7 +939,8 @@ Any dashboard role. One transcoder: `id`, `source`, `stream` (only for the trans
 transcoded itself, `streams[].transcode`: that stream's id), `enabled`, `state` (`idle`, `queued`, `starting`, `running`,
 `backoff`, `failed`, `unavailable`, `disabled`), `reason`, `since_ms`, `pid`, `started_ms`, `restarts`, `retry_at_ms`,
 `progress` (`frame`, `fps`, `speed`, `bitrate_kbps`, `drop_frames`, `dup_frames`, `at_ms`), `renditions` (`id`,
-`subscribers`, `chunks`, `bytes`, `dropped_bytes`, `last_output_ms`, `encoder`, `notes`), `stats` (`starts`,
+`subscribers`, `chunks`, `bytes`, `dropped_bytes`, `last_output_ms`, `encoder`, `notes`, and for a stream that is
+transcoded itself `fallback`: `state` `waiting`, `rendering`, `ready` or `failed`, with `error`), `stats` (`starts`,
 `failures`, `stdin_stalls`, `output_stalls`, `input_chunks`, `input_bytes`, `input_lagged`, `input_dropped`,
 `panics`, `timeline_jumps`), `command` (the ffmpeg arguments), `notes`, the pipeline of the running or last command
 (`hw`: `none` or `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decoder`; `sw_hops`: one line per copy through system

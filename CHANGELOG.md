@@ -20,6 +20,10 @@ All notable changes to gammity are documented in this file. The format is based 
   transcoding on or off continues the same archive; its EIT is collected from the input in front of the transcoder
   and generated on every rendition; DRM content ids and key server URLs of every rendition use the stream id, so the
   whole ladder asks for the keys of the stream. `GET /transcoders/{id}` of such a transcoder names its `stream`.
+- While the transcoder of such a stream is down, every rendition sends the stream's fallback (its lowest-priority
+  `image` or looping `file` input) instead of going off air: `transcode.fallback` (`auto` by default, or `off`).
+  The fallback is rendered once per rendition in the rendition's codec, size and bitrate, independently of the failed
+  worker, cached in `<data_dir>/fallback/`, and the renditions return to the worker when it is back.
 
 ### Fixed
 

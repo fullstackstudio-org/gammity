@@ -29,8 +29,9 @@ use std::sync::Arc;
 
 use crate::ids::is_valid_id;
 use crate::model::{
-    Config, Input, Output, Processing, Stream, StreamCluster, StreamTranscode, TranscodeInput,
-    TranscodeRecord, Transcoder, TranscoderPlacement,
+    Config, FallbackInput, FallbackSource, Input, Output, Processing, Stream, StreamCluster,
+    StreamTranscode, TranscodeFallback, TranscodeInput, TranscodeRecord, Transcoder,
+    TranscoderPlacement, Video,
 };
 
 /// The separator between a stream id and the part of an inline stream.
@@ -43,6 +44,8 @@ pub const TRANSCODE: &str = "transcode";
 pub const RESERVED_RENDITIONS: [&str; 3] = [SOURCE, TRANSCODE, "all"];
 /// The id of the internal input of a rendition stream.
 pub const INPUT_ID: &str = "transcode";
+/// The id of the internal fallback input of a rendition stream (AD-75a).
+pub const FALLBACK_INPUT_ID: &str = "fallback";
 
 /// The internal id of part `part` of stream `parent`: `<parent>~<part>`.
 #[must_use]
@@ -632,6 +635,29 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
         })
         .collect();
 
+    // The fallback of every encoded rendition (AD-75a), rendered without the worker: the
+    // stream's own fallback input, after the rendition in priority.
+    if let Some(source) = fallback_source(s, t) {
+        let encoded = t.effective_renditions(config);
+        for (rid, r, _) in &mut renditions {
+            let copies_video = encoded
+                .iter()
+                .find(|x| &x.id == rid)
+                .is_some_and(|x| matches!(x.video, Video::Copy(_)));
+            if copies_video {
+                continue;
+            }
+            r.inputs.push(Input::Fallback(FallbackInput {
+                id: FALLBACK_INPUT_ID.to_owned(),
+                enabled: true,
+                priority: Some(2),
+                transcoder: transcoder_id.clone(),
+                rendition: rid.clone(),
+                source: source.clone(),
+            }));
+        }
+    }
+
     // The outputs, by `rendition`.
     let ladder = renditions.len() >= 2;
     let member_ids: Vec<String> = renditions
@@ -719,6 +745,32 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
         renditions,
         placement_defaulted,
     }
+}
+
+/// The fallback of stream `s` (AD-75a): with `transcode.fallback: "auto"`, its enabled `image`
+/// or looping `file` input with the lowest priority (the highest number; the position counts
+/// where no priority is set, a later input wins a tie).
+fn fallback_source(s: &Stream, t: &StreamTranscode) -> Option<FallbackSource> {
+    if t.fallback == TranscodeFallback::Off {
+        return None;
+    }
+    s.inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.enabled())
+        .filter_map(|(n, i)| {
+            let source = match i {
+                Input::Image(img) => FallbackSource::Image(img.clone()),
+                Input::File(f) if f.looped => FallbackSource::File(f.clone()),
+                _ => return None,
+            };
+            let priority = i
+                .priority()
+                .unwrap_or_else(|| u32::try_from(n + 1).unwrap_or(u32::MAX));
+            Some(((priority, n), source))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, source)| source)
 }
 
 /// The copy of a ladder output on a member rendition stream: same id and settings, no

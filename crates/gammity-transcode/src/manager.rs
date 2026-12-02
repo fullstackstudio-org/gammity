@@ -188,6 +188,8 @@ pub struct ManagerOptions {
     pub gpus: Option<GpuManager>,
     /// How often the GPU usage is read (`None`: never).
     pub gpu_poll: Option<Duration>,
+    /// Runs the ffmpeg commands that render the fallbacks of inline streams (AD-75a).
+    pub fallback_runner: Arc<dyn crate::fallback::FallbackRunner>,
 }
 
 impl ManagerOptions {
@@ -203,6 +205,7 @@ impl ManagerOptions {
             capabilities: None,
             gpus: None,
             gpu_poll: Some(crate::gpu::POLL_INTERVAL),
+            fallback_runner: Arc::new(crate::fallback::FfmpegRunner),
         }
     }
 }
@@ -582,6 +585,8 @@ struct Inner {
     seq: AtomicU64,
     /// The capture devices the running workers hold (AD-74).
     locks: DeviceLocks,
+    /// The fallbacks of the renditions of inline streams (AD-75a).
+    fallback: crate::fallback::FallbackRenderer,
     cancel: CancellationToken,
 }
 
@@ -630,6 +635,12 @@ impl TranscoderManager {
     /// A manager with no transcoders.
     #[must_use]
     pub fn new(options: ManagerOptions) -> Self {
+        let cancel = CancellationToken::new();
+        let fallback = crate::fallback::FallbackRenderer::new(
+            options.fallback_runner,
+            options.tracker.clone(),
+            cancel.child_token(),
+        );
         Self {
             inner: Arc::new(Inner {
                 launcher: options.launcher,
@@ -656,9 +667,16 @@ impl TranscoderManager {
                 cleaned: Mutex::new(Vec::new()),
                 seq: AtomicU64::new(0),
                 locks: DeviceLocks::default(),
-                cancel: CancellationToken::new(),
+                fallback,
+                cancel,
             }),
         }
+    }
+
+    /// The rendered fallback loop of `rendition` of `transcoder` (AD-75a), when it is ready.
+    #[must_use]
+    pub fn fallback_file(&self, transcoder: &str, rendition: &str) -> Option<PathBuf> {
+        self.inner.fallback.file(transcoder, rendition)
     }
 
     /// The GPU table: devices, limits, sessions, usage and degraded marks.
@@ -836,6 +854,20 @@ impl TranscoderManager {
                 self.inner.cancel.child_token(),
             ));
         }
+        // The fallbacks of the renditions of inline streams (AD-75a).
+        self.inner.fallback.configure(
+            config
+                .streams
+                .iter()
+                .flat_map(|s| s.inputs.iter())
+                .filter_map(|i| match i {
+                    Input::Fallback(f) if f.enabled => {
+                        Some((f.transcoder.clone(), f.rendition.clone(), f.source.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
         let mut entries = self.inner.entries();
         let mut keep = Vec::new();
         // The transcoders of the config, and one per capture input (AD-74): a capture input is
@@ -1059,7 +1091,7 @@ impl TranscoderManager {
             .entries()
             .get(id)
             .map(|e| Arc::clone(&e.shared))?;
-        Some(status_of(&shared))
+        Some(status_of(&shared, &self.inner.fallback))
     }
 
     /// The status of every transcoder, by id.
@@ -1071,7 +1103,10 @@ impl TranscoderManager {
             .values()
             .map(|e| Arc::clone(&e.shared))
             .collect();
-        let mut out: Vec<TranscoderStatus> = shared.iter().map(|s| status_of(s)).collect();
+        let mut out: Vec<TranscoderStatus> = shared
+            .iter()
+            .map(|s| status_of(s, &self.inner.fallback))
+            .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
         out
     }
@@ -1146,7 +1181,7 @@ fn owning_stream(id: &str) -> Option<String> {
         .map(|(stream, _)| stream.to_owned())
 }
 
-fn status_of(shared: &Shared) -> TranscoderStatus {
+fn status_of(shared: &Shared, fallback: &crate::fallback::FallbackRenderer) -> TranscoderStatus {
     let desired = shared.desired.load_full();
     let cell = shared.status.lock();
     let renditions = shared
@@ -1165,6 +1200,7 @@ fn status_of(shared: &Shared) -> TranscoderStatus {
                 last_output_ms: (last > 0).then_some(last),
                 encoder: info.and_then(|(_, e, _)| e.clone()),
                 notes: info.map(|(.., n)| n.clone()).unwrap_or_default(),
+                fallback: fallback.status(&shared.id, &r.id),
             }
         })
         .collect();
@@ -1689,6 +1725,18 @@ async fn attempt(
         Ok(cmd) => cmd,
         Err(e) => return Outcome::Permanent(format!("cannot build the ffmpeg command: {e}")),
     };
+    // The layout of the source is known now: the fallbacks follow it (AD-75a, background).
+    if inner.fallback.has_fallback(&shared.id) {
+        inner
+            .fallback
+            .worker_built(&crate::fallback::RenderContext {
+                transcoder: resolved,
+                capabilities: &caps,
+                facts: &facts,
+                program: &program,
+                data_dir: &want.settings.data_dir,
+            });
+    }
 
     // Start pacing: wait for a start on the devices of the pipeline (the CPU without one).
     let devices: Vec<String> = cmd

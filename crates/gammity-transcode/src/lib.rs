@@ -13,6 +13,7 @@
 
 pub mod capture;
 pub mod command;
+pub mod fallback;
 pub mod gpu;
 pub mod manager;
 mod mark;

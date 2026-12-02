@@ -71,11 +71,11 @@ pub use epg::{
 };
 pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
 pub use input::{
-    CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FileInput, FilePace,
-    GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant,
-    HlsVariantName, HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput,
-    RtspTracks, RtspTransport, SrtInput, SrtMode, StableMode, StableRefill, StreamInput,
-    TranscodeInput, UdpInput, inline_upstream_id,
+    CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,
+    FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput,
+    HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput, Input,
+    RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode, StableMode,
+    StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
     Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams,
@@ -126,8 +126,8 @@ pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
     Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition, Resize,
-    StreamTranscode, TranscodeProfile, TranscodeRecord, Transcoder, TranscodingSettings, Video,
-    VideoCodec, VideoEncode,
+    StreamTranscode, TranscodeFallback, TranscodeProfile, TranscodeRecord, Transcoder,
+    TranscodingSettings, Video, VideoCodec, VideoEncode,
 };
 pub use ui::{UiConfig, UiServer};
 

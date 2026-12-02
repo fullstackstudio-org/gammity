@@ -145,3 +145,54 @@ impl SourceLookup for EngineSources {
         }
     }
 }
+
+/// The source of the internal `fallback` input of a rendition stream (AD-75a): the loop the
+/// manager rendered for the rendition, played as a loop on a continuous timeline. While the loop is not
+/// rendered (yet, or the render failed) the source fails and is retried with the usual
+/// backoff, so the stream simply has no fallback meanwhile.
+#[derive(Debug)]
+pub struct FallbackFactory {
+    manager: gammity_transcode::TranscoderManager,
+    transcoder: String,
+    rendition: String,
+    key: gammity_core::SourceKey,
+}
+
+impl FallbackFactory {
+    /// The fallback of `rendition` of `transcoder`.
+    #[must_use]
+    pub fn new(
+        manager: &gammity_transcode::TranscoderManager,
+        transcoder: &str,
+        rendition: &str,
+    ) -> Self {
+        Self {
+            manager: manager.clone(),
+            transcoder: transcoder.to_owned(),
+            rendition: rendition.to_owned(),
+            key: gammity_core::SourceKey::public(format!("fallback://{transcoder}/{rendition}")),
+        }
+    }
+}
+
+impl gammity_core::SourceFactory for FallbackFactory {
+    fn key(&self) -> gammity_core::SourceKey {
+        self.key.clone()
+    }
+
+    fn create(&self) -> Result<Box<dyn gammity_core::Source>, gammity_core::SourceError> {
+        let Some(path) = self
+            .manager
+            .fallback_file(&self.transcoder, &self.rendition)
+        else {
+            return Err(gammity_core::SourceError::Other(
+                "the fallback is not rendered (yet)".to_owned(),
+            ));
+        };
+        // A continuous timeline across the wraps of the loop, as the image input plays.
+        gammity_core::SourceFactory::create(&gammity_input::LoopFileFactory::new(
+            &path,
+            self.key.clone(),
+        ))
+    }
+}

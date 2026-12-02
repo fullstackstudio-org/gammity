@@ -925,7 +925,27 @@ transcode_params! {
         /// `placement.ingest`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub placement: Option<super::TranscoderPlacement>,
+        /// What viewers get while the transcoder is down (AD-75a): `auto` sends the stream's
+        /// fallback (its lowest-priority `image` or looping `file` input), rendered once per
+        /// rendition in the rendition's codec, size and bitrate, without the failed worker;
+        /// `off` lets the stream go down. A stream without such an input goes down either
+        /// way. Default: `auto`.
+        #[serde(default, skip_serializing_if = "d::is_default")]
+        #[schemars(extend("default" = "auto"))]
+        pub fallback: TranscodeFallback,
     }
+}
+
+/// What a stream that is transcoded inline sends while its transcoder is down
+/// (`streams[].transcode.fallback`, AD-75a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscodeFallback {
+    /// The stream's fallback input, rendered per rendition independently of the worker.
+    #[default]
+    Auto,
+    /// Nothing: the stream goes down until the worker is back.
+    Off,
 }
 
 impl StreamTranscode {

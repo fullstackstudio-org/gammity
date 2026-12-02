@@ -235,6 +235,10 @@ pub struct RenditionStatus {
     pub encoder: Option<String>,
     /// What the command builder left out or could not do for this rendition.
     pub notes: Vec<String>,
+    /// The fallback of a rendition of an inline stream (AD-75a): what plays while the worker
+    /// is down. Absent when the rendition has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<crate::fallback::FallbackStatus>,
 }
 
 /// Counters of a transcoder as the API shows them.

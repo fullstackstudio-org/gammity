@@ -211,6 +211,56 @@ impl Source for ImageSource {
     }
 }
 
+/// Plays a transport stream file that was rendered as a loop (the fallback of a rendition of
+/// an inline stream, AD-75a) on the continuous timeline of the image input: every pass moves
+/// the timestamps on by the loop period, so a wrap is no discontinuity.
+#[derive(Debug, Clone)]
+pub struct LoopFileFactory {
+    path: std::path::PathBuf,
+    key: SourceKey,
+    stats: Arc<ImageStats>,
+}
+
+impl LoopFileFactory {
+    /// A loop of the file at `path`, shared under `key`.
+    #[must_use]
+    pub fn new(path: &Path, key: SourceKey) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            key,
+            stats: Arc::new(ImageStats::default()),
+        }
+    }
+}
+
+impl SourceFactory for LoopFileFactory {
+    fn key(&self) -> SourceKey {
+        self.key.clone()
+    }
+
+    fn create(&self) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(LoopFileSource {
+            factory: self.clone(),
+        }))
+    }
+}
+
+struct LoopFileSource {
+    factory: LoopFileFactory,
+}
+
+#[async_trait]
+impl Source for LoopFileSource {
+    async fn run(self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+        ctx.set_status(SourceStatus::Connecting);
+        let data = tokio::fs::read(&self.factory.path).await?;
+        let rendered = RenderedLoop::from_ts(&Bytes::from(data)).map_err(SourceError::Other)?;
+        ctx.set_status(SourceStatus::Running);
+        play(&rendered, &ctx, &self.factory.stats).await;
+        Ok(())
+    }
+}
+
 // ---- rendering --------------------------------------------------------------------------
 
 /// Finds the `ffmpeg` executable: a configured path, a configured name in `PATH`, or `ffmpeg`.

@@ -598,6 +598,26 @@ Measured before this task (same e2e): the worker restarted twice per failover (o
 rendition lost the main's second audio track while on the fallback (its PMT changed) and its HLS playlist answered
 "stream is starting" for a moment after the return.
 
+### While the transcoder is down (`transcode.fallback`)
+
+A fallback on the input side only helps while ffmpeg runs. For a stream that is transcoded itself
+(`streams[].transcode`) gammity also covers the worker: with `transcode.fallback: "auto"` (the default) the stream's
+fallback, its lowest-priority `image` or looping `file` input, is rendered once per rendition, without the live
+worker, in that rendition's codec, picture size, GOP, PIDs and bitrate. When ffmpeg dies, every rendition fails over
+to its rendered loop with the normal failover (the timeline and the continuity counters continue, the HLS and DASH
+ladders keep playing) and returns to the worker when it delivers again. `"off"`, or a stream without such an input,
+lets the stream go down while the worker is down; `transcoder_down` is raised either way.
+
+- The render runs in the background after the first start of the worker (it needs the source's track layout), one at
+  a time and in software (`libx264`/`libx265`: same codec as the rendition, not necessarily the same encoder). It
+  never delays the worker or the stream. A loop is a whole number of GOPs and at least 10 s long; the audio is
+  silence on every audio track of the source; logos and burn-ins are not drawn on it. A rendition with
+  `video: "copy"` has no fallback.
+- The loops are cached in `<data_dir>/fallback/` (at most 64 files), named by a hash of the source file, the
+  rendition and transcoder settings and the source layout, so a change renders again.
+- `GET /transcoders/{id}` shows per rendition `fallback.state` (`waiting` until the worker has run once,
+  `rendering`, `ready`, `failed` with `error`). A failed render leaves the rendition without a fallback.
+
 ## GPU manager (task 13.6)
 
 > **Untested on real hardware.** Placement, accounting, the CPU fallback per rendition and the reaction to device
