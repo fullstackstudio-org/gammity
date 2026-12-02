@@ -73,13 +73,19 @@ test('known clients: the sessions list names the machine, filters on it and foll
   try {
     await login(page, 'operator');
     await page.goto('/#/sessions');
-    const rows = page.locator('tbody tr').filter({ hasText: 'Demo channel' });
-    await expect(page.getByRole('columnheader', { name: 'Client' })).toBeVisible();
+    const rows = page.locator('tbody tr.row').filter({ hasText: 'Demo channel' });
+    const group = (name: string) => page.locator('tr.grp').filter({ hasText: name });
     await expect(rows).toHaveCount(1, { timeout: 20_000 });
-    // The Client column shows the known name; the address stays in its own column.
-    await expect(rows.locator('td.c-client')).toHaveText('transcoder80');
-    await expect(rows.locator('td.c-addr')).toContainText('127.0.0.1');
-    await page.screenshot({ path: 'e2e/.run/known-clients-sessions.png', fullPage: true });
+    // Grouped by client: the group is the known name, with the address next to it.
+    await expect(group('transcoder80')).toContainText('127.0.0.1');
+    // The summary bar has a chip for the client.
+    const chip = page.getByRole('button', { name: /^transcoder80/ });
+    await expect(chip).toContainText('1 stream');
+    // A flat list has the Client column, with the address under the name.
+    await page.getByRole('button', { name: 'Flat list' }).click();
+    await expect(rows.locator('td.c-client')).toContainText('transcoder80');
+    await expect(rows.locator('td.c-client')).toContainText('127.0.0.1');
+    await page.getByRole('button', { name: 'By client' }).click();
 
     // The filter lists the known clients that have sessions, and narrows by name.
     await page.getByRole('button', { name: /^Filters/ }).click();
@@ -88,6 +94,12 @@ test('known clients: the sessions list names the machine, filters on it and foll
     await page.getByRole('combobox', { name: 'Client' }).click();
     await page.getByRole('listbox').getByRole('option', { name: /All clients/ }).click();
 
+    // A chip filters the same way, and a second click lets go.
+    await chip.click();
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
+    await chip.click();
+    await expect(chip).toHaveAttribute('aria-pressed', 'false');
+
     // The search finds it by name too.
     await page.getByRole('searchbox', { name: 'Search sessions' }).fill('transcoder80');
     await expect(rows).toHaveCount(1);
@@ -95,19 +107,19 @@ test('known clients: the sessions list names the machine, filters on it and foll
     await expect(rows).toHaveCount(0);
     await page.getByRole('searchbox', { name: 'Search sessions' }).fill('');
 
-    // The stream's own Sessions tab has the column too.
+    // The stream's own Sessions tab names the client too.
     await page.goto('/#/streams/demo/sessions');
-    await expect(page.locator('tbody tr td.c-client').first()).toHaveText('transcoder80', { timeout: 20_000 });
+    await expect(group('transcoder80')).toBeVisible({ timeout: 20_000 });
 
     // A new name in the config file relabels the open session; nothing restarts.
     const config = configInFile();
     config.settings.known_clients[0].name = 'transcoder81';
     writeFileSync(CONFIG, `${JSON.stringify(config, null, 2)}\n`);
-    await expect(page.locator('tbody tr td.c-client').first()).toHaveText('transcoder81', { timeout: 20_000 });
+    await expect(group('transcoder81')).toBeVisible({ timeout: 20_000 });
     const sessions = await page.evaluate(async () => (await (await fetch('/api/v1/sessions?client=transcoder81')).json()).data);
     expect(sessions).toHaveLength(1);
     // The stream kept running: still the one viewer of the same session.
-    await expect(page.locator('tbody tr')).toHaveCount(1);
+    await expect(page.locator('tbody tr.row')).toHaveCount(1);
   } finally {
     request.destroy();
   }
@@ -129,8 +141,8 @@ test('known clients: a name the client claims shows as claimed, below known clie
   try {
     await login(page, 'operator');
     await page.goto('/#/sessions');
-    const cell = page.locator('tbody tr').filter({ hasText: 'Demo channel' }).locator('td.c-client');
-    await expect(cell).toHaveText('transcoder99 (claimed)', { timeout: 20_000 });
+    const head = page.locator('tr.grp').filter({ hasText: 'transcoder99' });
+    await expect(head).toContainText('(claimed)', { timeout: 20_000 });
     await page.screenshot({ path: 'e2e/.run/known-clients-claimed.png', fullPage: true });
   } finally {
     request.destroy();

@@ -46,7 +46,7 @@ At most 256 clients can be listed.
 
 | Where | What |
 |---|---|
-| Sessions, Live (dashboard) | The **Client** column: the known client, else the user or token name, else the [claimed name](#let-a-consumer-name-itself) (muted, with "(claimed)"), else the address. A **Client** filter and the search box find clients by name. The Sessions tab of a stream has the same. |
+| Sessions, Live (dashboard) | Sessions are grouped by client by default (the group title is the known client, else the user or token name, else the [claimed name](#let-a-consumer-name-itself) with "(claimed)", else the address; next to it the application and the address). The summary bar has a chip per named client (streams and rate) that filters on a click, and a Client filter and the search box find clients by name. The Sessions tab of a stream has the same. |
 | Sessions, Statistics (dashboard) | A Client filter, grouping by client, and per group the number of channels watched and the average rate next to sessions, data and peak. |
 | `GET /api/v1/sessions` | `client` (the known client), `client_claimed` and `client_app` on every session; `?client=a,b` lists the sessions of those names (a known client or a claimed name). The same fields are in `sessions.snapshot` and `sessions.update` (a relabel arrives as an update) and in the sessions of a stream's status. |
 | Session records, `GET /api/v1/stats/sessions`, `GET /api/v1/stats/export.csv` | `client`, `client_claimed` and `client_app`, as they were when the session ended. The CSV has them as the last three columns (`client`, `client_claimed`, `client_app`), so readers that go by position keep working. `?client=` filters them. |
@@ -66,7 +66,8 @@ the machines apart. A consumer can then say who it is, and the sessions show tha
 | HTTP-TS, HLS, DASH, Icecast, RTSP, RTMP | A `client` query parameter: `/play/news?client=transcoder99`. |
 
 A caller that also sends an `a` field in its SRT stream id (application and version) gets it shown as its
-**application**, as sent: in the Player column when there is no `User-Agent`, in the API as `client_app`.
+**application**, as sent in the API (`client_app`). The dashboard shows `v26.11-0-release`, the form Flussonic
+sends, as "Flussonic 26.11" and any other value as it was sent; the raw value is in the details of the session.
 
 ### Flussonic
 

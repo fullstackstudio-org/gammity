@@ -20,6 +20,14 @@ All notable changes to gammity are documented in this file. The format is based 
   (`#!::u=transcoder99`) or a `client` query parameter becomes `client_claimed`, shown as "(claimed)" after the known
   client and the user. The `a` field of an SRT stream id is shown as `client_app` (Flussonic sends `v26.11-0-release`).
   Both are informational: they never admit or refuse a client.
+- Sessions page: a summary bar (sessions, rate, sent, and a chip per client that filters), sessions grouped by client
+  (or by stream, or flat) with the application and address per group, a details row per session instead of the raw
+  stream id column, a sticky header and cards on a phone.
+
+### Fixed
+
+- Closing a session on the Sessions page no longer turns the button into an inline confirmation that ran off the
+  right edge of the table: closing one session, or all that are ticked, asks in a dialog that is always in view.
 
 ## [0.7.0] - 2026-12-02
 

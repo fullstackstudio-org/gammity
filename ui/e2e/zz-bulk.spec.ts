@@ -187,13 +187,13 @@ test('bulk sessions: disconnect what is ticked, filters decide what select-all m
   try {
     await login(page, 'operator');
     await page.goto('/#/sessions');
-    const rows = page.locator('tbody tr').filter({ hasText: 'Bulk A' });
+    const rows = page.locator('tbody tr.row').filter({ hasText: 'Bulk A' });
     await expect(rows).toHaveCount(2, { timeout: 20_000 });
     await page.getByRole('checkbox', { name: 'Select all listed sessions' }).check();
     await expect(bar(page)).toContainText('2 sessions selected');
-    await bar(page).getByRole('button', { name: 'Disconnect 2 sessions' }).click();
-    await bar(page).getByRole('button', { name: 'Yes' }).click();
-    await expect(page.getByText('2 sessions disconnected.')).toBeVisible();
+    await bar(page).getByRole('button', { name: 'Close 2 sessions…' }).click();
+    await page.getByRole('dialog', { name: 'Close 2 sessions?' }).getByRole('button', { name: 'Close 2 sessions' }).click();
+    await expect(page.getByText('2 sessions closed.')).toBeVisible();
     await expect(rows).toHaveCount(0, { timeout: 20_000 });
   } finally {
     for (const r of requests) r.destroy();
