@@ -608,6 +608,300 @@
 -sdt_period 0.5
 -metadata service_provider=gammity
 -metadata service_name=tc-a unix:/run/gammity/transcode/tc/a.sock
+### nvenc_ffmpeg44_ladder
+# hw=nvenc device=nvidia:0 decoder=cuda
+# hop pad (hd): no device pad filter for nv12 in this ffmpeg: download, pad, upload
+# hop pad (sd): no device pad filter for nv12 in this ffmpeg: download, pad, upload
+# hop pad (q): no device pad filter for nv12 in this ffmpeg: download, pad, upload
+# note hd: DataAsPrivateStream { pid: None }
+# note sd: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note sd: DataAsPrivateStream { pid: None }
+# note q: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note q: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2,hwdownload,format=nv12,format=yuv420p,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=nv12,hwupload,setsar=sar=1/1[v0];[s1]fps=25,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,hwdownload,format=nv12,format=yuv420p,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=nv12,hwupload,setsar=sar=1/1[v1];[s2]scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2,hwdownload,format=nv12,format=yuv420p,pad=w=960:h=540:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=nv12,hwupload,setsar=sar=1/1[v2]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p5
+-profile:v high
+-level:v 4.1
+-rc:v cbr
+-b:v 4000k
+-maxrate:v 4000k
+-bufsize:v 8000k
+-refs:v 3
+-bf:v 2
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:s?
+-c:s copy
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-hd unix:/run/gammity/transcode/tc/hd.sock
+-map [v1]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v vbr
+-b:v 1200k
+-maxrate:v 1500k
+-bufsize:v 3000k
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-sd unix:/run/gammity/transcode/tc/sd.sock
+-map [v2]
+-c:v hevc_nvenc
+-preset:v p4
+-rc:v vbr
+-cq:v 26
+-b:v 0
+-maxrate:v 3000k
+-bufsize:v 6000k
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-q unix:/run/gammity/transcode/tc/q.sock
+### nvenc_ffmpeg44_interlaced_source_field_rate
+# hw=nvenc device=nvidia:0 decoder=cuda
+# hop pad (a): no device pad filter for nv12 in this ffmpeg: download, pad, upload
+# note a: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note a: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]yadif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,hwdownload,format=nv12,format=yuv420p,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=nv12,hwupload,setsar=sar=1/1[v0]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v cbr
+-b:v 1500k
+-maxrate:v 1500k
+-bufsize:v 3000k
+-no-scenecut:v 1
+-g:v 101
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-a unix:/run/gammity/transcode/tc/a.sock
+### nvenc_ffmpeg44_fit_pads_on_the_cpu
+# hw=nvenc device=nvidia:0 decoder=cuda
+# hop pad (a): no device pad filter for nv12 in this ffmpeg: download, pad, upload
+# note a: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note a: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]scale_cuda=w=800:h=600:force_original_aspect_ratio=decrease:force_divisible_by=2,hwdownload,format=nv12,format=yuv420p,pad=w=800:h=600:x=(ow-iw)/2:y=(oh-ih)/2:color=0xFFFFFF,format=nv12,hwupload,setsar=sar=1/1[v0]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v vbr
+-b:v 1500k
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-a unix:/run/gammity/transcode/tc/a.sock
+### nvenc_ffmpeg44_crop_to_fill_and_ten_bit_go_to_the_cpu
+# hw=nvenc device=nvidia:0 decoder=cuda
+# hop pad (scale): no device pad filter for nv12 in this ffmpeg: download, pad, upload
+# hop cpu_renditions: one hwdownload feeds the renditions encoded on the CPU: fill, deep
+# note scale: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note scale: DataAsPrivateStream { pid: None }
+# note fill: OnCpu { reason: "this ffmpeg's scale_cuda cannot crop to fill (resize \"crop\" needs a newer ffmpeg)" }
+# note fill: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note fill: DataAsPrivateStream { pid: None }
+# note deep: OnCpu { reason: "this ffmpeg's scale_cuda cannot convert pixel formats (10-bit output needs a newer ffmpeg)" }
+# note deep: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note deep: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s1][s2];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,hwdownload,format=nv12,format=yuv420p,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=nv12,hwupload,setsar=sar=1/1[v0];[s2]hwdownload,format=p010le[d0];[d0]split=2[s3][s4];[s3]scale=w=480:h=480:force_original_aspect_ratio=increase:force_divisible_by=2,crop=w=480:h=480,setsar=sar=1/1,format=yuv420p[v1];[s4]scale=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,setsar=sar=1/1,format=yuv420p10le[v2]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v vbr
+-b:v 1200k
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-scale unix:/run/gammity/transcode/tc/scale.sock
+-map [v1]
+-c:v libx264
+-preset:v veryfast
+-b:v 900k
+-sc_threshold:v 0
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x264-params:v open-gop=0
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-fill unix:/run/gammity/transcode/tc/fill.sock
+-map [v2]
+-c:v libx265
+-preset:v veryfast
+-b:v 1200k
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-x265-params:v open-gop=0:scenecut=0
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-deep unix:/run/gammity/transcode/tc/deep.sock
 ### qsv_full_device_ladder
 # hw=qsv device=/dev/dri/renderD128 decoder=qsv (h264_qsv)
 # note hd: DataAsPrivateStream { pid: None }

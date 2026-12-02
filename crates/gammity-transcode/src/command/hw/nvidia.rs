@@ -11,6 +11,19 @@
 //! cut keyframes, `-forced-idr 1` turns forced keyframes into IDR pictures; `-flags +ildct`
 //! encodes fields (where the GPU supports field encoding; the field order comes from the
 //! frames, set by `setfield`). MBAFF is not available.
+//!
+//! ffmpeg 4.4 (Ubuntu 22.04, built against nv-codec-headers 11.1, the newest NVENC API a
+//! Kepler GPU on the legacy 470 driver accepts) differs from 8.x; the probe reads which
+//! options the build takes (`Capabilities::filter_takes`, `encoder_takes`) and the builder
+//! adapts, checked against `ffmpeg -h filter=scale_cuda` and `-h encoder=h264_nvenc` of 4.4.2:
+//! - `scale_cuda` has no `format` (no pixel format conversion on the device; NVDEC delivers
+//!   `nv12` for 8-bit sources, which NVENC takes); it cannot
+//!   apply the crop fields of a frame either, so a rendition that needs a device crop or a
+//!   10-bit conversion is encoded on the CPU ([`legacy_scaler`]).
+//! - there is no `pad_cuda` and no `bwdif_cuda` (the builder already falls back to a CPU pad
+//!   and `yadif_cuda`).
+//! - `h264_nvenc` has no `cbr_padding`: the CBR stream is encoded with `-rc cbr` alone.
+//!   `preset` (p1 to p7), `rc`, `cq`, `no-scenecut` and `forced-idr` exist in both.
 
 use gammity_config::model::{Interlace, RateControl};
 
@@ -20,9 +33,16 @@ use crate::command::filters::DeintPlan;
 use crate::command::video::opt;
 use crate::probe::Capabilities;
 
-/// `scale_cuda=...`.
-pub(super) fn scale(s: &Scale) -> String {
-    let mut out = String::from("scale_cuda=");
+/// Whether this ffmpeg's `scale_cuda` is the old one (4.4): no `format` option, so it cannot
+/// convert pixel formats, and no way to apply a crop. Builds without the filter (or whose
+/// options were not probed) count as current.
+pub(super) fn legacy_scaler(caps: &Capabilities) -> bool {
+    !caps.filter_takes("scale_cuda", "format")
+}
+
+/// `scale_cuda=...`. Options the build lacks are left out (see the module docs).
+pub(super) fn scale(caps: &Capabilities, s: &Scale) -> String {
+    let divisible = caps.filter_takes("scale_cuda", "force_divisible_by");
     let mut parts = Vec::new();
     if let Some(w) = &s.w {
         parts.push(format!("w={w}"));
@@ -32,20 +52,32 @@ pub(super) fn scale(s: &Scale) -> String {
     }
     match s.keep {
         Keep::Exact => {}
-        Keep::Decrease => {
-            parts.push("force_original_aspect_ratio=decrease:force_divisible_by=2".into())
-        }
-        Keep::Increase => {
-            parts.push("force_original_aspect_ratio=increase:force_divisible_by=2".into())
+        Keep::Decrease | Keep::Increase => {
+            let how = if s.keep == Keep::Decrease {
+                "decrease"
+            } else {
+                "increase"
+            };
+            parts.push(if divisible {
+                format!("force_original_aspect_ratio={how}:force_divisible_by=2")
+            } else {
+                format!("force_original_aspect_ratio={how}")
+            });
         }
     }
-    parts.push(format!("format={}", s.format));
+    if caps.filter_takes("scale_cuda", "format") {
+        parts.push(format!("format={}", s.format));
+    }
     if s.after_crop {
         // Same size and format would pass the frame through with its crop fields unapplied.
         parts.push("passthrough=0".into());
     }
-    out.push_str(&parts.join(":"));
-    out
+    if parts.is_empty() {
+        // A scaler without anything to do (a format-only scaler on a build that cannot
+        // convert): the frames pass through.
+        return "scale_cuda".into();
+    }
+    format!("scale_cuda={}", parts.join(":"))
 }
 
 /// `bwdif_cuda` (or `yadif_cuda`) with the options of the CPU deinterlacer; `None` when the
@@ -77,8 +109,11 @@ pub(super) fn encode(e: &Encode<'_>, args: &mut Vec<String>) -> Result<(), Build
         RateControl::Cbr => {
             opt(args, "rc", "cbr");
             e.bitrate_args(args);
-            // Filler data and the buffering-period SEI: a CBR stream with an HRD.
-            opt(args, "cbr_padding", 1);
+            // Filler data and the buffering-period SEI: a CBR stream with an HRD (newer
+            // ffmpeg; 4.4 has no such option).
+            if e.caps.encoder_takes(e.encoder, "cbr_padding") {
+                opt(args, "cbr_padding", 1);
+            }
         }
         RateControl::Vbr => {
             opt(args, "rc", "vbr");

@@ -478,6 +478,55 @@ fn an_explicit_family_without_a_usable_device_fails() {
 }
 
 #[test]
+fn ffmpeg_44_cannot_crop_on_cuda_frames_so_nvenc_is_not_chosen_for_a_shared_crop() {
+    let mut caps = capabilities();
+    hw_matrix::ffmpeg44(&mut caps);
+    let mut t = ladder("nvenc");
+    t["crop"] = json!({ "x": 0, "y": 8, "width": 1280, "height": 704 });
+    let err = select(&resolved(&t), &caps, &src()).unwrap_err();
+    assert!(err.to_string().contains("crops the picture"), "{err}");
+    // The same transcoder runs on ffmpeg 8.
+    select(&resolved(&t), &capabilities(), &src()).unwrap();
+    // `auto` moves on to another family.
+    t["hw"] = json!("auto");
+    let s = select(&resolved(&t), &caps, &src()).unwrap();
+    assert_ne!(hardware(&s.pipeline).family, HwFamily::Nvidia);
+}
+
+#[test]
+fn ffmpeg_44_writes_no_option_the_build_lacks() {
+    let mut caps = capabilities();
+    hw_matrix::ffmpeg44(&mut caps);
+    let mut t = ladder("nvenc");
+    t["renditions"] = json!([{ "id": "a", "video": {
+        "codec": "h264", "width": 640, "height": 360, "rc": "cbr", "bitrate_kbps": 1500
+    } }]);
+    let s = select(&resolved(&t), &caps, &src()).unwrap();
+    let command = gammity_transcode::build(&gammity_transcode::BuildRequest {
+        transcoder: &resolved(&t),
+        capabilities: &caps,
+        source: &src(),
+        outputs: &hw_matrix::targets(&resolved(&t)),
+        pipeline: s.pipeline,
+    })
+    .unwrap();
+    let joined = command.args.join(" ");
+    assert!(joined.contains("-rc:v cbr"), "{joined}");
+    for lacking in ["cbr_padding", "format=nv12:", "pad_cuda", "bwdif_cuda"] {
+        assert!(!joined.contains(lacking), "{lacking} in {joined}");
+    }
+    // ffmpeg 8 keeps all of them.
+    let (_, command) = build_case(&Case {
+        name: "x".into(),
+        src: Src::Progressive,
+        transcoder: t,
+        caps: |_| {},
+    });
+    let joined = command.unwrap().args.join(" ");
+    assert!(joined.contains("-cbr_padding:v 1"), "{joined}");
+}
+
+#[test]
 fn a_filter_missing_in_the_build_skips_the_family_or_adds_a_hop() {
     let t = resolved(&ladder("auto"));
     let mut caps = capabilities();

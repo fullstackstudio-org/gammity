@@ -213,6 +213,36 @@ pub enum Av1TsStatus {
     Untested,
 }
 
+/// The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or
+/// `-h filter=<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ComponentOptions {
+    /// The encoder or filter name.
+    pub name: String,
+    /// Names of its options (`preset`, `cbr_padding`, `format`).
+    pub options: Vec<String>,
+}
+
+/// The options of the encoders and filters whose option set differs between ffmpeg versions.
+///
+/// ffmpeg 4.4 (Ubuntu 22.04, the last build that still drives a Kepler GPU on the legacy 470
+/// driver) lacks options that 8.x has: `scale_cuda` has no `format`, `h264_nvenc` has no
+/// `cbr_padding`. The command builder asks [`Capabilities::encoder_takes`] and
+/// [`Capabilities::filter_takes`] before it writes such an option.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OptionProbe {
+    /// Encoders that were probed (only those the build lists).
+    pub encoders: Vec<ComponentOptions>,
+    /// Filters that were probed (only those the build lists).
+    pub filters: Vec<ComponentOptions>,
+}
+
+/// Encoders whose options are probed.
+const PROBED_ENCODERS: [&str; 2] = ["h264_nvenc", "hevc_nvenc"];
+
+/// Filters whose options are probed.
+const PROBED_FILTERS: [&str; 1] = ["scale_cuda"];
+
 /// Everything the probe found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Capabilities {
@@ -230,6 +260,9 @@ pub struct Capabilities {
     pub filters: Vec<String>,
     /// Hardware acceleration methods, as `ffmpeg -hwaccels` lists them.
     pub hwaccels: Vec<String>,
+    /// Options of the encoders and filters that differ between ffmpeg versions.
+    #[serde(default)]
+    pub options: OptionProbe,
     /// GPUs.
     pub devices: Vec<GpuDevice>,
     /// One test per device and encoder.
@@ -291,6 +324,29 @@ impl Capabilities {
         self.filters.iter().any(|f| f == filter)
     }
 
+    /// Whether `encoder` takes the option `option`. An encoder whose options were not probed
+    /// (not listed, `-h` failed, a test capability set) is assumed to take it: the builder
+    /// writes the options of a current ffmpeg and leaves one out only when the probe saw that
+    /// the build lacks it.
+    #[must_use]
+    pub fn encoder_takes(&self, encoder: &str, option: &str) -> bool {
+        takes(&self.options.encoders, encoder, option)
+    }
+
+    /// Whether `filter` takes the option `option` (assumed when the filter was not probed, see
+    /// [`Capabilities::encoder_takes`]).
+    #[must_use]
+    pub fn filter_takes(&self, filter: &str, option: &str) -> bool {
+        takes(&self.options.filters, filter, option)
+    }
+
+    /// The version of ffmpeg as `(major, minor)`, if `ffmpeg -version` gave a release number
+    /// (git builds report `N-...` or `git-...` and give `None`).
+    #[must_use]
+    pub fn ffmpeg_version(&self) -> Option<(u32, u32)> {
+        parse_release(self.ffmpeg.version.as_deref()?)
+    }
+
     /// Whether ffmpeg lists the decoder.
     #[must_use]
     pub fn has_decoder(&self, decoder: &str) -> bool {
@@ -320,6 +376,21 @@ impl Capabilities {
     }
 }
 
+fn takes(list: &[ComponentOptions], name: &str, option: &str) -> bool {
+    list.iter()
+        .find(|c| c.name == name)
+        .is_none_or(|c| c.options.iter().any(|o| o == option))
+}
+
+/// `(major, minor)` of a release number such as `4.4.2-0ubuntu0.22.04.1` or `8.0.1`.
+#[must_use]
+pub fn parse_release(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
 /// Runs the whole probe. Blocks; see the module docs.
 #[must_use]
 pub fn probe(opts: &ProbeOptions) -> Capabilities {
@@ -342,6 +413,7 @@ pub fn probe(opts: &ProbeOptions) -> Capabilities {
         decoders: Vec::new(),
         filters: Vec::new(),
         hwaccels: Vec::new(),
+        options: OptionProbe::default(),
         devices: Vec::new(),
         tests: Vec::new(),
         device_tests: Vec::new(),
@@ -370,6 +442,7 @@ pub fn probe(opts: &ProbeOptions) -> Capabilities {
                     parse_hwaccels,
                     &mut notes,
                 );
+                caps.options = probe_options(ffmpeg, &caps, opts.timeout);
                 caps.tests = run_tests(ffmpeg, &caps.encoders, &devices, opts.timeout);
                 caps.device_tests = run_device_tests(ffmpeg, &caps, &devices, opts.timeout);
                 caps.av1_ts = test_av1_ts(ffmpeg, &caps.encoders, opts.timeout);
@@ -382,6 +455,61 @@ pub fn probe(opts: &ProbeOptions) -> Capabilities {
         tracing::warn!("transcoding probe: {note}");
     }
     caps
+}
+
+/// Reads the options of the encoders and filters in [`PROBED_ENCODERS`] and
+/// [`PROBED_FILTERS`] that the build lists. A failing `-h` leaves the component out (its
+/// options are then assumed, see [`Capabilities::encoder_takes`]).
+fn probe_options(ffmpeg: &Path, caps: &Capabilities, timeout: Duration) -> OptionProbe {
+    let read = |kind: &str, name: &str| {
+        let arg = format!("{kind}={name}");
+        let text = run_text(ffmpeg, &["-hide_banner", "-h", &arg], timeout).ok()?;
+        let options = parse_options(&text);
+        // A listing without any option is not a listing (the component may not exist).
+        (!options.is_empty()).then(|| ComponentOptions {
+            name: name.to_owned(),
+            options,
+        })
+    };
+    OptionProbe {
+        encoders: PROBED_ENCODERS
+            .iter()
+            .filter(|e| caps.has_encoder(e))
+            .filter_map(|e| read("encoder", e))
+            .collect(),
+        filters: PROBED_FILTERS
+            .iter()
+            .filter(|f| caps.has_filter(f))
+            .filter_map(|f| read("filter", f))
+            .collect(),
+    }
+}
+
+/// The option names in the output of `ffmpeg -h encoder=<name>` or `-h filter=<name>`: lines
+/// that start with two to four spaces (ffmpeg 4.4 indents filter options by two, 8.x by
+/// three), then the name (encoders print a leading `-`, filters do not) and a `<type>`. The
+/// constants of an enum option (five spaces, no `<type>`) and the filter's description line
+/// (no `<type>`) do not match.
+#[must_use]
+pub fn parse_options(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if !(2..=4).contains(&indent) {
+            continue;
+        }
+        let rest = &line[indent..];
+        let mut words = rest.split_whitespace();
+        let (Some(name), Some(ty)) = (words.next(), words.next()) else {
+            continue;
+        };
+        if ty.starts_with('<') && ty.ends_with('>') {
+            names.push(name.trim_start_matches('-').to_owned());
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Runs one listing command; a failure leaves the list empty and is logged by the caller.
@@ -1012,26 +1140,41 @@ const DECODE_SAMPLES: [(&str, &str); 3] = [
 
 /// The device filters the pipelines use, per API, with the graph that tests each (between the
 /// upload and the download).
-fn filter_checks(api: HwApi) -> &'static [(&'static str, &'static str)] {
+fn filter_checks(api: HwApi, caps: &Capabilities) -> Vec<(&'static str, String)> {
+    let fixed = |list: &[(&'static str, &str)]| {
+        list.iter()
+            .map(|(name, graph)| (*name, (*graph).to_owned()))
+            .collect()
+    };
     match api {
-        HwApi::Cuda => &[
-            ("scale_cuda", "scale_cuda=w=320:h=180:format=nv12"),
-            ("bwdif_cuda", "bwdif_cuda=deint=all"),
-            ("yadif_cuda", "yadif_cuda=deint=all"),
-            ("pad_cuda", "pad_cuda=w=704:h=396:x=32:y=18"),
-        ],
-        HwApi::Vaapi => &[
+        HwApi::Cuda => {
+            // ffmpeg 4.4's `scale_cuda` cannot convert the pixel format (no `format` option):
+            // the test then checks what the builder will write.
+            let scale = if caps.filter_takes("scale_cuda", "format") {
+                "scale_cuda=w=320:h=180:format=nv12"
+            } else {
+                "scale_cuda=w=320:h=180"
+            };
+            let mut list: Vec<(&'static str, String)> = fixed(&[
+                ("bwdif_cuda", "bwdif_cuda=deint=all"),
+                ("yadif_cuda", "yadif_cuda=deint=all"),
+                ("pad_cuda", "pad_cuda=w=704:h=396:x=32:y=18"),
+            ]);
+            list.insert(0, ("scale_cuda", scale.to_owned()));
+            list
+        }
+        HwApi::Vaapi => fixed(&[
             ("scale_vaapi", "scale_vaapi=w=320:h=180:format=nv12"),
             ("deinterlace_vaapi", "deinterlace_vaapi"),
             ("pad_vaapi", "pad_vaapi=w=704:h=396:x=32:y=18"),
-        ],
-        HwApi::Qsv => &[
+        ]),
+        HwApi::Qsv => fixed(&[
             ("vpp_qsv", "vpp_qsv=w=320:h=180:format=nv12"),
             (
                 "hwmap",
                 "hwmap=derive_device=vaapi,scale_vaapi=w=320:h=180:format=nv12,hwmap=derive_device=qsv,format=qsv",
             ),
-        ],
+        ]),
     }
 }
 
@@ -1126,7 +1269,7 @@ fn device_plans(
                     input: Some(Arc::clone(sample)),
                 });
             }
-            for (filter, graph) in filter_checks(api) {
+            for (filter, graph) in filter_checks(api, caps) {
                 if !caps.has_filter(filter) {
                     continue;
                 }
@@ -1142,7 +1285,7 @@ fn device_plans(
                     device: device.id.clone(),
                     family: api.family(),
                     kind: DeviceTestKind::Filter,
-                    name: (*filter).to_owned(),
+                    name: filter.to_owned(),
                     args,
                     input: None,
                 });
@@ -1330,6 +1473,7 @@ impl ProbeCache {
                     decoders: Vec::new(),
                     filters: Vec::new(),
                     hwaccels: Vec::new(),
+                    options: OptionProbe::default(),
                     devices: Vec::new(),
                     tests: Vec::new(),
                     device_tests: Vec::new(),

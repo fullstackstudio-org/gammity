@@ -44,8 +44,9 @@ pub use manager::{
     socket_base,
 };
 pub use probe::{
-    Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, DeviceTest, DeviceTestKind,
-    EncodeTest, EncoderFamily, FfmpegInfo, GpuDevice, GpuVendor, ProbeCache, ProbeOptions, probe,
+    Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, ComponentOptions, DeviceTest,
+    DeviceTestKind, EncodeTest, EncoderFamily, FfmpegInfo, GpuDevice, GpuVendor, OptionProbe,
+    ProbeCache, ProbeOptions, probe,
 };
 pub use profile::{DeviceSelector, Gop, ResolveError, ResolvedTranscoder, resolve};
 pub use source::{SourceLookup, SourceView, TranscodeSourceFactory, facts_from_psi};

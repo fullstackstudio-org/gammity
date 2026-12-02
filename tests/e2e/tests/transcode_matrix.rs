@@ -492,7 +492,7 @@ fn video_frames(path: &Path) -> Vec<Value> {
             "v:0",
             "-show_frames",
             "-show_entries",
-            "frame=pts_time,key_frame,pkt_size,interlaced_frame,top_field_first,flags",
+            "frame=pts_time,pkt_pts_time,key_frame,pkt_size,interlaced_frame,top_field_first,flags",
         ],
     )["frames"]
         .as_array()
@@ -502,6 +502,7 @@ fn video_frames(path: &Path) -> Vec<Value> {
         let t = |f: &Value| {
             f["pts_time"]
                 .as_str()
+                .or_else(|| f["pkt_pts_time"].as_str())
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(0.0)
         };
@@ -513,6 +514,7 @@ fn video_frames(path: &Path) -> Vec<Value> {
 fn pts_time(frame: &Value) -> f64 {
     frame["pts_time"]
         .as_str()
+        .or_else(|| frame["pkt_pts_time"].as_str())
         .and_then(|s| s.parse().ok())
         .expect("pts_time")
 }

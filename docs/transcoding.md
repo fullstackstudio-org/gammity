@@ -1158,7 +1158,38 @@ probes again. Fields: `ffmpeg` (`path`, `version`, `error`), `encoders` and `dec
 `description`, as ffmpeg lists them), `filters`, `hwaccels`, `devices` (`id`, `vendor`, `name`, `memory_mb`,
 `driver`, `render_node`, `note`), `tests` (`device`, `family`, `codec`, `encoder`, `ok`, `error`, `took_ms`),
 `device_tests` (`device`, `family` (`nvenc` stands for CUDA), `kind` (`decode` or `filter`), `name` (codec or
-filter), `ok`, `error`, `took_ms`), `av1_ts`, `probed_at_ms` and `took_ms`. Compare `encoders` with `ffmpeg -hide_banner -encoders` by hand to check it.
+filter), `ok`, `error`, `took_ms`), `options` (the option names of `h264_nvenc`, `hevc_nvenc` and `scale_cuda`, see
+[Supported ffmpeg versions](#supported-ffmpeg-versions)), `av1_ts`, `probed_at_ms` and `took_ms`. Compare `encoders` with `ffmpeg -hide_banner -encoders` by hand to check it.
+
+### Supported ffmpeg versions
+
+gammity builds its commands for **ffmpeg 8.x** and is also run against **ffmpeg 4.4** (the 4.4.2 of Ubuntu 22.04),
+the oldest release it supports. The probe does not guess from the version number: besides the listings it reads the
+option tables of the few encoders and filters whose options changed (`ffmpeg -h filter=scale_cuda` and
+`-h encoder=h264_nvenc` / `hevc_nvenc`) into `options` of the capabilities, and the command builder writes an option
+only when the build has it. A build whose options were not probed is treated as current.
+
+What differs on ffmpeg 4.4:
+
+| Part | ffmpeg 8.x | ffmpeg 4.4 |
+|---|---|---|
+| Software video, audio, tracks, overlays, fallback | as documented | the same commands |
+| NVENC `rc: cbr` | `-rc cbr -cbr_padding 1` | `-rc cbr` (4.4 has no `cbr_padding`) |
+| `scale_cuda` pixel format | `format=nv12` (`p010le`) | no `format` option: omitted, NVDEC's `nv12` goes to NVENC as it is |
+| `scale_cuda` aspect | `force_original_aspect_ratio`, `force_divisible_by=2` | the same (4.4 has both) |
+| `pad_cuda`, `bwdif_cuda` | used when present | not in 4.4: CPU pad (a `sw_hops` entry), `yadif_cuda` |
+| 10-bit output, `resize: "crop"` | on the device | the rendition is encoded on the CPU (reason in the status): 4.4's `scale_cuda` cannot convert formats or apply a frame's crop fields |
+| a transcoder-level `crop` | on the device | NVENC is not chosen for the transcoder (same reason) |
+
+The golden vectors of the 4.4 variants are the `nvenc_ffmpeg44_*` cases of `tests/goldens/hw.golden`; they are checked
+against the option tables of 4.4.2 and have not run on a GPU. Ubuntu's 4.4 has no SVT-AV1 and cannot carry AV1 in
+MPEG-TS, so AV1 renditions are refused there.
+
+**Kepler GPUs (Quadro K600) and the 470 driver.** The last NVIDIA driver branch that drives a Kepler card is 470, which
+implements NVENC API 11.1. An ffmpeg built against nv-codec-headers newer than **11.1** asks for a newer API and
+cannot open the encoder. Use an ffmpeg built with nv-codec-headers 11.1 or older, for example the 4.4 of Ubuntu 22.04,
+and set `settings.ffmpeg_path` to it if the system also has a newer one. A K600 encodes H.264 only (no HEVC). The
+Optimize page warns about drivers older than 535 and ffmpeg older than 6.1; both are expected on such a host.
 
 ## Hardware pipelines (task 13.5)
 
