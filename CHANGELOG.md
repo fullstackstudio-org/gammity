@@ -19,10 +19,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
+- The default HTTP listener (a config without `http.listeners`) and the config `gammity init` writes listen on
+  `0.0.0.0:8000` instead of `127.0.0.1:8000`, like `gammity service install` already did. The default account
+  still has to choose a new password at the first login; while an account has the default password and a
+  listener with the `api` or `ui` role is reachable beyond loopback, every start logs a warning starting with
+  `SECURITY:` that names those addresses.
+- The log line of every SCTE-35 cue moved from `info` to `debug`; the `scte35` stream event is unchanged.
 - `media_info.json` now has `is_progressive` for MPEG-2 video as well (from the sequence extension).
 
 ### Fixed
 
+- NVENC transcoding with ffmpeg 4.4 (Ubuntu 22.04, older NVIDIA drivers): the probe reads the options of
+  `h264_nvenc`, `hevc_nvenc` and `scale_cuda`, and the command leaves out `cbr_padding` and the `format` of
+  `scale_cuda` when the build lacks them; renditions that need a pixel format conversion or a crop on the GPU
+  are not put on such a pipeline. See [docs/transcoding.md](docs/transcoding.md) (Supported ffmpeg versions).
 - "Pin defaults" no longer writes a setting where it does not apply: EIT-only settings (`schedule`, `days`,
   `tables`) on XMLTV EPG sources made the config invalid, and the same held for the inline-only settings of a link
   input, the burn-in settings of another type and the DVB-C/DVB-T settings of a modulator. The schema marks such
