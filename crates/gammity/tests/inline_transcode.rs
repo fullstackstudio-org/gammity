@@ -509,7 +509,76 @@ fn both_recording_modes_write_the_archive_of_the_stream() {
             names.iter().all(|name| !name.contains('~')),
             "record {record}: {names:?}"
         );
+
+        // A viewer of the archive keeps it: a paced catch-up stream still delivers after a
+        // few seconds. The sweeper of the DVR routes ends every session of a stream without
+        // a `dvr` section once a second; with `record: "source"` the section is on the source
+        // part, and it ended the viewers of the stream's own archive (an empty or cut clip
+        // export, a catch-up stream that stopped after a second).
+        wait_until("the archive holds 6 s", LONG, || {
+            get(n.api(), "/dvr/tv/recording_status.json", &[]).is_some_and(|r| {
+                r.json()["ranges"]
+                    .as_array()
+                    .and_then(|l| l.last())
+                    .and_then(|r| r["duration"].as_u64())
+                    .is_some_and(|d| d >= 6)
+            })
+        });
+        let (bytes, ended) = read_for(
+            n.api(),
+            "/dvr/tv/timeshift_rel-4.ts",
+            Duration::from_secs(4),
+        );
+        assert!(
+            !ended && bytes > 0,
+            "record {record}: the catch-up stream ended after {bytes} bytes"
+        );
     }
+}
+
+/// Reads `path` for `secs`: the bytes of the body, and whether the server ended the response
+/// before that.
+fn read_for(addr: SocketAddr, path: &str, secs: Duration) -> (usize, bool) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: {}\r\nConnection: close\r\n\r\n",
+        support::test_auth::BEARER
+    )
+    .unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let deadline = Instant::now() + secs;
+    let mut head = Vec::new();
+    let mut body = 0_usize;
+    let mut buf = [0_u8; 16 * 1024];
+    while Instant::now() < deadline {
+        match s.read(&mut buf) {
+            Ok(0) => return (body, true),
+            Ok(n) => {
+                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    body += n;
+                } else {
+                    head.extend_from_slice(&buf[..n]);
+                    if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                        assert!(
+                            head.starts_with(b"HTTP/1.1 200"),
+                            "{path}: {}",
+                            String::from_utf8_lossy(&head)
+                        );
+                        body += head.len() - at - 4;
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return (body, true),
+        }
+    }
+    (body, false)
 }
 
 #[test]

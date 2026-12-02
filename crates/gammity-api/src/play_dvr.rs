@@ -678,12 +678,10 @@ impl DvrPlay {
         }
     }
 
-    /// Whether `stream` has an archive that serves viewers (a `dvr` section that is on).
+    /// Whether `stream` has an archive that serves viewers (a `dvr` section that is on; for an
+    /// inline stream that records its source, the section of the source part).
     pub(crate) fn has_archive(&self, stream: &str) -> bool {
-        self.config
-            .effective()
-            .stream(stream)
-            .is_some_and(|s| s.dvr.as_ref().is_some_and(|d| d.serves()))
+        archive_stream(&self.config.effective_state(), stream).is_some_and(|(_, d)| d.serves())
     }
 
     /// The catch-up relay, set once.
@@ -756,7 +754,11 @@ impl DvrPlay {
     }
 
     fn sweep(&self, now: Instant) {
-        let config = self.config.effective();
+        let effective = self.config.effective_state();
+        // Whether `stream` still has an archive to serve. Sessions are kept under the name
+        // the archive is served as: an inline stream with `transcode.record: "source"` has
+        // its `dvr` section on its source part, not on the stream (see `archive_stream`).
+        let has_dvr = |stream: &str| archive_stream(&effective, stream).is_some();
         lock(&self.sticky).retain(|_, (_, at)| now.saturating_duration_since(*at) < STICKY_FOR);
         self.peer_exports
             .lock()
@@ -770,7 +772,7 @@ impl DvrPlay {
             .collect();
         let mut gone = Vec::new();
         for (key, sessions) in all {
-            if config.stream(&key.0).is_some_and(|s| s.dvr.is_some()) {
+            if has_dvr(&key.0) {
                 sessions.expire(now);
             } else {
                 sessions.close_all();
@@ -785,10 +787,10 @@ impl DvrPlay {
             let mut drm = lock(&self.drm);
             drm.retain(|slot, _| {
                 let stream = slot.split_once('|').map_or(slot.as_str(), |(s, _)| s);
-                config.stream(stream).is_some_and(|s| s.dvr.is_some())
+                has_dvr(stream)
             });
         }
-        self.close_orphans(|stream| config.stream(stream).is_some_and(|s| s.dvr.is_some()));
+        self.close_orphans(has_dvr);
         lock(&self.limits)
             .retain(|_, (s, cap)| Arc::strong_count(s) > 1 || s.available_permits() < *cap);
     }
