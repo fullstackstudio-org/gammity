@@ -28,7 +28,7 @@ use super::{RESERVED_RENDITIONS, Role, SEPARATOR, SOURCE, lower, lower_config, p
 use crate::ids::is_valid_id;
 use crate::model::{
     Backup, Config, Input, Output, Processing, Rendition, RtmpOutputMode, Stream, StreamQuality,
-    StreamTranscode, TranscodeRecord, Transcoder,
+    StreamTranscode, TranscodeFallback, TranscodeRecord, Transcoder,
 };
 use crate::rename::{IdKind, IdRename, rename_id_json, rename_ids_json};
 use crate::validate::validate;
@@ -118,6 +118,9 @@ pub enum NoteCode {
     ReferenceKept,
     /// Two outputs that served the same URL became one.
     OutputsMerged,
+    /// The renditions no longer send the stream's fallback while the transcoder is down
+    /// (`transcode.fallback`, AD-75a, exists only for a stream that is transcoded itself).
+    FallbackDropped,
 }
 
 /// One thing that changes, for the review dialog.
@@ -1145,6 +1148,9 @@ pub fn to_inline_with(
             TranscodeRecord::Output
         },
         placement: t.placement.clone(),
+        // A transcoder of `transcoders[]` has no worker-independent fallback; the stream gets
+        // the default (AD-75a), which only acts when it has an image or looping file input.
+        fallback: TranscodeFallback::default(),
         hw: t.hw,
         device: t.device.clone(),
         decode: t.decode,
@@ -1485,6 +1491,7 @@ pub fn to_standalone_with(
     let mut pinned: Vec<(String, String, String)> = Vec::new(); // (new stream, output id, old address)
     let mut moved: Vec<(String, String, String)> = Vec::new(); // (new stream, output id, old stream)
     let mut merged: Vec<(String, String)> = Vec::new();
+    let mut fallback_dropped = false;
     for s in &mut lowered.streams {
         let old = s.id.clone();
         let Some(new) = ids.get(&old).cloned() else {
@@ -1541,6 +1548,13 @@ pub fn to_standalone_with(
         }
         s.outputs = copies.into_iter().chain(kept).collect();
         s.id = new;
+        // The worker-independent fallback (AD-75a) is an input of the lowering only: a config
+        // file cannot name it, and a transcoder of `transcoders[]` has none.
+        let before = s.inputs.len();
+        s.inputs.retain(|i| !matches!(i, Input::Fallback(_)));
+        if s.inputs.len() != before {
+            fallback_dropped = true;
+        }
         for inp in &mut s.inputs {
             if let Input::Transcode(x) = inp
                 && x.transcoder == group.transcoder
@@ -1608,6 +1622,17 @@ pub fn to_standalone_with(
                  files stay on disk under the old name and are no longer served (set \
                  transcode.record to \"source\" to keep the archive on {stream_id:?})",
                 primary.id
+            ),
+        );
+    }
+    if fallback_dropped {
+        r.note(
+            NoteCode::FallbackDropped,
+            format!("{ppath}.transcode.fallback"),
+            format!(
+                "while transcoder {stream_id:?} is down, the rendition streams go off air: the \
+                 stream's fallback is sent per rendition only by a stream that is transcoded \
+                 itself (give each rendition stream a backup input to keep a picture)"
             ),
         );
     }

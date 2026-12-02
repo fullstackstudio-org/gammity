@@ -964,6 +964,49 @@ fn only_the_named_inline_stream_is_converted() {
     assert_eq!(c.config.transcoders.len(), 1);
 }
 
+/// The worker-independent fallback (AD-75a) is an internal input of the lowering: the
+/// rendition streams of the standalone model must not inherit it, and the operator is told
+/// that the renditions no longer send the slate while the transcoder is down.
+#[test]
+fn the_inline_fallback_does_not_leak_into_rendition_streams() {
+    let mut v = inline_config(2, json!([hls("hls")]));
+    v["streams"][0]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "image", "id": "slate", "path": "/srv/slate.png" }));
+    let (before, c) = convert_standalone(&v, "tv1");
+    assert_clean(&c);
+    let generated: Vec<String> = c
+        .config
+        .streams
+        .iter()
+        .flat_map(|s| s.inputs.iter().map(move |i| (s.id.clone(), i)))
+        .filter(|(_, i)| matches!(i, gammity_config::model::Input::Fallback(_)))
+        .map(|(s, _)| s)
+        .collect();
+    assert!(
+        generated.is_empty(),
+        "fallback inputs leaked into {generated:?}"
+    );
+    // The proposed config is a config file: it must survive a round trip through JSON.
+    let text = serde_json::to_value(&c.config).unwrap();
+    parse(&text);
+    assert_note(&c, NoteCode::FallbackDropped);
+    assert_urls_kept(&before, &c.config);
+
+    // With `fallback: "off"` nothing is lost, so nothing is said.
+    v["streams"][0]["transcode"]["fallback"] = json!("off");
+    let (_, c) = convert_standalone(&v, "tv1");
+    assert_clean(&c);
+    assert!(!note_codes(&c).contains(&NoteCode::FallbackDropped));
+
+    // A standalone transcoder becomes inline transcoding with the default `auto`.
+    let back = to_inline(&c.config, "tv1").unwrap();
+    assert_clean(&back);
+    let t = stream(&back.config, "tv1").transcode.as_ref().unwrap();
+    assert_eq!(t.fallback, gammity_config::model::TranscodeFallback::Auto);
+}
+
 // --- Round trips -----------------------------------------------------------------------------
 
 #[test]

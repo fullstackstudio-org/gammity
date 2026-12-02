@@ -1050,8 +1050,10 @@ transcoder `{id}` whose source stream is `{id}` (untranscoded) and whose renditi
 `{id}-<rendition>`, with the same guarantees and the same answer as `convert/inline` (`kind: "standalone"`). The
 outputs keep their addresses through explicit `path`s, references to the stream and its rendition addresses follow the
 content (`tv1` was the first rendition and becomes `tv1-hd`), and an archive of the output (`record: "output"`) is the
-confirmable blocker `archive_renamed` (set `record: "source"` to keep it). `id_clash` when a readable id is taken,
-`not_transcoded` when the stream has no enabled `transcode` section. `404 stream_not_found`.
+confirmable blocker `archive_renamed` (set `record: "source"` to keep it). A stream that sends its fallback while the
+transcoder is down (`transcode.fallback`) gets the note `fallback_dropped`: rendition streams have no such fallback.
+`id_clash` when a readable id is taken, `not_transcoded` when the stream has no enabled `transcode` section.
+`404 stream_not_found`.
 
 `GET /api/v1/transcoders/{id}/burn`
 
