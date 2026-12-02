@@ -254,44 +254,52 @@ export type AuthOnError = "deny" | "allow";
 /** Per-stream overrides of `settings.failover`: every field is optional and falls back to the
  * global value. */
 export interface Backup {
-  /** Seconds the active input must be unavailable without a break before the stream fails
-   * over. */
+  /** How long the input on air must be failing without a break before the stream switches
+   * to a backup. Empty: the global setting. */
   down_after_s?: number | null;
-  /** Conditions that make an input unavailable. */
+  /** What makes an input count as failed. Empty: the global setting. */
   fail_on?: FailOn[] | null;
-  /** Seconds after an input starts before it may count as unavailable. Default per input
-   * type: udp, srt and file 5, http and hls 10, dvb 120. */
+  /** Grace time after an input starts before it can count as failed, so a slow start is not a
+   * failure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB. */
   initial_delay_s?: number | null;
-  /** `low_bitrate`: the share of the recent average bitrate, in percent, below which an
-   * input counts as degraded. */
+  /** For "low bit rate": the input counts as degraded below this share of its recent
+   * average bit rate. Empty: the global setting. */
   low_bitrate_percent?: number | null;
-  /** `low_bitrate`: seconds the bitrate must stay below that share. */
+  /** For "low bit rate": how long the bit rate must stay below that share. Empty: the global
+   * setting. */
   low_bitrate_s?: number | null;
-  /** How the active input is chosen. Default: `active`. */
+  /** How the stream picks the input on air. Automatic with return goes back to a better
+   * input once it is healthy again; in turn moves on to the next input and stays there;
+   * manual only switches when an operator does. Empty: the global setting. */
   mode?: BackupMode | null;
-  /** Milliseconds without data (or without elementary-stream data) after which an input
-   * counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
-   * (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
-   * value applies to every input. */
+  /** How long an input may deliver no data before it counts as failed. Empty: 2000 ms for
+   * network inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.
+   * 
+   * 200 to 30000. An explicit value applies to every input of the stream. */
   no_data_after_ms?: number | null;
-  /** Behaviour when every input has failed. */
+  /** What the outputs do when every input has failed: keep sending the last input, or stop.
+   * Empty: the global setting. */
   on_all_failed?: OnAllFailed | null;
-  /** Seconds a higher priority input must be healthy without a break before the stream
-   * returns to it. */
+  /** After a failover, go back to a higher-priority input once it has been healthy for this
+   * many seconds. Empty: the global setting. 0: return immediately. */
   return_after_s?: number | null;
-  /** Seconds the active input must be unavailable before standby inputs are started. */
+  /** How long the input on air must be failing before the backups are started. Empty: the
+   * global setting. */
   start_delay_s?: number | null;
-  /** Seconds after which a switch happens anyway, also when the new input never delivered
-   * a keyframe. */
+  /** A switch waits for a keyframe of the new input, but at most this long. Empty: the global
+   * setting. */
   switch_max_wait_s?: number | null;
-  /** Milliseconds the new input must deliver data before it may go on air. */
+  /** How long the new input must deliver data before it goes on air. Empty: the global
+   * setting. */
   switch_settle_ms?: number | null;
-  /** Seconds a standby input started for a degraded input keeps running after it recovered. */
+  /** How long a backup started for a degraded input keeps running after the input on air
+   * has recovered. Empty: the global setting. */
   warm_grace_s?: number | null;
-  /** Start the standby input already while the active input is degraded (continuity
-   * errors or a low bitrate), without switching. */
+  /** Start the backup already while the input on air has errors or a low bit rate, without
+   * switching yet, so a failure that follows switches seamlessly. Empty: the global setting. */
   warm_on_degraded?: boolean | null;
-  /** Keep every input running and analyzed, so a switch is instant. */
+  /** Keep every backup running and analyzed all the time, so a switch is instant. Costs the
+   * bandwidth and CPU of every input. Empty: the global setting. */
   warm_standby?: boolean | null;
 }
 
@@ -1594,19 +1602,22 @@ export type Input = {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Re-send the IGMP join every this many seconds. Default: off. */
   igmp_renew_s?: number | null;
   /** Network interface (name or IP address) used for the multicast join. */
   interface?: string | null;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
   /** UDP port. */
   port?: number;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** RTP handling: `auto`, `true` or `false`. */
   rtp?: RtpMode;
@@ -1621,7 +1632,7 @@ export type Input = {
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
   t2mi?: T2mi | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "udp";
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
@@ -1632,18 +1643,21 @@ export type Input = {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
   /** Extra request headers. Values may be secrets. */
   headers?: Record<string, Secret>;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Alternate URLs with the same content (other CDN edges or hosts). A failing request
    * moves to the next healthy one; the URLs are scored by their recent results. */
   mirrors?: string[];
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Seconds to wait before reconnecting. */
   reconnect_delay_s?: number;
@@ -1654,7 +1668,7 @@ export type Input = {
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
   t2mi?: T2mi | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   /** Verify the server certificate. */
   tls_verify?: boolean;
@@ -1674,20 +1688,23 @@ export type Input = {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
   /** Extra request headers. Values may be secrets. */
   headers?: Record<string, Secret>;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** How many segments from the live edge to start at. */
   live_edge_segments?: number;
   /** Alternate URLs with the same content (other CDN edges or hosts). A failing request
    * moves to the next healthy one; the URLs are scored by their recent results. */
   mirrors?: string[];
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Timeout for fetching one segment, in seconds. */
   segment_timeout_s?: number;
@@ -1695,7 +1712,7 @@ export type Input = {
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
    * docs/inputs.md, "Unstable internet sources". */
   stable?: StableMode | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "hls";
   /** `http://` or `https://` URL of the playlist. */
@@ -1710,11 +1727,12 @@ export type Input = {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
   /** Remote host (caller) or local address to bind (listener). */
   host?: string | null;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Local network interface (name or IP address). */
   interface?: string | null;
@@ -1729,11 +1747,13 @@ export type Input = {
   passphrase?: Secret | null;
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
   /** Remote port (caller) or local port (listener). */
   port: number;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
    * `allow`, `deny` and `backend` apply. */
@@ -1750,7 +1770,7 @@ export type Input = {
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
   t2mi?: T2mi | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "srt";
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
@@ -1761,15 +1781,18 @@ export type Input = {
   /** Descramble this input (MPEG-TS payloads only). Descrambling is only lawful for content
    * you hold the rights to or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Password for Basic or Digest authentication; overrides the user info of the URL. */
   password?: Secret | null;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Seconds to wait before reconnecting; doubles on repeated failures (up to 30 s). */
   reconnect_delay_s?: number;
@@ -1791,9 +1814,10 @@ export type Input = {
   /** User name for Basic or Digest authentication; overrides the user info of the URL. */
   username?: string | null;
 } | {
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Stream key the publisher must send as `?key=` (compared in constant time). */
   key?: Secret | null;
@@ -1803,13 +1827,14 @@ export type Input = {
   /** Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,
    * `.`, `_` and `-`; unique over all RTMP listener inputs. */
   name?: string | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Access policy for publishers of this input; replaces `auth.publish`. Only `allow`,
    * `deny` and `backend` apply; `token`, `user` and `password` of the stream key's query
    * reach the backend. */
   publish?: PlayPolicy | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "rtmp";
   /** `caller`: the stream to play, `rtmp://host[:port]/app/stream[?query]` or `rtmps://...`
@@ -1820,9 +1845,10 @@ export type Input = {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Start over at the end of the file. */
   loop?: boolean;
@@ -1830,32 +1856,37 @@ export type Input = {
   pace?: FilePace;
   /** Path of the TS file. */
   path: string;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
   t2mi?: T2mi | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "file";
 } | {
-  /** Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole
+  /** The DVB adapter (tuner) this input receives from. Without a program number the whole
    * transponder is taken as a multi-program stream. */
   adapter: string;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
-  /** Seconds without data before the input counts as failed. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "dvb";
 } | {
@@ -1867,7 +1898,7 @@ export type Input = {
   audio_device?: string | null;
   /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
   device?: string | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
   /** Format requested from the device. Default: `auto`. */
   format?: CaptureFormat;
@@ -1879,14 +1910,16 @@ export type Input = {
   height?: number | null;
   /** Hardware pipeline for the encode. Default: `auto`. */
   hw?: HwKind | null;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Id of a `transcode_profiles[]` entry that supplies every encode setting this input
    * does not set itself. A profile with renditions lends the video of its first one. */
   profile?: string | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "capture";
   /** The video of the output: `"copy"` or an encoder setup, as for a transcoder rendition.
@@ -1903,22 +1936,24 @@ export type Input = {
   audio?: boolean;
   /** Codec of the silent audio track. */
   audio_codec?: ImageAudioCodec;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
   /** Frames per second. */
   fps?: number;
   /** Video height in pixels (even). */
   height?: number;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Path of a PNG or JPEG file. Exactly one of `path` and `url` is required. */
   path?: string | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** One line of text drawn over the bottom of the picture, for example "No signal".
    * Needs an ffmpeg with the `drawtext` filter. */
   text?: string | null;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "image";
   /** `http://` or `https://` URL of a PNG or JPEG picture, fetched when the input starts. */
@@ -1931,31 +1966,37 @@ export type Input = {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Id of the stream to take as input. Reserved. */
   stream: string;
-  /** Seconds without data before the input counts as failed. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "stream";
 } | {
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Id of the rendition of that transcoder. */
   rendition: string;
-  /** Seconds without data before the input counts as failed. Default: 5. */
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   /** Id of the transcoder (`transcoders[]`). */
   transcoder: string;
@@ -1965,7 +2006,7 @@ export type Input = {
   allow_plaintext?: boolean;
   /** Inline form: a PEM file with the CA certificates to trust for this upstream. */
   ca?: string | null;
-  /** Disabled inputs are ignored. */
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
   enabled?: boolean;
   /** Which components of the pulled stream this server accepts, by type; the rest is
    * removed before the stream's analyzer and processing see it. */
@@ -1973,7 +2014,8 @@ export type Input = {
   /** The upstreams (ids of `link.upstreams`) that provide the stream, best first. Exactly
    * one of `from` and the inline `url` is given. */
   from?: string[];
-  /** Input id, unique within the stream. */
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
   id: string;
   /** Inline form: the key of that peer entry. */
   key?: Secret | null;
@@ -1984,11 +2026,13 @@ export type Input = {
   mirror?: GammityMirror;
   /** Inline form: the id this server has at the other one (its `link.peers[].id`). */
   peer?: string | null;
-  /** Program number to select from a multi-program source. */
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
   pnr?: number | null;
   /** Inline form: the key before a rotation. */
   previous_key?: Secret | null;
-  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
   priority?: number | null;
   /** Inline form: the link id of the other server. Default: `inline`. */
   publisher?: string | null;
@@ -2018,12 +2062,15 @@ export type IpRule = string;
 
 /** Which languages to keep, most preferred first. */
 export interface Languages {
-  /** Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
-   * are ordered by this list. Empty keeps all audio. When no audio stream matches, all audio
-   * is kept. */
+  /** Audio languages to keep as three-letter codes (`eng`, `nld`), most preferred first; the
+   * audio tracks are ordered by this list. Empty: all audio is kept.
+   * 
+   * ISO 639-2, lowercase. When no audio stream matches, all audio is kept. */
   audio?: string[];
-  /** DVB subtitle languages to keep (ISO 639-2, lowercase), most preferred first. Empty
-   * keeps all subtitles. */
+  /** Subtitle languages to keep as three-letter codes, most preferred first. Empty: all
+   * subtitles are kept.
+   * 
+   * DVB subtitles, ISO 639-2, lowercase. */
   subtitle?: string[];
 }
 
@@ -3269,37 +3316,51 @@ export type PreviewSource = "decode" | "link";
 
 /** Processing of the transport stream. */
 export interface Processing {
-  /** CA signalling: `auto` strips it when the input on air has `descramble` and passes it
-   * otherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`
-   * forwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs. */
+  /** What happens to the encryption signalling (CA descriptors, ECM, EMM and CAT) of the
+   * input. Automatic removes it when the input is descrambled here and passes it otherwise.
+   * 
+   * `auto` strips it when the input on air has `descramble` and passes it otherwise; `strip`
+   * removes the CA descriptors and the ECM, EMM and CAT data; `pass` forwards the CA
+   * descriptors, the ECM PIDs, the CAT and the EMM PIDs. */
   ca?: CaMode;
-  /** PIDs or selectors to remove. Cannot be combined with `keep_pids`. */
+  /** PIDs to remove from the output, by number or by kind (`teletext`, `audio#1`,
+   * `codec:ac3`). Empty: nothing is removed. Cannot be combined with keeping only some PIDs. */
   drop_pids?: PidSelector[];
-  /** PIDs or selectors to keep; everything else is removed. */
+  /** Keep only these PIDs, by number or by kind (`video`, `audio`, `pmt`); everything else
+   * is removed. Empty: everything is kept. */
   keep_pids?: PidSelector[];
-  /** Languages to keep. */
+  /** Which audio and subtitle languages the output keeps, and in which order. */
   languages?: Languages;
-  /** PID layout. */
+  /** Whether the output keeps the PID numbers of the input or gets a fixed, predictable
+   * numbering. Default: keep the input's PIDs. */
   pid_layout?: PidLayout;
-  /** Explicit PID rewrites. */
+  /** Give single PIDs a new number in the output, for a receiver that expects fixed PIDs.
+   * Empty: no PID is renumbered. */
   pid_map?: PidMapEntry[];
-  /** PSI handling. */
+  /** How the program tables (PAT, PMT, SDT and the other DVB tables) of the output are made. */
   psi?: Psi;
-  /** SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables
-   * manual cue insertion (`POST /api/v1/streams/{id}/scte35`). */
+  /** Inserting your own SCTE-35 ad markers. The ad markers of the input always pass through;
+   * without this section no markers are added.
+   * 
+   * Enables manual cue insertion (`POST /api/v1/streams/{id}/scte35`). */
   scte35?: Scte35 | null;
-  /** Service description for the SDT. */
+  /** The channel name, provider and service type that receivers show (written to the SDT). */
   service?: ServiceInfo;
-  /** Output original network id. */
+  /** The original network id written into the output tables. Empty: the id of the input is
+   * kept. */
   set_onid?: number | null;
-  /** Output program number. */
+  /** The program number (service id) the outgoing stream gets. Empty: the program number of
+   * the input is kept. */
   set_pnr?: number | null;
-  /** Output transport stream id. */
+  /** The transport stream id written into the output tables. Empty: the id of the input is
+   * kept. */
   set_tsid?: number | null;
-  /** Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a
-   * switch so the timeline runs on without a jump (players and HLS see no discontinuity);
-   * `passthrough` keeps every input's own clock and flags a switch with the
-   * `discontinuity_indicator`. */
+  /** What the clock of the output does when the stream switches to another input.
+   * Continuous keeps one unbroken timeline, so players and HLS see no jump.
+   * 
+   * `continuous` rebases PCR, PTS and DTS on a switch so the timeline runs on without a jump
+   * (players and HLS see no discontinuity); `passthrough` keeps every input's own clock and
+   * flags a switch with the `discontinuity_indicator`. */
   timestamps?: Timestamps;
 }
 
@@ -3317,25 +3378,33 @@ export interface ProviderTls {
 
 /** PSI handling. */
 export interface Psi {
-  /** CAT handling. Default: `drop`. */
+  /** Pass the conditional access table (CAT) of the input on, or remove it. Default: removed. */
   cat?: PassDrop;
-  /** EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is
-   * generated from the EPG and replaces the input EIT; this setting is then ignored. */
+  /** Pass the programme guide (EIT) of the input on, or remove it. Default: passed on. A
+   * stream with its own EPG source sends that guide instead.
+   * 
+   * With an `epg` section the EIT is generated from the EPG and replaces the input EIT; this
+   * setting is then ignored. */
   eit?: PassDrop | null;
-  /** Regenerate or pass through. */
+  /** Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the
+   * input through unchanged. Most settings on this tab need them rebuilt. */
   mode?: PsiMode;
-  /** NIT handling. Default: `drop`. */
+  /** Pass the network table (NIT) of the input on, or remove it. Default: removed. */
   nit?: PassDrop;
-  /** PAT repetition interval in milliseconds. */
+  /** How often the PAT is repeated, in milliseconds. */
   pat_interval_ms?: number;
-  /** PMT repetition interval in milliseconds. */
+  /** How often the PMT is repeated, in milliseconds. */
   pmt_interval_ms?: number;
-  /** SDT repetition interval in milliseconds. */
+  /** How often the SDT (channel name and provider) is repeated, in milliseconds. */
   sdt_interval_ms?: number;
-  /** TDT/TOT handling. Default: `pass`. */
+  /** The time tables (TDT, TOT) that set the clock of receivers: pass them on, remove them
+   * or generate them from the server clock. Default: passed on. */
   tdt?: TdtMode;
-  /** TOT generated next to the TDT, with the same interval. Needs `tdt: "generate"`. Without
-   * it only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper. */
+  /** Also send a time offset table (TOT) with the local time zone, next to a generated TDT.
+   * Off: only the TDT is sent.
+   * 
+   * Same interval as the TDT. Needs `tdt: "generate"`. Replaces the `[tdt-tot]`
+   * country/offset of an Astra EIT helper. */
   tot?: StreamTot | null;
 }
 
@@ -3576,11 +3645,13 @@ export type ScramblePids = "av" | "all";
 
 /** SCTE-35 cue insertion (`processing.scte35`). */
 export interface Scte35 {
-  /** Allow operators to insert cues through the API and the dashboard. */
+  /** Lets operators start and end ad breaks on this stream from the dashboard or the API.
+   * Off: only the ad markers of the input pass through. */
   insert?: boolean;
-  /** PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream
-   * on this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration
-   * descriptor). Needs `processing.psi.mode` `regenerate`. */
+  /** The PID the inserted ad markers are sent on. Needs the program tables to be rebuilt.
+   * 
+   * When the output has no SCTE-35 stream on this PID, one is added to the PMT (stream type
+   * `0x86`, `CUEI` registration descriptor). Needs `processing.psi.mode` `regenerate`. */
   pid?: number;
 }
 
@@ -3592,11 +3663,14 @@ export type ServiceEit = "auto" | "pass" | "off";
 
 /** Service description written to the SDT. */
 export interface ServiceInfo {
-  /** Service name. */
+  /** The channel name receivers show in their channel list. Empty: the name from the input
+   * is kept. */
   name?: string | null;
-  /** Service provider name. */
+  /** The provider name receivers show next to the channel. Empty: the provider from the
+   * input is kept. */
   provider?: string | null;
-  /** DVB service type (1 = digital television). */
+  /** The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the
+   * input is kept. */
   type?: number | null;
 }
 

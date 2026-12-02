@@ -25,6 +25,8 @@
   import { defaultHint, prefillDefaults } from '../defaults';
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
+  import { FORM_SECTION } from './section';
+  import { enumLabel, fieldLabel, helpOf, placeholderOf, unitOf } from './labels';
 
   let {
     node,
@@ -46,6 +48,8 @@
     catalogue,
     capture,
     parent,
+    inherit,
+    placeholder: placeholderProp,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -84,10 +88,19 @@
     capture?: 'video' | 'audio';
     /** The `drm` of an output: the output it belongs to (its type and container decide what DRM may do). */
     parent?: Record<string, unknown>;
+    /**
+     * What an empty value follows, shown where the default is ("Global: 10 s"): for a per-stream
+     * override of a server-wide setting.
+     */
+    inherit?: string;
+    /** The placeholder of a text or number field (default: the schema default or example). */
+    placeholder?: string;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
   const uid = $props.id();
+  /** Drawn inside a FormSection: help always shown, unit suffix, plain option words (form/section.ts). */
+  const sectioned = getContext<boolean | undefined>(FORM_SECTION) === true;
 
   // Lets the review dialog take the person to this setting ("Go to field").
   $effect(() => {
@@ -102,11 +115,24 @@
   const def = $derived(shape.node.default);
   const messages = $derived(ctx.at(path));
   const invalid = $derived(messages.length > 0);
-  const hint = $derived(hintOf(shape.node.description));
+  const hint = $derived(sectioned ? wordsOf(helpOf(shape.node.description)) : hintOf(shape.node.description));
   const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
+  const numeric = $derived(shape.kind === 'integer' || shape.kind === 'number');
+  /** The unit of a number in a form section, shown as a suffix in the field ("s", "ms", "%"). */
+  const unit = $derived(sectioned && numeric ? unitOf(keyName) : undefined);
+  /** An option of an enum in words (form/labels.ts), or its stored value. */
+  const optionText = (v: string) => (sectioned ? (enumLabel(path, v) ?? v) : v);
+  const isEmptyValue = $derived(value === undefined || value === null || value === '');
   /** "Default: 7 days" while the setting is empty or holds something else than its default (task 18.7). */
-  const dflt = $derived(defaultHint(shape, keyName, value));
-  const text = $derived(label ?? labelOf(keyName));
+  const dflt = $derived.by(() => {
+    if (inherit && isEmptyValue) return inherit;
+    const d = defaultHint(shape, keyName, value);
+    if (d && sectioned && shape.kind === 'enum' && typeof def === 'string' && enumLabel(path, def)) return `Default: ${enumLabel(path, def)}`;
+    return d;
+  });
+  // A label of the schema key names its unit in brackets ("Return after (s)"); in a form section
+  // the unit is the suffix of the field instead.
+  const text = $derived(label ?? fieldLabel(path) ?? (unit ? labelOf(keyName).replace(/ \([^)]*\)$/, '') : labelOf(keyName)));
   const describedby = $derived(invalid || hint ? `${uid}-m` : undefined);
   const off = $derived(ctx.readonly || locked);
   const plain = $derived(ctx.plain);
@@ -419,7 +445,7 @@
 {#snippet caption()}
   <div class="cap" class:sr-only={captionless}>
     <label for={uid}>{text}{#if required}<span class="req" title="Required" aria-label="(required)">*</span>{/if}</label>
-    {#if (shape.kind === 'integer' || shape.kind === 'number') && (shape.node.minimum !== undefined || shape.node.maximum !== undefined)}
+    {#if !sectioned && (shape.kind === 'integer' || shape.kind === 'number') && (shape.node.minimum !== undefined || shape.node.maximum !== undefined)}
       <span class="range num" aria-hidden="true">
         {#if shape.node.minimum !== undefined && shape.node.maximum !== undefined}{shape.node.minimum}&ndash;{shape.node.maximum}
         {:else if shape.node.minimum !== undefined}min {shape.node.minimum}
@@ -492,9 +518,9 @@
   <div class="f">
     {@render caption()}
     <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={triChange}>
-      <option value="" selected={value === undefined || value === null}>Inherit</option>
-      <option value="yes" selected={value === true}>Yes</option>
-      <option value="no" selected={value === false}>No</option>
+      <option value="" selected={value === undefined || value === null}>{sectioned ? (inherit ? 'Follow global' : 'Not set') : 'Inherit'}</option>
+      <option value="yes" selected={value === true}>{sectioned ? 'On' : 'Yes'}</option>
+      <option value="no" selected={value === false}>{sectioned ? 'Off' : 'No'}</option>
     </select>
     {@render message()}
   </div>
@@ -533,7 +559,7 @@
         type="text"
         value={value ?? ''}
         disabled={off}
-        placeholder={def !== undefined ? String(def) : shape.node.examples?.[0] !== undefined ? String(shape.node.examples[0]) : undefined}
+        placeholder={placeholderProp ?? (def !== undefined ? String(def) : shape.node.examples?.[0] !== undefined ? String(shape.node.examples[0]) : undefined)}
         autocomplete="off"
         spellcheck="false"
         aria-invalid={invalid}
@@ -541,20 +567,24 @@
         oninput={stringInput}
       />
     {:else}
-      <input
-        id={uid}
-        class="field num"
-        type="number"
-        step={shape.kind === 'integer' ? 1 : 'any'}
-        min={shape.node.minimum}
-        max={shape.node.maximum}
-        value={value ?? ''}
-        disabled={off}
-        placeholder={def !== undefined ? String(def) : undefined}
-        aria-invalid={invalid}
-        aria-describedby={describedby}
-        oninput={numberInput}
-      />
+      <div class="numbox" class:sized={sectioned}>
+        <input
+          id={uid}
+          class="field num"
+          class:has-unit={unit}
+          type="number"
+          step={shape.kind === 'integer' ? 1 : 'any'}
+          min={shape.node.minimum}
+          max={shape.node.maximum}
+          value={value ?? ''}
+          disabled={off}
+          placeholder={placeholderProp ?? (def !== undefined ? String(def) : undefined)}
+          aria-invalid={invalid}
+          aria-describedby={describedby}
+          oninput={numberInput}
+        />
+        {#if unit}<span class="unit" aria-hidden="true">{unit}</span>{/if}
+      </div>
     {/if}
     {@render message()}
   </div>
@@ -585,10 +615,10 @@
     {@render caption()}
     <select id={uid} class="field" disabled={off} aria-invalid={invalid} aria-describedby={describedby} onchange={enumChange}>
       <!-- No value and no default: an empty option is selected, never the first real option as if it were chosen. -->
-      {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : 'Not set'}</option>{/if}
+      {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : sectioned && inherit ? 'Follow global' : 'Not set'}</option>{/if}
       {#each shape.options ?? [] as opt (opt.value)}
         <option value={opt.value} title={opt.description ? wordsOf(opt.description) : undefined} selected={(value ?? def) === opt.value}>
-          {opt.value}{def === opt.value ? ' (default)' : ''}
+          {optionText(opt.value)}{def === opt.value && !sectioned ? ' (default)' : ''}
         </option>
       {/each}
     </select>
@@ -715,7 +745,7 @@
       numeric={itemShape.kind === 'pid'}
       options={itemShape.kind === 'pid' ? pidChoices : refChoices}
       free={itemShape.kind === 'pid' || !ref || ref.creatable === true || ref.list === 'tag-ids'}
-      placeholder={itemShape.kind === 'pid' ? 'Add a PID or selector' : ref ? `Add ${/^[aeiou]/i.test(ref.noun) ? 'an' : 'a'} ${ref.noun}` : 'Add a value'}
+      placeholder={placeholderOf(path) ?? (itemShape.kind === 'pid' ? 'Add a PID or selector' : ref ? `Add ${/^[aeiou]/i.test(ref.noun) ? 'an' : 'a'} ${ref.noun}` : 'Add a value')}
       {invalid}
       {describedby}
       disabled={off}
@@ -1264,5 +1294,98 @@
   .listhead {
     display: flex;
     justify-content: space-between;
+  }
+  /* A number outside a form section is the plain input it always was. */
+  .numbox {
+    display: contents;
+  }
+
+  /*
+    Form sections (form/FormSection.svelte): the label reads as text, not as a caption; the help
+    line is always under the field, in the flow; a number keeps a sensible width and names its
+    unit as a suffix.
+  */
+  :global(.fsec) .cap > label,
+  :global(.fsec) .lt,
+  :global(.fsec) .group legend {
+    font-size: var(--t-body);
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  :global(.fsec) .f {
+    gap: 6px;
+  }
+  /* The default goes right of the label when both fit, else on its own line: the label never squeezes. */
+  :global(.fsec) .cap {
+    flex-wrap: wrap;
+    column-gap: var(--s-3);
+  }
+  :global(.fsec) .cap > label {
+    flex: 0 1 auto;
+  }
+  :global(.fsec) .f:not(.wide) > .hint {
+    display: block;
+    position: static;
+    margin: 0;
+    padding: 0;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    pointer-events: auto;
+  }
+  :global(.fsec) .hint {
+    line-height: 18px;
+    max-width: 62ch;
+  }
+  :global(.fsec) .f.check {
+    justify-content: flex-start;
+    min-height: 0;
+    gap: 2px;
+  }
+  :global(.fsec) .f.check > .inl {
+    font-weight: 500;
+    align-items: flex-start;
+    gap: 10px;
+    line-height: 20px;
+  }
+  :global(.fsec) .f.check > .inl > input {
+    margin: 3px 0 0;
+    flex: none;
+  }
+  :global(.fsec) .f.check > .hint,
+  :global(.fsec) .f.check > .err {
+    padding-left: 23px;
+  }
+  :global(.fsec) .fset > legend {
+    font-size: var(--t-body);
+    font-weight: 500;
+  }
+  .numbox.sized {
+    display: flex;
+    position: relative;
+    max-width: 11rem;
+  }
+  .numbox.sized > input {
+    width: 100%;
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+  .numbox.sized > input::-webkit-inner-spin-button,
+  .numbox.sized > input::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+  .numbox > input.has-unit {
+    padding-right: 3.4em;
+  }
+  .unit {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--ink-3);
+    font-size: var(--t-meta);
+    pointer-events: none;
   }
 </style>

@@ -1,19 +1,21 @@
 <script lang="ts">
   // Inputs of one stream: one row per input (order is priority, lamp, address in words, bit rate,
-  // on-air marker, "Switch to"); a click opens its drawer with the key fields and the one Advanced
-  // section. Under the list the failover: key settings (when to fail over, how long before it
-  // returns) and an Advanced section with the rest. "Add input" opens the same source picker as the
-  // new stream wizard. Every edit goes into the draft of the page; the bar at the bottom saves.
+  // on-air marker, "Switch to" with a confirmation); a click opens its drawer with the live state
+  // on top and the settings as form sections. Under the list two form sections: the fallback and
+  // the failover (when an input counts as failed, when the stream returns, and the rest under
+  // "More options"). "Add input" opens the same source picker as the new stream wizard. Every
+  // edit goes into the draft of the page; the bar at the bottom saves.
   import { onMount } from 'svelte';
   import type { InputInfo, RtmpOverview } from '../../lib/api-types';
   import { api } from '../../lib/api';
   import { auth } from '../../lib/auth.svelte';
   import { bitrate, dateTime } from '../../lib/format';
-  import { labelOf } from '../../lib/schema';
+  import { live } from '../../lib/live.svelte';
+  import { enumLabel, unitOf } from '../../lib/form/labels';
   import type { InputConfig } from '../../lib/prefill';
   import { describeItem, inputState, typeWord } from '../../lib/streamkeys';
   import Field from '../../lib/form/Field.svelte';
-  import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
+  import FormSection from '../../lib/form/FormSection.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../../lib/components/DescramblePanel.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
@@ -23,7 +25,6 @@
   import InputStatus from '../../lib/components/InputStatus.svelte';
   import ItemEditor from '../../lib/components/ItemEditor.svelte';
   import LinkInputPanel from '../../lib/components/LinkInputPanel.svelte';
-  import KeySettings from '../../lib/components/KeySettings.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import RtmpPanel from '../../lib/components/RtmpPanel.svelte';
   import SourcePicker from '../../lib/components/SourcePicker.svelte';
@@ -107,14 +108,30 @@
     return () => clearInterval(timer);
   });
 
+  // ---- switching by hand ---------------------------------------------------------------------
+
+  /** The input a "Switch to" asks about: the confirmation names the stream, the position and the id. */
+  let asking = $state<{ id: string; n: number } | null>(null);
+  let askOpen = $state(false);
+  const streamName = $derived(st.row?.name || st.id);
+  function askSwitch(item: Obj, i: number) {
+    asking = { id: String(item.id), n: i + 1 };
+    askOpen = true;
+  }
+  async function confirmSwitch() {
+    const id = asking?.id;
+    askOpen = false;
+    if (id) await st.selectInput(id);
+  }
+
   // ---- failover ------------------------------------------------------------------------------
 
   const FAIL_ON = [
-    { value: 'no_data', label: 'No data' },
-    { value: 'no_psi', label: 'No PAT/PMT' },
-    { value: 'scrambled', label: 'Scrambled' },
-    { value: 'cc_errors', label: 'CC errors' },
-    { value: 'low_bitrate', label: 'Low bit rate' },
+    { value: 'no_data', label: 'No data', word: 'no data', help: 'Nothing arrives for a moment (1 to 2 seconds; see More options).' },
+    { value: 'no_psi', label: 'No PAT/PMT', word: 'no PAT/PMT', help: 'The program tables of the selected program are missing.' },
+    { value: 'scrambled', label: 'Scrambled', word: 'scrambled', help: 'The selected program is scrambled and cannot be watched.' },
+    { value: 'cc_errors', label: 'CC errors', word: 'CC errors', help: '10 or more continuity errors per second: packets are being lost.' },
+    { value: 'low_bitrate', label: 'Low bit rate', word: 'low bit rate', help: 'The bit rate stays well below its recent average (see More options).' },
   ];
   $effect.pre(() => {
     if (s.loaded && s.draft && (s.draft.backup === undefined || s.draft.backup === null)) s.draft.backup = {};
@@ -130,9 +147,36 @@
     s.draft.backup.fail_on = set.size === 0 ? ['no_data'] : FAIL_ON.map((f) => f.value).filter((v) => set.has(v));
   }
   const backupProps = $derived(s.ctx && s.props.backup ? (s.ctx.model.shape(s.props.backup).node.properties ?? {}) : {});
-  const advancedBackup = $derived(Object.keys(backupProps).filter((k) => k !== 'fail_on' && k !== 'return_after_s'));
+  /** The order of "More options": how the input is chosen, the timing, then the warm backups and the switch itself. */
+  const MORE_ORDER = ['mode', 'down_after_s', 'no_data_after_ms', 'initial_delay_s', 'on_all_failed', 'start_delay_s', 'warm_standby', 'warm_on_degraded', 'warm_grace_s', 'low_bitrate_percent', 'low_bitrate_s', 'switch_settle_ms', 'switch_max_wait_s'];
+  const advancedBackup = $derived([
+    ...MORE_ORDER.filter((k) => k in backupProps),
+    ...Object.keys(backupProps).filter((k) => !MORE_ORDER.includes(k) && k !== 'fail_on' && k !== 'return_after_s'),
+  ]);
   const backupChanged = $derived(advancedBackup.filter((k) => s.draft?.backup?.[k] != null).length);
-  const matches = (key: string, q: string) => q === '' || key.includes(q) || labelOf(key).toLowerCase().includes(q);
+  const backupProblems = $derived(advancedBackup.reduce((n, k) => n + (s.ctx?.under(`backup.${k}`) ?? 0), 0));
+
+  // What an empty per-stream setting follows: settings.failover, or its default.
+  const globalFailover = $derived(((live.configRaw as { settings?: { failover?: Record<string, unknown> } } | null)?.settings?.failover ?? {}) as Record<string, unknown>);
+  const failoverDefs = $derived(s.ctx?.model.def('Failover')?.properties ?? {});
+  function globalOf(key: string): unknown {
+    const v = globalFailover[key];
+    if (v !== undefined && v !== null) return v;
+    const d = failoverDefs[key];
+    return d && s.ctx ? s.ctx.model.shape(d).node.default : undefined;
+  }
+  /** "Global: 10 s" for the default spot of a failover field; undefined when the key has no global value. */
+  function inheritOf(key: string): string | undefined {
+    if (!(key in failoverDefs)) return undefined;
+    const v = globalOf(key);
+    if ((v === undefined || v === null) && (key === 'no_data_after_ms' || key === 'initial_delay_s')) return 'Global: by input type';
+    if (v === undefined || v === null) return failoverDefs[key] && s.ctx?.model.shape(failoverDefs[key]).kind === 'boolean' ? 'Global: off' : undefined;
+    if (typeof v === 'boolean') return `Global: ${v ? 'on' : 'off'}`;
+    if (typeof v === 'number') return `Global: ${v}${unitOf(key) ? ` ${unitOf(key)}` : ''}`;
+    if (typeof v === 'string') return `Global: ${(enumLabel(`backup.${key}`, v) ?? v).toLowerCase()}`;
+    return undefined;
+  }
+  const globalFailOn = $derived(((globalOf('fail_on') as string[] | undefined) ?? ['no_data', 'no_psi']).map((v) => FAIL_ON.find((f) => f.value === v)?.word ?? v));
 </script>
 
 {#snippet rowEnd(item: Obj, i: number)}
@@ -140,7 +184,7 @@
   {#if li?.active}
     <span class="onair">On air</span>
   {:else if li && li.enabled && auth.canOperate}
-    <button type="button" class="btn small" disabled={st.switching !== null} onclick={() => st.selectInput(String(item.id))} aria-label="Switch to input {String(item.id)}">Switch to</button>
+    <button type="button" class="btn small" disabled={st.switching !== null} onclick={() => askSwitch(item, i)} aria-label="Switch to input {String(item.id)}">Switch to</button>
   {/if}
 {/snippet}
 
@@ -214,59 +258,77 @@
     {/if}
   </section>
 
-  {#if s.draft}<FallbackPicker {s} streamId={st.id} />{/if}
+  <div class="fs-list after">
+    {#if s.draft}
+      <FormSection title="Fallback" intro="What viewers see when every input has failed: nothing, a still picture or a video loop. It is added as the last input of the list.">
+        <FallbackPicker {s} streamId={st.id} bare />
+      </FormSection>
+    {/if}
 
-  {#if s.draft.backup}
-  <KeySettings title="Failover" columns={2}>
-    <div class="f" data-setting="backup">
-      <span class="t-label" id="fo-when">Fail over when</span>
-      <div class="seg" role="group" aria-label="Fail over when, global or custom">
-        <button type="button" aria-pressed={failOn === null} disabled={!s.editable} onclick={() => setFailCustom(false)}>Follow global</button>
-        <button type="button" aria-pressed={failOn !== null} disabled={!s.editable} onclick={() => setFailCustom(true)}>Custom</button>
-      </div>
-      {#if failOn !== null}
-        <div class="checks" role="group" aria-labelledby="fo-when">
-          {#each FAIL_ON as f (f.value)}
-            <label class="inl"><input type="checkbox" disabled={!s.editable} checked={failOn.includes(f.value)} onchange={(e) => toggleFail(f.value, e.currentTarget.checked)} /> {f.label}</label>
-          {/each}
-        </div>
-      {:else}
-        <p class="t-meta">Uses the <a href="#/settings/defaults">global failover settings</a>.</p>
-      {/if}
-    </div>
-    <div>
-      {#if backupProps.return_after_s}
-        <Field node={backupProps.return_after_s} bind:value={s.draft.backup.return_after_s} path="backup.return_after_s" label="Return after (seconds healthy)" />
-      {/if}
-    </div>
-  </KeySettings>
-
-  <AdvancedSection storageKey="stream-inputs" changed={backupChanged} filterable={advancedBackup.length > 12}>
-    {#snippet children(q)}
-      <div class="grp">
-        <h3>Failover details</h3>
-        <p class="t-meta">Leave a setting empty to use the <a href="#/settings/defaults">global failover settings</a>.</p>
-        <div class="fgrid">
-          {#each advancedBackup as key (key)}
-            {#if matches(key, q)}
-              <div data-setting="backup.{key}"><Field node={backupProps[key]} bind:value={s.draft.backup[key]} path="backup.{key}" /></div>
+    {#if s.draft.backup}
+      <FormSection
+        title="Failover"
+        intro="When the input on air fails, the stream switches to the next healthy input in the list. These settings decide when it fails over and when it goes back."
+        moreChanged={backupChanged}
+        moreProblems={backupProblems}
+        moreKey="stream-failover"
+      >
+        {#snippet aside()}Empty settings follow the <a href="#/settings/defaults">global failover settings</a> of this server.{/snippet}
+        <div class="fs-grid">
+          <div class="fs-wide when" data-setting="backup">
+            <span class="lbl" id="fo-when">When an input counts as failed</span>
+            <div class="seg" role="group" aria-label="When an input counts as failed: global or custom">
+              <button type="button" aria-pressed={failOn === null} disabled={!s.editable} onclick={() => setFailCustom(false)}>Follow global</button>
+              <button type="button" aria-pressed={failOn !== null} disabled={!s.editable} onclick={() => setFailCustom(true)}>Custom</button>
+            </div>
+            {#if failOn === null}
+              <p class="help">Follow global: the conditions set for every stream in <a href="#/settings/defaults">Stream defaults</a>, now {globalFailOn.join(' and ')}. Choose Custom to set them for this stream only.</p>
+            {:else}
+              <p class="help">Custom: this stream fails over when any of the checked conditions holds, whatever the global settings say.</p>
+              <ul class="checks" aria-labelledby="fo-when">
+                {#each FAIL_ON as f (f.value)}
+                  <li>
+                    <label class="inl"><input type="checkbox" disabled={!s.editable} checked={failOn.includes(f.value)} onchange={(e) => toggleFail(f.value, e.currentTarget.checked)} /> {f.label}</label>
+                    <span class="ch-help">{f.help}</span>
+                  </li>
+                {/each}
+              </ul>
             {/if}
-          {/each}
+          </div>
+          {#if backupProps.return_after_s}
+            <div data-setting="backup.return_after_s">
+              <Field node={backupProps.return_after_s} bind:value={s.draft.backup.return_after_s} path="backup.return_after_s" inherit={inheritOf('return_after_s')} />
+            </div>
+          {/if}
         </div>
-      </div>
-    {/snippet}
-  </AdvancedSection>
-  {/if}
+        {#snippet more()}
+          <div class="fs-grid">
+            {#each advancedBackup as key (key)}
+              <div data-setting="backup.{key}">
+                <Field node={backupProps[key]} bind:value={s.draft.backup[key]} path="backup.{key}" inherit={inheritOf(key)} />
+              </div>
+            {/each}
+          </div>
+        {/snippet}
+      </FormSection>
+    {/if}
+  </div>
 
-  <Drawer title={current ? `${typeWord(String(current.type))} input ${String(current.id)}` : 'Input'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen}>
+  <Drawer title={current ? `${typeWord(String(current.type))} input ${String(current.id)}` : 'Input'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen} wide>
+    {#snippet actions()}
+      {@const li = current ? liveOf(current) : undefined}
+      {#if li && auth.canOperate && li.enabled && !li.error && !li.active && openAt !== null}
+        <button type="button" class="btn small" disabled={st.switching !== null} onclick={() => current && askSwitch(current, openAt as number)}>Switch to this input</button>
+      {/if}
+    {/snippet}
+    {#snippet head()}
+      {#if current}<InputStatus input={liveOf(current)} />{/if}
+    {/snippet}
     {#if current && openAt !== null}
       {@const li = liveOf(current)}
       {#key openAt}
-        <ItemEditor {s} list="inputs" index={openAt} showDescramble={!!li?.analyzer?.scrambled || !!li?.descramble}>
+        <ItemEditor {s} list="inputs" index={openAt} showDescramble={!!li?.analyzer?.scrambled || !!li?.descramble} sections>
           {#snippet status()}
-            {#if detail}
-              <InputStatus input={li} automatic={detail.backup.automatic} busy={st.switching !== null} onselect={(i) => st.selectInput(i)} />
-            {/if}
             {#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} />{/if}
             {#if current.type === 'gammity'}<LinkInputPanel stream={st.id} input={String(current.id)} />{/if}
             {#if li?.t2mi}<T2miPanel t2mi={li.t2mi} subject="input {li.id}" />{/if}
@@ -287,6 +349,15 @@
       <button type="button" class="btn primary" onclick={() => (drawerOpen = false)}>Done</button>
     {/snippet}
   </Drawer>
+
+  <Modal title={asking ? `Switch ${streamName} to input ${asking.n} (${asking.id})?` : 'Switch input?'} bind:open={askOpen}>
+    <p class="ask">Viewers get a short splice. Automatic failover stops until you turn it back on with the Automatic switch above the list.</p>
+    {#snippet footer()}
+      <button type="button" class="btn ghost" onclick={() => (askOpen = false)}>Cancel</button>
+      <span class="sp"></span>
+      <button type="button" class="btn primary" disabled={st.switching !== null} onclick={confirmSwitch}>Switch to input {asking?.n ?? ''}</button>
+    {/snippet}
+  </Modal>
 
   <Modal title="Add input" bind:open={adding} wide>
     <SourcePicker bind:value={picked} bind:tab={pickerTab} takenIds={items.map((i) => String(i.id))} />
@@ -427,38 +498,67 @@
     color: var(--alarm);
     font-weight: 600;
   }
-  .f {
+  .after {
+    margin-top: var(--s-2);
+  }
+  .fs-list.after > :global(.fsec:first-child) {
+    border-top: 1px solid var(--line);
+    padding-top: var(--fs-space);
+  }
+  .when {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    align-items: flex-start;
+    gap: var(--s-2);
+  }
+  .lbl {
+    font-weight: 500;
+    line-height: 20px;
+  }
+  .help {
+    margin: 0;
+    max-width: 62ch;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   .checks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s-2) var(--s-4);
+    display: grid;
+    gap: var(--s-2);
+    margin: var(--s-1) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .checks li {
+    display: grid;
+    grid-template-columns: 9.5rem minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--s-1) var(--s-4);
+  }
+  .ch-help {
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   .inl {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
+    font-weight: 500;
   }
-  .grp {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-3);
-  }
-  .grp h3 {
+  .ask {
     margin: 0;
-    font-size: var(--t-body);
-  }
-  .fgrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4);
-    align-items: start;
   }
   .left {
     margin-right: auto;
+  }
+  @media (max-width: 560px) {
+    .checks li {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .ch-help {
+      padding-left: 22px;
+    }
   }
   @media (max-width: 760px) {
     .main {

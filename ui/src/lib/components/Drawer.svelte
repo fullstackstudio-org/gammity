@@ -14,6 +14,9 @@
     children,
     footer,
     width = 480,
+    wide = false,
+    head,
+    actions,
   }: {
     title: string;
     subtitle?: string;
@@ -22,6 +25,12 @@
     children: Snippet;
     footer?: Snippet;
     width?: number;
+    /** A form drawer (an input with its live state): about 720 px, 45 % of a wide screen, full width on a phone. */
+    wide?: boolean;
+    /** Drawn in the header under the title: a live status that belongs to the whole drawer. */
+    head?: Snippet;
+    /** Buttons in the title row, left of the close button (the one action the drawer is about). */
+    actions?: Snippet;
   } = $props();
 
   let dialog: HTMLDialogElement | undefined = $state();
@@ -45,7 +54,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dialog} class="drawer" style:--w="{width}px" aria-labelledby="{uid}-t" onclose={closed} onclick={backdrop}>
+<dialog bind:this={dialog} class="drawer" style:--w={wide ? 'clamp(720px, 45vw, 960px)' : `${width}px`} aria-labelledby="{uid}-t" onclose={closed} onclick={backdrop}>
   {#if open}
     <div class="panel-d">
       <header>
@@ -53,8 +62,10 @@
           <h2 id="{uid}-t">{title}</h2>
           {#if subtitle}<p class="t-meta">{subtitle}</p>{/if}
         </div>
+        {#if actions}<div class="acts">{@render actions()}</div>{/if}
         <button type="button" class="x" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close" size={16} /></button>
       </header>
+      {#if head}<div class="head-x">{@render head()}</div>{/if}
       <div class="body">{@render children()}</div>
       {#if footer}<footer>{@render footer()}</footer>{/if}
     </div>
@@ -135,6 +146,16 @@
   }
   .x:focus-visible {
     outline: 2px solid var(--navy);
+  }
+  .acts {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    margin-left: auto;
+  }
+  .head-x {
+    padding: var(--s-4) var(--s-5);
+    border-bottom: 1px solid var(--line);
   }
   .body {
     flex: 1;

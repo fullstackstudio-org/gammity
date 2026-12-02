@@ -843,7 +843,7 @@
       "description": "Per-stream overrides of `settings.failover`: every field is optional and falls back to the\nglobal value.",
       "properties": {
         "down_after_s": {
-          "description": "Seconds the active input must be unavailable without a break before the stream fails\nover.",
+          "description": "How long the input on air must be failing without a break before the stream switches\nto a backup. Empty: the global setting.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -852,7 +852,7 @@
           ]
         },
         "fail_on": {
-          "description": "Conditions that make an input unavailable.",
+          "description": "What makes an input count as failed. Empty: the global setting.",
           "items": {
             "$ref": "#/$defs/FailOn"
           },
@@ -863,7 +863,7 @@
           ]
         },
         "initial_delay_s": {
-          "description": "Seconds after an input starts before it may count as unavailable. Default per input\ntype: udp, srt and file 5, http and hls 10, dvb 120.",
+          "description": "Grace time after an input starts before it can count as failed, so a slow start is not a\nfailure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -872,7 +872,7 @@
           ]
         },
         "low_bitrate_percent": {
-          "description": "`low_bitrate`: the share of the recent average bitrate, in percent, below which an\ninput counts as degraded.",
+          "description": "For \"low bit rate\": the input counts as degraded below this share of its recent\naverage bit rate. Empty: the global setting.",
           "format": "uint8",
           "maximum": 99,
           "minimum": 1,
@@ -882,7 +882,7 @@
           ]
         },
         "low_bitrate_s": {
-          "description": "`low_bitrate`: seconds the bitrate must stay below that share.",
+          "description": "For \"low bit rate\": how long the bit rate must stay below that share. Empty: the global\nsetting.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -900,10 +900,10 @@
             }
           ],
           "default": "active",
-          "description": "How the active input is chosen. Default: `active`."
+          "description": "How the stream picks the input on air. Automatic with return goes back to a better\ninput once it is healthy again; in turn moves on to the next input and stays there;\nmanual only switches when an operator does. Empty: the global setting."
         },
         "no_data_after_ms": {
-          "description": "Milliseconds without data (or without elementary-stream data) after which an input\ncounts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs\n(http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit\nvalue applies to every input.",
+          "description": "How long an input may deliver no data before it counts as failed. Empty: 2000 ms for\nnetwork inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.\n\n200 to 30000. An explicit value applies to every input of the stream.",
           "format": "uint32",
           "maximum": 30000,
           "minimum": 200,
@@ -921,10 +921,10 @@
               "type": "null"
             }
           ],
-          "description": "Behaviour when every input has failed."
+          "description": "What the outputs do when every input has failed: keep sending the last input, or stop.\nEmpty: the global setting."
         },
         "return_after_s": {
-          "description": "Seconds a higher priority input must be healthy without a break before the stream\nreturns to it.",
+          "description": "After a failover, go back to a higher-priority input once it has been healthy for this\nmany seconds. Empty: the global setting. 0: return immediately.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -933,7 +933,7 @@
           ]
         },
         "start_delay_s": {
-          "description": "Seconds the active input must be unavailable before standby inputs are started.",
+          "description": "How long the input on air must be failing before the backups are started. Empty: the\nglobal setting.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -942,7 +942,7 @@
           ]
         },
         "switch_max_wait_s": {
-          "description": "Seconds after which a switch happens anyway, also when the new input never delivered\na keyframe.",
+          "description": "A switch waits for a keyframe of the new input, but at most this long. Empty: the global\nsetting.",
           "format": "uint32",
           "maximum": 60,
           "minimum": 1,
@@ -952,7 +952,7 @@
           ]
         },
         "switch_settle_ms": {
-          "description": "Milliseconds the new input must deliver data before it may go on air.",
+          "description": "How long the new input must deliver data before it goes on air. Empty: the global\nsetting.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 0,
@@ -962,7 +962,7 @@
           ]
         },
         "warm_grace_s": {
-          "description": "Seconds a standby input started for a degraded input keeps running after it recovered.",
+          "description": "How long a backup started for a degraded input keeps running after the input on air\nhas recovered. Empty: the global setting.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -971,14 +971,14 @@
           ]
         },
         "warm_on_degraded": {
-          "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching.",
+          "description": "Start the backup already while the input on air has errors or a low bit rate, without\nswitching yet, so a failure that follows switches seamlessly. Empty: the global setting.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "warm_standby": {
-          "description": "Keep every input running and analyzed, so a switch is instant.",
+          "description": "Keep every backup running and analyzed all the time, so a switch is instant. Costs the\nbandwidth and CPU of every input. Empty: the global setting.",
           "type": [
             "boolean",
             "null"
@@ -5202,11 +5202,11 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "igmp_renew_s": {
@@ -5226,7 +5226,7 @@
               ]
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5244,7 +5244,7 @@
               "type": "integer"
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5298,7 +5298,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5346,7 +5346,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "headers": {
@@ -5357,7 +5357,7 @@
               "type": "object"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "mirrors": {
@@ -5368,7 +5368,7 @@
               "type": "array"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5378,7 +5378,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5417,7 +5417,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5480,7 +5480,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "headers": {
@@ -5491,7 +5491,7 @@
               "type": "object"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "live_edge_segments": {
@@ -5509,7 +5509,7 @@
               "type": "array"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5519,7 +5519,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5547,7 +5547,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5607,7 +5607,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "host": {
@@ -5618,7 +5618,7 @@
               ]
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "interface": {
@@ -5668,7 +5668,7 @@
               ]
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5685,7 +5685,7 @@
               "type": "integer"
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5744,7 +5744,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5793,11 +5793,11 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "password": {
@@ -5812,7 +5812,7 @@
               "description": "Password for Basic or Digest authentication; overrides the user info of the URL."
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5822,7 +5822,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5898,11 +5898,11 @@
           "properties": {
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "key": {
@@ -5930,7 +5930,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5951,7 +5951,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5995,11 +5995,11 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "loop": {
@@ -6017,7 +6017,7 @@
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6027,7 +6027,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6048,7 +6048,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6073,7 +6073,7 @@
           "description": "A DVB adapter.",
           "properties": {
             "adapter": {
-              "description": "Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole\ntransponder is taken as a multi-program stream.",
+              "description": "The DVB adapter (tuner) this input receives from. Without a program number the whole\ntransponder is taken as a multi-program stream.",
               "type": "string"
             },
             "descramble": {
@@ -6089,15 +6089,15 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6107,7 +6107,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6117,7 +6117,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6169,7 +6169,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "format": {
@@ -6221,11 +6221,11 @@
               "description": "Hardware pipeline for the encode. Default: `auto`."
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6242,7 +6242,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6303,7 +6303,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "fps": {
@@ -6323,7 +6323,7 @@
               "type": "integer"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "path": {
@@ -6334,7 +6334,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6351,7 +6351,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6410,15 +6410,15 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6428,7 +6428,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6442,7 +6442,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6468,15 +6468,15 @@
           "properties": {
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6486,7 +6486,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6500,7 +6500,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6547,7 +6547,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "filter": {
@@ -6562,7 +6562,7 @@
               "type": "array"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "key": {
@@ -6599,7 +6599,7 @@
               ]
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6620,7 +6620,7 @@
               "description": "Inline form: the key before a rotation."
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6725,14 +6725,14 @@
       "description": "Which languages to keep, most preferred first.",
       "properties": {
         "audio": {
-          "description": "Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams\nare ordered by this list. Empty keeps all audio. When no audio stream matches, all audio\nis kept.",
+          "description": "Audio languages to keep as three-letter codes (`eng`, `nld`), most preferred first; the\naudio tracks are ordered by this list. Empty: all audio is kept.\n\nISO 639-2, lowercase. When no audio stream matches, all audio is kept.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "subtitle": {
-          "description": "DVB subtitle languages to keep (ISO 639-2, lowercase), most preferred first. Empty\nkeeps all subtitles.",
+          "description": "Subtitle languages to keep as three-letter codes, most preferred first. Empty: all\nsubtitles are kept.\n\nDVB subtitles, ISO 639-2, lowercase.",
           "items": {
             "type": "string"
           },
@@ -10420,17 +10420,17 @@
         "ca": {
           "$ref": "#/$defs/CaMode",
           "default": "auto",
-          "description": "CA signalling: `auto` strips it when the input on air has `descramble` and passes it\notherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`\nforwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs."
+          "description": "What happens to the encryption signalling (CA descriptors, ECM, EMM and CAT) of the\ninput. Automatic removes it when the input is descrambled here and passes it otherwise.\n\n`auto` strips it when the input on air has `descramble` and passes it otherwise; `strip`\nremoves the CA descriptors and the ECM, EMM and CAT data; `pass` forwards the CA\ndescriptors, the ECM PIDs, the CAT and the EMM PIDs."
         },
         "drop_pids": {
-          "description": "PIDs or selectors to remove. Cannot be combined with `keep_pids`.",
+          "description": "PIDs to remove from the output, by number or by kind (`teletext`, `audio#1`,\n`codec:ac3`). Empty: nothing is removed. Cannot be combined with keeping only some PIDs.",
           "items": {
             "$ref": "#/$defs/PidSelector"
           },
           "type": "array"
         },
         "keep_pids": {
-          "description": "PIDs or selectors to keep; everything else is removed.",
+          "description": "Keep only these PIDs, by number or by kind (`video`, `audio`, `pmt`); everything else\nis removed. Empty: everything is kept.",
           "items": {
             "$ref": "#/$defs/PidSelector"
           },
@@ -10439,15 +10439,15 @@
         "languages": {
           "$ref": "#/$defs/Languages",
           "default": {},
-          "description": "Languages to keep."
+          "description": "Which audio and subtitle languages the output keeps, and in which order."
         },
         "pid_layout": {
           "$ref": "#/$defs/PidLayout",
           "default": "preserve",
-          "description": "PID layout."
+          "description": "Whether the output keeps the PID numbers of the input or gets a fixed, predictable\nnumbering. Default: keep the input's PIDs."
         },
         "pid_map": {
-          "description": "Explicit PID rewrites.",
+          "description": "Give single PIDs a new number in the output, for a receiver that expects fixed PIDs.\nEmpty: no PID is renumbered.",
           "items": {
             "$ref": "#/$defs/PidMapEntry"
           },
@@ -10456,7 +10456,7 @@
         "psi": {
           "$ref": "#/$defs/Psi",
           "default": {},
-          "description": "PSI handling."
+          "description": "How the program tables (PAT, PMT, SDT and the other DVB tables) of the output are made."
         },
         "scte35": {
           "anyOf": [
@@ -10467,15 +10467,15 @@
               "type": "null"
             }
           ],
-          "description": "SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables\nmanual cue insertion (`POST /api/v1/streams/{id}/scte35`)."
+          "description": "Inserting your own SCTE-35 ad markers. The ad markers of the input always pass through;\nwithout this section no markers are added.\n\nEnables manual cue insertion (`POST /api/v1/streams/{id}/scte35`)."
         },
         "service": {
           "$ref": "#/$defs/ServiceInfo",
           "default": {},
-          "description": "Service description for the SDT."
+          "description": "The channel name, provider and service type that receivers show (written to the SDT)."
         },
         "set_onid": {
-          "description": "Output original network id.",
+          "description": "The original network id written into the output tables. Empty: the id of the input is\nkept.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -10485,7 +10485,7 @@
           ]
         },
         "set_pnr": {
-          "description": "Output program number.",
+          "description": "The program number (service id) the outgoing stream gets. Empty: the program number of\nthe input is kept.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -10495,7 +10495,7 @@
           ]
         },
         "set_tsid": {
-          "description": "Output transport stream id.",
+          "description": "The transport stream id written into the output tables. Empty: the id of the input is\nkept.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -10507,7 +10507,7 @@
         "timestamps": {
           "$ref": "#/$defs/Timestamps",
           "default": "continuous",
-          "description": "Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a\nswitch so the timeline runs on without a jump (players and HLS see no discontinuity);\n`passthrough` keeps every input's own clock and flags a switch with the\n`discontinuity_indicator`."
+          "description": "What the clock of the output does when the stream switches to another input.\nContinuous keeps one unbroken timeline, so players and HLS see no jump.\n\n`continuous` rebases PCR, PTS and DTS on a switch so the timeline runs on without a jump\n(players and HLS see no discontinuity); `passthrough` keeps every input's own clock and\nflags a switch with the `discontinuity_indicator`."
         }
       },
       "type": "object"
@@ -10547,7 +10547,7 @@
         "cat": {
           "$ref": "#/$defs/PassDrop",
           "default": "drop",
-          "description": "CAT handling. Default: `drop`."
+          "description": "Pass the conditional access table (CAT) of the input on, or remove it. Default: removed."
         },
         "eit": {
           "anyOf": [
@@ -10559,22 +10559,22 @@
             }
           ],
           "default": "pass",
-          "description": "EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is\ngenerated from the EPG and replaces the input EIT; this setting is then ignored.",
+          "description": "Pass the programme guide (EIT) of the input on, or remove it. Default: passed on. A\nstream with its own EPG source sends that guide instead.\n\nWith an `epg` section the EIT is generated from the EPG and replaces the input EIT; this\nsetting is then ignored.",
           "x-inherits": true
         },
         "mode": {
           "$ref": "#/$defs/PsiMode",
           "default": "regenerate",
-          "description": "Regenerate or pass through."
+          "description": "Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the\ninput through unchanged. Most settings on this tab need them rebuilt."
         },
         "nit": {
           "$ref": "#/$defs/PassDrop",
           "default": "drop",
-          "description": "NIT handling. Default: `drop`."
+          "description": "Pass the network table (NIT) of the input on, or remove it. Default: removed."
         },
         "pat_interval_ms": {
           "default": 100,
-          "description": "PAT repetition interval in milliseconds.",
+          "description": "How often the PAT is repeated, in milliseconds.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 10,
@@ -10582,7 +10582,7 @@
         },
         "pmt_interval_ms": {
           "default": 100,
-          "description": "PMT repetition interval in milliseconds.",
+          "description": "How often the PMT is repeated, in milliseconds.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 10,
@@ -10590,7 +10590,7 @@
         },
         "sdt_interval_ms": {
           "default": 500,
-          "description": "SDT repetition interval in milliseconds.",
+          "description": "How often the SDT (channel name and provider) is repeated, in milliseconds.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 10,
@@ -10599,7 +10599,7 @@
         "tdt": {
           "$ref": "#/$defs/TdtMode",
           "default": "pass",
-          "description": "TDT/TOT handling. Default: `pass`."
+          "description": "The time tables (TDT, TOT) that set the clock of receivers: pass them on, remove them\nor generate them from the server clock. Default: passed on."
         },
         "tot": {
           "anyOf": [
@@ -10610,7 +10610,7 @@
               "type": "null"
             }
           ],
-          "description": "TOT generated next to the TDT, with the same interval. Needs `tdt: \"generate\"`. Without\nit only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper."
+          "description": "Also send a time offset table (TOT) with the local time zone, next to a generated TDT.\nOff: only the TDT is sent.\n\nSame interval as the TDT. Needs `tdt: \"generate\"`. Replaces the `[tdt-tot]`\ncountry/offset of an Astra EIT helper."
         }
       },
       "type": "object"
@@ -11468,12 +11468,12 @@
       "description": "SCTE-35 cue insertion (`processing.scte35`).",
       "properties": {
         "insert": {
-          "description": "Allow operators to insert cues through the API and the dashboard.",
+          "description": "Lets operators start and end ad breaks on this stream from the dashboard or the API.\nOff: only the ad markers of the input pass through.",
           "type": "boolean"
         },
         "pid": {
           "default": 500,
-          "description": "PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream\non this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration\ndescriptor). Needs `processing.psi.mode` `regenerate`.",
+          "description": "The PID the inserted ad markers are sent on. Needs the program tables to be rebuilt.\n\nWhen the output has no SCTE-35 stream on this PID, one is added to the PMT (stream type\n`0x86`, `CUEI` registration descriptor). Needs `processing.psi.mode` `regenerate`.",
           "format": "uint16",
           "maximum": 8190,
           "minimum": 16,
@@ -11511,21 +11511,21 @@
       "description": "Service description written to the SDT.",
       "properties": {
         "name": {
-          "description": "Service name.",
+          "description": "The channel name receivers show in their channel list. Empty: the name from the input\nis kept.",
           "type": [
             "string",
             "null"
           ]
         },
         "provider": {
-          "description": "Service provider name.",
+          "description": "The provider name receivers show next to the channel. Empty: the provider from the\ninput is kept.",
           "type": [
             "string",
             "null"
           ]
         },
         "type": {
-          "description": "DVB service type (1 = digital television).",
+          "description": "The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the\ninput is kept.",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,

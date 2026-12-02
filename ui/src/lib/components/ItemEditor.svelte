@@ -15,6 +15,7 @@
   import { labelOf, type Node } from '../schema';
   import { hasValue, splitKeys, variantProps, type ItemKind } from '../streamkeys';
   import AdvancedSection from './AdvancedSection.svelte';
+  import FormSection from '../form/FormSection.svelte';
   import OutputRendition from './OutputRendition.svelte';
 
   type Obj = Record<string, unknown>;
@@ -27,6 +28,7 @@
     showDescramble = false,
     keysOnly = false,
     hideType = false,
+    sections = false,
   }: {
     s: EditSession;
     list: ItemKind;
@@ -39,6 +41,11 @@
     keysOnly?: boolean;
     /** The type is fixed (the wizard chose it): no type select. */
     hideType?: boolean;
+    /**
+     * Form sections (form/FormSection.svelte): "Source" with the key fields and its own "More
+     * options", and "Descrambling" when it applies, instead of a key block and one Advanced section.
+     */
+    sections?: boolean;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -83,7 +90,91 @@
   const matches = (key: string, q: string) => q === '' || key.includes(q) || labelOf(key).toLowerCase().includes(q);
 </script>
 
-{#if item}
+{#snippet keyField(key: string)}
+  <div data-setting={key} class:wide={ctx.model.shape(parts.props[key]).kind === 'object' || ctx.model.shape(parts.props[key]).kind === 'array'} class:fs-wide={ctx.model.shape(parts.props[key]).kind === 'object' || ctx.model.shape(parts.props[key]).kind === 'array'}>
+    <Field
+      node={parts.props[key]}
+      bind:value={item[key]}
+      path="{base}.{key}"
+      required={parts.required.includes(key)}
+      catalogue={list === 'inputs' && type === 'gammity' && key === 'stream' ? ((item.from as string[] | undefined) ?? []) : undefined}
+      parent={key === 'drm' ? item : undefined}
+    />
+  </div>
+{/snippet}
+
+{#snippet descrambleField()}
+  <div data-setting="descramble">
+    <Field
+      node={parts.props.descramble}
+      bind:value={item.descramble}
+      path="{base}.descramble"
+      label="Descrambling"
+      exclude={refusedTypes(base, 'descramble', item)}
+      follow={followLabel(live.configRaw, item)}
+    />
+  </div>
+{/snippet}
+
+{#if item && sections}
+  <div class="ie sec" data-item="{list}:{index}">
+    {#if status}{@render status()}{/if}
+    <div class="fs-list">
+      <FormSection
+        title={list === 'inputs' ? 'Source' : 'Destination'}
+        intro={list === 'inputs' ? 'Where this input gets its signal, and its place in the failover order.' : 'Where this output sends the stream.'}
+        moreChanged={changed}
+        moreProblems={advancedKeys.reduce((n, k) => n + ctx.under(`${base}.${k}`), 0)}
+        moreKey="item-{list}-{type}"
+      >
+        <div class="fs-grid">
+          {#if !hideType}
+            <div class="f">
+              <label class="cap-l" for="ie-type-{list}-{index}">Type</label>
+              <SearchableSelect id="ie-type-{list}-{index}" label="Type of {singular}" options={typeChoices} value={type} onchange={retype} disabled={off} plain={ctx.plain} mono />
+            </div>
+          {/if}
+          <div data-setting="id">
+            <Field node={parts.props.id} bind:value={item.id} path="{base}.id" required label="ID" />
+          </div>
+          {#each split.key as key (key)}{@render keyField(key)}{/each}
+        </div>
+        {#if perPart}<OutputRendition {s} {item} path={base} />{/if}
+        {#if hasEnabled && !hideType && !ctx.plain}
+          <div class="en">
+            <label class="inl">
+              <input
+                type="checkbox"
+                disabled={off}
+                checked={Boolean(item.enabled ?? true)}
+                onchange={(e) => (item.enabled = e.currentTarget.checked ? undefined : false)}
+              />
+              Use this {singular}
+            </label>
+            <p class="en-help">Off: it stays in the list but is never started or switched to.</p>
+          </div>
+        {/if}
+        {#snippet more()}
+          <div class="fs-grid">
+            {#if descrambleAdvanced && !keysOnly}<div class="fs-wide">{@render descrambleField()}</div>{/if}
+            {#each advancedKeys as key (key)}
+              <div data-setting={key} class:fs-wide={['object', 'array', 'union'].includes(ctx.model.shape(parts.props[key]).kind)}>
+                <Field node={parts.props[key]} bind:value={item[key]} path="{base}.{key}" required={parts.required.includes(key)} />
+              </div>
+            {:else}
+              {#if !descrambleAdvanced}<p class="t-meta">This type has no further settings.</p>{/if}
+            {/each}
+          </div>
+        {/snippet}
+      </FormSection>
+      {#if descrambleNow}
+        <FormSection title="Descrambling" intro="The service is scrambled: how this input is descrambled before it goes out.">
+          {@render descrambleField()}
+        </FormSection>
+      {/if}
+    </div>
+  </div>
+{:else if item}
   <div class="ie" data-item="{list}:{index}">
     {#if status}{@render status()}{/if}
 
@@ -214,6 +305,29 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+  }
+  .cap-l {
+    font-size: var(--t-body);
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .en {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .en .inl {
+    font-weight: 500;
+    gap: 10px;
+    width: fit-content;
+  }
+  .en-help {
+    margin: 0;
+    padding-left: 23px;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   @media (max-width: 560px) {
     .two,

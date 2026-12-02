@@ -1,0 +1,233 @@
+// The form design of the Processing and Inputs tabs of a stream (the UX pilot): sections with a
+// plain-language title and explanation, per-section "More options", a "Switch to" button with a
+// confirmation on every input that is not on air, and the failover section that says what
+// "Follow global" and "Custom" mean. A stream "MTV" with a DVB input and two backups is added
+// through the API first and removed at the end.
+//
+// GAMMITY_UX_SHOTS=<name> also writes screenshots (1440 and 390 wide) of the screens to
+// ui/test-results/ux/<name>/, for a before/after comparison of a design change.
+
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '..', '..');
+const PASSWORD = 'e2e-password-1';
+const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const SHOTS = process.env.GAMMITY_UX_SHOTS;
+const shotDir = SHOTS ? join(here, '..', 'test-results', 'ux', SHOTS) : '';
+
+async function login(page: Page, user: string) {
+  await page.goto('/');
+  await page.getByLabel('User name').fill(user);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeVisible();
+}
+
+async function admin(playwright: { request: { newContext: (o: { baseURL: string }) => Promise<APIRequestContext> } }) {
+  const api = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
+  const login = await api.post('/api/v1/auth/login', { data: { user: 'admin', password: PASSWORD } });
+  const csrf = ((await login.json()) as { data: { csrf_token: string } }).data.csrf_token;
+  const rev = async () => ((await (await api.get('/api/v1/config')).json()) as { revision: string }).revision;
+  return { api, csrf, rev };
+}
+
+let ownAdapter = false;
+let adapterId = 'uxt';
+
+test.beforeAll(async ({ playwright }) => {
+  const { api, csrf, rev } = await admin(playwright);
+  // The DVB spec may have added an adapter on device 0 already: use it, or add one.
+  const cfg = ((await (await api.get('/api/v1/config')).json()) as { data: { config: { adapters?: { id: string; adapter: number }[] } } }).data.config;
+  const existing = cfg.adapters?.find((a) => a.adapter === 0);
+  if (existing) adapterId = existing.id;
+  else {
+    const adapter = { id: adapterId, name: 'Terrestrial', adapter: 0, tune: { system: 'dvbt2', frequency_mhz: 498, bandwidth_mhz: 8, plp_id: 0 } };
+    const made = await api.post('/api/v1/adapters', { data: adapter, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+    expect(made.ok(), await made.text()).toBe(true);
+    ownAdapter = true;
+  }
+  const stream = {
+    id: 'mtv',
+    name: 'MTV',
+    inputs: [
+      { type: 'dvb', id: 'dvb', adapter: adapterId, pnr: 101 },
+      { type: 'file', id: 'backup', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true },
+      { type: 'udp', id: 'spare', address: '127.0.0.1', port: 15999 },
+    ],
+    outputs: [{ type: 'http_ts', id: 'ts' }],
+    processing: { set_pnr: 101, service: { name: 'MTV', provider: 'Demo' } },
+  };
+  const reply = await api.post('/api/v1/streams', { data: stream, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  expect(reply.ok(), await reply.text()).toBe(true);
+  await api.dispose();
+});
+
+test.afterAll(async ({ playwright }) => {
+  const { api, csrf, rev } = await admin(playwright);
+  await api.delete('/api/v1/streams/mtv', { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  if (ownAdapter) await api.delete(`/api/v1/adapters/${adapterId}`, { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await api.dispose();
+});
+
+/** Opens every closed disclosure (Advanced, More options) on the page or in a drawer. */
+async function openAll(page: Page, within = page.locator('body')) {
+  for (const head of await within.locator('button[aria-expanded="false"]').filter({ hasText: /(Advanced|More options|Scrambling)/ }).all()) {
+    if (await head.isVisible()) await head.click();
+  }
+}
+
+async function shoot(page: Page, name: string, opts: { fullPage?: boolean; locator?: ReturnType<Page['locator']> } = {}) {
+  if (!SHOTS) return;
+  mkdirSync(shotDir, { recursive: true });
+  // Let the live numbers and animations settle.
+  await page.waitForTimeout(400);
+  if (opts.locator) await opts.locator.screenshot({ path: join(shotDir, `${name}.png`) });
+  else await page.screenshot({ path: join(shotDir, `${name}.png`), fullPage: opts.fullPage ?? true });
+}
+
+test('screenshots of the pilot screens', async ({ browser }) => {
+  test.skip(!SHOTS, 'GAMMITY_UX_SHOTS is not set');
+  test.setTimeout(180_000);
+  for (const [w, h] of [
+    [1440, 900],
+    [390, 844],
+  ] as const) {
+    const context = await browser.newContext({ viewport: { width: w, height: h } });
+    const page = await context.newPage();
+    await login(page, 'admin');
+    await page.goto('/#/streams/mtv/processing');
+    await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
+    await shoot(page, `processing-${w}`);
+    await openAll(page);
+    await shoot(page, `processing-open-${w}`);
+
+    await page.goto('/#/streams/mtv/inputs');
+    await expect(page.getByRole('button', { name: 'Edit input dvb' })).toBeVisible();
+    // Wait until the file backup runs, so the rows show live state.
+    await page.waitForTimeout(3000);
+    await shoot(page, `inputs-${w}`);
+    const failover = page.getByRole('region', { name: 'Failover' }).first();
+    await failover.scrollIntoViewIfNeeded();
+    await shoot(page, `failover-${w}`, { locator: failover });
+    // The custom conditions and every failover option (nothing is saved).
+    const custom = failover.getByRole('button', { name: 'Custom' });
+    if (await custom.isVisible()) {
+      await custom.click();
+      await openAll(page, failover);
+      await shoot(page, `failover-custom-${w}`, { locator: failover });
+      await failover.getByRole('button', { name: 'Follow global' }).click();
+    }
+
+    await page.getByRole('button', { name: 'Edit input dvb' }).click();
+    const drawer = page.getByRole('dialog');
+    await expect(drawer).toBeVisible();
+    await page.waitForTimeout(600);
+    await shoot(page, `drawer-${w}`, { fullPage: false });
+    await page.keyboard.press('Escape');
+
+    // The confirmation of a switch by hand (cancelled).
+    const switchTo = page.getByRole('button', { name: 'Switch to input backup' });
+    if (await switchTo.isVisible()) {
+      await switchTo.click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await shoot(page, `switch-confirm-${w}`, { fullPage: false });
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    }
+    await context.close();
+  }
+});
+
+test('Processing: sections with plain labels, and More options per section', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/mtv/processing');
+  for (const name of ['Service', 'Audio and subtitles', 'PIDs', 'Program tables', 'Ad markers (SCTE-35)', 'Timestamps', 'Encryption']) {
+    await expect(page.getByRole('region', { name, exact: true }), name).toBeVisible();
+  }
+  const service = page.getByRole('region', { name: 'Service', exact: true });
+  await expect(service.getByLabel('Program number')).toHaveValue('101');
+  await expect(service.getByLabel('Channel name')).toHaveValue('MTV');
+  // A help line says what the field does and what empty means.
+  await expect(service.getByText(/Empty: the program number of the input is kept/)).toBeVisible();
+  // No raw keys as labels.
+  for (const raw of ['Set pnr', 'Scte35', 'Pid map', 'Set tsid', 'Set onid']) await expect(page.getByText(raw, { exact: true })).toHaveCount(0);
+  // The settings few people change wait under the section's own More options.
+  const more = service.getByRole('button', { name: /More options/ });
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await more.click();
+  await expect(service.getByLabel('Transport stream ID')).toBeVisible();
+  // Options read as words; the stored value stays the same.
+  const tables = page.getByRole('region', { name: 'Program tables', exact: true }).getByLabel('Program tables');
+  await expect(tables.locator('option:checked')).toHaveText('Rebuild for this stream');
+  // Ad markers: the toggle says what it does; on, the PID appears.
+  const ads = page.getByRole('region', { name: 'Ad markers (SCTE-35)' });
+  await expect(ads.getByLabel('Ad marker PID')).toHaveCount(0);
+  await ads.getByLabel('Let operators insert ad breaks').check();
+  await expect(ads.getByLabel('Ad marker PID')).toBeVisible();
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+  await bar.getByRole('button', { name: 'Discard' }).click();
+  await bar.getByRole('button', { name: 'Yes' }).click();
+});
+
+test('Inputs: Switch to asks first, then the list shows the new input on air', async ({ page, browser }) => {
+  // An observer sees the state but no switch.
+  const observer = await (await browser.newContext()).newPage();
+  await login(observer, 'observer');
+  await observer.goto('/#/streams/mtv/inputs');
+  await expect(observer.getByRole('button', { name: 'Edit input dvb' })).toBeVisible();
+  await expect(observer.getByRole('button', { name: /^Switch to input/ })).toHaveCount(0);
+  await observer.context().close();
+
+  await login(page, 'operator');
+  await page.goto('/#/streams/mtv/inputs');
+  const dvbRow = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Edit input dvb' }) });
+  await expect(dvbRow.getByText('On air', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+  // Every row that is not on air has the button; the one on air has none.
+  await expect(dvbRow.getByRole('button', { name: /^Switch to/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Switch to input spare' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Switch to input backup' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Switch MTV to input 2 (backup)?' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Viewers get a short splice.');
+  // Cancel changes nothing.
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dvbRow.getByText('On air', { exact: true }).first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Switch to input backup' }).click();
+  await page.getByRole('dialog', { name: 'Switch MTV to input 2 (backup)?' }).getByRole('button', { name: 'Switch to input 2' }).click();
+  const backupRow = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Edit input backup' }) });
+  await expect(backupRow.getByText('On air', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Switch to input dvb' })).toBeVisible();
+
+  // Back to automatic selection.
+  await page.getByRole('switch', { name: 'Automatic input selection' }).click();
+  await expect(dvbRow.getByText('On air', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+});
+
+test('Inputs: the failover section says what Follow global, Custom and Return after mean', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/mtv/inputs');
+  const failover = page.getByRole('region', { name: 'Failover', exact: true });
+  await expect(failover.getByText(/Follow global: the conditions set for every stream/)).toBeVisible();
+  await expect(failover.getByText(/now no data and no pat\/pmt/i)).toBeVisible();
+  const ret = failover.getByLabel('Return after (seconds healthy)');
+  await expect(ret).toBeVisible();
+  await expect(failover.getByText(/once it has been healthy for this many seconds\. Empty: the global setting\. 0: return immediately\./)).toBeVisible();
+  await expect(failover.locator('[data-setting="backup.return_after_s"] [data-default]')).toHaveText(/^Global: \d+ s$/);
+
+  await failover.getByRole('button', { name: 'Custom' }).click();
+  await expect(failover.getByText(/Custom: this stream fails over when any of the checked conditions holds/)).toBeVisible();
+  for (const name of ['No data', 'No PAT/PMT', 'Scrambled', 'CC errors', 'Low bit rate']) await expect(failover.getByLabel(name, { exact: true })).toBeVisible();
+  await expect(failover.getByText('10 or more continuity errors per second: packets are being lost.')).toBeVisible();
+  await failover.getByRole('button', { name: /More options/ }).click();
+  await expect(failover.getByLabel('How the input on air is chosen')).toBeVisible();
+  await expect(failover.getByLabel('Fail over after')).toBeVisible();
+
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+  await bar.getByRole('button', { name: 'Discard' }).click();
+  await bar.getByRole('button', { name: 'Yes' }).click();
+});

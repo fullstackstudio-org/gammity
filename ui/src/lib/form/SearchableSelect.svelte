@@ -337,6 +337,35 @@
     border-color: var(--navy);
     box-shadow: 0 0 0 3px var(--navy-tint);
   }
+  /*
+    One value: the value on the left, its description on the right (cut with an ellipsis) and the
+    chevron always on the same line; the field never wraps. The value takes the width it needs
+    (field-sizing where the browser has it) and the description gives way first.
+  */
+  .ss:not(.multi) {
+    flex-wrap: nowrap;
+  }
+  .ss:not(.multi) .bare {
+    flex: 1 1 auto;
+    min-width: 4ch;
+    width: 0;
+  }
+  @supports (field-sizing: content) {
+    .ss:not(.multi) .bare {
+      field-sizing: content;
+      width: auto;
+      max-width: 100%;
+    }
+  }
+  .ss:not(.multi) .cur-detail {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 60%;
+    text-align: right;
+  }
+  .caret {
+    flex: none;
+  }
   .ss.invalid {
     border-color: var(--alarm);
   }
