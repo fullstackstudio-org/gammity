@@ -71,7 +71,6 @@ export const MENU: { title: string; sections: Section[] }[] = [
         kind: 'form',
         groups: [
           { path: 'settings', title: 'Server', only: ['config_writable', 'data_dir'] },
-          { path: 'ui', title: 'Saving changes', only: ['review_changes'] },
           { path: 'settings', title: 'Preview', only: ['preview_concurrency'], advanced: true },
         ],
       },
@@ -231,6 +230,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'settings', title: 'Update settings', only: ['update', 'update_check'] },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
           { path: 'settings', title: 'Transcoding hardware', only: ['ffmpeg_path', 'transcoding'] },
+          { path: 'ui', title: 'Saving changes', only: ['review_changes'] },
           { path: 'ui', title: 'Other dashboards', only: ['servers'], intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.' },
           { path: 'settings', title: 'Performance', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
         ],

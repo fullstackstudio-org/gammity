@@ -177,7 +177,7 @@ test('stream page: playback addresses in the rows, sticky footer with Delete and
   await page.getByLabel('Description', { exact: true }).fill('Typed in the e2e test');
   await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   await footer.getByRole('button', { name: 'Discard' }).click();
-  await footer.getByRole('button', { name: 'Yes' }).click();
+  await footer.locator('[data-confirm-action]').click();
   await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 
   // The sessions of the stream are on the Sessions tab.
@@ -199,7 +199,7 @@ test('a stream made by the wizard: its UDP input and HLS output are on the Input
   expect(created?.outputs?.some((o) => o.type === 'hls')).toBe(true);
 
   await sectionTab(page, 'Inputs').click();
-  await expect(page.getByRole('button', { name: /^Edit input/ })).toContainText('udp://127.0.0.1:15000');
+  await expect(page.getByRole('region', { name: 'Inputs' }).getByRole('listitem').filter({ has: page.getByRole('button', { name: /^Edit input/ }) })).toContainText('udp://127.0.0.1:15000');
   await sectionTab(page, 'Outputs').click();
   await expect(page.getByRole('button', { name: /^Edit output/ })).toHaveCount(2);
 });
@@ -400,7 +400,7 @@ test('inputs and outputs are added and removed in their tabs, and every write go
   // Remove it again from its drawer.
   await page.getByRole('button', { name: /^Edit input udp-2/ }).click();
   await drawer(page).getByRole('button', { name: 'Remove input' }).click();
-  await drawer(page).getByRole('button', { name: 'Yes' }).click();
+  await drawer(page).locator('[data-confirm-action]').click();
   await reviewAndSave(page);
   await expect.poll(() => streamsInFile().find((s) => s.id === 'e2e-new')?.inputs.length).toBe(1);
 
@@ -421,7 +421,7 @@ test('discard throws the unsaved changes of every tab away', async ({ page }) =>
   await name.fill('Throwaway');
   await expect(unsavedBar(page)).toBeVisible();
   await unsavedBar(page).getByRole('button', { name: 'Discard' }).click();
-  await unsavedBar(page).getByRole('button', { name: 'Yes' }).click();
+  await unsavedBar(page).locator('[data-confirm-action]').click();
   await expect(name).toHaveValue(before);
   await expect(unsavedBar(page)).not.toContainText('unsaved change');
 });

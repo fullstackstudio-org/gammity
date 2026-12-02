@@ -110,7 +110,7 @@ test('a remembered login survives a restart of the server; devices can be signed
 
   // Sign out everywhere ends this browser too.
   await dialog.getByRole('button', { name: 'Sign out everywhere' }).click();
-  await dialog.getByRole('button', { name: 'Yes' }).click();
+  await dialog.locator('[data-confirm-action]').click();
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();

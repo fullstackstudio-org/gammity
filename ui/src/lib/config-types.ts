@@ -1355,44 +1355,45 @@ export type FailOn = "no_data" | "no_psi" | "scrambled" | "cc_errors" | "low_bit
 /** Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any
  * of them per stream. Changes apply to running streams without a restart. */
 export interface Failover {
-  /** Seconds the active input must be unavailable without a break before the stream fails
-   * over. */
+  /** How long the input on air must be failing without a break before the stream switches
+   * to a backup. */
   down_after_s?: number;
-  /** Conditions that make an input unavailable. Default: `no_data` and `no_psi`. */
+  /** What makes an input count as failed. Default: no data, or no PAT/PMT. */
   fail_on?: FailOn[];
-  /** Seconds after an input starts before it may count as unavailable. Default per input
-   * type: udp, srt and file 5, http and hls 10, dvb 120. */
+  /** Grace time after an input starts before it can count as failed, so a slow start is not a
+   * failure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB. */
   initial_delay_s?: number | null;
-  /** `low_bitrate`: the share of the recent average bitrate, in percent, below which an
-   * input counts as degraded. */
+  /** For "low bit rate": the input counts as degraded below this share of its recent
+   * average bit rate. */
   low_bitrate_percent?: number;
-  /** `low_bitrate`: seconds the bitrate must stay below that share. */
+  /** For "low bit rate": how long the bit rate must stay below that share. */
   low_bitrate_s?: number;
-  /** Milliseconds without data (or without elementary-stream data) after which an input
-   * counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
-   * (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
-   * value applies to every input. */
+  /** How long an input may deliver no data before it counts as failed. Empty: 2000 ms for
+   * network inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.
+   * 
+   * 200 to 30000. An explicit value applies to every input. */
   no_data_after_ms?: number | null;
-  /** Behaviour when every input has failed. */
+  /** What the outputs do when every input has failed: keep sending the last input, or stop. */
   on_all_failed?: OnAllFailed;
-  /** Seconds a higher priority input must be healthy without a break before the stream
-   * returns to it. */
+  /** After a failover, go back to a higher-priority input once it has been healthy for this
+   * many seconds. 0: return immediately. */
   return_after_s?: number;
-  /** Seconds the active input must be unavailable before standby inputs are started. */
+  /** How long the input on air must be failing before the backups are started. */
   start_delay_s?: number;
-  /** Seconds after which a switch happens anyway, also when the new input never delivered
-   * a keyframe. */
+  /** A switch waits for a keyframe of the new input, but at most this long. */
   switch_max_wait_s?: number;
-  /** Milliseconds the new input must deliver data before it may go on air. */
+  /** How long the new input must deliver data before it goes on air. */
   switch_settle_ms?: number;
-  /** Seconds a standby input started for a degraded input keeps running after it recovered. */
+  /** How long a backup started for a degraded input keeps running after the input on air
+   * has recovered. */
   warm_grace_s?: number;
   /** Start the standby input already while the active input is degraded (continuity
    * errors or a low bitrate), without switching, so a failure that follows is switched
    * seamlessly. Costs the bandwidth and CPU of one more input while it runs. Off by
    * default: backups then start only once the input on air is actually failing. */
   warm_on_degraded?: boolean;
-  /** Keep every input running and analyzed, so a switch is instant. */
+  /** Keep every backup running and analyzed all the time, so a switch is instant. Costs the
+   * bandwidth and CPU of every input. */
   warm_standby?: boolean;
 }
 

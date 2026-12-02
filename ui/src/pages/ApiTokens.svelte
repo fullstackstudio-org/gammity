@@ -60,7 +60,7 @@
     <h3 id="{uid}-h">Create a token</h3>
     <p class="t-meta">Make a token for a script or another dashboard. It is shown once; only a hash of it is kept.</p>
   </div>
-  <button type="button" class="btn" disabled={!live.canEditConfig} onclick={start}><Icon name="plus" size={15} /> Create token</button>
+  <button type="button" class="btn primary" disabled={!live.canEditConfig} onclick={start}><Icon name="plus" size={15} /> Create token</button>
 </section>
 
 <Modal title={created ? 'Your new token' : 'Create an API token'} bind:open>

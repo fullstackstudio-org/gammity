@@ -281,40 +281,41 @@ pub struct Backup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Failover {
-    /// Seconds the active input must be unavailable without a break before the stream fails
-    /// over.
+    /// How long the input on air must be failing without a break before the stream switches
+    /// to a backup.
     #[serde(skip_serializing_if = "d::failover_down_after_s::is")]
     #[schemars(transform = d::failover_down_after_s::schema)]
     #[schemars(range(min = 1))]
     pub down_after_s: u32,
-    /// Seconds a higher priority input must be healthy without a break before the stream
-    /// returns to it.
+    /// After a failover, go back to a higher-priority input once it has been healthy for this
+    /// many seconds. 0: return immediately.
     #[serde(skip_serializing_if = "d::failover_return_after_s::is")]
     #[schemars(transform = d::failover_return_after_s::schema)]
     pub return_after_s: u32,
-    /// Milliseconds without data (or without elementary-stream data) after which an input
-    /// counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
-    /// (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
-    /// value applies to every input.
+    /// How long an input may deliver no data before it counts as failed. Empty: 2000 ms for
+    /// network inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.
+    ///
+    /// 200 to 30000. An explicit value applies to every input.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 200, max = 30000))]
     pub no_data_after_ms: Option<u32>,
-    /// Seconds after an input starts before it may count as unavailable. Default per input
-    /// type: udp, srt and file 5, http and hls 10, dvb 120.
+    /// Grace time after an input starts before it can count as failed, so a slow start is not a
+    /// failure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_delay_s: Option<u32>,
-    /// Seconds the active input must be unavailable before standby inputs are started.
+    /// How long the input on air must be failing before the backups are started.
     #[serde(skip_serializing_if = "d::failover_start_delay_s::is")]
     #[schemars(transform = d::failover_start_delay_s::schema)]
     pub start_delay_s: u32,
-    /// Behaviour when every input has failed.
+    /// What the outputs do when every input has failed: keep sending the last input, or stop.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<OnAllFailed>)]
     pub on_all_failed: OnAllFailed,
-    /// Keep every input running and analyzed, so a switch is instant.
+    /// Keep every backup running and analyzed all the time, so a switch is instant. Costs the
+    /// bandwidth and CPU of every input.
     #[serde(skip_serializing_if = "is_false")]
     pub warm_standby: bool,
-    /// Conditions that make an input unavailable. Default: `no_data` and `no_psi`.
+    /// What makes an input count as failed. Default: no data, or no PAT/PMT.
     #[serde(skip_serializing_if = "d::fail_on::is")]
     #[schemars(transform = d::fail_on::schema)]
     #[schemars(length(min = 1))]
@@ -326,28 +327,28 @@ pub struct Failover {
     #[serde(skip_serializing_if = "is_false")]
     #[schemars(extend("default" = false))]
     pub warm_on_degraded: bool,
-    /// Seconds a standby input started for a degraded input keeps running after it recovered.
+    /// How long a backup started for a degraded input keeps running after the input on air
+    /// has recovered.
     #[serde(skip_serializing_if = "d::failover_warm_grace_s::is")]
     #[schemars(transform = d::failover_warm_grace_s::schema)]
     pub warm_grace_s: u32,
-    /// `low_bitrate`: the share of the recent average bitrate, in percent, below which an
-    /// input counts as degraded.
+    /// For "low bit rate": the input counts as degraded below this share of its recent
+    /// average bit rate.
     #[serde(skip_serializing_if = "d::failover_low_bitrate_percent::is")]
     #[schemars(transform = d::failover_low_bitrate_percent::schema)]
     #[schemars(range(min = 1, max = 99))]
     pub low_bitrate_percent: u8,
-    /// `low_bitrate`: seconds the bitrate must stay below that share.
+    /// For "low bit rate": how long the bit rate must stay below that share.
     #[serde(skip_serializing_if = "d::failover_low_bitrate_s::is")]
     #[schemars(transform = d::failover_low_bitrate_s::schema)]
     #[schemars(range(min = 1))]
     pub low_bitrate_s: u32,
-    /// Milliseconds the new input must deliver data before it may go on air.
+    /// How long the new input must deliver data before it goes on air.
     #[serde(skip_serializing_if = "d::failover_switch_settle_ms::is")]
     #[schemars(transform = d::failover_switch_settle_ms::schema)]
     #[schemars(range(max = 10000))]
     pub switch_settle_ms: u32,
-    /// Seconds after which a switch happens anyway, also when the new input never delivered
-    /// a keyframe.
+    /// A switch waits for a keyframe of the new input, but at most this long.
     #[serde(skip_serializing_if = "d::failover_switch_max_wait_s::is")]
     #[schemars(transform = d::failover_switch_max_wait_s::schema)]
     #[schemars(range(min = 1, max = 60))]

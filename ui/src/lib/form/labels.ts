@@ -6,6 +6,28 @@
 //
 // No imports: unit tests load this file directly.
 
+/** The words of the failover settings, under `prefix` (`backup` of a stream, `settings.failover`). */
+function failover(prefix: string): Record<string, string> {
+  const words: Record<string, string> = {
+    mode: 'How the input on air is chosen',
+    fail_on: 'An input counts as failed when',
+    down_after_s: 'Switch after an input has failed for',
+    return_after_s: 'Go back to a higher input after it is healthy for',
+    no_data_after_ms: 'No data counts as failed after',
+    initial_delay_s: 'Grace time after an input starts',
+    start_delay_s: 'Start the backups after',
+    on_all_failed: 'When every input has failed',
+    warm_standby: 'Keep every backup running',
+    warm_on_degraded: 'Start a backup when the input on air degrades',
+    warm_grace_s: 'Keep that backup running for',
+    low_bitrate_percent: 'Low bit rate below',
+    low_bitrate_s: 'Low bit rate for at least',
+    switch_settle_ms: 'New input must deliver data for',
+    switch_max_wait_s: 'Wait for a keyframe at most',
+  };
+  return Object.fromEntries(Object.entries(words).map(([k, v]) => [`${prefix}.${k}`, v]));
+}
+
 /** Field labels by path (list indexes removed). */
 export const FIELD_LABELS: Record<string, string> = {
   // Processing of a stream.
@@ -44,21 +66,9 @@ export const FIELD_LABELS: Record<string, string> = {
   'inputs.priority': 'Priority',
   'inputs.timeout_s': 'No data timeout',
   'inputs.adapter': 'Adapter',
-  // Failover of a stream.
-  'backup.mode': 'How the input on air is chosen',
-  'backup.down_after_s': 'Fail over after',
-  'backup.return_after_s': 'Return after (seconds healthy)',
-  'backup.no_data_after_ms': 'No data counts as failed after',
-  'backup.initial_delay_s': 'Grace time after an input starts',
-  'backup.start_delay_s': 'Start the backups after',
-  'backup.on_all_failed': 'When every input has failed',
-  'backup.warm_standby': 'Keep every backup running',
-  'backup.warm_on_degraded': 'Start a backup when the input on air degrades',
-  'backup.warm_grace_s': 'Keep that backup running for',
-  'backup.low_bitrate_percent': 'Low bit rate threshold',
-  'backup.low_bitrate_s': 'Low bit rate for at least',
-  'backup.switch_settle_ms': 'New input must deliver data for',
-  'backup.switch_max_wait_s': 'Wait for a keyframe at most',
+  // Failover of a stream; the global failover (Settings, Stream defaults) shares the words.
+  ...failover('backup'),
+  ...failover('settings.failover'),
 };
 
 /** Option labels of enum settings by path: the stored value stays, the person reads words. */
@@ -73,6 +83,7 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'processing.timestamps': { continuous: 'Continuous', passthrough: 'Each input keeps its own clock' },
   'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
   'backup.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
+  'settings.failover.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
 };
 
 /** Placeholders of list fields by path. */

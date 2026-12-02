@@ -106,7 +106,7 @@ test('add a node: a code with the id, roles and expiry that were chosen, shown o
   await expect(row).toContainText('Waiting');
   await expect(page.getByText('SECRETPART')).toHaveCount(0);
   await row.getByRole('button', { name: 'Revoke' }).click();
-  await row.getByRole('button', { name: 'Yes' }).click();
+  await row.locator('[data-confirm-action]').click();
   await expect(row).toContainText('Revoked');
   expect(mock.list.some((p) => p.method === 'DELETE' && p.path.endsWith('/pairing/codes/cluster-code-1'))).toBe(true);
 });
@@ -331,7 +331,7 @@ test('join with a code: the upstream is added; rotating a key asks first and the
   await peer.getByRole('button', { name: 'Rotate key' }).click();
   await expect(peer.getByText('Rotate the key of edge-1?')).toBeVisible();
   expect(calls).toEqual([]);
-  await peer.getByRole('button', { name: 'Yes' }).click();
+  await peer.locator('[data-confirm-action]').click();
   await expect.poll(() => calls.map((c) => c.path)).toEqual(['/link/peers/edge-1/rotate']);
 
   // The overview says it is rotating: a badge on the peer and on the upstream, and no second rotation.
@@ -341,7 +341,7 @@ test('join with a code: the upstream is added; rotating a key asks first and the
   await expect(page.locator('tr[data-upstream="hq"]').locator('[data-rotating]')).toHaveText('Rotating');
   await expect(page.locator('tr[data-upstream="dr"]').locator('[data-rotating]')).toHaveCount(0);
   await page.locator('tr[data-upstream="dr"]').getByRole('button', { name: 'Rotate key' }).click();
-  await page.locator('tr[data-upstream="dr"]').getByRole('button', { name: 'Yes' }).click();
+  await page.locator('tr[data-upstream="dr"]').locator('[data-confirm-action]').click();
   await expect.poll(() => calls.map((c) => c.path)).toContain('/link/upstreams/dr/rotate');
 });
 

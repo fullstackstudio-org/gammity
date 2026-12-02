@@ -72,11 +72,11 @@ test('an operator starts and ends an ad break, and the cues are listed', async (
 
   await panel.getByLabel('Ad break duration in seconds').fill('45');
   await panel.getByRole('button', { name: 'Ad break now' }).click();
-  await panel.getByRole('group', { name: 'Start a 45 s ad break?' }).getByRole('button', { name: 'Yes' }).click();
+  await panel.getByRole('dialog', { name: 'Start a 45 s ad break?' }).locator('[data-confirm-action]').click();
   await expect(page.getByText(/Ad break started \(event \d+, 45 s\)/)).toBeVisible();
 
   await panel.getByRole('button', { name: 'Return now' }).click();
-  await panel.getByRole('group', { name: 'Return to the programme?' }).getByRole('button', { name: 'Yes' }).click();
+  await panel.getByRole('dialog', { name: 'Return to the programme?' }).locator('[data-confirm-action]').click();
   await expect(page.getByText(/Return to the programme sent/)).toBeVisible();
 
   await page.goto('/#/streams/ads/analysis');

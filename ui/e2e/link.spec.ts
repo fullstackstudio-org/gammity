@@ -147,7 +147,7 @@ test('a refused upstream shows why, the pulls show their bit rate, and an update
     return route.fulfill(envelope({ closed: true }));
   });
   await page.locator('[data-pull="7"]').getByRole('button', { name: 'Disconnect' }).click();
-  await page.locator('[data-pull="7"]').getByRole('button', { name: 'Yes' }).click();
+  await page.locator('[data-pull="7"]').locator('[data-confirm-action]').click();
   await expect.poll(() => closed).toBe(true);
 });
 

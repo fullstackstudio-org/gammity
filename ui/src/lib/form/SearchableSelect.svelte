@@ -329,7 +329,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 5px;
-    padding: 2px 4px 2px 8px;
+    padding: 2px 7px 2px 8px;
     min-height: 36px;
     box-sizing: border-box;
   }

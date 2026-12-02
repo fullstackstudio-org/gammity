@@ -89,8 +89,9 @@
     /** The `drm` of an output: the output it belongs to (its type and container decide what DRM may do). */
     parent?: Record<string, unknown>;
     /**
-     * What an empty value follows, shown where the default is ("Global: 10 s"): for a per-stream
-     * override of a server-wide setting.
+     * The value an empty setting inherits, in words ("10 s", "on"): for a per-stream override of
+     * a server-wide setting. Shown where the default is ("Inherited: 10 s") and in the empty option
+     * of a select ("Inherit (currently: on)").
      */
     inherit?: string;
     /** The placeholder of a text or number field (default: the schema default or example). */
@@ -125,7 +126,7 @@
   const isEmptyValue = $derived(value === undefined || value === null || value === '');
   /** "Default: 7 days" while the setting is empty or holds something else than its default (task 18.7). */
   const dflt = $derived.by(() => {
-    if (inherit && isEmptyValue) return inherit;
+    if (inherit && isEmptyValue) return `Inherited: ${inherit}`;
     const d = defaultHint(shape, keyName, value);
     if (d && sectioned && shape.kind === 'enum' && typeof def === 'string' && enumLabel(path, def)) return `Default: ${enumLabel(path, def)}`;
     return d;
@@ -518,7 +519,7 @@
   <div class="f">
     {@render caption()}
     <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={triChange}>
-      <option value="" selected={value === undefined || value === null}>{sectioned ? (inherit ? 'Follow global' : 'Not set') : 'Inherit'}</option>
+      <option value="" selected={value === undefined || value === null}>{inherit ? `Inherit (currently: ${inherit})` : sectioned ? 'Not set' : 'Inherit'}</option>
       <option value="yes" selected={value === true}>{sectioned ? 'On' : 'Yes'}</option>
       <option value="no" selected={value === false}>{sectioned ? 'Off' : 'No'}</option>
     </select>
@@ -615,7 +616,7 @@
     {@render caption()}
     <select id={uid} class="field" disabled={off} aria-invalid={invalid} aria-describedby={describedby} onchange={enumChange}>
       <!-- No value and no default: an empty option is selected, never the first real option as if it were chosen. -->
-      {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : sectioned && inherit ? 'Follow global' : 'Not set'}</option>{/if}
+      {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : inherit ? `Inherit (currently: ${inherit})` : 'Not set'}</option>{/if}
       {#each shape.options ?? [] as opt (opt.value)}
         <option value={opt.value} title={opt.description ? wordsOf(opt.description) : undefined} selected={(value ?? def) === opt.value}>
           {optionText(opt.value)}{def === opt.value && !sectioned ? ' (default)' : ''}

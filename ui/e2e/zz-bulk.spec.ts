@@ -166,7 +166,7 @@ test('bulk restart asks first and reports the result', async ({ page }) => {
   await expect(bar(page).getByRole('button', { name: 'Delete…' })).toBeDisabled();
   await bar(page).getByRole('button', { name: 'Restart', exact: true }).click();
   await expect(bar(page).getByText('Restart 2 channels?')).toBeVisible();
-  await bar(page).getByRole('button', { name: 'Yes' }).click();
+  await bar(page).locator('[data-confirm-action]').click();
   await expect(page.getByText('2 streams restarted.')).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Restarting: 2 of 2 done' })).toBeVisible();
 });
@@ -192,7 +192,7 @@ test('bulk sessions: disconnect what is ticked, filters decide what select-all m
     await page.getByRole('checkbox', { name: 'Select all listed sessions' }).check();
     await expect(bar(page)).toContainText('2 sessions selected');
     await bar(page).getByRole('button', { name: 'Disconnect 2 sessions' }).click();
-    await bar(page).getByRole('button', { name: 'Yes' }).click();
+    await bar(page).locator('[data-confirm-action]').click();
     await expect(page.getByText('2 sessions disconnected.')).toBeVisible();
     await expect(rows).toHaveCount(0, { timeout: 20_000 });
   } finally {

@@ -119,7 +119,7 @@ test('updates: ready, progress through the steps and a restart, then done', asyn
   await expect(block).toContainText('v0.5.0 is available');
 
   await block.getByRole('button', { name: 'Update to v0.5.0' }).click();
-  await block.getByRole('button', { name: 'Yes' }).click();
+  await block.locator('[data-confirm-action]').click();
   expect(mock.posted).toEqual([{ version: 'v0.5.0' }]);
 
   const progress = block.getByLabel('Update progress');

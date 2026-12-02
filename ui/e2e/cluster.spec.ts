@@ -41,10 +41,10 @@ test('drain asks first and then drains; undrain is one click; an observer can on
   await row.getByRole('button', { name: 'Drain' }).click();
   await expect(row.getByText('Drain n2?')).toBeVisible();
   expect(mock.posts).toHaveLength(0);
-  await row.getByRole('button', { name: 'No' }).click();
+  await row.getByRole('button', { name: 'Cancel' }).click();
   expect(mock.posts).toHaveLength(0);
   await row.getByRole('button', { name: 'Drain' }).click();
-  await row.getByRole('button', { name: 'Yes' }).click();
+  await row.locator('[data-confirm-action]').click();
   await expect.poll(() => mock.posts.map((p) => p.path)).toEqual(['/api/v1/cluster/nodes/n2/drain']);
   // A draining node is offered Undrain.
   const draining = page.locator('tr[data-node="n4"]');
@@ -72,7 +72,7 @@ test('standby: both nodes, the peer, the witnesses, and a switch only after a co
   await panel.getByRole('button', { name: 'Hand over to n2' }).click();
   await expect(panel.getByText('Hand the active role to n2?')).toBeVisible();
   expect(mock.posts).toHaveLength(0);
-  await panel.getByRole('button', { name: 'Yes' }).click();
+  await panel.locator('[data-confirm-action]').click();
   await expect.poll(() => mock.posts.map((p) => `${p.path} ${JSON.stringify(p.body)}`)).toEqual(['/api/v1/cluster/standby/switch {}']);
   // No force while the peer answers.
   await expect(panel.getByRole('button', { name: /force/i })).toHaveCount(0);
@@ -91,7 +91,7 @@ test('standby: force is offered only when the peer is down, with its warning and
   await panel.getByRole('button', { name: 'Promote anyway (force)' }).click();
   await expect(panel.getByText(/Two active nodes would both send/)).toBeVisible();
   expect(mock.posts).toHaveLength(0);
-  await panel.getByRole('button', { name: 'Yes' }).click();
+  await panel.locator('[data-confirm-action]').click();
   await expect.poll(() => mock.posts.map((p) => `${p.path} ${JSON.stringify(p.body)}`)).toEqual(['/api/v1/cluster/standby/switch {"force":true}']);
 });
 
