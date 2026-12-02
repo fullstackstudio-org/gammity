@@ -3,6 +3,45 @@
 This page covers two directions: generating an EIT for a stream from an EPG source, and reading the EPG from the
 EIT of a stream's signal (a source of type `eit`).
 
+## The EPG settings in the dashboard
+
+Settings, EPG uses two plain words, and never mixes them up:
+
+- A **guide source** is where a programme guide comes from: the broadcast of a stream (`type` `eit`), an XMLTV URL or
+  an XMLTV file. These are the entries of `epg.sources[]`.
+- **Published as** is what gammity makes of a guide: an XMLTV file on disk and/or a link, with the id each channel
+  gets in it. These are the entries of `epg.exports[]`. An export is never a source.
+
+**The overview** is a table with one row per guide source: the channel or stream, the guide source as a sentence
+("From the broadcast of stream TV Oranje, service 26090", with a small EIT or XMLTV badge and a link to the stream),
+the status from `GET /api/v1/epg/sources` (updated 2 minutes ago, number of programmes, or the error), and what it is
+published as (file name and channel id, or "Not published"). Above the table: "48 guide sources · 48 published · 0
+errors". The table has a search (name, stream, file name, channel id), a filter on type and on errors, and sorting on
+each column. A click on a row opens the guide source. "Add guide source" opens an empty page. Under the table are
+the defaults of `epg.defaults` (what a stream's own generated EIT starts from) and, under Advanced, the global
+`epg.id_map`.
+
+**The page of a guide source** (`#/settings/epg/sources/<id>`, `+new` for a new one) has two sections in this order:
+
+1. *Where the guide comes from*: the name (`id`; a rename follows the streams and files that use it), the type, and
+   the fields of that type. For an EIT source: a stream or a DVB adapter, an input, all services or a list of service
+   ids, which tables, days and the schedule. For an XMLTV source: a URL or a file, how often to refresh, the time-out and
+   the time zone.
+2. *Where it is published*: the export or exports of this source. Each has the XMLTV file, whether it is also served at
+   `/epg/<name>.xml`, gzip, and the channel id (a fixed id such as `a07j`, or a template with `{service_id}`, `{tsid}`,
+   `{onid}`, `{service_name}`, `{stream_id}`; empty keeps the id of the source), with days, the write interval, the list
+   of channels and a rename table under More options. "Publish this guide" adds an export that serves it at
+   `/epg/<name>.xml`; "or add this guide to an existing file" adds the source to an export of another source.
+
+An export that reads several sources is shown under each of them with the note "also uses source Y"; editing it
+from either page changes the one export. "Leave this source out" takes the source out of it, "Remove export"
+deletes it. An export without `sources` reads every source: the overview mentions it once, and it is listed on every
+page. Removing a guide source removes the exports that only read it (a review shows it); a stream that still uses the
+source has to be pointed elsewhere first.
+
+Saving is one change of the config, with the usual review and, when the server can plan it, what it does to running
+channels.
+
 ## EIT generation
 
 A stream with an `epg` section gets an EIT generated from one channel of an EPG source (AD-12). The generated

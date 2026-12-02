@@ -1,0 +1,624 @@
+<script lang="ts">
+  // The page of one guide source (Settings, EPG, one row of the table): where its guide comes from
+  // and, right under it, where it is published (the export). Everything is one change: Save in the
+  // bar below shows the review of the config as for any other setting.
+  import { untrack } from 'svelte';
+  import type { EpgSourceStatus } from '../../lib/api-types';
+  import { api as http, errorText } from '../../lib/api';
+  import { ago } from '../../lib/epg';
+  import { int } from '../../lib/format';
+  import { live } from '../../lib/live.svelte';
+  import { EPG_NEW, epgSourceHref } from '../../lib/nav';
+  import { settingsHref, streamHref } from '../../lib/router.svelte';
+  import { toasts } from '../../lib/toast.svelte';
+  import type { Node } from '../../lib/schema';
+  import {
+    exportReadsAll,
+    exportUses,
+    exportsOf,
+    guideSentence,
+    newExport,
+    newSourceId,
+    publishedAs,
+    renameInExport,
+    sourceKind,
+    statusText,
+    withoutSource,
+    type Row,
+    type SourceKind,
+  } from '../../lib/epgsettings';
+  import Field from '../../lib/form/Field.svelte';
+  import TagList from '../../lib/form/TagList.svelte';
+  import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
+  import Icon from '../../lib/components/Icon.svelte';
+  import StatusMark from '../../lib/components/StatusMark.svelte';
+  import type { BodyApi } from '../SettingsForm.svelte';
+  import EpgPublish from './EpgPublish.svelte';
+
+  let {
+    api,
+    routeId,
+    statuses,
+    shared,
+    report,
+  }: {
+    api: BodyApi;
+    /** The id in the address, or `+new`. */
+    routeId: string;
+    statuses: EpgSourceStatus[] | null;
+    /** State that outlives the page being drawn again after a save. */
+    shared: { created: boolean };
+    /** Tells the page what the source is called now (a rename or a new id changes the address after saving). */
+    report: (id: string | null) => void;
+  } = $props();
+
+  const uid = $props.id();
+  // svelte-ignore state_referenced_locally
+  const isNew = routeId === EPG_NEW;
+
+  // ---- the draft ---------------------------------------------------------------------------
+
+  const epg = (): Row => (api.draft.epg ??= {});
+  const sources = (): Row[] => (epg().sources ??= []);
+  const exports = (): Row[] => (epg().exports ??= []);
+
+  let index = $state(-1);
+  /** The exports this page keeps in step when the source is renamed. */
+  const owned = new WeakSet<object>();
+
+  untrack(() => {
+    if (isNew) {
+      if (!shared.created) {
+        shared.created = true;
+        const list = sources();
+        list.push({ id: newSourceId(list.map((s) => String(s.id))), type: 'xmltv' });
+        index = list.length - 1;
+      }
+    } else {
+      index = sources().findIndex((s) => s.id === routeId);
+      if (index >= 0) for (const e of exports()) if (!exportReadsAll(e) && exportUses(e, routeId)) owned.add(e);
+    }
+  });
+
+  const src = $derived<Row | undefined>(index >= 0 ? api.draft.epg?.sources?.[index] : undefined);
+  const id = $derived<string>(src ? String(src.id ?? '') : '');
+  const kind = $derived<SourceKind>(src ? sourceKind(src) : 'xmltv');
+
+  $effect(() => report(src ? id : null));
+
+  // A renamed source: the exports published from it follow, so they stay with this page.
+  let previous = untrack(() => (src ? String(src.id ?? '') : ''));
+  $effect(() => {
+    const now = src ? String(src.id ?? '') : previous;
+    untrack(() => {
+      if (now !== previous) {
+        for (const e of exports()) if (owned.has(e)) renameInExport(e, previous, now);
+        previous = now;
+      }
+    });
+  });
+
+  const members = $derived(src ? exports().filter((e) => exportUses(e, id)) : []);
+  const others = $derived(exports().filter((e) => !exportUses(e, id)));
+
+  // ---- schema nodes ------------------------------------------------------------------------
+
+  const sourceProps = $derived.by((): Record<string, Node> => {
+    const list = api.nodeAt('epg.sources');
+    const item = list ? api.model.shape(list).item : undefined;
+    return item ? (api.model.shape(item).node.properties ?? {}) : {};
+  });
+  const sp = (key: string): Node => sourceProps[key];
+  const spath = (key: string) => `epg.sources[${index}].${key}`;
+
+  // ---- the guide source --------------------------------------------------------------------
+
+  const XMLTV_ONLY = ['url', 'path', 'refresh_s', 'timeout_s', 'timezone'];
+  const EIT_ONLY = ['stream', 'adapter', 'input', 'services', 'tables', 'days', 'schedule'];
+
+  function setKind(next: SourceKind) {
+    if (!src || next === kind) return;
+    for (const k of next === 'eit' ? XMLTV_ONLY : EIT_ONLY) delete src[k];
+    src.type = next;
+  }
+
+  /** Where an XMLTV source reads from: a URL or a file; where an EIT source reads from: a stream or an adapter. */
+  let location = $state<'url' | 'file'>(untrack(() => (src?.path ? 'file' : 'url')));
+  let origin = $state<'stream' | 'adapter'>(untrack(() => (src?.adapter ? 'adapter' : 'stream')));
+  function setLocation(next: 'url' | 'file') {
+    location = next;
+    if (src) delete src[next === 'url' ? 'path' : 'url'];
+  }
+  function setOrigin(next: 'stream' | 'adapter') {
+    origin = next;
+    if (src) {
+      delete src[next === 'stream' ? 'adapter' : 'stream'];
+      if (next === 'adapter') delete src.input;
+    }
+  }
+
+  const allServices = $derived(!Array.isArray(src?.services));
+  const streamLabel = $derived.by(() => {
+    const s = src && typeof src.stream === 'string' ? src.stream : '';
+    return s ? live.streamConfig[s]?.name || s : '';
+  });
+
+  const sentence = $derived(src ? guideSentence(src, (s) => live.streamConfig[s]?.name || undefined) : '');
+
+  // ---- live status -------------------------------------------------------------------------
+
+  const status = $derived(statuses?.find((s) => s.id === (isNew ? '' : routeId)));
+  let now = $state(Date.now());
+  $effect(() => {
+    const t = window.setInterval(() => (now = Date.now()), 1000);
+    return () => window.clearInterval(t);
+  });
+  const say = $derived(statusText(status, (t) => ago(t, now)));
+  let refreshing = $state(false);
+  async function refresh() {
+    refreshing = true;
+    try {
+      await http.post(`/epg/sources/${encodeURIComponent(routeId)}/refresh`);
+      toasts.show('ok', 'Refreshing the guide.');
+    } catch (e) {
+      toasts.show('bad', `Not refreshed. ${errorText(e)}`);
+    } finally {
+      refreshing = false;
+    }
+  }
+  const mark = $derived(!status ? 'off' : status.state === 'ok' ? 'onair' : status.state === 'pending' ? 'starting' : 'error');
+
+  // ---- the exports -------------------------------------------------------------------------
+
+  function addPublish() {
+    const list = exports();
+    const made = newExport(id, list.map((e) => String(e.id)));
+    list.push(made);
+    owned.add(list[list.length - 1]);
+  }
+  function usePublish(e: Row) {
+    if (!Array.isArray(e.sources)) e.sources = [];
+    e.sources.push(id);
+    owned.add(e);
+  }
+  function removePublish(e: Row) {
+    const list = exports();
+    list.splice(list.indexOf(e), 1);
+  }
+  function detach(e: Row) {
+    const rest = withoutSource(e, id);
+    if (rest === null) removePublish(e);
+    else e.sources = rest;
+  }
+
+  // ---- removing the source -----------------------------------------------------------------
+
+  const users = $derived(
+    isNew
+      ? []
+      : Object.entries(live.streamConfig)
+          .filter(([, c]) => (c.epg as { source?: unknown } | undefined)?.source === routeId)
+          .map(([sid]) => sid),
+  );
+  function removeSource() {
+    if (!src) return;
+    for (const e of [...exports()]) {
+      if (!exportUses(e, id) || exportReadsAll(e)) continue;
+      detach(e);
+    }
+    sources().splice(index, 1);
+    index = -1;
+    api.review();
+  }
+
+  const published = $derived(members.length);
+</script>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <a href={settingsHref('epg')}><Icon name="back" size={14} /> EPG</a>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{isNew ? 'New guide source' : routeId}</span>
+</nav>
+
+{#if !src}
+  <section class="gone">
+    <h2>{isNew ? 'Nothing to add here any more' : 'This guide source does not exist'}</h2>
+    <p>{isNew ? 'The new source was saved or dropped.' : `There is no guide source called ${routeId}. It may have been removed or renamed.`}</p>
+    <a class="btn" href={settingsHref('epg')}>Back to the guide sources</a>
+  </section>
+{:else}
+  <header class="head">
+    <div>
+      <h2>{isNew ? 'New guide source' : streamLabel || routeId}</h2>
+      <p class="sentence">{sentence}</p>
+    </div>
+    {#if !isNew}
+      <div class="live" role="status" aria-label="Status of this guide source">
+        <StatusMark status={mark} word={false} />
+        <div>
+          <div class="strong">{say.main}{#if status && status.state === 'ok' && say.detail}{' · ' + say.detail}{/if}</div>
+          {#if status && status.state === 'error' && say.detail}<div class="bad t-small">{say.detail}</div>{/if}
+          {#if status?.eit}
+            <div class="t-small muted">{int(status.eit.schedule_complete)} of {int(status.eit.services)} services have a complete schedule</div>
+          {/if}
+        </div>
+        {#if status && live.canEditConfig}
+          <button type="button" class="btn small" disabled={refreshing || status.refreshing} onclick={refresh}>Refresh now</button>
+        {/if}
+      </div>
+    {/if}
+  </header>
+
+  <section class="block" aria-labelledby="{uid}-from">
+    <div class="bhead">
+      <h3 id="{uid}-from">Where the guide comes from</h3>
+      <p>The programme guide gammity reads: from the broadcast itself, or from an XMLTV file somebody else makes.</p>
+    </div>
+
+    <div class="grid">
+      <Field
+        node={sp('id')}
+        bind:value={src.id}
+        path={spath('id')}
+        label="Name of this guide source"
+        required
+        help="A short name with lowercase letters, digits, - and _. Streams and published files that use it follow when you rename it."
+      />
+      <div class="f">
+        <label class="t-label" for="{uid}-type">Type</label>
+        <select id="{uid}-type" class="field" disabled={!api.editable} value={kind} onchange={(e) => setKind(e.currentTarget.value as SourceKind)}>
+          <option value="eit">From the broadcast (EIT)</option>
+          <option value="xmltv">From an XMLTV URL or file</option>
+        </select>
+        <p class="hint">
+          {kind === 'eit' ? 'Reads the programme information that is part of a stream\'s own signal.' : 'Downloads or reads an XMLTV document and refreshes it now and then.'}
+        </p>
+      </div>
+    </div>
+
+    {#if kind === 'eit'}
+      <div class="grid">
+        <div class="f">
+          <span class="t-label">Read the signal of</span>
+          <div class="choice" role="radiogroup" aria-label="Read the signal of">
+            <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'stream'} disabled={!api.editable} onchange={() => setOrigin('stream')} /> A stream</label>
+            <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'adapter'} disabled={!api.editable} onchange={() => setOrigin('adapter')} /> A DVB adapter</label>
+          </div>
+        </div>
+      </div>
+      <div class="grid">
+        {#if origin === 'stream'}
+          <Field
+            node={sp('stream')}
+            bind:value={src.stream}
+            path={spath('stream')}
+            label="Stream"
+            required
+            help="The stream whose signal carries the guide."
+          />
+          <Field
+            node={sp('input')}
+            bind:value={src.input}
+            path={spath('input')}
+            label="Input of that stream"
+            help="Empty: the input that is on air, followed when the stream switches."
+          />
+        {:else}
+          <Field
+            node={sp('adapter')}
+            bind:value={src.adapter}
+            path={spath('adapter')}
+            label="DVB adapter"
+            required
+            help="Reads the guide of every service on the transponder this adapter is tuned to, without tuning to the whole stream."
+          />
+        {/if}
+        <div class="f">
+          <span class="t-label">Services</span>
+          <div class="choice" role="radiogroup" aria-label="Services">
+            <label class="inl"><input type="radio" name="{uid}-s" checked={allServices} disabled={!api.editable} onchange={() => delete src.services} /> All services</label>
+            <label class="inl"><input type="radio" name="{uid}-s" checked={!allServices} disabled={!api.editable} onchange={() => (src.services = [])} /> Only these service ids</label>
+          </div>
+          {#if !allServices}
+            <TagList bind:items={src.services} id="{uid}-svc" label="Service ids" numeric placeholder="Add a service id" disabled={!api.editable} />
+          {/if}
+          <p class="hint">A service id is the number of one channel in the stream, for example 26090.</p>
+        </div>
+        <Field
+          node={sp('tables')}
+          bind:value={src.tables}
+          path={spath('tables')}
+          label="Which tables to read"
+          help="actual: this stream only. other: what it says about other streams. both: all (default)."
+        />
+        <Field
+          node={sp('days')}
+          bind:value={src.days}
+          path={spath('days')}
+          label="Days to keep"
+          help="How many days ahead of programmes to keep, 1 to 14. Empty: 7."
+        />
+        <Field
+          node={sp('schedule')}
+          bind:value={src.schedule}
+          path={spath('schedule')}
+          label="Also read the schedule"
+          help="Off reads only what is on now and next. Empty: on."
+        />
+      </div>
+    {:else}
+      <div class="grid">
+        <div class="f">
+          <span class="t-label">Read it from</span>
+          <div class="choice" role="radiogroup" aria-label="Read it from">
+            <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'url'} disabled={!api.editable} onchange={() => setLocation('url')} /> A URL</label>
+            <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'file'} disabled={!api.editable} onchange={() => setLocation('file')} /> A file on this server</label>
+          </div>
+        </div>
+      </div>
+      <div class="grid">
+        {#if location === 'url'}
+          <Field node={sp('url')} bind:value={src.url} path={spath('url')} label="XMLTV URL" help="An http or https address of an XMLTV document, plain or gzip." />
+        {:else}
+          <Field node={sp('path')} bind:value={src.path} path={spath('path')} label="XMLTV file" help="The full path of an XMLTV file on this server." />
+        {/if}
+        <Field
+          node={sp('refresh_s')}
+          bind:value={src.refresh_s}
+          path={spath('refresh_s')}
+          label="Refresh every (seconds)"
+          help="How often the document is read again. Empty: every 6 hours (21600)."
+        />
+        <Field
+          node={sp('timeout_s')}
+          bind:value={src.timeout_s}
+          path={spath('timeout_s')}
+          label="Give up a download after (seconds)"
+          help="Empty: 60."
+        />
+        <Field
+          node={sp('timezone')}
+          bind:value={src.timezone}
+          path={spath('timezone')}
+          label="Time zone of the times"
+          help="Only for documents whose times have no offset, for example Europe/Amsterdam. Empty: UTC."
+        />
+      </div>
+    {/if}
+
+    <details class="more">
+      <summary>More options</summary>
+      <div class="grid one">
+        <Field
+          node={sp('id_map')}
+          bind:value={src.id_map}
+          path={spath('id_map')}
+          label="Rename channel ids"
+          help="Replaces channel ids as this source is read, old id on the left, new id on the right. It applies to every file this source is published in."
+        />
+      </div>
+    </details>
+  </section>
+
+  <section class="block" aria-labelledby="{uid}-to">
+    <div class="bhead">
+      <h3 id="{uid}-to">Where it is published</h3>
+      <p>
+        What gammity makes of this guide: an XMLTV file on disk and/or a link other players can fetch. This is the result, not a source.
+      </p>
+    </div>
+
+    {#each members as e (e)}
+      {@const i = exports().indexOf(e)}
+      <EpgPublish {api} exp={e} index={i} sourceId={id} onremove={() => removePublish(e)} ondetach={() => detach(e)} />
+    {:else}
+      <p class="none">Not published. Add an XMLTV file or a link to make this guide available to other players.</p>
+    {/each}
+
+    {#if api.editable}
+      <div class="acts">
+        <button type="button" class="btn" onclick={addPublish}><Icon name="plus" size={15} /> {published === 0 ? 'Publish this guide' : 'Add another file or link'}</button>
+        {#if others.filter((e) => !exportReadsAll(e)).length > 0}
+          <label class="join">
+            <span class="t-small">or add this guide to an existing file</span>
+            <select
+              class="field compact"
+              aria-label="Add this guide to an existing published file"
+              onchange={(ev) => {
+                const e = others.find((o) => o.id === ev.currentTarget.value);
+                if (e) usePublish(e);
+                ev.currentTarget.value = '';
+              }}
+            >
+              <option value="">Choose a file</option>
+              {#each others.filter((e) => !exportReadsAll(e)) as e (e.id)}
+                <option value={e.id}>{publishedAs(e)} ({e.id})</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+      </div>
+    {/if}
+  </section>
+
+  {#if !isNew && api.editable}
+    <section class="block danger" aria-labelledby="{uid}-rm">
+      <div class="bhead">
+        <h3 id="{uid}-rm">Remove this guide source</h3>
+        <p>
+          Removes the source{members.length > 0 ? ' and the files and links that only publish it' : ''}. You review the change before it is saved.
+        </p>
+      </div>
+      {#if users.length > 0}
+        <p class="warn" role="note">
+          Used by {users.length === 1 ? 'stream' : 'streams'}
+          {#each users as sid, i (sid)}{i > 0 ? ', ' : ' '}<a href={streamHref(sid)}>{live.streamConfig[sid]?.name || sid}</a>{/each}. Point
+          {users.length === 1 ? 'it' : 'them'} at another guide first.
+        </p>
+      {/if}
+      <div class="acts">
+        <ConfirmButton danger label="Remove guide source" confirmText="Remove it?" disabled={users.length > 0} onconfirm={removeSource} />
+      </div>
+    </section>
+  {/if}
+{/if}
+
+<style>
+  .crumbs {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    font-size: var(--t-meta);
+    color: var(--ink-2);
+  }
+  .crumbs a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--navy);
+    text-decoration: none;
+    font-weight: 500;
+  }
+  .crumbs a:hover {
+    text-decoration: underline;
+  }
+  .head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s-4);
+  }
+  .head h2 {
+    margin: 0;
+    font-size: var(--t-figure);
+    line-height: 26px;
+    font-weight: 600;
+  }
+  .sentence {
+    margin: 2px 0 0;
+    color: var(--ink-2);
+  }
+  .live {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    padding: var(--s-3) var(--s-4);
+    background: var(--frame-bg);
+    border-radius: var(--r-control);
+  }
+  .strong {
+    font-weight: 500;
+  }
+  .muted {
+    color: var(--ink-2);
+  }
+  .bad {
+    color: var(--alarm);
+    max-width: 52ch;
+  }
+  .block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+    padding-top: var(--s-5);
+    border-top: 1px solid var(--line);
+  }
+  .bhead h3 {
+    margin: 0;
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
+  }
+  .bhead p {
+    margin: 2px 0 0;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+    max-width: 70ch;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: var(--s-4) var(--s-5);
+    align-items: start;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+    min-width: 0;
+  }
+  .f .t-label {
+    font-size: var(--t-meta);
+    line-height: 18px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .inl {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+  .grid.one {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hint {
+    margin: 4px 0 0;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+  }
+  .choice {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2) var(--s-4);
+    margin: var(--s-1) 0 var(--s-2);
+  }
+  .more summary {
+    cursor: pointer;
+    font-weight: 500;
+    padding: var(--s-1) 0;
+  }
+  .more[open] summary {
+    margin-bottom: var(--s-3);
+  }
+  .none {
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-3);
+  }
+  .join {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  .warn {
+    margin: 0;
+    padding: var(--s-2) var(--s-3);
+    background: var(--warn-tint);
+    border-radius: var(--r-control);
+  }
+  .gone {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-3);
+    padding: var(--s-5) 0;
+  }
+  .gone h2,
+  .gone p {
+    margin: 0;
+  }
+  @media (max-width: 640px) {
+    .live {
+      width: 100%;
+      flex-wrap: wrap;
+    }
+  }
+</style>

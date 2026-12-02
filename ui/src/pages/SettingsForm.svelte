@@ -1,3 +1,25 @@
+<script lang="ts" module>
+  import type { Snippet } from 'svelte';
+  import type { Node as SchemaNode, SchemaModel as Model } from '../lib/schema';
+
+  /** What a section that draws its own body gets to work with (the EPG pages). */
+  export interface BodyApi {
+    /** The edited keys of the section; `draft.epg` for EPG. */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    readonly draft: any;
+    readonly model: Model;
+    readonly editable: boolean;
+    readonly saving: boolean;
+    readonly dirty: boolean;
+    /** The schema node of the object at a dotted path (`epg.sources`), when there is one. */
+    nodeAt(path: string): SchemaNode | undefined;
+    /** Opens the review dialog of the change (the same as Save). */
+    review(): void;
+    /** Drops the unsaved edits and loads the config again. */
+    revert(): void;
+  }
+</script>
+
 <script lang="ts">
   // One category of the Settings area as a form, drawn from the config schema. It loads the whole
   // config, edits only the keys of its category and saves the whole config again (PUT /config)
@@ -31,11 +53,49 @@
   import SaveButtons from '../lib/components/SaveButtons.svelte';
   import TestResult, { type TestOutcome } from '../lib/components/TestResult.svelte';
 
-  let { section }: { section: Section } = $props();
-
   type Obj = Record<string, unknown>;
 
+  let {
+    section,
+    body,
+    onsaved,
+    pin = true,
+  }: {
+    section: Section;
+    /** A section that draws its own body instead of its groups. */
+    body?: Snippet<[BodyApi]>;
+    /** Called after a save went through and the config was loaded again. */
+    onsaved?: (config: Obj) => void;
+    /** Show "Pin defaults" in the bar. */
+    pin?: boolean;
+  } = $props();
+
+  const api_ = {
+    get draft() {
+      return draft;
+    },
+    get model() {
+      return model as SchemaModel;
+    },
+    get editable() {
+      return editable;
+    },
+    get saving() {
+      return saving;
+    },
+    get dirty() {
+      return dirty;
+    },
+    nodeAt: (path: string) => nodeAt(path),
+    review: () => {
+      testRequested = false;
+      void startReview();
+    },
+    revert: () => revert(),
+  } satisfies BodyApi;
+
   const keys = $derived(managedKeys(section));
+  const plainGroups = $derived(body ? [] : (section.groups ?? []));
 
   let model = $state.raw<SchemaModel | null>(null);
   let ctx = $state.raw<FormContext | null>(null);
@@ -302,6 +362,7 @@
       const note = reply.data.plan?.summary ?? reply.data.summary;
       toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
       await load();
+      onsaved?.(config);
       if (testRequested) await testSaved();
     } catch (e) {
       reviewing = false;
@@ -501,10 +562,13 @@
 
       {#key ctx}
         <FormScope {ctx}>
-          {#each section.groups ?? [] as group, gi (gi)}
+          {#if body}
+            {@render body(api_)}
+          {/if}
+          {#each plainGroups as group, gi (gi)}
             {#if !group.advanced}{@render groupView(group, gi)}{/if}
           {/each}
-          {#if (section.groups ?? []).some((g) => g.advanced && drawn(g).length > 0)}
+          {#if !body && (section.groups ?? []).some((g) => g.advanced && drawn(g).length > 0)}
             <AdvancedSection storageKey={`settings:${section.key}`} bind:open={advancedOpen}>
               {#each section.groups ?? [] as group, gi (gi)}
                 {#if group.advanced}{@render groupView(group, gi)}{/if}
@@ -528,14 +592,14 @@
         <footer class="bar">
           <span class="t-small">{#if saving}Saving.{:else if testing}Testing.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
           <span class="sp"></span>
-          <button
+          {#if pin}<button
             type="button"
             class="btn"
             data-pin-defaults
             disabled={saving}
             title="Write the default of every empty setting of this section into the form, so an update cannot change it. You review the change before it is saved."
             onclick={pinHere}
-          >Pin defaults</button>
+          >Pin defaults</button>{/if}
           <button type="button" class="btn" disabled={!dirty || saving} onclick={revert}>Revert</button>
           <SaveButtons
             onsave={() => {

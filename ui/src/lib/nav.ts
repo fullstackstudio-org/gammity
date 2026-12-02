@@ -79,6 +79,22 @@ export function subViews(section: Section, canAdmin: boolean) {
   return (section.sub ?? []).filter((v) => !v.admin || canAdmin);
 }
 
+/** The page of one EPG guide source under Settings, EPG. */
+export function epgSourceHref(id: string): string {
+  return `#/settings/epg/sources/${encodeURIComponent(id)}`;
+}
+
+/** The page that adds a new EPG guide source. */
+export const EPG_NEW = '+new';
+export function newEpgSourceHref(): string {
+  return `#/settings/epg/sources/${EPG_NEW}`;
+}
+
+/** The source id an EPG sub-view names (`sources/<id>`): null on the overview; `+new` for a new source. */
+export function epgSourceOf(sub: string | null): string | null {
+  return sub && sub.startsWith('sources/') ? decodeURIComponent(sub.slice('sources/'.length)) : null;
+}
+
 export function settingsHref(key: SectionKey, sub?: string): string {
   return `#/settings/${key}${sub ? `/${sub}` : ''}`;
 }
@@ -121,9 +137,11 @@ export function redirectLegacy(path: string): string | null {
 
 /** Splits `/settings/<section>/<sub>` into a known section and the sub-view the address names (null: none, the page picks). */
 export function parseSettingsPath(path: string): { section: SectionKey; sub: string | null } {
-  const [, , key, sub] = path.split('/');
+  const [, , key, sub, id] = path.split('/');
   const section = sectionOf(key ?? '');
   if (!section) return { section: 'general', sub: null };
+  // The page of one EPG guide source: `/settings/epg/sources/<id>` (`+new` for a new one).
+  if (section.key === 'epg' && sub === 'sources' && id) return { section: 'epg', sub: `sources/${id}` };
   const known = section.sub?.some((v) => v.key === sub);
   return { section: section.key, sub: known ? sub : null };
 }
