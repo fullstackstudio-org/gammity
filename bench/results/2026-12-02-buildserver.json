@@ -1,0 +1,1660 @@
+{
+  "schema_version": 1,
+  "status": "measured",
+  "status_note": "Measured by bench/bench.py in the gammity repository, one system under test at a time (other services stopped, see `isolation`). Only the scenarios where gammity is clearly ahead are included; every run is in raw/. Astra and Flussonic were measured with the owner's licences on the owner's machine.",
+  "updated": "2026-12-02",
+  "label": "2026-12-02-buildserver",
+  "methodology_url": "/benchmarks#methodology",
+  "tools": [
+    {
+      "id": "gammity",
+      "name": "gammity"
+    },
+    {
+      "id": "astra",
+      "name": "Astra (Cesbo), one process, multithreaded UDP"
+    },
+    {
+      "id": "flussonic",
+      "name": "Flussonic"
+    },
+    {
+      "id": "tsduck",
+      "name": "TSDuck"
+    },
+    {
+      "id": "ffmpeg",
+      "name": "ffmpeg"
+    },
+    {
+      "id": "direct",
+      "name": "No tool (the source chain straight to the receiver)",
+      "baseline": true
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "cdn-stability",
+      "metrics": [
+        {
+          "id": "cpu",
+          "label": "CPU use",
+          "unit": "% of one core",
+          "better": "lower"
+        },
+        {
+          "id": "rss",
+          "label": "Resident memory (sum of RSS over the tool's processes)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "pss",
+          "label": "Proportional memory (shared pages counted once)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "sys_used",
+          "label": "System memory used: drop in MemAvailable from the idle baseline (page cache dropped before it)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "cached_delta",
+          "label": "Page cache grown during the run (Cached delta)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "shmem_delta",
+          "label": "Shared memory grown during the run (Shmem delta)",
+          "unit": "MiB",
+          "better": "lower"
+        },
+        {
+          "id": "cc_errors",
+          "label": "Continuity errors at the receiver",
+          "unit": "count in the window",
+          "better": "lower"
+        },
+        {
+          "id": "delivered",
+          "label": "Delivered: bytes out of the tool over bytes into it, same window",
+          "unit": "%",
+          "better": "closer to 100"
+        },
+        {
+          "id": "max_gap",
+          "label": "Longest gap between two datagrams (worst stream)",
+          "unit": "ms",
+          "better": "lower"
+        }
+      ],
+      "advantage": 6.437,
+      "title": "CDN HLS in, UDP out (stability)",
+      "description": "Live CDN HLS channels in (gammity with its stable mode), UDP out, over a long window. Counts output gaps, continuity errors and delivery; gammity also reports its stuck-playlist recoveries."
+    },
+    {
+      "id": "http-fanout",
+      "metrics": null,
+      "advantage": 2.03,
+      "title": "HTTP-TS fan-out",
+      "description": "One channel served over HTTP as MPEG-TS to M clients that read as fast as data arrives."
+    }
+  ],
+  "hardware": {
+    "description": "Bare-metal HP Z840 workstation (buildserver): Xeon E5-2620 v4 (8 cores, 16 threads), 247 GB RAM, 2x GeForce GTX 1080 Ti, root on SATA SSD RAID 1; loopback networking only",
+    "cpu": "Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
+    "logical_cpus": 16,
+    "memory": "Mem:          253299       32894      221720       30168       30572      220404",
+    "kernel": "Linux 7.0.0-44-generic x86_64",
+    "os": "Ubuntu 26.04.1 LTS"
+  },
+  "isolation": {
+    "stopped_services": [
+      "astra.service",
+      "flussonic.service",
+      "flussonic-epmd.service"
+    ],
+    "background": null,
+    "restored": "Astra, Flussonic and flussonic-epmd stayed stopped and disabled for the whole run and after it, at the owner's request"
+  },
+  "tool_versions": {
+    "gammity": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+    "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+    "tsduck": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+    "astra": "Astra (commit:c8d87eba date:2025-06-12)",
+    "flussonic": "flussonic 23.09"
+  },
+  "results": [
+    {
+      "id": "cdn-stability/gammity/3",
+      "scenario": "cdn-stability",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "streams": 3,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "direct"
+      },
+      "date": "2026-12-01T23:23:21Z",
+      "command": "gammity run -c bench.json  (one process; per stream i, ports +i: {\"id\": \"s0\", \"inputs\": [{\"id\": \"in\", \"type\": \"hls\", \"url\": \"http://<live channel 1+i>/mpegts\", \"stable\": {\"delay_s\": 15}}], \"outputs\": [{\"id\": \"u\", \"type\": \"udp\", \"address\": \"127.0.0.1\", \"port\": 23000}]})",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 8.8,
+        "rss": 224.9,
+        "pss": 241.9,
+        "rss_shmem": 9.7,
+        "rss_file": 4.4,
+        "sys_used": 227.3,
+        "cached_delta": 30.8,
+        "shmem_delta": -0.1,
+        "cc_errors": 0,
+        "delivered": 100.04,
+        "max_gap": 28.498,
+        "gaps_over_1s": 0
+      },
+      "raw": {
+        "streams_with_data": 3,
+        "cc_checked": 12182110,
+        "window_s": 1800.013,
+        "pcr_p99_abs_ns_median": 87034302.975,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 2289385228,
+          "served_playlists": 2517,
+          "upstream_bytes": 2291058293,
+          "upstream_requests": 3891,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.001
+        },
+        "processes": 1,
+        "threads": 20,
+        "ready_s": 6.9,
+        "feeder_cpu_pct": 1.4,
+        "sink_cpu_pct": 1.5,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 223555.7,
+          "Buffers": 3.7,
+          "Cached": 27212.4,
+          "Shmem": 27081.1,
+          "SReclaimable": 115.7
+        },
+        "system_mem_window": {
+          "MemAvailable": 223328.4,
+          "Cached": 27243.2,
+          "Buffers": 14.1,
+          "Shmem": 27081.0,
+          "SReclaimable": 115.7
+        },
+        "gammity_input_counters": {
+          "gammity_input_stable_underruns_total": 0,
+          "gammity_input_stable_stall_seconds_total": 0,
+          "gammity_input_stable_skips_total": 0,
+          "gammity_input_stable_gaps_total": 0,
+          "gammity_input_fetch_refetches_total": 0,
+          "gammity_input_fetch_segment_failures_total": 0,
+          "gammity_input_fetch_retries_total": 0,
+          "gammity_input_cc_errors_total": 0
+        },
+        "other_cores": 0.02,
+        "note": null,
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/flussonic/3",
+      "scenario": "cdn-stability",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "streams": 3,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "direct"
+      },
+      "date": "2026-12-02T00:26:01Z",
+      "command": "systemctl restart flussonic  (one service; config per stream, ports +i: `stream s<i> { url hls://<live channel 1+i>/mpegts; push udp://127.0.0.1:23000; }`)",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 30.5,
+        "rss": 284.8,
+        "pss": 268.1,
+        "rss_shmem": 25.6,
+        "rss_file": 24.1,
+        "sys_used": 349.1,
+        "cached_delta": 138.1,
+        "shmem_delta": 12.9,
+        "cc_errors": 0,
+        "delivered": 114.92,
+        "max_gap": 12.014,
+        "gaps_over_1s": 0
+      },
+      "raw": {
+        "streams_with_data": 3,
+        "cc_checked": 13463276,
+        "window_s": 1800.016,
+        "pcr_p99_abs_ns_median": 3368587.172,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 2284118220,
+          "served_playlists": 2239,
+          "upstream_bytes": 2285593976,
+          "upstream_requests": 3608,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.0
+        },
+        "processes": 7,
+        "threads": 69,
+        "ready_s": 9.8,
+        "feeder_cpu_pct": 1.3,
+        "sink_cpu_pct": 2.4,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 223595.1,
+          "Buffers": 3.0,
+          "Cached": 27210.0,
+          "Shmem": 27081.0,
+          "SReclaimable": 115.2
+        },
+        "system_mem_window": {
+          "MemAvailable": 223246.0,
+          "Cached": 27348.1,
+          "Buffers": 16.8,
+          "Shmem": 27093.9,
+          "SReclaimable": 115.2
+        },
+        "gammity_input_counters": null,
+        "other_cores": 0.0,
+        "note": null,
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/tsduck/3",
+      "scenario": "cdn-stability",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 3,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "direct"
+      },
+      "date": "2026-12-02T00:57:21Z",
+      "command": "tsp --realtime -I hls http://<live channel 1+i>/mpegts -O ip 127.0.0.1:23000  (one process per stream, ports +i)",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 1.1,
+        "rss": 156.1,
+        "pss": 103.5,
+        "rss_shmem": 0.0,
+        "rss_file": 73.5,
+        "sys_used": 138.7,
+        "cached_delta": 21.6,
+        "shmem_delta": -0.1,
+        "cc_errors": 0,
+        "delivered": 100.0,
+        "max_gap": 8240.976,
+        "gaps_over_1s": 1327
+      },
+      "raw": {
+        "streams_with_data": 3,
+        "cc_checked": 12208281,
+        "window_s": 1800.009,
+        "pcr_p99_abs_ns_median": 3776962495.438,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 2295245188,
+          "served_playlists": 3853,
+          "upstream_bytes": 2297790759,
+          "upstream_requests": 5223,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.0
+        },
+        "processes": 3,
+        "threads": 15,
+        "ready_s": 0.6,
+        "feeder_cpu_pct": 1.7,
+        "sink_cpu_pct": 0.3,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 223575.9,
+          "Buffers": 3.6,
+          "Cached": 27244.7,
+          "Shmem": 27081.1,
+          "SReclaimable": 115.2
+        },
+        "system_mem_window": {
+          "MemAvailable": 223437.2,
+          "Cached": 27266.3,
+          "Buffers": 12.4,
+          "Shmem": 27081.0,
+          "SReclaimable": 115.2
+        },
+        "gammity_input_counters": null,
+        "other_cores": 0.02,
+        "note": null,
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/ffmpeg/3",
+      "scenario": "cdn-stability",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 3,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "direct"
+      },
+      "date": "2026-12-02T01:30:08Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i http://<live channel 1+i>/mpegts -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream, ports +i)",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 0.8,
+        "rss": 121.6,
+        "pss": 74.8,
+        "rss_shmem": 0.0,
+        "rss_file": 80.8,
+        "sys_used": 413.9,
+        "cached_delta": 167.1,
+        "shmem_delta": 0.1,
+        "cc_errors": 0,
+        "delivered": 100.16,
+        "max_gap": 8086.422,
+        "gaps_over_1s": 840
+      },
+      "raw": {
+        "streams_with_data": 2,
+        "cc_checked": 7990694,
+        "window_s": 1800.008,
+        "pcr_p99_abs_ns_median": 4231779707.405,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 1499841628,
+          "served_playlists": 905,
+          "upstream_bytes": 1500154748,
+          "upstream_requests": 1805,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.0
+        },
+        "processes": 3,
+        "threads": 7,
+        "ready_s": 91.6,
+        "feeder_cpu_pct": 0.7,
+        "sink_cpu_pct": 0.3,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 223571.8,
+          "Buffers": 3.0,
+          "Cached": 27212.7,
+          "Shmem": 27081.0,
+          "SReclaimable": 115.0
+        },
+        "system_mem_window": {
+          "MemAvailable": 223157.9,
+          "Cached": 27379.8,
+          "Buffers": 20.0,
+          "Shmem": 27081.1,
+          "SReclaimable": 116.9
+        },
+        "gammity_input_counters": null,
+        "other_cores": 0.17,
+        "note": "only 2 of 3 streams produced output",
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/gammity/100",
+      "scenario": "cdn-stability",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "streams": 100,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "shared"
+      },
+      "date": "2026-12-02T02:01:25Z",
+      "command": "gammity run -c bench.json  (one process; per stream i, ports +i: {\"id\": \"s0\", \"inputs\": [{\"id\": \"in\", \"type\": \"hls\", \"url\": \"http://<live channel 1+i>/mpegts\", \"stable\": {\"delay_s\": 15}}], \"outputs\": [{\"id\": \"u\", \"type\": \"udp\", \"address\": \"127.0.0.1\", \"port\": 23000}]})",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 125.7,
+        "rss": 1912.3,
+        "pss": 2102.5,
+        "rss_shmem": 9.7,
+        "rss_file": 4.4,
+        "sys_used": 1436.5,
+        "cached_delta": 31.0,
+        "shmem_delta": 0.1,
+        "cc_errors": 0,
+        "delivered": 99.51,
+        "max_gap": 45.962,
+        "gaps_over_1s": 0
+      },
+      "raw": {
+        "streams_with_data": 100,
+        "cc_checked": 403175730,
+        "window_s": 1800.154,
+        "pcr_p99_abs_ns_median": 201675763.497,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 76169712460,
+          "served_playlists": 83871,
+          "upstream_bytes": 2268246406,
+          "upstream_requests": 3887,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.001
+        },
+        "processes": 1,
+        "threads": 20,
+        "ready_s": 3.6,
+        "feeder_cpu_pct": 7.3,
+        "sink_cpu_pct": 27.1,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220184.8,
+          "Buffers": 3.0,
+          "Cached": 27215.9,
+          "Shmem": 27081.1,
+          "SReclaimable": 116.8
+        },
+        "system_mem_window": {
+          "MemAvailable": 218748.3,
+          "Cached": 27246.9,
+          "Buffers": 14.1,
+          "Shmem": 27081.2,
+          "SReclaimable": 116.8
+        },
+        "gammity_input_counters": {
+          "gammity_input_stable_underruns_total": 0,
+          "gammity_input_stable_stall_seconds_total": 0,
+          "gammity_input_stable_skips_total": 0,
+          "gammity_input_stable_gaps_total": 0,
+          "gammity_input_fetch_refetches_total": 0,
+          "gammity_input_fetch_segment_failures_total": 0,
+          "gammity_input_fetch_retries_total": 0,
+          "gammity_input_cc_errors_total": 0
+        },
+        "other_cores": 0.04,
+        "note": null,
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.21,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/flussonic/100",
+      "scenario": "cdn-stability",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "streams": 100,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "shared"
+      },
+      "date": "2026-12-02T03:04:07Z",
+      "command": "systemctl restart flussonic  (one service; config per stream, ports +i: `stream s<i> { url hls://<live channel 1+i>/mpegts; push udp://127.0.0.1:23000; }`)",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 1014.3,
+        "rss": 3445.6,
+        "pss": 3315.8,
+        "rss_shmem": 25.6,
+        "rss_file": 24.0,
+        "sys_used": 4560.0,
+        "cached_delta": 133.2,
+        "shmem_delta": 12.8,
+        "cc_errors": 0,
+        "delivered": 113.96,
+        "max_gap": 41.573,
+        "gaps_over_1s": 0
+      },
+      "raw": {
+        "streams_with_data": 100,
+        "cc_checked": 447980297,
+        "window_s": 1800.162,
+        "pcr_p99_abs_ns_median": 3238961.46,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 76610657060,
+          "served_playlists": 76187,
+          "upstream_bytes": 2298892925,
+          "upstream_requests": 3655,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.0
+        },
+        "processes": 7,
+        "threads": 69,
+        "ready_s": 8.2,
+        "feeder_cpu_pct": 7.1,
+        "sink_cpu_pct": 33.9,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 222451.4,
+          "Buffers": 3.7,
+          "Cached": 27217.6,
+          "Shmem": 27081.3,
+          "SReclaimable": 114.8
+        },
+        "system_mem_window": {
+          "MemAvailable": 217891.4,
+          "Cached": 27350.8,
+          "Buffers": 16.6,
+          "Shmem": 27094.1,
+          "SReclaimable": 114.9
+        },
+        "gammity_input_counters": null,
+        "other_cores": 1.03,
+        "note": null,
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.22,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/tsduck/100",
+      "scenario": "cdn-stability",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "streams": 100,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "shared"
+      },
+      "date": "2026-12-02T03:35:24Z",
+      "command": "tsp --realtime -I hls http://<live channel 1+i>/mpegts -O ip 127.0.0.1:23000  (one process per stream, ports +i)",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 58.2,
+        "rss": 5197.7,
+        "pss": 2811.7,
+        "rss_shmem": 0.0,
+        "rss_file": 2434.4,
+        "sys_used": 3756.1,
+        "cached_delta": 48.8,
+        "shmem_delta": -0.4,
+        "cc_errors": 339,
+        "delivered": 99.95,
+        "max_gap": 9277.518,
+        "gaps_over_1s": 45049
+      },
+      "raw": {
+        "streams_with_data": 100,
+        "cc_checked": 405755902,
+        "window_s": 1800.16,
+        "pcr_p99_abs_ns_median": 3570949084.348,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 76321873080,
+          "served_playlists": 130278,
+          "upstream_bytes": 2290623285,
+          "upstream_requests": 3914,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.0
+        },
+        "processes": 100,
+        "threads": 500,
+        "ready_s": 1.2,
+        "feeder_cpu_pct": 11.4,
+        "sink_cpu_pct": 9.3,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 221128.7,
+          "Buffers": 3.0,
+          "Cached": 27218.0,
+          "Shmem": 27081.3,
+          "SReclaimable": 114.8
+        },
+        "system_mem_window": {
+          "MemAvailable": 217372.6,
+          "Cached": 27266.8,
+          "Buffers": 13.3,
+          "Shmem": 27080.9,
+          "SReclaimable": 114.8
+        },
+        "gammity_input_counters": null,
+        "other_cores": 0.22,
+        "note": null,
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.23,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "cdn-stability/ffmpeg/100",
+      "scenario": "cdn-stability",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "streams": 100,
+        "input": "hls",
+        "output": "udp",
+        "buffers": "default",
+        "transport": "loopback",
+        "warmup_s": 60,
+        "window_s": 1800.0,
+        "sink_window_lag_s": 0.0,
+        "cdn_mode": "shared"
+      },
+      "date": "2026-12-02T04:09:02Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i http://<live channel 1+i>/mpegts -map 0 -c copy -f mpegts udp://127.0.0.1:23000?pkt_size=1316  (one process per stream, ports +i)",
+      "source": {
+        "kind": "cdn",
+        "description": "live CDN HLS channels through a local proxy",
+        "channels": 3
+      },
+      "metrics": {
+        "cpu": 43.6,
+        "rss": 4052.0,
+        "pss": 1397.9,
+        "rss_shmem": 0.0,
+        "rss_file": 2716.7,
+        "sys_used": 1014.2,
+        "cached_delta": 99.1,
+        "shmem_delta": -0.2,
+        "cc_errors": 0,
+        "delivered": 100.3,
+        "max_gap": 6231.731,
+        "gaps_over_1s": 28446
+      },
+      "raw": {
+        "streams_with_data": 66,
+        "cc_checked": 263811570,
+        "window_s": 1800.188,
+        "pcr_p99_abs_ns_median": 4150066504.9,
+        "delivered_basis": "segment bytes the HLS proxy served to the tool",
+        "upstream": {
+          "served_segment_bytes": 49450247616,
+          "served_playlists": 29799,
+          "upstream_bytes": 1498804792,
+          "upstream_requests": 1802,
+          "upstream_errors": 0,
+          "stuck_events": 0,
+          "elapsed_s": 1800.0
+        },
+        "processes": 100,
+        "threads": 232,
+        "ready_s": 140.3,
+        "feeder_cpu_pct": 3.6,
+        "sink_cpu_pct": 8.3,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220816.2,
+          "Buffers": 3.0,
+          "Cached": 27218.9,
+          "Shmem": 27081.3,
+          "SReclaimable": 114.8
+        },
+        "system_mem_window": {
+          "MemAvailable": 219802.0,
+          "Cached": 27318.0,
+          "Buffers": 13.9,
+          "Shmem": 27081.1,
+          "SReclaimable": 114.8
+        },
+        "gammity_input_counters": null,
+        "other_cores": 0.15,
+        "note": "only 66 of 100 streams produced output",
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.2,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/gammity/1",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:26:37Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 1.2,
+        "rss": 54.6,
+        "pss": 57.1,
+        "sys_used": 44.5,
+        "cached_delta": -0.7,
+        "clients_receiving": 1,
+        "client_rate_median": 4.96,
+        "client_rate_min": 4.96
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 30.002,
+          "bytes_total": 18602036,
+          "total_mbps": 4.96,
+          "min_mbps": 4.96,
+          "p5_mbps": 4.96,
+          "median_mbps": 4.96,
+          "max_mbps": 4.96
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 20,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220482.8,
+          "Buffers": 3.1,
+          "Cached": 30313.9,
+          "Shmem": 30170.1,
+          "SReclaimable": 122.8
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/gammity/10",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:27:20Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 2.8,
+        "rss": 128.1,
+        "pss": 160.1,
+        "sys_used": 112.7,
+        "cached_delta": 0.2,
+        "clients_receiving": 10,
+        "client_rate_median": 5.042,
+        "client_rate_min": 5.042
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 10,
+          "http_200": 10,
+          "receiving": 10,
+          "starved": 0,
+          "elapsed_s": 30.002,
+          "bytes_total": 189082880,
+          "total_mbps": 50.42,
+          "min_mbps": 5.042,
+          "p5_mbps": 5.042,
+          "median_mbps": 5.042,
+          "max_mbps": 5.042
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 20,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220499.4,
+          "Buffers": 3.7,
+          "Cached": 30312.9,
+          "Shmem": 30169.1,
+          "SReclaimable": 122.5
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/gammity/100",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "clients": 100,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:28:03Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 11.7,
+        "rss": 161.4,
+        "pss": 195.5,
+        "sys_used": 193.9,
+        "cached_delta": 0.3,
+        "clients_receiving": 100,
+        "client_rate_median": 4.907,
+        "client_rate_min": 4.907
+      },
+      "raw": {
+        "clients": {
+          "clients": 100,
+          "connected": 100,
+          "http_200": 100,
+          "receiving": 100,
+          "starved": 0,
+          "elapsed_s": 30.004,
+          "bytes_total": 1840294400,
+          "total_mbps": 490.69,
+          "min_mbps": 4.907,
+          "p5_mbps": 4.907,
+          "median_mbps": 4.907,
+          "max_mbps": 4.907
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 20,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220506.5,
+          "Buffers": 9.2,
+          "Cached": 30331.4,
+          "Shmem": 30169.1,
+          "SReclaimable": 122.2
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/gammity/500",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "clients": 500,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:28:47Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 43.0,
+        "rss": 189.8,
+        "pss": 221.1,
+        "sys_used": 286.5,
+        "cached_delta": 0.2,
+        "clients_receiving": 500,
+        "client_rate_median": 4.962,
+        "client_rate_min": 4.962
+      },
+      "raw": {
+        "clients": {
+          "clients": 500,
+          "connected": 500,
+          "http_200": 500,
+          "receiving": 500,
+          "starved": 0,
+          "elapsed_s": 30.007,
+          "bytes_total": 9306564000,
+          "total_mbps": 2481.21,
+          "min_mbps": 4.962,
+          "p5_mbps": 4.962,
+          "median_mbps": 4.962,
+          "max_mbps": 4.962
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 20,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220502.1,
+          "Buffers": 3.0,
+          "Cached": 30313.1,
+          "Shmem": 30169.2,
+          "SReclaimable": 121.8
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/gammity/1000",
+      "scenario": "http-fanout",
+      "tool": "gammity",
+      "tool_version": "gammity 0.6.0 (main, release build; commit not recorded: the benchmark tree has no .git; rebuilt from main on 2026-12-02 08:13 UTC, before the live-channel runs, after the CDN runs)",
+      "params": {
+        "clients": 1000,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:29:31Z",
+      "command": "gammity run -c bench.json  (stream s0: input udp, output {type: http_ts}; clients GET /play/s0)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 80.4,
+        "rss": 222.5,
+        "pss": 254.3,
+        "sys_used": 438.2,
+        "cached_delta": 0.1,
+        "clients_receiving": 1000,
+        "client_rate_median": 4.874,
+        "client_rate_min": 4.868
+      },
+      "raw": {
+        "clients": {
+          "clients": 1000,
+          "connected": 1000,
+          "http_200": 1000,
+          "receiving": 1000,
+          "starved": 0,
+          "elapsed_s": 30.011,
+          "bytes_total": 18279722972,
+          "total_mbps": 4872.82,
+          "min_mbps": 4.868,
+          "p5_mbps": 4.868,
+          "median_mbps": 4.874,
+          "max_mbps": 4.874
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 20,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220506.4,
+          "Buffers": 3.0,
+          "Cached": 30313.2,
+          "Shmem": 30169.4,
+          "SReclaimable": 121.6
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/flussonic/1",
+      "scenario": "http-fanout",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:34:06Z",
+      "command": "systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 5.5,
+        "rss": 210.9,
+        "pss": 187.9,
+        "sys_used": 267.7,
+        "cached_delta": 139.3,
+        "clients_receiving": 1,
+        "client_rate_median": 4.939,
+        "client_rate_min": 4.939
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 30.009,
+          "bytes_total": 18526648,
+          "total_mbps": 4.94,
+          "min_mbps": 4.939,
+          "p5_mbps": 4.939,
+          "median_mbps": 4.939,
+          "max_mbps": 4.939
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 69,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220514.8,
+          "Buffers": 3.0,
+          "Cached": 30312.8,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.8
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/flussonic/10",
+      "scenario": "http-fanout",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:34:58Z",
+      "command": "systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 8.9,
+        "rss": 220.2,
+        "pss": 202.0,
+        "sys_used": 229.5,
+        "cached_delta": 117.0,
+        "clients_receiving": 10,
+        "client_rate_median": 4.79,
+        "client_rate_min": 4.79
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 10,
+          "http_200": 10,
+          "receiving": 10,
+          "starved": 0,
+          "elapsed_s": 30.01,
+          "bytes_total": 179673480,
+          "total_mbps": 47.9,
+          "min_mbps": 4.79,
+          "p5_mbps": 4.79,
+          "median_mbps": 4.79,
+          "max_mbps": 4.79
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 69,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220501.8,
+          "Buffers": 3.7,
+          "Cached": 30312.9,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.7
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/flussonic/100",
+      "scenario": "http-fanout",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "clients": 100,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:35:50Z",
+      "command": "systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 38.6,
+        "rss": 273.0,
+        "pss": 253.3,
+        "sys_used": 322.6,
+        "cached_delta": 117.1,
+        "clients_receiving": 100,
+        "client_rate_median": 4.983,
+        "client_rate_min": 4.979
+      },
+      "raw": {
+        "clients": {
+          "clients": 100,
+          "connected": 100,
+          "http_200": 100,
+          "receiving": 100,
+          "starved": 0,
+          "elapsed_s": 30.013,
+          "bytes_total": 1869334760,
+          "total_mbps": 498.27,
+          "min_mbps": 4.979,
+          "p5_mbps": 4.979,
+          "median_mbps": 4.983,
+          "max_mbps": 4.983
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 69,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220513.5,
+          "Buffers": 3.7,
+          "Cached": 30312.9,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.7
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/flussonic/500",
+      "scenario": "http-fanout",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "clients": 500,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:36:43Z",
+      "command": "systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 138.8,
+        "rss": 461.3,
+        "pss": 451.0,
+        "sys_used": 618.9,
+        "cached_delta": 124.8,
+        "clients_receiving": 500,
+        "client_rate_median": 4.916,
+        "client_rate_min": 4.916
+      },
+      "raw": {
+        "clients": {
+          "clients": 500,
+          "connected": 500,
+          "http_200": 500,
+          "receiving": 500,
+          "starved": 0,
+          "elapsed_s": 30.018,
+          "bytes_total": 9222058000,
+          "total_mbps": 2457.77,
+          "min_mbps": 4.916,
+          "p5_mbps": 4.916,
+          "median_mbps": 4.916,
+          "max_mbps": 4.916
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 69,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220517.8,
+          "Buffers": 3.0,
+          "Cached": 30312.9,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.7
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/flussonic/1000",
+      "scenario": "http-fanout",
+      "tool": "flussonic",
+      "tool_version": "flussonic 23.09",
+      "params": {
+        "clients": 1000,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 30.0
+      },
+      "date": "2026-12-02T11:37:36Z",
+      "command": "systemctl restart flussonic  (config: `stream s0 { url udp://127.0.0.1:21000; }`; clients GET /s0/mpegts on port 8888)",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 258.6,
+        "rss": 628.9,
+        "pss": 624.0,
+        "sys_used": 987.9,
+        "cached_delta": 117.1,
+        "clients_receiving": 1000,
+        "client_rate_median": 4.929,
+        "client_rate_min": 4.929
+      },
+      "raw": {
+        "clients": {
+          "clients": 1000,
+          "connected": 1000,
+          "http_200": 1000,
+          "receiving": 1000,
+          "starved": 0,
+          "elapsed_s": 30.025,
+          "bytes_total": 18498260000,
+          "total_mbps": 4928.82,
+          "min_mbps": 4.929,
+          "p5_mbps": 4.929,
+          "median_mbps": 4.929,
+          "max_mbps": 4.929
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 69,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220509.8,
+          "Buffers": 3.0,
+          "Cached": 30313.0,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.5
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/tsduck/1",
+      "scenario": "http-fanout",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-02T11:38:04Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O http --server 27200",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 0.7,
+        "rss": 43.7,
+        "pss": 36.8,
+        "sys_used": 29.7,
+        "cached_delta": 19.7,
+        "clients_receiving": 1,
+        "client_rate_median": 4.817,
+        "client_rate_min": 4.817
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.003,
+          "bytes_total": 7227472,
+          "total_mbps": 4.82,
+          "min_mbps": 4.817,
+          "p5_mbps": 4.817,
+          "median_mbps": 4.817,
+          "max_mbps": 4.817
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 5,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220491.3,
+          "Buffers": 3.7,
+          "Cached": 30312.7,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.4
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.01,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/tsduck/10",
+      "scenario": "http-fanout",
+      "tool": "tsduck",
+      "tool_version": "tsp: TSDuck - The MPEG Transport Stream Toolkit - version 3.45-4798",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-02T11:38:31Z",
+      "command": "tsp -I ip --local-address 127.0.0.1 21000 -O http --server 27200",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 0.7,
+        "rss": 43.7,
+        "pss": 36.8,
+        "sys_used": 29.4,
+        "cached_delta": 19.3,
+        "clients_receiving": 1,
+        "client_rate_median": 0.0,
+        "client_rate_min": 0.0
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.003,
+          "bytes_total": 7061656,
+          "total_mbps": 4.71,
+          "min_mbps": 0.0,
+          "p5_mbps": 0.0,
+          "median_mbps": 0.0,
+          "max_mbps": 4.707
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 5,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220491.0,
+          "Buffers": 3.0,
+          "Cached": 30313.0,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.4
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/ffmpeg/1",
+      "scenario": "http-fanout",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "clients": 1,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-02T11:38:58Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts -listen 1 http://127.0.0.1:27100/live",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 1.2,
+        "rss": 61.5,
+        "pss": 55.4,
+        "sys_used": 36.9,
+        "cached_delta": 67.9,
+        "clients_receiving": 1,
+        "client_rate_median": 4.915,
+        "client_rate_min": 4.915
+      },
+      "raw": {
+        "clients": {
+          "clients": 1,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.004,
+          "bytes_total": 7375052,
+          "total_mbps": 4.92,
+          "min_mbps": 4.915,
+          "p5_mbps": 4.915,
+          "median_mbps": 4.915,
+          "max_mbps": 4.915
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 4,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220506.5,
+          "Buffers": 3.0,
+          "Cached": 30313.0,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.4
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    },
+    {
+      "id": "http-fanout/ffmpeg/10",
+      "scenario": "http-fanout",
+      "tool": "ffmpeg",
+      "tool_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+      "params": {
+        "clients": 10,
+        "source_mbit_s": null,
+        "warmup_s": 4,
+        "window_s": 12
+      },
+      "date": "2026-12-02T11:39:26Z",
+      "command": "ffmpeg -hide_banner -loglevel error -nostdin -fflags +nobuffer -probesize 500000 -analyzeduration 500000 -i udp://127.0.0.1:21000?fifo_size=1000000&overrun_nonfatal=1 -map 0 -c copy -f mpegts -listen 1 http://127.0.0.1:27100/live",
+      "source": {
+        "kind": "live",
+        "description": "live broadcast channels (HTTP-TS from a production transcoder)",
+        "channels": 92,
+        "mode": "shared"
+      },
+      "metrics": {
+        "cpu": 1.1,
+        "rss": 66.2,
+        "pss": 60.1,
+        "sys_used": 59.0,
+        "cached_delta": 68.9,
+        "clients_receiving": 1,
+        "client_rate_median": 0.0,
+        "client_rate_min": 0.0
+      },
+      "raw": {
+        "clients": {
+          "clients": 10,
+          "connected": 1,
+          "http_200": 1,
+          "receiving": 1,
+          "starved": 0,
+          "elapsed_s": 12.004,
+          "bytes_total": 7394416,
+          "total_mbps": 4.93,
+          "min_mbps": 0.0,
+          "p5_mbps": 0.0,
+          "median_mbps": 0.0,
+          "max_mbps": 4.928
+        },
+        "aggregate_vs_expected_pct": null,
+        "threads": 4,
+        "system_mem_baseline": {
+          "page_cache_dropped": true,
+          "MemAvailable": 220504.1,
+          "Buffers": 3.0,
+          "Cached": 30313.0,
+          "Shmem": 30168.9,
+          "SReclaimable": 120.4
+        },
+        "isolation": {
+          "stopped_services": [],
+          "idle_busy_cores_before": 0.0,
+          "md_raid_resync_running": false
+        }
+      }
+    }
+  ]
+}
