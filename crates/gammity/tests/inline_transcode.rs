@@ -579,8 +579,16 @@ fn fallback_state(n: &LinkNode, rendition: usize) -> Value {
     transcoder(n, "tv~transcode")["renditions"][rendition]["fallback"].clone()
 }
 
+/// The active input of a rendition part of `tv` (`tv` is the primary rendition `hd`,
+/// `tv~sd` the other one). The row of `tv` speaks for the whole stream and shows the input in
+/// front of the transcoder (AD-75 facade), so the part's own status is asked for.
 fn active(n: &LinkNode, id: &str) -> Value {
-    n.row(id)["active_input"]["id"].clone()
+    let part = id.split_once('~').map_or("hd", |(_, p)| p);
+    let status = n.data(&format!("/api/v1/streams/tv/status?part={part}"));
+    status["inputs"]
+        .as_array()
+        .and_then(|inputs| inputs.iter().find(|i| i["active"] == true))
+        .map_or(Value::Null, |i| i["id"].clone())
 }
 
 #[test]
