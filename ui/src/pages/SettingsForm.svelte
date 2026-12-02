@@ -13,7 +13,7 @@
   import { toasts } from '../lib/toast.svelte';
   import { shortRevision } from '../lib/format';
   import { pinDefaults } from '../lib/defaults';
-  import { emptySecretRows, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
+  import { emptySecretRows, isPlainEmpty, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
   import { keysFor, managedKeys, type Group, type Section } from '../lib/settings';
   import { settingsGuard } from '../lib/settingsguard.svelte';
   import { availableTests, runTests, type TestSpec } from '../lib/settingstest';
@@ -85,7 +85,10 @@
       if (!node) continue;
       if (source[key] === undefined) continue;
       const v = prune(model, node, clone(source[key]));
-      if (v !== undefined) out[key] = v;
+      if (v === undefined) continue;
+      // An empty section the form opened (`cluster: {}`) is no section, unless the config requires it.
+      if (isPlainEmpty(v) && !(model.root.required ?? []).includes(key)) continue;
+      out[key] = v;
     }
     return out;
   }

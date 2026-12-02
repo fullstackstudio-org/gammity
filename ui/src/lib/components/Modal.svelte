@@ -11,6 +11,7 @@
     children,
     footer,
     wide = false,
+    fill = false,
   }: {
     title: string;
     open: boolean;
@@ -18,6 +19,12 @@
     children: Snippet;
     footer?: Snippet;
     wide?: boolean;
+    /**
+     * The dialog is a column that is as tall as its content, up to the window: the header and the
+     * footer stay, and one child of the body can take the height that is left (`flex: 1`,
+     * `min-height: 0`) and scroll on its own. The body itself does not scroll then.
+     */
+    fill?: boolean;
   } = $props();
 
   let dialog: HTMLDialogElement | undefined = $state();
@@ -35,7 +42,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="modal" class:wide aria-labelledby="{uid}-t" onclose={closed}>
+<dialog bind:this={dialog} class="modal" class:wide class:fill aria-labelledby="{uid}-t" onclose={closed}>
   {#if open}
     <div class="shell">
       <header>
@@ -81,6 +88,28 @@
     from {
       opacity: 0;
     }
+  }
+  .modal.fill .shell {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 48px);
+  }
+  .modal.fill .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow: hidden;
+  }
+  .modal.fill header,
+  .modal.fill footer {
+    flex: none;
+  }
+  .modal.fill .body > :global(*) {
+    flex: none;
+  }
+  .modal.fill .body > :global(.fills) {
+    flex: 1 1 auto;
+    min-height: 0;
   }
   header {
     display: flex;

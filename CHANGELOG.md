@@ -7,6 +7,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Fixed
+
+- "Pin defaults" no longer writes a setting where it does not apply: EIT-only settings (`schedule`, `days`,
+  `tables`) on XMLTV EPG sources made the config invalid, and the same held for the inline-only settings of a link
+  input, the burn-in settings of another type and the DVB-C/DVB-T settings of a modulator. The schema marks such
+  settings with `x-applies-when`, and the dashboard follows it. "Pin all defaults" now also writes `settings.update.api`
+  and the other settings of a section the config file leaves out.
+- Settings, Link & cluster no longer shows "unsaved changes" when you only look at it: an empty `cluster` section
+  that the form opens is no change.
+- The review dialog (save, pin defaults, conversion) is one column: the diff is the only thing that scrolls, the
+  buttons stay in view and a long list of problems folds away behind its count.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

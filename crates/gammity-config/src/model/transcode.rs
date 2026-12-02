@@ -318,16 +318,19 @@ pub struct Burn {
     /// Default: `%H:%M:%S`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "%H:%M:%S"))]
+    #[schemars(extend("x-applies-when" = {"type": ["time"]}))]
     pub format: Option<String>,
     /// Time zone of the clock: `utc`, `local` or an IANA name such as `Europe/Amsterdam`
     /// (`type: "time"`). Default: `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "local"))]
+    #[schemars(extend("x-applies-when" = {"type": ["time"]}))]
     pub timezone: Option<String>,
     /// Which subtitles to show (`type: "subtitles"`): `auto` (the first track) or a language code
     /// of three lowercase letters. Default: `auto`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "auto"))]
+    #[schemars(extend("x-applies-when" = {"type": ["subtitles"]}))]
     pub track: Option<String>,
     /// Font file below `<data_dir>/fonts/`. Default: the font that comes with gammity.
     #[serde(default, skip_serializing_if = "Option::is_none")]

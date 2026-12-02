@@ -111,9 +111,11 @@ pub struct EpgSource {
     pub kind: EpgSourceType,
     /// `http(s)` URL of the XMLTV file (plain or gzip). Mutually exclusive with `path`. XMLTV only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
     pub url: Option<String>,
     /// Local XMLTV file. Mutually exclusive with `url`. XMLTV only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
     pub path: Option<String>,
     /// Refresh interval in seconds. XMLTV only.
     #[serde(
@@ -122,10 +124,12 @@ pub struct EpgSource {
     )]
     #[schemars(transform = d::epg_refresh_s::schema)]
     #[schemars(range(min = 60))]
+    #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
     pub refresh_s: u32,
     /// IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.
     /// Default: UTC. XMLTV only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
     pub timezone: Option<String>,
     /// Download timeout in seconds (connect, and between two reads). XMLTV only.
     #[serde(
@@ -134,37 +138,45 @@ pub struct EpgSource {
     )]
     #[schemars(transform = d::epg_timeout_s::schema)]
     #[schemars(range(min = 1))]
+    #[schemars(extend("x-applies-when" = {"type": ["xmltv"]}))]
     pub timeout_s: u32,
     /// Channel id replacement table `{"old-id": "new-id"}`, applied when the source is read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub id_map: BTreeMap<String, String>,
     /// `eit` only: id of the stream whose signal is read. Exclusive with `adapter`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub stream: Option<String>,
     /// `eit` only: id of a DVB adapter whose transponder is read: the EIT of every service on
     /// it (actual and other), without tuning to the whole transport stream. Exclusive with
     /// `stream`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub adapter: Option<String>,
     /// `eit` only: id of an input of that stream (default: the input on air, followed when
     /// the stream switches).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub input: Option<String>,
     /// `eit` only: which tables to collect (default `both`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "both"))]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub tables: Option<EpgTables>,
     /// `eit` only: `"all"` (default) or a list of service ids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub services: Option<EpgServices>,
     /// `eit` only: also collect the schedule tables (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = true))]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub schedule: Option<bool>,
     /// `eit` only: number of days ahead to keep (default 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
     #[schemars(extend("default" = 7))]
+    #[schemars(extend("x-applies-when" = {"type": ["eit"]}))]
     pub days: Option<u32>,
     /// Derived sources only: the id of the `link.upstreams` entry whose guide this source
     /// mirrors. The document is fetched over the signed gammity link instead of through

@@ -98,6 +98,22 @@ function writable(model: ShapeSource, node: Node, key: string): unknown {
   return undefined;
 }
 
+/**
+ * Whether a setting applies to the object it is in (`x-applies-when` in the schema): an EPG source
+ * of type `xmltv` takes no `schedule`, an input without `url` no `publisher`. The discriminator
+ * that is not written counts as its default (`type` of an EPG source is `xmltv`).
+ */
+export function appliesTo(model: ShapeSource, node: Node, props: Record<string, Node>, obj: Obj): boolean {
+  const when = node['x-applies-when'];
+  if (!when) return true;
+  return Object.entries(when).every(([tagKey, values]) => {
+    const written = obj[tagKey];
+    if (values.includes('*')) return !unset(written);
+    const current = unset(written) ? model.shape(props[tagKey] ?? {}).node.default : written;
+    return values.includes(String(current));
+  });
+}
+
 /** Whether the default of `key` may be written next to the settings already in `obj`. */
 function allowed(key: string, obj: Obj): boolean {
   const need = NEEDS[key];
@@ -134,7 +150,7 @@ export function prefillDefaults(
   for (const key of shownKeys(props, layout, layouts)) {
     if (!unset(item[key])) continue;
     const def = writable(model, props[key], key);
-    if (def !== undefined && allowed(key, item)) item[key] = structuredClone(def);
+    if (def !== undefined && allowed(key, item) && appliesTo(model, props[key], props, item)) item[key] = structuredClone(def);
   }
   return item;
 }
@@ -159,16 +175,19 @@ const join = (path: string, key: string) => (path === '' ? key : `${path}.${key}
  */
 export function pinDefaults(model: ShapeSource, node: Node, value: unknown, create: readonly string[] = []): Pinned[] {
   const out: Pinned[] = [];
-  const walk = (n: Node, v: unknown, path: string, section: string) => {
+  // `single`: the object is one of the file's own sections, not (a part of) an entry of a list or
+  // a map. Only a walk that starts at the config (it names the top-level `create` sections) creates
+  // the sections inside them; pinning one stream leaves the sections of that stream as they are.
+  const walk = (n: Node, v: unknown, path: string, section: string, single = create.length > 0) => {
     const shape = model.shape(n);
     if (shape.kind === 'array') {
       if (!Array.isArray(v) || !shape.item) return;
-      v.forEach((x, i) => walk(shape.item as Node, x, `${path}[${i}]`, section));
+      v.forEach((x, i) => walk(shape.item as Node, x, `${path}[${i}]`, section, false));
       return;
     }
     if (shape.kind === 'map') {
       if (v === null || typeof v !== 'object' || !shape.item) return;
-      for (const [k, x] of Object.entries(v as Obj)) walk(shape.item, x, `${path}.${k}`, section);
+      for (const [k, x] of Object.entries(v as Obj)) walk(shape.item, x, `${path}.${k}`, section, false);
       return;
     }
     if (shape.kind !== 'object' && shape.kind !== 'union') return;
@@ -187,20 +206,26 @@ export function pinDefaults(model: ShapeSource, node: Node, value: unknown, crea
       const cur = obj[key];
       if (unset(cur)) {
         const def = writable(model, child, key);
-        if (def !== undefined && allowed(key, obj)) {
+        if (def !== undefined && allowed(key, obj) && appliesTo(model, child, props, obj)) {
           obj[key] = structuredClone(def);
           out.push({ path: at, section: here, value: def });
           continue;
         }
-        // A section the caller asked to create: start it empty and fill what it has.
-        if (path === '' && create.includes(key) && model.shape(child).kind === 'object') {
+        // A section that is always there, as the schema says by its `default: {}`, even when the
+        // file leaves it out (`settings.update`): start it empty and fill what it has. At the top
+        // the caller lists them; the sections of an entry of a list stay as the entry has them.
+        const childShape = model.shape(child);
+        const always =
+          childShape.kind === 'object' &&
+          (path === '' ? create.includes(key) : single && !childShape.nullable && typeof childShape.node.default === 'object' && childShape.node.default !== null);
+        if (always) {
           const made: Obj = {};
-          walk(child, made, at, here);
+          walk(child, made, at, here, single);
           if (Object.keys(made).length > 0) obj[key] = made;
         }
         continue;
       }
-      walk(child, cur, at, here);
+      walk(child, cur, at, here, single);
     }
   };
   walk(node, value, '', '');

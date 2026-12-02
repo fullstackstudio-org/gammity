@@ -2,7 +2,8 @@
 // with the defaults of the settings it shows, and "Pin defaults" writes today's defaults into the
 // empty settings through the review dialog. This file runs last: pinning changes the e2e config.
 import { expect, test } from '@playwright/test';
-import { configInFile, login, sectionTab, unsavedBar } from './helpers';
+import { writeFileSync } from 'node:fs';
+import { CONFIG, configInFile, login, sectionTab, unsavedBar } from './helpers';
 
 test('an empty setting shows its default on the label line', async ({ page }) => {
   await login(page, 'admin');
@@ -79,10 +80,18 @@ test('Pin all defaults shows the counts per section and writes after the review'
 
 test('the review of a pin can be cancelled without writing', async ({ page }) => {
   await login(page, 'admin');
+  // The pins above wrote every default of the access settings (pinning also creates the sections the
+  // file left out): leave one empty again, as somebody editing the file would.
+  const revision = () => page.evaluate(async () => (await (await fetch('/api/v1/config')).json()).data.status.revision as string);
+  const start = await revision();
+  const edited = configInFile();
+  delete edited.auth.remember_days;
+  writeFileSync(CONFIG, `${JSON.stringify(edited, null, 2)}\n`);
+  await expect.poll(revision, { timeout: 20_000 }).not.toBe(start);
   const before = JSON.stringify(configInFile());
   await page.goto('/#/settings/access');
   await page.getByRole('button', { name: 'Pin defaults' }).click();
-  await expect(page.getByText(/filled with their default/)).toBeVisible();
+  await expect(page.getByText(/filled with (their|its) default/)).toBeVisible();
   await page.getByRole('button', { name: 'Revert' }).click();
   expect(JSON.stringify(configInFile())).toBe(before);
 });

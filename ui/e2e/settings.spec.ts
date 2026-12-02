@@ -106,7 +106,7 @@ test('every settings key has exactly one home in the Settings menu', async () =>
   for (const key of COVERED_TOP_LEVEL) expect(homesOfTopLevel(key), `top-level key ${key}`).toHaveLength(1);
 
   // A whole object belongs to one section (only `settings` is shared, key by key, checked above).
-  const wanted = ['http', 'rtmp', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'ui'];
+  const wanted = ['http', 'rtmp', 'rtsp', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'ui'];
   for (const key of wanted) {
     const homes = SECTIONS.filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
     expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);

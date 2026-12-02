@@ -1126,7 +1126,12 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "time"
+            ]
+          }
         },
         "name": {
           "description": "Name that `PUT /api/v1/transcoders/{id}/burn/{name}` changes at runtime; unique within\nthe list. Lowercase letters, digits, `_` and `-`.",
@@ -1182,7 +1187,12 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "time"
+            ]
+          }
         },
         "track": {
           "default": "auto",
@@ -1190,7 +1200,12 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "subtitles"
+            ]
+          }
         },
         "type": {
           "$ref": "#/$defs/BurnKind",
@@ -3494,7 +3509,12 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "days": {
           "default": 7,
@@ -3505,7 +3525,12 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "id": {
           "description": "Unique id, referenced by `streams[].epg.source` and `epg.exports[].sources`.",
@@ -3523,7 +3548,12 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "link": {
           "description": "Derived sources only: the id of the `link.upstreams` entry whose guide this source\nmirrors. The document is fetched over the signed gammity link instead of through\n`url` (which then only says where it comes from). Never written in a config file: the\nderivation of the effective config sets it, and a file that sets it is refused.",
@@ -3537,14 +3567,24 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "xmltv"
+            ]
+          }
         },
         "refresh_s": {
           "default": 21600,
           "description": "Refresh interval in seconds. XMLTV only.",
           "format": "uint32",
           "minimum": 60,
-          "type": "integer"
+          "type": "integer",
+          "x-applies-when": {
+            "type": [
+              "xmltv"
+            ]
+          }
         },
         "schedule": {
           "default": true,
@@ -3552,7 +3592,12 @@
           "type": [
             "boolean",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "services": {
           "anyOf": [
@@ -3563,14 +3608,24 @@
               "type": "null"
             }
           ],
-          "description": "`eit` only: `\"all\"` (default) or a list of service ids."
+          "description": "`eit` only: `\"all\"` (default) or a list of service ids.",
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "stream": {
           "description": "`eit` only: id of the stream whose signal is read. Exclusive with `adapter`.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "tables": {
           "anyOf": [
@@ -3582,21 +3637,36 @@
             }
           ],
           "default": "both",
-          "description": "`eit` only: which tables to collect (default `both`)."
+          "description": "`eit` only: which tables to collect (default `both`).",
+          "x-applies-when": {
+            "type": [
+              "eit"
+            ]
+          }
         },
         "timeout_s": {
           "default": 60,
           "description": "Download timeout in seconds (connect, and between two reads). XMLTV only.",
           "format": "uint32",
           "minimum": 1,
-          "type": "integer"
+          "type": "integer",
+          "x-applies-when": {
+            "type": [
+              "xmltv"
+            ]
+          }
         },
         "timezone": {
           "description": "IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.\nDefault: UTC. XMLTV only.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "xmltv"
+            ]
+          }
         },
         "type": {
           "$ref": "#/$defs/EpgSourceType",
@@ -3608,7 +3678,12 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-applies-when": {
+            "type": [
+              "xmltv"
+            ]
+          }
         }
       },
       "required": [
@@ -6454,7 +6529,12 @@
           "properties": {
             "allow_plaintext": {
               "description": "Inline form: allow an `http://` URL.",
-              "type": "boolean"
+              "type": "boolean",
+              "x-applies-when": {
+                "url": [
+                  "*"
+                ]
+              }
             },
             "ca": {
               "description": "Inline form: a PEM file with the CA certificates to trust for this upstream.",
@@ -6552,7 +6632,12 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "x-applies-when": {
+                "url": [
+                  "*"
+                ]
+              }
             },
             "stage": {
               "description": "Inside a cluster, when `from` names nodes or groups: pull only from a node that runs\nthis stage of the stream (`ingest`, `transcode`, `local` for a stream of the node's own\nconfig), or from any node that has it (`any`, the default).",
@@ -9522,7 +9607,12 @@
               "type": [
                 "integer",
                 "null"
-              ]
+              ],
+              "x-applies-when": {
+                "standard": [
+                  "dvb_t"
+                ]
+              }
             },
             "device": {
               "description": "Device node of the modulator channel, for example `/dev/dvb/adapter1/mod0`. When the\nnode does not exist on this host the output reports itself as unavailable and is not\nretried until the configuration changes or gammity restarts.",
@@ -9615,7 +9705,12 @@
               "type": [
                 "integer",
                 "null"
-              ]
+              ],
+              "x-applies-when": {
+                "standard": [
+                  "dvb_c"
+                ]
+              }
             },
             "type": {
               "const": "modulator",
