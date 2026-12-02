@@ -117,8 +117,8 @@ pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
     AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
-    LogLevel, Logging, NetSettings, Playlist, PlaylistOutput, SessionStats, Settings,
-    SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
+    LogLevel, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput, SessionStats,
+    Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

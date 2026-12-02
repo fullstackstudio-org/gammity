@@ -240,6 +240,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         groups: [
           { path: 'settings', title: 'DVR', only: ['dvr'] },
           { path: 'settings', title: 'Session records', only: ['sessions'] },
+          { path: 'settings', title: 'Media library', intro: 'Pictures and videos for fallbacks, kept in the data directory. Manage the files on the Media page.', only: ['media'] },
           { path: 'settings', title: 'Retention', only: ['config_history', 'audit'], advanced: true },
         ],
       },

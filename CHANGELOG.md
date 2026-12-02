@@ -39,6 +39,18 @@ All notable changes to gammity are documented in this file. The format is based 
     the answer carries `listener_change`, the dashboard asks to reconnect on the new address, and
     `POST /api/v1/config/listeners/confirm` from a new listener keeps it. Without it a timer in the server restores the
     previous listeners (audited as `config.listener_rollback`).
+- Media library for fallbacks: upload PNG, JPEG, TS and MP4 files once (**Media** tab of the Streams section, or in
+  the picker behind **Fallback: Picture / Video** on the Inputs tab, by drag and drop) and pick them from a grid with
+  thumbnails, sizes and "used by N streams", instead of typing a path on the server. Files are recognised by content,
+  stored under generated names in `<data_dir>/media/`, and can be renamed and deleted (refused with 409 while a
+  stream uses the file, unless `?force=true`). An MP4 is converted to a transport stream at upload (needs ffmpeg).
+  Streams keep referring to the file by its absolute path. New `GET`/`POST /api/v1/media`,
+  `GET`/`PATCH`/`DELETE /api/v1/media/{id}`, `GET /api/v1/media/{id}/thumbnail`, the setting `settings.media.max_video_mb`
+  (default 500) and the audit actions `media.upload`, `media.rename` and `media.delete`. In a cluster the files exist on
+  the receiving node only; see [docs/media-library.md](docs/media-library.md).
+- Bulk edit: **Set fallback** puts a picture or video of the library at the end of the inputs of the selected streams
+  (or removes the fallback), with the usual per-stream review. New bulk action `set_fallback`
+  (`POST /api/v1/bulk/streams`). Renditions of a transcoder are left out.
 - Input media info and Output media info on the Overview of a stream: one line per track (id, codec, picture size,
   frame rate, interlaced or progressive, channels, sample rate, language, bit rate, PID), the ids being the selectors
   of `?tracks=` and the `track_id` of `media_info.json`. A click opens the track with all its fields and the selector

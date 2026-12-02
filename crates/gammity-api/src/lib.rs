@@ -28,6 +28,7 @@ pub mod link;
 pub mod listener_check;
 pub mod listener_guard;
 pub mod logs;
+pub mod media_library;
 pub mod metrics;
 pub mod monitoring;
 pub mod optimize;

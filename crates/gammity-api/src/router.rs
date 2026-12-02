@@ -406,6 +406,23 @@ pub fn router_with_api(
                     "/link/upstreams/{id}/catalogue",
                     get(routes::link::upstream_catalogue),
                 )
+                .route(
+                    "/media",
+                    get(routes::media_library::list)
+                        .post(routes::media_library::upload)
+                        // Uploads are streamed to disk and capped by `settings.media`.
+                        .layer(axum::extract::DefaultBodyLimit::disable()),
+                )
+                .route(
+                    "/media/{id}",
+                    get(routes::media_library::get)
+                        .patch(routes::media_library::rename)
+                        .delete(routes::media_library::delete),
+                )
+                .route(
+                    "/media/{id}/thumbnail",
+                    get(routes::media_library::thumbnail),
+                )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

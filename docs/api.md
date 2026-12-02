@@ -1142,6 +1142,66 @@ Admin. Stores a logo (the body is a PNG, at most 1 MiB; the name is 5 to 64 char
 and `-` and ends in `.png`) as `<data_dir>/overlays/<name>` in one step, or removes it. A transcoder reads its logo
 when its worker starts. `400 overlay_name`, `413 overlay_too_large`, `415 overlay_type`, `404 overlay_not_found`.
 
+### Media library endpoints
+
+The pictures and videos for fallbacks, in `<data_dir>/media/` (see [media-library.md](media-library.md)). Reading is for
+every dashboard role; upload, rename and delete are operator actions. A file is named by its id (`m` and twelve hex
+digits); any other id is `404 media_not_found`.
+
+```endpoint
+GET /api/v1/media
+```
+
+The files, newest first, with the limits: `{ items, limits: { max_picture_bytes, max_video_bytes }, cluster, ffmpeg }`.
+An item has `id`, `name`, `kind` (`picture` or `video`), `format` (`png`, `jpeg`, `ts`), `size_bytes`, `width` and
+`height` (when known), `duration_s` (videos, needs ffmpeg), `created_ms`, `converted_from` (`mp4`), `path` (the absolute
+path that goes in `path` of an `image` or `file` input), `thumbnail_url` and `used_by` (`[{ stream, input }]`).
+`cluster` is true on a cluster member: the files exist on this node only. `ffmpeg` says whether MP4 uploads, video
+thumbnails and durations are available.
+
+```endpoint
+GET /api/v1/media/{id}
+GET /api/v1/media/{id}/thumbnail
+```
+
+One item; and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+as it is and anything else is `404 thumbnail_unavailable`.
+
+```endpoint
+POST /api/v1/media
+```
+
+Operator. `multipart/form-data` with one or more file parts (any field name; parts without a file name are ignored). Each
+file is recognised by its content: PNG and JPEG up to 16 MiB, TS and MP4 up to `settings.media.max_video_mb`. An MP4 is
+converted to a transport stream (needs ffmpeg). The answer lists both outcomes: `{ uploaded: [item, ...], rejected: [{
+name, code, message }] }`; when nothing was stored it is the error of the first file instead, with every file in
+`details`. Errors: `400 no_file`, `400 bad_multipart`, `413 media_too_large`, `415 media_type`, `422 media_invalid`,
+`422 ffmpeg_missing`, `500 media_write_failed`. The file name only becomes the display name (directories and control
+characters are removed); the stored name is generated.
+
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/media \
+  -H "Authorization: Bearer $TOKEN" -F file=@no-signal.png -F file=@loop.mp4
+```
+
+```endpoint
+PATCH /api/v1/media/{id}
+```
+
+Operator. `{ "name": "Night slate" }` changes the display name; the stored file and every path in the config stay.
+`400 bad_request` for an empty name.
+
+```endpoint
+DELETE /api/v1/media/{id}
+DELETE /api/v1/media/{id}?force=true
+```
+
+Operator. `409 media_in_use` while an input of a stream uses the file (`details` lists them as
+`streams.<id>.inputs.<id>`). With `force=true` the file is removed anyway; the answer is `{ id, affected: [{ stream,
+input }] }`: those inputs stay in the config and fail until they get another file.
+
+The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename` and `media.delete`.
+
 ### DRM and monitoring endpoints
 
 `GET /api/v1/drm/providers`
@@ -1936,6 +1996,7 @@ an unknown action or a field the request does not know.
 | `category` | string | no | The category of `set_category`; absent, `null` or empty clears it. |
 | `operations` | array | no | The operations of `edit` (streams only). |
 | `on_missing` | string | no | With `edit`: `skip` (default) or `error`. |
+| `fallback` | object | no | The fallback of `set_fallback` (streams only): `{ "kind": "picture" \| "video" \| "none", "media": "<library id>", "text": "..." }`. |
 | `If-Match` | string (header) | yes, for config actions | The revision, or a `revision` field in the body. |
 
 ```json tab="json"
@@ -1953,7 +2014,7 @@ curl -X POST https://gammity.example:8000/api/v1/bulk/streams \
 | Entity | Actions | Role |
 |---|---|---|
 | `streams` | `enable`, `disable` | operator |
-| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category`, `edit` | admin |
+| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category`, `edit`, `set_fallback` | admin |
 | `multiplexes` | `enable`, `disable` | operator |
 | `multiplexes` | `delete` | admin |
 | `adapters`, `users` | `enable`, `disable`, `delete` | admin |
@@ -2017,6 +2078,20 @@ plan](#change-plans). Nothing is written (see "Dry run" below).
     serve the same explicit URL path after the change, and did not before it, refuse it (409 `output_clash`).
   - Secrets are never copied: a value that is the `***` placeholder is 400, stored secrets of the streams stay where
     they are, and a secret you give is written as given. `operations` belong to `edit` only.
+
+- **Setting the fallback** (`"action": "set_fallback"`) puts a picture or video of the [media library](media-library.md)
+  at the end of the inputs of every id, or takes the fallback away:
+
+  ```json
+  { "action": "set_fallback", "ids": ["a", "b"], "fallback": { "kind": "picture", "media": "m3f9a0c11d2be", "text": "No signal" } }
+  ```
+
+  The fallback of a stream is its last input when that is an `image` input or a looping `file` input behind another
+  input. It is replaced (id, `priority`, `timeout_s` and `enabled` stay), or appended with the lowest priority; the file
+  goes in as its absolute path. `kind` must match the file (`422 media_kind`), an unknown id is `404 media_not_found`,
+  and `fallback` without this action is 400. `none` removes the fallback and takes no `media`. Streams that are
+  renditions of a transcoder (an enabled `transcode` input), streams without inputs, and with `none` the streams
+  without a fallback or whose only input is the picture, are left out and listed in `skipped` like in `edit`.
 
 Restarting streams, multiplexes and adapters and switching inputs have no bulk endpoint: the dashboard calls the single
 routes a few at a time and shows the result per item.

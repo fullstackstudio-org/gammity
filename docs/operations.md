@@ -683,6 +683,9 @@ that matches nothing returns, where a selection is refused and examples per prot
 
 ## "No signal" slate: the `image` input
 
+Upload the picture to the [media library](media-library.md) and pick it in the stream's fallback control instead of
+typing its path.
+
 An `image` input turns a still picture (PNG or JPEG) into a transport stream: H.264 video of the picture, scaled
 to fit and padded black, with an optional line of text, plus a silent audio track. Its typical place is the last
 input of a stream, so viewers see a slate instead of a frozen or black picture while every real input is down:

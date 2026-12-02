@@ -53,6 +53,7 @@
       case '/streams':
       case '/multiplexes':
       case '/transcoders':
+      case '/media':
         return { label: 'Streams sections', tabs: streamsTabs(router.path) };
       case '/sessions':
         return { label: 'Sessions sections', tabs: sessionsTabs(router.sessionsTab) };

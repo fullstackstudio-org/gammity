@@ -7653,6 +7653,21 @@
       },
       "type": "object"
     },
+    "MediaSettings": {
+      "additionalProperties": false,
+      "description": "`settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and\nvideos that stream fallbacks use.",
+      "properties": {
+        "max_video_mb": {
+          "default": 500,
+          "description": "Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to\n16 MiB, like the picture input.",
+          "format": "uint32",
+          "maximum": 102400,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "MirrorOnDemand": {
       "anyOf": [
         {
@@ -11686,6 +11701,11 @@
           "default": false,
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
           "type": "boolean"
+        },
+        "media": {
+          "$ref": "#/$defs/MediaSettings",
+          "default": {},
+          "description": "The media library: pictures and videos uploaded for fallbacks, kept under\n`data_dir/media/`. Applies live. See `docs/media-library.md`."
         },
         "net": {
           "$ref": "#/$defs/NetSettings",

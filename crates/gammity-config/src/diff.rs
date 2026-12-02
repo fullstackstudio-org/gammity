@@ -995,6 +995,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     );
     field(old.update != new.update, "update", &mut live);
     field(old.sessions != new.sessions, "sessions", &mut live);
+    field(old.media != new.media, "media", &mut live);
     field(old.audit != new.audit, "audit", &mut live);
     field(
         old.config_history != new.config_history,

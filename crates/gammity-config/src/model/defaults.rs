@@ -54,6 +54,7 @@ default_value!(ocr_threads: u32 = 1);
 default_value!(yes: bool = true);
 default_value!(tls_expiry_days: u32 = 14);
 default_value!(session_retention_days: u32 = 90);
+default_value!(media_max_video_mb: u32 = 500);
 default_value!(audit_retention_days: u32 = 365);
 default_value!(config_history_keep: u32 = 50);
 

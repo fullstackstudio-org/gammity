@@ -158,7 +158,8 @@ The last input of a stream can be a fallback that is always available: an `image
 see [operations.md](operations.md#no-signal-slate-the-image-input)) or a `file` input with `loop: true` (a VOD
 clip). By its position it has the lowest priority, so the stream goes to it only when every real input is down and
 returns to a real input once that has been healthy for `return_after_s`. The stream page sets it with "Fallback:
-None / Picture / Video" under the inputs.
+None / Picture / Video" under the inputs; the picture or video comes from the [media library](media-library.md), where you upload
+it once and pick it for one stream, or for many streams at once with **Set fallback** in the bulk editor.
 
 When the stream is the source of a transcoder, put the fallback here, on the source stream, not on the rendition
 streams: the fallback then goes through the transcoder and every rendition keeps its codec, picture size, PIDs and

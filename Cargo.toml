@@ -45,7 +45,7 @@ getrandom = "0.4.3"
 arc-swap = "1.9.5"
 async-trait = "0.1.92"
 blake2 = "0.11.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "matched-path"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "matched-path", "multipart"] }
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 cbc = { version = "0.2.1", features = ["alloc"] }

@@ -73,8 +73,14 @@
   }
 
   function reviewRecipe(r: { title: string; result: RecipeResult; ids: string[]; skipped: { id: string; reason: string }[] }) {
-    const body: BulkBody = r.result.action
-      ? { action: r.result.action.action, ids: r.ids, ...('tags' in r.result.action ? { tags: r.result.action.tags } : {}) }
+    const act = r.result.action;
+    const body: BulkBody = act
+      ? {
+          action: act.action,
+          ids: r.ids,
+          ...('tags' in act ? { tags: act.tags } : {}),
+          ...('fallback' in act ? { fallback: act.fallback, preview: act.spec } : {}),
+        }
       : { action: 'edit', ids: r.ids, operations: r.result.operations ?? [], on_missing: 'skip' };
     review(body, `${r.title}: ${countOf(r.ids.length, 'stream')}`, [...leftList, ...r.skipped]);
   }

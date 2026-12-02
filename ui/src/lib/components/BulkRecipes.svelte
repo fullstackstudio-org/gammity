@@ -19,6 +19,7 @@
   import SearchableSelect from '../form/SearchableSelect.svelte';
   import TagList from '../form/TagList.svelte';
   import { live } from '../live.svelte';
+  import MediaLibrary from './MediaLibrary.svelte';
   import Modal from './Modal.svelte';
 
   let {
@@ -93,7 +94,7 @@
   </div>
 </section>
 
-<Modal title={def?.title ?? 'Common change'} bind:open>
+<Modal title={def?.title ?? 'Common change'} bind:open wide={def?.key === 'fallback'}>
   {#if def}
     <div class="form">
       <p class="t-small lead">{def.hint}</p>
@@ -102,7 +103,11 @@
         <div class="field-row">
           <label class="t-label" for="rc-{f.key}">{f.label}{f.unit ? ` (${f.unit})` : ''}</label>
           {#if f.kind === 'select'}
-            <select id="rc-{f.key}" class="field" value={text(f.key)} onchange={(e) => (values[f.key] = e.currentTarget.value)}>
+            <select id="rc-{f.key}" class="field" value={text(f.key)} onchange={(e) => {
+                values[f.key] = e.currentTarget.value;
+                // A file of the other kind does not fit any more.
+                if (def?.key === 'fallback' && f.key === 'kind') values = { ...values, media: '', media_path: '', media_name: '' };
+              }}>
               {#each f.options ?? [] as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
             </select>
           {:else if f.kind === 'softcams'}
@@ -111,6 +116,20 @@
             <TagList bind:items={() => items(f.key), (v) => (values[f.key] = (v ?? []).map(String))} id="rc-{f.key}" label={f.label} options={refOptions('tag-ids', config)} placeholder="Type a tag or pick one" />
           {:else if f.kind === 'epg-source'}
             <SearchableSelect id="rc-{f.key}" label={f.label} options={refOptions('epg-sources', config)} bind:value={() => text(f.key) || undefined, (v) => (values[f.key] = v ?? '')} placeholder="Pick a source" />
+          {:else if f.kind === 'media'}
+            <div class="media" id="rc-{f.key}">
+              {#if text(f.key) !== ''}<p class="t-small chosen" role="status">Chosen: <strong>{text('media_name')}</strong></p>{/if}
+              <MediaLibrary
+                mode="pick"
+                kind={text('kind') === 'video' ? 'video' : 'picture'}
+                selected={text('media_path')}
+                onpick={(file) => {
+                  values.media = file.id;
+                  values.media_path = file.path;
+                  values.media_name = file.name;
+                }}
+              />
+            </div>
           {:else}
             <input id="rc-{f.key}" class="field" placeholder={f.placeholder} value={text(f.key)} oninput={(e) => (values[f.key] = e.currentTarget.value)} />
           {/if}
@@ -188,6 +207,16 @@
   }
   .hint {
     color: var(--ink-3);
+  }
+  .media {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    max-height: 46vh;
+    overflow: auto;
+  }
+  .chosen {
+    margin: 0;
   }
   .udp ul {
     margin: var(--s-1) 0 0;
