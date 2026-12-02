@@ -26,6 +26,7 @@
   import OverlaysSection from './OverlaysSection.svelte';
   import RenditionEditor from './RenditionEditor.svelte';
   import Segmented from './Segmented.svelte';
+  import TracksTable from './TracksTable.svelte';
 
   let {
     s,
@@ -227,6 +228,15 @@
       </section>
       {/if}
 
+      {#if inline}
+      <section class="panel" aria-label="Tracks">
+        <div class="panel-head">Tracks</div>
+        <div class="stack">
+          {#if nothingTranscoded}<p class="warnnote" role="status">{nothingTranscoded}</p>{/if}
+          <TracksTable {entry} {base} model={s.model} ctx={s.ctx} {caps} {hw} disabled={!s.editable} />
+        </div>
+      </section>
+      {:else}
       <section class="panel" aria-label="Video tracks">
         <div class="panel-head">Video tracks <span class="t-small count">{renditionCount} {renditionCount === 1 ? 'rendition' : 'renditions'}</span></div>
         <div class="stack">
@@ -261,6 +271,7 @@
           {/if}
         </div>
       </section>
+      {/if}
 
       {#if !inline}
       <section class="panel" aria-label="Audio tracks">
@@ -269,9 +280,8 @@
       </section>
       {:else}
       <details class="panel adv" aria-label="Encoder and audio" open={under(`${base}.hw`) + under(`${base}.device`) + under(`${base}.audio`) + under(`${base}.audio_tracks`) + under(`${base}.subtitles`) + under(`${base}.data`) > 0}>
-        <summary class="panel-head"><span>Encoder and audio</span><span class="t-small sumline">{encoderSummary}</span></summary>
+        <summary class="panel-head"><span>Encoder</span><span class="t-small sumline">{encoderSummary}</span></summary>
         <div class="inner">{@render globalFields()}</div>
-        <div class="inner">{@render audioFields()}</div>
       </details>
       {/if}
 

@@ -28,8 +28,8 @@ export interface InlinePreset {
 export const INLINE_PRESETS: InlinePreset[] = [
   {
     key: 'single',
-    label: 'Convert to H.264 and AAC',
-    text: 'One rendition: the picture keeps its size and gets a new codec. Every output of the stream carries it.',
+    label: 'Start from the source tracks',
+    text: 'Video and audio start as copies of the source. Then change a track or add video and audio tracks in the table.',
   },
   {
     key: 'ladder',

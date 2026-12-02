@@ -86,7 +86,9 @@
       s.draft.transcode = switchedOn(section);
       return;
     }
-    const start = startSection({ preset, rungs, profile });
+    // Without a profile the stream starts with its video and audio copied: the operator then adds
+    // or changes tracks in the table.
+    const start = profile ? startSection({ preset, rungs, profile }) : preset === 'single' ? { renditions: [{ id: 'source', video: 'copy' }], audio: { codec: 'copy' } } : startSection({ preset, rungs, profile });
     // Today's defaults are written into the settings the form shows first, so a later update that
     // changes a default cannot change what this stream does (task 18.7).
     if (s.ctx && s.props.transcode) prefillDefaults(s.ctx.model, s.props.transcode, 'StreamTranscode', PRIMARY, start);
@@ -232,18 +234,12 @@
         </p>
         <div class="acts">
           <button type="button" class="btn primary" disabled={!s.editable} onclick={turnOn}>Switch transcoding on</button>
-          <ConfirmButton label="Remove the settings" confirmText="Remove the transcoding settings?" danger small disabled={!s.editable} onconfirm={discardSettings} />
+          <ConfirmButton label="Remove the settings" confirmText="Remove the transcoding settings?" detail="The transcoding settings are removed when you save the page." dialog danger small disabled={!s.editable} onconfirm={discardSettings} />
         </div>
       {/if}
     </section>
   {/if}
 
-  {#if showCapacity}
-    <section class="cap {capacity.level}" aria-label="Capacity of this node" data-capacity={capacity.level}>
-      <h3 class="t-label">{mode === 'on' ? 'What the change asks of this node' : 'What this asks of this node'}</h3>
-      {#each capacity.lines as line (line)}<p>{line}</p>{/each}
-    </section>
-  {/if}
 
   {#if mode === 'on'}
     <section class="live" aria-label="State of the transcoder">
@@ -490,27 +486,6 @@
     display: flex;
     gap: var(--s-2);
     align-items: center;
-  }
-  .cap {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-control);
-    background: var(--sunk);
-    font-size: var(--t-body);
-  }
-  .cap h3 {
-    margin: 0 0 2px;
-  }
-  .cap.warn {
-    border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
-    background: var(--warn-tint);
-  }
-  .cap.bad {
-    border-color: color-mix(in srgb, var(--alarm) 45%, var(--line));
-    background: var(--alarm-tint);
   }
   .live {
     display: flex;
