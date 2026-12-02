@@ -71,6 +71,15 @@ const scenario = {
       ],
     },
     { adapter: 2, name: 'Demo DVB-C tuner', systems: ['dvbc_annex_a'], accessible: false, access_error: 'permission denied on /dev/dvb/adapter2/frontend0 (add the service user to the video group)' },
+    // A four-tuner DVB-C/T2 card: every adapter shares the sysfs path of the card. Nothing is on
+    // the air for it (it never locks); the last tuner is held open by another program.
+    ...[3, 4, 5, 6].map((adapter) => ({
+      adapter,
+      name: 'Demo quad DVB-C/T2 card',
+      systems: ['dvbc_annex_a', 'dvbt', 'dvbt2'],
+      device_path: '/sys/devices/pci0000:00/0000:00:1c.4/0000:08:00.0',
+      ...(adapter === 6 ? { held_by: 'tvheadend (4242)' } : {}),
+    })),
   ],
 };
 writeFileSync(join(run, 'dvb-scenario.json'), `${JSON.stringify(scenario, null, 2)}\n`);

@@ -51,7 +51,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `ci.enabled`, `ci.max_services`, `ci.ca_delay_s` | `live`: the CAM applies it while running | `wide` when streams descramble with that CI module, else `meta` |
 | `descramble` (the default of the adapter) | the streams with a `dvb` input on it and no `descramble` of their own restart; the adapter is not retuned | `wide` |
 | `tune`, `lnb`, `diseqc`, `lock_timeout_s`, `relock_grace_s`, `no_data_restart_s` | `retune` in place: the streams on it lose signal until it locks again, they do not restart | `wide` with streams on it, else `local` |
-| `type`, `adapter`, `frontend`, `device_path`, `pid_filter`, `dvr_buffer_kb`, `multiplex`, `ci.device`, `ci.ts_node` | `restart`: all descriptors are closed and opened again | `wide` with streams on it, else `local` |
+| `type`, `adapter`, `frontend`, `device_path`, `device_index`, `pid_filter`, `dvr_buffer_kb`, `multiplex`, `ci.device`, `ci.ts_node` | `restart`: all descriptors are closed and opened again | `wide` with streams on it, else `local` |
 | new / deleted or disabled | `added` / `removed` | `local`; removing is `wide` when streams used it |
 
 **Global sections:**

@@ -12,7 +12,7 @@ import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
 import { PRIMARY } from './form/layout';
 import { pinDefaults, prefillDefaults } from './defaults';
-import { IdFollower, numberedId, uniqueId } from './ids';
+import { IdFollower, numberedId, slugId, uniqueId } from './ids';
 import { shortRevision } from './format';
 import { live } from './live.svelte';
 import { describePath } from './pathlabel';
@@ -54,6 +54,11 @@ export interface EditKind {
   takenIds?: () => string[];
   /** What the id of a new entity starts with before it is numbered: `stream`, `multiplex`, `dvbt2`. */
   idBase?: (draft: Obj) => string;
+  /**
+   * The id a new entity has while nothing was typed into its id or name, from its settings now
+   * (an adapter: `dvbc-346`). It follows the settings until the id is edited; made unique.
+   */
+  autoId?: (draft: Obj) => string;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -208,7 +213,9 @@ export class EditSession {
   private followName() {
     if (this.mode !== 'new' || !this.follower || !this.loaded) return;
     const taken = (this.kind.takenIds?.() ?? []).filter((id) => id !== this.draft.id);
-    const id = this.follower.next(this.draft.id, this.draft.name, taken);
+    const auto = this.kind.autoId?.(this.draft);
+    const fallback = auto !== undefined ? uniqueId(slugId(auto) || this.kind.noun, taken) : undefined;
+    const id = this.follower.next(this.draft.id, this.draft.name, taken, fallback);
     if (id !== null) this.draft.id = id;
   }
 
@@ -284,7 +291,10 @@ export class EditSession {
       this.follower = null;
       if (this.mode === 'new' && !this.from && (this.draft.id === undefined || this.draft.id === '')) {
         // A new entity starts with an id of its own, which follows its name until it is edited.
-        const first = numberedId(this.kind.idBase?.(this.draft) ?? this.kind.noun, this.kind.takenIds?.() ?? []);
+        const taken = this.kind.takenIds?.() ?? [];
+        const auto = this.kind.autoId?.(this.draft);
+        const first =
+          auto !== undefined ? uniqueId(slugId(auto) || this.kind.noun, taken) : numberedId(this.kind.idBase?.(this.draft) ?? this.kind.noun, taken);
         this.draft.id = first;
         reply.data.id = first;
         this.raw.id = first;

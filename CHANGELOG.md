@@ -19,6 +19,11 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
+- A new DVB adapter is made in one form: pick a tuner from the tuners found on this machine (grouped by card, with
+  who uses each), the delivery system with its fields right below, then the name. The id follows the system and
+  frequency (`dvbc-346`) until you type one. Adapters can be deleted from their card in the list and from their
+  page; one that streams read from lists those streams with a link to each. Multiplexes can be deleted from their
+  row in the list too.
 - The default HTTP listener (a config without `http.listeners`) and the config `gammity init` writes listen on
   `0.0.0.0:8000` instead of `127.0.0.1:8000`, like `gammity service install` already did. The default account
   still has to choose a new password at the first login; while an account has the default password and a
@@ -29,6 +34,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- DVB adapters on multi-tuner cards: `device_path` names the card, and every adapter of an octa DVB-C/T2 card
+  shares it, so an adapter with `device_path` opened the card's first adapter, which another adapter already had
+  ("Resource busy" in a retry loop). The new `device_index` says which adapter of the card is meant; without it
+  the configured `adapter` number picks the card's adapter (older configs keep working), and a number that is not
+  on the card is an error naming the candidates instead of another tuner. A frontend that another adapter or
+  another program holds is reported as "in use by adapter X" or "in use by another process: name (pid)", retried
+  with a growing pause (5 to 60 s) and logged once. The Devices listing and `GET /api/v1/adapters/devices` show
+  each tuner's place on its card, who uses it (also another program) and its last driver error. See
+  [docs/dvb.md](docs/dvb.md) (Device identity).
 - NVENC transcoding with ffmpeg 4.4 (Ubuntu 22.04, older NVIDIA drivers): the probe reads the options of
   `h264_nvenc`, `hevc_nvenc` and `scale_cuda`, and the command leaves out `cbr_padding` and the `format` of
   `scale_cuda` when the build lacks them; renditions that need a pixel format conversion or a crop on the GPU

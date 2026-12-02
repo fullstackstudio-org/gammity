@@ -99,15 +99,16 @@ export class IdFollower {
 
   /**
    * The id the entry should have now, or null when it has nothing to change: the id was edited by
-   * hand (the follower stops for good) or is already right.
+   * hand (the follower stops for good) or is already right. `fallback`, when given, replaces the id
+   * the entry started with while there is no name (an adapter: its system and frequency now).
    */
-  next(current: unknown, name: unknown, taken: Iterable<string>): string | null {
+  next(current: unknown, name: unknown, taken: Iterable<string>, fallback?: string): string | null {
     if (this.done) return null;
     if (current !== this.last) {
       this.done = true;
       return null;
     }
-    const want = idFromName(name, this.fallback, taken);
+    const want = idFromName(name, fallback ?? this.fallback, taken);
     if (want === current) return null;
     this.last = want;
     return want;

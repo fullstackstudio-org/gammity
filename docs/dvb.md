@@ -171,7 +171,8 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `enabled` | `true` | A disabled adapter is closed; streams that refer to it get a warning. |
 | `adapter` | `0` | Number N of `/dev/dvb/adapterN`. |
 | `frontend` | `0` | Number M of `/dev/dvb/adapterN/frontendM`. |
-| `device_path` | none | Stable sysfs path of the card (see "Hardware notes"). When set, it decides `adapter` at start-up. |
+| `device_path` | none | Stable sysfs path of the card (see "Device identity"). When set, it decides `adapter` at start-up. |
+| `device_index` | none | Which adapter of the card at `device_path`, counted from 0 in adapter-number order (an eight-tuner card has 0 to 7). Requires `device_path`; see "Device identity". |
 | `type` | `linux` | `linux` (a frontend of the Linux DVB API) or `ci` (an external CI card fed by a multiplex, see [cas.md](cas.md#external-ci-card-type-ci)). |
 | `tune` | required (`linux`) | What to tune to, keyed by `system`. Not allowed on `ci` adapters. |
 | `lnb`, `diseqc` | universal LNB, none | Satellite systems only. `lnb.unicable` is for a single-cable LNB or multiswitch (see "Unicable"). |
@@ -186,7 +187,63 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `t2mi` | none | Take the inner stream of one PLP out of a T2-MI feed, `{ "pid", "plp" }`; see [T2-MI](#t2-mi). Not allowed on `ci` adapters. |
 | `multiplex`, `bitrate_mbps` | none | `ci` adapters only: the multiplex written through the card and the most the card takes. |
 
-Two adapters cannot use the same frontend or the same `device_path`; the config is refused and the message names the other entry.
+Two adapters cannot use the same frontend; the config is refused and the message names the other entry. Adapters
+on one multi-tuner card share its `device_path` and differ in `device_index` (or, in older configs, in `adapter`).
+
+### Adding an adapter in the dashboard
+
+DVB, the **+** button, opens one form without tabs:
+
+1. **Tuner.** The tuners found on this machine, grouped by card. Each row shows the name the driver reports, the
+   device node, its place on the card ("Tuner 3 of 8"), the systems it receives and who has it: *Free*, *Used by*
+   another adapter, *In use by* another program (read from `/proc`, for example `tvheadend (812)`), or *Not
+   accessible*. Free tuners are listed first; *Show N in use* lists the others. Picking a tuner that is in use, or
+   one that reported a driver error lately (a failed tune or status read, as a broken tuner chip shows), shows a
+   warning before you save. *SAT>IP* and *External CI* switch the form to those kinds of adapter.
+2. **Delivery system and tuning.** DVB-S, DVB-S2, DVB-T, DVB-T2 or DVB-C, as far as the tuner receives it, and
+   below it the fields of that system (frequency, polarization, symbol rate, modulation, bandwidth, PLP).
+3. **Name and id.** The id follows what you pick: `dvbc-346` for DVB-C on 346 MHz, `dvbs2-11778v` for a satellite
+   transponder, and it changes with the system and frequency until you type an id yourself (or a name, which it
+   then follows). After that it is never overwritten.
+
+The form writes `adapter`, `frontend`, `device_path` and `device_index` from the picked tuner. LNB, DiSEqC,
+descrambling, the CI slot and the reception timers are on the adapter's page once it exists.
+
+An adapter is deleted from its card in the list (the bin icon) or with *Delete* on its page. While a stream reads
+from it, the delete is refused (`409 adapter_in_use`) and the dashboard lists those streams with a link to each,
+so you can point their DVB input elsewhere first.
+
+### Device identity
+
+`/dev/dvb/adapterN` numbers follow the order in which drivers load, so a USB card can get another number after a
+reboot. `device_path` is the stable sysfs path of the card (the `device` link of `/sys/class/dvb/dvbN.frontend0`,
+for example `/sys/devices/pci0000:00/0000:00:1c.4/0000:08:00.0`); with it gammity finds the card whatever number
+it got. The kernel exposes no stable identity per adapter below the card, so a card with several tuners (an
+octa DVB-C/T2 PCIe card has eight adapters on one PCI device) lists all of them under one path. `device_index`
+says which of them: the card's adapters are counted from 0 in the order of their numbers, which the driver keeps
+from boot to boot.
+
+How an adapter with `device_path` finds its frontend:
+
+- with `device_index`: frontend `frontend` of the card's adapter with that index;
+- without it, on a card with one adapter: that adapter;
+- without it, on a card with several adapters: the configured `adapter` number when it is one of the card's
+  (older configs, written before `device_index` existed, keep working); otherwise the adapter goes to `error`
+  with a message that names the card's adapters, for example `device_path ... is a card with 8 adapters (adapter
+  24, ..., 31) and adapter 0 is not one of them; set device_index (0 to 7) to say which`. It never opens another
+  tuner of the card.
+
+A card that is not there at all (unplugged) is `no_device`, and gammity keeps looking for it.
+
+Versions before 0.7.1 took the first adapter of the card for every adapter with that `device_path`, so a second
+adapter on a multi-tuner card opened a tuner another adapter already had and failed with "Resource busy" in a loop.
+Configs from then that name a card's tuner by `device_path` and `adapter` now resolve to that tuner.
+
+**In use.** The kernel lets one program open a frontend. When two adapters of the config name the same frontend,
+the second one says `adapterN/frontendM is in use by adapter X` without touching the device; when another program
+has it, the message is `... is in use by another process: tvheadend (812) (EBUSY)` (the name is shown when
+`/proc` lets gammity see it). Both retry with a growing pause (5 s up to 60 s) and are logged once, not on every
+try. The Devices tab shows the same, per tuner.
 
 ## T2-MI
 
@@ -441,6 +498,10 @@ is `error` or `no_device` and the Devices tab shows the reason. Add the service 
 restart gammity, because groups are read at login), or fix the permissions with a udev rule. Under systemd check
 `SupplementaryGroups=video` and the `DeviceAllow` line. `ls -l /dev/dvb/adapter0/` shows who may open the nodes.
 
+**"in use by adapter X" or "in use by another process".** Another adapter of the config, or another program, has
+the frontend open. Check the Devices tab: it says who. On a multi-tuner card set `device_index` (see "Device
+identity"); otherwise stop the other program or pick a free tuner.
+
 **No device found.** `ls /dev/dvb` lists what the kernel offers. When it is empty the driver is not loaded or the
 firmware is missing (`dmesg | grep -i dvb`). USB tuners often need a firmware file from `linux-firmware`.
 
@@ -465,6 +526,7 @@ interrupt them in the wizard, or use *This transponder*.
 
 - The USB card numbering changes between boots. Set `device_path` to the stable sysfs path shown on the Devices
   tab, and gammity finds the card again whatever number it got. The path is only compared with sysfs, never opened.
+  On a card with several adapters add `device_index` (the dashboard does both); see "Device identity".
 - Cards with several frontends (for example a dual tuner) show as `frontend0`, `frontend1` on one adapter number. Each
   adapter entry takes one frontend.
 - Budget DVB-S2 and DVB-T2 cards without hardware PID filtering work in `pid_filter: "off"` mode but then deliver the

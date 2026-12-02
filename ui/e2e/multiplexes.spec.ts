@@ -72,7 +72,7 @@ test('an external CI adapter has its own fields and sends no tuning', async ({ p
     } else await route.continue();
   });
   await page.goto('/#/adapters/+new');
-  await page.getByLabel('Kind of adapter').selectOption('ci');
+  await page.getByRole('group', { name: 'Kind of adapter' }).getByRole('button', { name: 'External CI card' }).click();
   await expect(sectionTab(page, 'Tuning')).toHaveCount(0);
   await page.getByLabel(/^ID/).first().fill('ci-test');
   await pick(page, page.getByLabel(/^Multiplex to descramble/), /^e2e-mux\b/);
@@ -111,6 +111,18 @@ test('edit a multiplex in place: a service next to its live state, two tabs save
   // The live state is still there, and so is the page.
   await sectionTab(page, 'Services').click();
   await expect(page.locator('[data-service]').first().locator('.state')).toHaveText('On air', { timeout: 30_000 });
+});
+
+test('a multiplex can be deleted from its row in the list (through the review)', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/multiplexes');
+  await page.getByRole('button', { name: 'Delete E2E multiplex edited' }).click();
+  const review = page.getByRole('dialog', { name: 'Delete multiplex e2e-mux' });
+  await expect(review).toContainText('are removed from the config');
+  // Later tests use the multiplex: closing the review keeps it.
+  await page.keyboard.press('Escape');
+  await expect(review).toHaveCount(0);
+  expect(multiplexesInFile().some((m) => m.id === 'e2e-mux')).toBe(true);
 });
 
 test('an observer sees the multiplex services as plain values', async ({ page }) => {

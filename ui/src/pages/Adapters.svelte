@@ -6,6 +6,8 @@
   import { onDestroy, onMount } from 'svelte';
   import type { AdapterDevice, AdapterRow } from '../lib/api-types';
   import { devicePath, STATE_META, systemLabel } from '../lib/adapters';
+  import { cardLabel, deviceFields, deviceState, isFree, recentError } from '../lib/devicepick';
+  import { duration } from '../lib/format';
   import { api, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { int } from '../lib/format';
@@ -71,10 +73,11 @@
   // The cards show device names and offer the systems of the device, so the list is read at once.
   onMount(() => void loadDevices());
 
-  const freeDevices = $derived((devices ?? []).filter((d) => !d.used_by && d.accessible));
+  const freeDevices = $derived((devices ?? []).filter((d) => isFree(d)));
+  const usedCount = $derived((devices ?? []).filter((d) => d.used_by).length);
 
   function addFor(d: AdapterDevice) {
-    setPrefill('adapter', { adapter: d.adapter, frontend: d.frontend, device_path: d.device_path ?? undefined, system: d.systems });
+    setPrefill('adapter', { ...deviceFields(d), system: d.systems });
     window.location.hash = newAdapterHref();
   }
 
@@ -153,7 +156,10 @@
     {/if}
   {:else}
     <div class="devhead">
-      <p class="t-small">The tuners gammity found on this machine. Read once; use the button after plugging in a tuner.</p>
+      <p class="t-small">
+        The tuners gammity found on this machine{devices ? `: ${freeDevices.length} free, ${usedCount} used by adapters` : ''}. Read once; use the
+        button after plugging in a tuner.
+      </p>
       <button type="button" class="btn small" onclick={loadDevices} disabled={loadingDevices}>
         <Icon name="restart" size={14} /> {loadingDevices ? 'Reading' : 'Read devices again'}
       </button>
@@ -168,14 +174,20 @@
       <div class="panel list">
         <table class="tbl">
           <thead>
-            <tr><th>Device</th><th>Node</th><th>Systems</th><th>Range</th><th>Access</th><th>Used by</th><th></th></tr>
+            <tr><th>Device</th><th>Node</th><th>Systems</th><th>Range</th><th>Access</th><th>Use</th><th></th></tr>
           </thead>
           <tbody>
             {#each devices as d (`${d.adapter}/${d.frontend}`)}
+              {@const st = deviceState(d, null)}
+              {@const err = recentError(d, live.now)}
               <tr data-device={`${d.adapter}/${d.frontend}`}>
                 <td>
                   <strong>{d.name}</strong>
+                  {#if cardLabel(d)}<div class="t-small">{cardLabel(d)}</div>{/if}
                   {#if d.device_path}<div class="t-small mono" title="Stable path of the card">{d.device_path}</div>{/if}
+                  {#if err}
+                    <div class="t-small warn"><Icon name="warn" size={13} /> Driver error {duration(err.ago / 1000)} ago: {err.message}</div>
+                  {/if}
                 </td>
                 <td class="mono">{devicePath(d.adapter, d.frontend)}</td>
                 <td>
@@ -193,11 +205,19 @@
                 </td>
                 <td>
                   {#if d.used_by}
-                    <a href={adapterHref(d.used_by)}>{d.used_by}</a>
-                  {:else}<span class="t-small">Free</span>{/if}
+                    <span class="used">Used by <a href={adapterHref(d.used_by)}>{d.used_by}</a></span>
+                  {:else if st === 'process'}
+                    <span class="used">In use by {(d.held_by ?? []).join(', ')}</span>
+                  {:else if d.accessible}
+                    <span class="free">Free</span>
+                  {:else}<span class="t-small">-</span>{/if}
+                  {#if d.used_by && (d.held_by ?? []).length > 0}<div class="t-small">Also held open by {(d.held_by ?? []).join(', ')}</div>{/if}
+                  {#if (d.also_wanted_by ?? []).length > 0}
+                    <div class="t-small err">Also named by {(d.also_wanted_by ?? []).join(', ')}: only one adapter can have it.</div>
+                  {/if}
                 </td>
                 <td class="r">
-                  {#if !d.used_by && d.accessible && live.canEditConfig}
+                  {#if isFree(d) && live.canEditConfig}
                     <button type="button" class="btn small" onclick={() => addFor(d)}>Add adapter</button>
                   {:else if d.used_by && live.canEditConfig}
                     <a class="btn small" href={adapterHref(d.used_by, 'tuning')}>Edit adapter</a>
@@ -303,8 +323,21 @@
   .err {
     color: var(--alarm);
   }
-  .ok {
+  .ok,
+  .free {
     color: var(--onair);
     font-weight: 500;
+  }
+  .used,
+  .warn {
+    color: var(--warn);
+  }
+  .used {
+    white-space: nowrap;
+  }
+  .warn {
+    display: flex;
+    gap: 4px;
+    align-items: center;
   }
 </style>

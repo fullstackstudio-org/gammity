@@ -104,16 +104,31 @@ test('adapter detail: signal, services, events and the devices view', async ({ p
 test('an adapter and a DVB stream are made through the editors', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/+new');
-  await page.getByLabel(/^ID/).fill('c1');
-  await page.getByLabel('Name', { exact: true }).fill('Cable demo');
-  // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2. The
-  // device numbers are under Advanced.
-  await page.getByRole('button', { name: 'Advanced' }).click();
-  await page.getByLabel('Adapter', { exact: true }).fill('2');
-  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Tuning/ }).click();
+  // One form, no tabs: the tuner, the delivery system with its fields, the name.
+  await expect(page.getByRole('navigation', { name: 'Adapter sections' })).toHaveCount(0);
+  const tuners = page.getByRole('radiogroup', { name: 'Tuners found on this machine' });
+  // The free tuners show; those in use (t1, s1, another program) only on request.
+  await expect(tuners.locator('[data-device="3/0"]')).toContainText('Free');
+  await expect(tuners.locator('[data-device="0/0"]')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Show \d+ in use$/ }).click();
+  await expect(tuners.locator('[data-device="0/0"]')).toContainText('Used by t1');
+  await expect(tuners.locator('[data-device="6/0"]')).toContainText('In use by tvheadend (4242)');
+  // The third tuner of the quad card.
+  await tuners.locator('[data-device="5/0"]').getByRole('radio').check();
+  await expect(tuners.locator('[data-device="5/0"]')).toContainText('Tuner 3 of 4');
+  // The id follows the choice of system and frequency until it is typed by hand.
+  const id = page.getByLabel(/^ID/);
+  await expect(id).toHaveValue('dvbt2-498');
   // DVB-C is first-class next to satellite and terrestrial: frequency, symbol rate and QAM.
-  await page.getByRole('button', { name: 'DVB-C', exact: true }).click();
+  await page.getByRole('group', { name: 'Delivery system' }).getByRole('button', { name: 'DVB-C', exact: true }).click();
+  await expect(id).toHaveValue('dvbc-346');
+  await page.getByLabel('Frequency (MHz)').fill('354');
+  await expect(id).toHaveValue('dvbc-354');
+  await id.fill('c1');
   await page.getByLabel('Frequency (MHz)').fill('346');
+  await expect(id).toHaveValue('c1');
+  await page.getByLabel('Name', { exact: true }).fill('Cable demo');
+  await expect(id).toHaveValue('c1');
   await page.getByLabel('Symbol rate').fill('6875');
   await page.getByLabel('Modulation').selectOption('qam64');
   await page.getByRole('button', { name: 'Create adapter' }).click();
@@ -121,7 +136,10 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await expect(adapterReview.getByRole('group', { name: 'Changes' })).toContainText('"id": "c1"');
   await adapterReview.getByRole('button', { name: /^Create adapter/ }).click();
   await expect(page.getByRole('heading', { name: 'Cable demo' })).toBeVisible();
-  expect(fileConfig().adapters?.some((a) => a.id === 'c1' && a.tune.system === 'dvbc')).toBe(true);
+  // The tuner is named by its card and its place on the card, not by the card alone.
+  const madeAdapter = fileConfig().adapters?.find((a) => a.id === 'c1') as unknown as Record<string, unknown> & Adapter;
+  expect(madeAdapter.tune.system).toBe('dvbc');
+  expect(madeAdapter).toMatchObject({ adapter: 5, device_path: '/sys/devices/pci0000:00/0000:00:1c.4/0000:08:00.0', device_index: 2 });
 
   // A DVB stream from a service of the terrestrial adapter: the wizard starts at its Outputs step
   // with the service as the source.
@@ -306,5 +324,44 @@ test('an observer sees the adapters but no controls to change them', async ({ br
   await expect(page.getByRole('heading', { name: 'Terrestrial demo' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Restart adapter' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Scan for services' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
   await context.close();
+});
+
+test('an adapter is deleted from its card; one that streams read from says which and offers them', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/adapters');
+  // t1 feeds the streams made from its services: the delete is refused before any review, with
+  // a link to each stream.
+  await page.locator('[data-adapter="t1"]').getByRole('button', { name: 'Delete Terrestrial demo' }).click();
+  const blocked = page.getByRole('dialog', { name: 'Adapter Terrestrial demo is in use' });
+  await expect(blocked).toContainText('cannot be deleted yet');
+  const users = blocked.getByRole('list', { name: 'Streams that read from Terrestrial demo' });
+  await expect(users.getByText('demo-radio', { exact: true })).toBeVisible();
+  await users.getByRole('listitem').filter({ hasText: 'demo-radio' }).getByRole('link', { name: 'Open stream' }).click();
+  await expect(page).toHaveURL(/#\/streams\/demo-radio\/inputs$/);
+  expect(fileConfig().adapters?.some((a) => a.id === 't1')).toBe(true);
+
+  // c1 has no streams: the review shows what goes, and confirming removes it from the file.
+  await page.goto('/#/adapters');
+  await page.locator('[data-adapter="c1"]').getByRole('button', { name: 'Delete Cable demo' }).click();
+  const review = page.getByRole('dialog', { name: 'Delete adapter c1' });
+  await expect(review).toContainText('No stream reads from it');
+  await review.getByRole('button', { name: /^Delete adapter/ }).click();
+  await expect(page.getByText('Adapter Cable demo deleted.')).toBeVisible();
+  await expect(page.locator('[data-adapter="c1"]')).toHaveCount(0);
+  expect(fileConfig().adapters?.some((a) => a.id === 'c1')).toBe(false);
+});
+
+test('the adapter page has a delete button too', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/adapters/s1');
+  await expect(page.getByRole('heading', { name: 'Satellite demo' })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  // No stream reads from s1 in this run: the review opens, and closing it keeps the adapter.
+  const review = page.getByRole('dialog', { name: 'Delete adapter s1' });
+  await expect(review).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(review).toHaveCount(0);
+  expect(fileConfig().adapters?.some((a) => a.id === 's1')).toBe(true);
 });

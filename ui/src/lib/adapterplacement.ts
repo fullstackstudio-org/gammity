@@ -21,6 +21,7 @@ export const ADAPTER_PLACEMENT: Record<string, Placement> = {
   adapter: { tab: 'overview', where: 'advanced' },
   frontend: { tab: 'overview', where: 'advanced' },
   device_path: { tab: 'overview', where: 'advanced' },
+  device_index: { tab: 'overview', where: 'advanced' },
   satip: { tab: 'overview', where: 'key', kind: 'satip' },
   multiplex: { tab: 'overview', where: 'key', kind: 'ci' },
   bitrate_mbps: { tab: 'overview', where: 'key', kind: 'ci' },

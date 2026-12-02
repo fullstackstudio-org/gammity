@@ -11,7 +11,9 @@
   import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
   import SelectCheck from '../lib/components/SelectCheck.svelte';
   import { live } from '../lib/live.svelte';
-  import { muxSwitchReason, setMuxEnabled } from '../lib/muxactions';
+  import { deleteMux, muxSwitchReason, setMuxEnabled } from '../lib/muxactions';
+  import DeleteReview from '../lib/components/DeleteReview.svelte';
+  import { tick } from 'svelte';
   import { muxHref, newMuxHref } from '../lib/router.svelte';
   import { kindLabel } from '../lib/streamcfg';
   import EmptyState from '../lib/components/EmptyState.svelte';
@@ -22,6 +24,16 @@
   import Switch from '../lib/components/Switch.svelte';
 
   let search = $state('');
+
+  // Delete from the row: the same review as on the multiplex page.
+  let del = $state<DeleteReview | undefined>();
+  let delId = $state('');
+  const delName = $derived(live.muxes.find((m) => m.id === delId)?.name ?? delId);
+  async function askDelete(id: string) {
+    delId = id;
+    await tick();
+    void del?.start();
+  }
   let filter = $state<'all' | MuxState>('all');
 
   const rank: Record<MuxState, number> = { error: 0, starting: 1, onair: 2, off: 3 };
@@ -194,12 +206,19 @@
               </div>
             </td>
             <td class="r sw" onclick={(e) => e.stopPropagation()}>
-              <Switch
-                checked={m.enabled}
-                label="Turn {m.name} {m.enabled ? 'off' : 'on'}"
-                disabledReason={muxSwitchReason()}
-                onchange={(next) => void setMuxEnabled(m.id, m.name, next)}
-              />
+              <span class="rowacts">
+                <Switch
+                  checked={m.enabled}
+                  label="Turn {m.name} {m.enabled ? 'off' : 'on'}"
+                  disabledReason={muxSwitchReason()}
+                  onchange={(next) => void setMuxEnabled(m.id, m.name, next)}
+                />
+                {#if auth.canAdmin && live.canEditConfig}
+                  <button type="button" class="btn ghost small icon del" aria-label="Delete {m.name}" title="Delete" onclick={() => void askDelete(m.id)}>
+                    <Icon name="trash" size={14} />
+                  </button>
+                {/if}
+              </span>
             </td>
           </tr>
         {/each}
@@ -217,7 +236,29 @@
   </div>
 </div>
 
+{#snippet deleteNote()}
+  <p><strong>{delName}</strong> and its outputs are removed from the config. The config history keeps the previous version.</p>
+{/snippet}
+{#if delId}
+  <DeleteReview bind:this={del} base="/multiplexes" id={delId} noun="multiplex" note={deleteNote} remove={(rev) => deleteMux(delId, delName, rev)} ondeleted={() => (delId = '')} />
+{/if}
+
 <style>
+  .rowacts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  /* A quiet icon until pointed at: the review or the refusal comes before anything is removed. */
+  .del {
+    color: var(--ink-3);
+  }
+  @media (hover: hover) {
+    .del:hover:not(:disabled) {
+      color: var(--alarm);
+      background: var(--alarm-tint);
+    }
+  }
   .list .tbl th.chk,
   .list .tbl td.chk {
     width: 40px;
