@@ -16,7 +16,9 @@ use bytes::Bytes;
 use gammity_config::model::RtspOutput;
 use gammity_core::access::{AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision};
 use gammity_core::mock::wait_until;
-use gammity_core::session::{REASON_SLOW_CONSUMER, SessionProtocol};
+use gammity_core::session::{
+    REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, REASON_TIMEOUT, SessionProtocol,
+};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
     OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, SessionRegistry, StreamBusTx,
@@ -86,22 +88,47 @@ async fn setup_with(
     stream: &str,
     output: serde_json::Value,
 ) -> Env {
+    setup_server(gate, stream, output, |c| c.udp_ports = udp_ports).await
+}
+
+/// `setup` with the server configuration changed by `tweak`.
+async fn setup_tweaked(
+    gate: Option<Arc<dyn AccessDecider>>,
+    tweak: impl FnOnce(&mut RtspServerConfig),
+) -> Env {
+    setup_server(
+        gate,
+        "news",
+        serde_json::json!({ "id": "r", "name": "tv" }),
+        tweak,
+    )
+    .await
+}
+
+async fn setup_server(
+    gate: Option<Arc<dyn AccessDecider>>,
+    stream: &str,
+    output: serde_json::Value,
+    tweak: impl FnOnce(&mut RtspServerConfig),
+) -> Env {
     let sessions = SessionRegistry::new();
     if let Some(decider) = gate {
         sessions.access().set(decider);
     }
     let registry = RtspRegistry::new();
+    let mut config = RtspServerConfig {
+        listeners: vec![RtspServerListener {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            tls: None,
+        }],
+        max_connections: 64,
+        max_connections_per_ip: 64,
+        udp_ports: (41_900, 41_999),
+        session_timeout: Duration::from_secs(60),
+    };
+    tweak(&mut config);
     let server = RtspServer::start(
-        RtspServerConfig {
-            listeners: vec![RtspServerListener {
-                bind: "127.0.0.1:0".parse().unwrap(),
-                tls: None,
-            }],
-            max_connections: 64,
-            max_connections_per_ip: 64,
-            udp_ports,
-            session_timeout: Duration::from_secs(60),
-        },
+        config,
         registry.clone(),
         AccessGate::clone(sessions.access()),
     )
@@ -760,4 +787,596 @@ async fn an_output_on_a_rendition_is_played_under_the_stream_id() {
     );
     feed.abort();
     env.stop().await;
+}
+
+/// Most bytes the abuse tests try to push into one connection.
+const FLOOD_LIMIT: usize = 16 << 20;
+
+/// Writes `chunk` over and over without reading anything, until `limit` bytes went out or a
+/// write stalls for a second; returns the bytes written.
+async fn write_until_stalled(socket: &mut TcpStream, chunk: &[u8], limit: usize) -> usize {
+    let mut sent = 0;
+    while sent < limit {
+        match tokio::time::timeout(Duration::from_secs(1), socket.write_all(chunk)).await {
+            Ok(Ok(())) => sent += chunk.len(),
+            _ => break,
+        }
+    }
+    sent
+}
+
+/// Reads (and drops) until the server ends the connection; false when it is still open
+/// after `within`.
+async fn ends_within(socket: &mut TcpStream, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match tokio::time::timeout_at(deadline, socket.read(&mut buf)).await {
+            Ok(Ok(0) | Err(_)) => return true,
+            Ok(Ok(_)) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Every answer until the server ends the connection.
+async fn answers_until_closed(c: &mut Client) -> Vec<Response> {
+    let mut all = Vec::new();
+    while let Some(r) = c.next_response().await {
+        all.push(r);
+    }
+    all
+}
+
+/// Longer than the slow-reader rule needs to fire (5 s without progress, checked twice a
+/// second).
+const STALL_CLOSE: Duration = Duration::from_secs(7);
+
+/// Keeps writing (nothing is read, so the server cannot make progress) until the server
+/// resets the connection; false when it is still open after `within`. A server that closes
+/// with unread requests in its buffer resets the connection.
+async fn reset_within(socket: &mut TcpStream, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        match tokio::time::timeout_at(deadline, socket.write_all(b"X")).await {
+            Ok(Err(_)) => return true,
+            Ok(Ok(())) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_pipelines_requests_and_reads_nothing_holds_a_bounded_buffer() {
+    let env = setup(None, (41_300, 41_309)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect_with(env.port, Some(4096)).await;
+    // Admitted, so the request cap before the admission does not apply.
+    assert_eq!(c.request("DESCRIBE", "tv", &[]).await.status, 200);
+    let one = Request::new("DESCRIBE", "rtsp://127.0.0.1/tv", 1).finish();
+    let chunk = one.repeat(64 * 1024 / one.len());
+    let sent = write_until_stalled(&mut c.socket, &chunk, FLOOD_LIMIT).await;
+    // The server stops reading once the answers back up: the socket buffers fill.
+    assert!(
+        sent < FLOOD_LIMIT,
+        "the server read {sent} bytes of requests"
+    );
+    // And it closes the connection as a slow reader.
+    assert!(reset_within(&mut c.socket, STALL_CLOSE * 2).await);
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn garbage_after_a_parse_error_is_not_read() {
+    let env = setup(None, (41_310, 41_319)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect_with(env.port, Some(4096)).await;
+    assert_eq!(c.request("DESCRIBE", "tv", &[]).await.status, 200);
+    // Fill the way back first, then an oversized head and garbage behind it.
+    let one = Request::new("OPTIONS", "*", 1).finish();
+    let chunk = one.repeat(64 * 1024 / one.len());
+    write_until_stalled(&mut c.socket, &chunk, 1 << 20).await;
+    let mut bad = b"OPTIONS ".to_vec();
+    bad.resize(20 * 1024, b'A');
+    let _ = tokio::time::timeout(Duration::from_secs(1), c.socket.write_all(&bad)).await;
+    let garbage = vec![b'A'; 64 * 1024];
+    let sent = write_until_stalled(&mut c.socket, &garbage, FLOOD_LIMIT).await;
+    assert!(
+        sent < FLOOD_LIMIT,
+        "the server read {sent} bytes of garbage"
+    );
+    assert!(reset_within(&mut c.socket, STALL_CLOSE * 2).await);
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_oversized_request_gets_400_and_the_connection_ends() {
+    let env = setup(None, (41_320, 41_329)).await;
+    let mut c = Client::connect(env.port).await;
+    // A head over 16 KiB, then a valid request in the same write: only the 400 comes back.
+    let mut bad = b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nX-Pad: ".to_vec();
+    bad.resize(20 * 1024, b'A');
+    bad.extend_from_slice(b"\r\n\r\n");
+    bad.extend_from_slice(&Request::new("OPTIONS", "*", 2).finish());
+    c.socket.write_all(&bad).await.unwrap();
+    let answers = answers_until_closed(&mut c).await;
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].status, 400);
+    // Garbage that is not RTSP at all, then a start line that is not a request.
+    let mut c = Client::connect(env.port).await;
+    c.socket
+        .write_all(b"\x01\x02\x03 HELLO WORLD\r\n\r\n")
+        .await
+        .unwrap();
+    let answers = answers_until_closed(&mut c).await;
+    assert_eq!(
+        answers.iter().map(|r| r.status).collect::<Vec<_>>(),
+        vec![400]
+    );
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_answered_after_teardown() {
+    let env = setup(None, (41_330, 41_339)).await;
+    let mut c = Client::connect(env.port).await;
+    let mut both = Request::new("TEARDOWN", "rtsp://127.0.0.1/tv", 1).finish();
+    both.extend_from_slice(&Request::new("OPTIONS", "*", 2).finish());
+    c.socket.write_all(&both).await.unwrap();
+    let answers = answers_until_closed(&mut c).await;
+    assert_eq!(
+        answers.iter().map(Response::cseq).collect::<Vec<_>>(),
+        vec![Some(1)]
+    );
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keepalives_do_not_hold_a_connection_that_is_never_admitted() {
+    let env = setup_tweaked(None, |c| c.session_timeout = Duration::from_secs(2)).await;
+    // OPTIONS every 300 ms: the connection still ends at the admission deadline.
+    let mut c = Client::connect(env.port).await;
+    let started = Instant::now();
+    let mut answered = 0;
+    while started.elapsed() < Duration::from_secs(6) {
+        c.cseq += 1;
+        let req = Request::new("OPTIONS", "*", c.cseq).finish();
+        if c.socket.write_all(&req).await.is_err() {
+            break;
+        }
+        match tokio::time::timeout(Duration::from_secs(2), c.next_response()).await {
+            Ok(Some(r)) => {
+                assert_eq!(r.status, 200);
+                answered += 1;
+            }
+            _ => break,
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let lived = started.elapsed();
+    assert!(answered > 0);
+    assert!(lived < Duration::from_secs(5), "lived {lived:?}");
+    // At most 32 requests before the admission.
+    let mut c = Client::connect(env.port).await;
+    let mut all = Vec::new();
+    for cseq in 1..=40 {
+        all.extend(Request::new("OPTIONS", "*", cseq).finish());
+    }
+    c.socket.write_all(&all).await.unwrap();
+    let answers = answers_until_closed(&mut c).await;
+    assert_eq!(answers.len(), 32);
+    env.stop().await;
+}
+
+/// A minimal RTCP receiver report (no report blocks).
+const RTCP_RR: [u8; 8] = [0x80, 201, 0, 1, 0, 0, 0, 7];
+
+/// DESCRIBE, SETUP of the video over TCP and PLAY.
+async fn play_tcp(c: &mut Client) {
+    assert_eq!(c.request("DESCRIBE", "tv", &[]).await.status, 200);
+    let r = c
+        .request(
+            "SETUP",
+            "tv/trackID=0",
+            &[("Transport", "RTP/AVP/TCP;interleaved=0-1")],
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(c.request("PLAY", "tv/", &[]).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_time_out_without_keepalive_and_stay_with_rtcp() {
+    let env = setup_tweaked(None, |c| {
+        c.session_timeout = Duration::from_secs(2);
+        c.udp_ports = (41_340, 41_349);
+    })
+    .await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let session_of = |n: usize| {
+        let sessions = env.sessions.clone();
+        async move {
+            assert!(wait_until(WAIT, || sessions.list().len() == n).await);
+            sessions.list().into_iter().last().unwrap()
+        }
+    };
+
+    // UDP without any RTCP from the player: the session times out.
+    let rtp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = rtp_sock.local_addr().unwrap().port();
+    let mut quiet = Client::connect(env.port).await;
+    assert_eq!(quiet.request("DESCRIBE", "tv", &[]).await.status, 200);
+    let transport = format!("RTP/AVP;unicast;client_port={port}-{}", port + 1);
+    let r = quiet
+        .request("SETUP", "tv/trackID=0", &[("Transport", &transport)])
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(quiet.request("PLAY", "tv/", &[]).await.status, 200);
+    let session = session_of(1).await;
+    assert!(wait_until(Duration::from_secs(6), || session.is_closed()).await);
+    assert_eq!(session.close_reason(), Some(REASON_TIMEOUT));
+
+    // UDP with receiver reports to the server's RTCP port: it stays.
+    let (rtp_sock, rtcp_sock) = loop {
+        let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let p = a.local_addr().unwrap().port();
+        if p % 2 == 0
+            && let Ok(b) = UdpSocket::bind(("127.0.0.1", p + 1)).await
+        {
+            break (a, b);
+        }
+    };
+    drop(rtp_sock);
+    let port = rtcp_sock.local_addr().unwrap().port() - 1;
+    let mut alive = Client::connect(env.port).await;
+    assert_eq!(alive.request("DESCRIBE", "tv", &[]).await.status, 200);
+    let transport = format!("RTP/AVP;unicast;client_port={port}-{}", port + 1);
+    let r = alive
+        .request("SETUP", "tv/trackID=0", &[("Transport", &transport)])
+        .await;
+    assert_eq!(r.status, 200);
+    let server_rtcp: u16 = r
+        .header("Transport")
+        .unwrap()
+        .split(';')
+        .find_map(|p| p.strip_prefix("server_port="))
+        .and_then(|p| p.split('-').nth(1))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(alive.request("PLAY", "tv/", &[]).await.status, 200);
+    let session = session_of(1).await;
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        rtcp_sock
+            .send_to(&RTCP_RR, ("127.0.0.1", server_rtcp))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    assert!(!session.is_closed(), "{:?}", session.close_reason());
+    drop(alive);
+    assert!(wait_until(WAIT, || env.sessions.list().is_empty()).await);
+
+    // TCP: a player that reads its interleaved media stays without RTCP or requests.
+    let mut reader = Client::connect(env.port).await;
+    play_tcp(&mut reader).await;
+    let session = session_of(1).await;
+    assert!(!reader.read_until(Duration::from_secs(5), |_| false).await);
+    assert!(!session.is_closed(), "{:?}", session.close_reason());
+    assert!(reader.frames.len() > 50);
+    // Paused it sends nothing: RTCP on the interleaved channel keeps it.
+    assert_eq!(reader.request("PAUSE", "tv/", &[]).await.status, 200);
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut frame = vec![b'$', 1, 0, 8];
+    frame.extend_from_slice(&RTCP_RR);
+    while Instant::now() < until {
+        reader.socket.write_all(&frame).await.unwrap();
+        reader
+            .read_until(Duration::from_millis(400), |_| false)
+            .await;
+    }
+    assert!(!session.is_closed(), "{:?}", session.close_reason());
+    // Without it, it times out.
+    reader.read_until(Duration::from_secs(5), |_| false).await;
+    assert!(session.is_closed());
+    assert_eq!(session.close_reason(), Some(REASON_TIMEOUT));
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connection_limits_refuse_the_next_connection() {
+    let env = setup_tweaked(None, |c| c.max_connections_per_ip = 2).await;
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut c = Client::connect(env.port).await;
+        assert_eq!(c.request("OPTIONS", "*", &[]).await.status, 200);
+        held.push(c);
+    }
+    let mut third = Client::connect(env.port).await;
+    assert!(ends_within(&mut third.socket, Duration::from_secs(3)).await);
+    held.pop();
+    // The slot comes back when a connection ends.
+    let mut ok = false;
+    for _ in 0..20 {
+        let mut c = Client::connect(env.port).await;
+        c.cseq += 1;
+        c.socket
+            .write_all(&Request::new("OPTIONS", "*", c.cseq).finish())
+            .await
+            .unwrap();
+        if let Ok(Some(r)) = tokio::time::timeout(Duration::from_secs(1), c.next_response()).await {
+            ok = r.status == 200;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok);
+    env.stop().await;
+
+    let env = setup_tweaked(None, |c| c.max_connections = 1).await;
+    let mut first = Client::connect(env.port).await;
+    assert_eq!(first.request("OPTIONS", "*", &[]).await.status, 200);
+    let mut second = Client::connect(env.port).await;
+    assert!(ends_within(&mut second.socket, Duration::from_secs(3)).await);
+    drop(first);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn five_failures_block_the_client_network() {
+    let env = setup(None, (41_350, 41_359)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect(env.port).await;
+    assert_eq!(c.request("DESCRIBE", "tv", &[]).await.status, 200);
+    for _ in 0..5 {
+        let mut u = Client::connect(env.port).await;
+        assert_eq!(u.request("DESCRIBE", "nothing", &[]).await.status, 404);
+    }
+    // Now even the existing path is refused for this network.
+    let mut d = Client::connect(env.port).await;
+    assert_eq!(d.request("DESCRIBE", "tv", &[]).await.status, 404);
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_then_play_resumes_at_a_keyframe() {
+    let env = setup(None, (41_360, 41_369)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect(env.port).await;
+    play_tcp(&mut c).await;
+    assert!(
+        c.read_until(WAIT, |f| f.iter().filter(|(ch, _)| *ch == 0).count() > 30)
+            .await
+    );
+    assert_eq!(c.request("PAUSE", "tv/", &[]).await.status, 200);
+    // Drain what was under way, then nothing more comes.
+    c.read_until(Duration::from_millis(500), |_| false).await;
+    let last_seq = rtp(&c.frames.iter().rev().find(|(ch, _)| *ch == 0).unwrap().1).2;
+    c.frames.clear();
+    c.read_until(Duration::from_secs(2), |_| false).await;
+    assert!(
+        c.frames.iter().all(|(ch, _)| *ch != 0),
+        "media while paused"
+    );
+    assert_eq!(c.request("PLAY", "tv/", &[]).await.status, 200);
+    assert!(
+        c.read_until(WAIT, |f| f.iter().any(|(ch, _)| *ch == 0))
+            .await
+    );
+    let first = &c.frames.iter().find(|(ch, _)| *ch == 0).unwrap().1;
+    assert_eq!(
+        first[12] & 0x1F,
+        7,
+        "the first NAL unit after PLAY is the SPS"
+    );
+    assert_eq!(
+        rtp(first).2,
+        last_seq.wrapping_add(1),
+        "sequence numbers go on"
+    );
+    feed.abort();
+    env.stop().await;
+}
+
+/// SETUP of the video over UDP to a fixed (unused) client port pair.
+async fn setup_udp(c: &mut Client) -> u16 {
+    if c.session.is_none() {
+        let r = c.request("DESCRIBE", "tv", &[]).await;
+        assert_eq!(r.status, 200);
+    }
+    c.request(
+        "SETUP",
+        "tv/trackID=0",
+        &[("Transport", "RTP/AVP;unicast;client_port=9-10")],
+    )
+    .await
+    .status
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn udp_port_pairs_return_to_the_pool() {
+    // One pair in the pool.
+    let env = setup(None, (41_370, 41_371)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut a = Client::connect(env.port).await;
+    assert_eq!(setup_udp(&mut a).await, 200);
+    let mut b = Client::connect(env.port).await;
+    assert_eq!(setup_udp(&mut b).await, 461, "the pool is used up");
+    assert_eq!(a.request("TEARDOWN", "tv/", &[]).await.status, 200);
+    // After TEARDOWN the pair is free again.
+    let mut status = 0;
+    for _ in 0..50 {
+        status = setup_udp(&mut b).await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, 200);
+    // And after a disconnect.
+    drop(b);
+    let mut c = Client::connect(env.port).await;
+    let mut status = 0;
+    for _ in 0..50 {
+        status = setup_udp(&mut c).await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, 200);
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_path_per_connection_and_free_interleaved_channels() {
+    let env = setup(None, (41_380, 41_389)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect(env.port).await;
+    assert_eq!(c.request("DESCRIBE", "tv", &[]).await.status, 200);
+    let r = c
+        .request(
+            "SETUP",
+            "other/trackID=0",
+            &[("Transport", "RTP/AVP/TCP;interleaved=0-1")],
+        )
+        .await;
+    assert_eq!(r.status, 459);
+    let r = c
+        .request(
+            "SETUP",
+            "tv/trackID=0",
+            &[("Transport", "RTP/AVP/TCP;interleaved=0-1")],
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    // The audio asks for the video's RTCP channel: it gets a free pair instead.
+    let r = c
+        .request(
+            "SETUP",
+            "tv/trackID=1",
+            &[("Transport", "RTP/AVP/TCP;interleaved=1-2")],
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        r.header("Transport")
+            .unwrap()
+            .starts_with("RTP/AVP/TCP;unicast;interleaved=2-3;"),
+        "{r:?}"
+    );
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secrets_in_the_query_are_redacted_in_the_session_record() {
+    let gate = Arc::new(Gate::default());
+    let env = setup(Some(gate.clone()), (41_390, 41_399)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect(env.port).await;
+    let r = c
+        .request("DESCRIBE", "tv?token=good&password=hunter2&tracks=v1", &[])
+        .await;
+    assert_eq!(r.status, 200);
+    let r = c
+        .request(
+            "SETUP",
+            "tv/trackID=0",
+            &[("Transport", "RTP/AVP/TCP;interleaved=0-1")],
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(c.request("PLAY", "tv/", &[]).await.status, 200);
+    assert!(wait_until(WAIT, || env.sessions.list().len() == 1).await);
+    let query = env.sessions.list()[0].query().to_vec();
+    let value = |k: &str| query.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_ne!(value("token").as_deref(), Some("good"));
+    assert_ne!(value("password").as_deref(), Some("hunter2"));
+    assert_eq!(value("tracks").as_deref(), Some("v1"));
+    let shown = format!("{query:?}");
+    assert!(
+        !shown.contains("good") && !shown.contains("hunter2"),
+        "{shown}"
+    );
+    feed.abort();
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_audio_track_ends_the_session() {
+    let env = setup(None, (41_400, 41_409)).await;
+    let feed = env.feed("h264_aac_spts.ts", 2_000);
+    let mut c = Client::connect(env.port).await;
+    assert_eq!(c.request("DESCRIBE", "tv", &[]).await.status, 200);
+    for (track, ch) in [(0, "0-1"), (1, "2-3")] {
+        let r = c
+            .request(
+                "SETUP",
+                &format!("tv/trackID={track}"),
+                &[("Transport", &format!("RTP/AVP/TCP;interleaved={ch}"))],
+            )
+            .await;
+        assert_eq!(r.status, 200);
+    }
+    assert_eq!(c.request("PLAY", "tv/", &[]).await.status, 200);
+    assert!(
+        c.read_until(WAIT, |f| f.iter().any(|(ch, _)| *ch == 2))
+            .await
+    );
+    assert!(wait_until(WAIT, || env.sessions.list().len() == 1).await);
+    let session = Arc::clone(&env.sessions.list()[0]);
+    // The source fails over to one whose audio is Opus: the SDP the player has is wrong.
+    feed.abort();
+    let feed = env.feed("h264_opus_spts.ts", 2_000);
+    assert!(wait_until(WAIT, || session.is_closed()).await);
+    assert_eq!(session.close_reason(), Some(REASON_STREAM_STOPPED));
+    // No Opus packet went out on the AAC track.
+    c.read_until(WAIT, |_| false).await;
+    assert!(
+        c.frames
+            .iter()
+            .filter(|(ch, _)| *ch == 2)
+            .all(|(_, d)| rtp(d).1 == 97 && d.len() > 14 && d[12..14] == [0x00, 0x10])
+    );
+    // A new player gets the new description.
+    let mut d = Client::connect(env.port).await;
+    let sdp = sdp_of(&d.request("DESCRIBE", "tv", &[]).await);
+    assert!(sdp.contains("opus/48000"), "{sdp}");
+    feed.abort();
+    env.stop().await;
+}
+
+/// A backend that never answers.
+#[derive(Debug)]
+struct Stuck;
+
+#[async_trait]
+impl AccessDecider for Stuck {
+    async fn decide(&self, _request: &AccessRequest) -> Decision {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_server_ends_a_connection_waiting_for_the_backend() {
+    let env = setup(Some(Arc::new(Stuck)), (41_410, 41_419)).await;
+    let mut c = Client::connect(env.port).await;
+    c.socket
+        .write_all(&Request::new("DESCRIBE", "rtsp://127.0.0.1/tv", 1).finish())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped = Instant::now();
+    env.server.stop().await;
+    assert!(ends_within(&mut c.socket, Duration::from_secs(3)).await);
+    assert!(stopped.elapsed() < Duration::from_secs(4));
+    env.cancel.cancel();
+    let _ = tokio::time::timeout(WAIT, env.task).await;
 }

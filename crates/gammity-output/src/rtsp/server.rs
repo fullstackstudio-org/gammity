@@ -22,12 +22,23 @@
 //!   shares the write buffer with the answers; a client whose buffer passes
 //!   [`super::MAX_PENDING`] or that takes nothing for [`super::SLOW_STALL`] is a slow
 //!   consumer. UDP goes only to the address of the connection. Sender reports go out every
-//!   [`SR_INTERVAL`].
+//!   [`SR_INTERVAL`]. A set-up track whose codec, sampling rate, channels or place in the
+//!   PMT changes (failover to a source with other audio, a renumbered PMT) ends the session
+//!   with the reason `stream_stopped`, so the player describes the stream again.
 //! - **Liveness.** A session without a request or an RTCP report from the client for
-//!   `session_timeout_s` ends; so does a connection that sets nothing up for that long.
-//!
-//! Requests are parsed with the bounded reader of `gammity-rtsp` (head, body and header
-//! count limits, as for the RTSP input); a request that breaks them ends the connection.
+//!   `session_timeout_s` ends; for a playing session with interleaved media, bytes the
+//!   socket takes count as well (players that send no RTCP over TCP stay alive while they
+//!   read). A connection that sets nothing up within `session_timeout_s` of its accept ends,
+//!   and one that is not admitted (no successful `DESCRIBE` or `SETUP`) within
+//!   [`ADMISSION_TIMEOUT`] (at most `session_timeout_s`) or [`MAX_UNADMITTED_REQUESTS`]
+//!   requests ends: keepalives do not hold a connection slot.
+//! - **Bounded buffers.** Requests are parsed with the bounded reader of `gammity-rtsp`
+//!   (head, body and header count limits, as for the RTSP input). Requests are only read
+//!   and answered while less than [`READ_PAUSE`] waits for the socket (half of
+//!   [`super::MAX_PENDING`] for a playing session with interleaved media), so a client that
+//!   pipelines requests and reads nothing holds a bounded buffer and is closed as a slow
+//!   reader. A request that breaks the limits gets `400`; nothing more is read and the
+//!   connection ends after the answer, as it does after `TEARDOWN`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -75,6 +86,14 @@ pub const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const TLS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for the output to take a client at `PLAY`.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest a connection may stay without passing the admission (a successful `DESCRIBE`
+/// or `SETUP`), counted from its accept; at most `session_timeout_s`.
+pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most requests a connection may send before it passes the admission.
+pub const MAX_UNADMITTED_REQUESTS: u32 = 32;
+/// Requests are read and answered only while less than this waits for the socket (a
+/// playing session with interleaved media: half of [`MAX_PENDING`]).
+pub const READ_PAUSE: usize = 64 * 1024;
 /// How long `stop` waits for the connections to end.
 const STOP_WAIT: Duration = Duration::from_secs(1);
 /// How often a connection looks at its timers.
@@ -201,12 +220,27 @@ impl Drop for ConnPermit {
 }
 
 /// Failed requests per client network.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Failures {
     strikes: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    /// Most networks tracked.
+    capacity: usize,
+}
+
+impl Default for Failures {
+    fn default() -> Self {
+        Self::with_capacity(MAX_TRACKED_NETWORKS)
+    }
 }
 
 impl Failures {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            strikes: Mutex::new(HashMap::new()),
+            capacity,
+        }
+    }
+
     fn blocked(&self, ip: IpAddr, now: Instant) -> bool {
         let strikes = self.strikes.lock().unwrap_or_else(PoisonError::into_inner);
         strikes.get(&network_of(ip)).is_some_and(|(n, since)| {
@@ -214,16 +248,19 @@ impl Failures {
         })
     }
 
-    /// Counts a failure; true when it starts a backoff.
+    /// Counts a failure; true when it starts a backoff. When the table is full, expired
+    /// entries make room; a network that finds no room is not counted (the networks already
+    /// tracked, blocked ones included, stay).
     fn fail(&self, ip: IpAddr, now: Instant) -> bool {
+        let net = network_of(ip);
         let mut strikes = self.strikes.lock().unwrap_or_else(PoisonError::into_inner);
-        if strikes.len() >= MAX_TRACKED_NETWORKS {
+        if strikes.len() >= self.capacity && !strikes.contains_key(&net) {
             strikes.retain(|_, (_, since)| now.duration_since(*since) < FAILURE_WINDOW);
-            if strikes.len() >= MAX_TRACKED_NETWORKS {
-                strikes.clear();
+            if strikes.len() >= self.capacity {
+                return false;
             }
         }
-        let entry = strikes.entry(network_of(ip)).or_insert((0, now));
+        let entry = strikes.entry(net).or_insert((0, now));
         if now.duration_since(entry.1) >= FAILURE_WINDOW {
             *entry = (0, now);
         }
@@ -400,6 +437,8 @@ async fn connection(
         out: BytesMut::new(),
         admission: None,
         session: None,
+        accepted: Instant::now(),
+        requests: 0,
         last_request: Instant::now(),
         udp_alive: Arc::new(AtomicBool::new(false)),
         close_after_flush: false,
@@ -531,6 +570,10 @@ struct Conn {
     out: BytesMut,
     admission: Option<Admission>,
     session: Option<RtspSession>,
+    /// When the connection was accepted (for the admission and set-up deadlines).
+    accepted: Instant,
+    /// Requests answered so far.
+    requests: u32,
     last_request: Instant,
     /// Set by the RTCP readers of UDP tracks when a report from the client came.
     udp_alive: Arc<AtomicBool>,
@@ -546,12 +589,19 @@ impl Conn {
         let mut last_progress = Instant::now();
         let mut last_sr = Instant::now();
         let server_cancel = self.shared.cancel.clone();
-        let ended = 'conn: loop {
+        let ended = loop {
+            // Requests already read are answered while their answers fit.
+            if let Some(ended) = self.process().await {
+                break ended;
+            }
             let session_cancel = self
                 .session
                 .as_ref()
                 .and_then(|s| s.playing.as_ref())
                 .map(|p| p.session.cancel_token().clone());
+            // Nothing more is read after the last answer, or while answers and media wait.
+            let read_open = !self.close_after_flush && self.out.len() < self.read_limit();
+            let watch_desc = self.session.is_some();
             tokio::select! {
                 biased;
                 () = server_cancel.cancelled() => break Ended::Shutdown,
@@ -561,40 +611,33 @@ impl Conn {
                         None => std::future::pending().await,
                     }
                 } => break Ended::Closed,
-                r = rd.read(&mut rbuf) => match r {
-                    Ok(0) => break Ended::Gone("closed by the client"),
-                    Ok(n) => {
-                        self.reader.extend(&rbuf[..n]);
-                        loop {
-                            match self.reader.next_item() {
-                                Ok(Some(Item::Request(req))) => {
-                                    if let Err(why) = self.request(req).await {
-                                        break 'conn Ended::Gone(why);
-                                    }
-                                    if server_cancel.is_cancelled() {
-                                        break 'conn Ended::Shutdown;
-                                    }
-                                }
-                                Ok(Some(Item::Frame(channel, data))) => {
-                                    if self.rtcp_in(channel, &data) {
-                                        break 'conn Ended::Gone("RTCP BYE");
-                                    }
-                                }
-                                Ok(Some(Item::Response(_))) => {}
-                                Ok(None) => break,
-                                Err(e) => {
-                                    let reply = Reply::new(400, None).finish();
-                                    self.out.extend_from_slice(&reply);
-                                    self.close_after_flush = true;
-                                    tracing::debug!("RTSP client {}: {e}", self.peer);
-                                    break;
-                                }
-                            }
-                        }
-                        if self.close_after_flush && self.out.is_empty() {
-                            break Ended::Gone("closed after the answer");
-                        }
+                // Before the socket arms, so a busy socket cannot starve the timers.
+                _ = tick.tick() => {
+                    if self.udp_alive.swap(false, Ordering::Relaxed) {
+                        self.last_request = Instant::now();
                     }
+                    if !self.out.is_empty() && last_progress.elapsed() >= SLOW_STALL {
+                        if self.playing().is_some() {
+                            break Ended::Closed.slow(self.playing());
+                        }
+                        break Ended::Gone("the client reads nothing");
+                    }
+                    if self.timed_out() {
+                        break Ended::Timeout;
+                    }
+                    if last_sr.elapsed() >= SR_INTERVAL {
+                        last_sr = Instant::now();
+                        self.sender_reports();
+                    }
+                }
+                desc = desc_changed(&mut self.admission), if watch_desc => {
+                    if self.tracks_changed(desc.as_deref()) {
+                        break Ended::Output;
+                    }
+                }
+                r = rd.read(&mut rbuf), if read_open => match r {
+                    Ok(0) => break Ended::Gone("closed by the client"),
+                    Ok(n) => self.reader.extend(&rbuf[..n]),
                     Err(_) => break Ended::Gone("read failed"),
                 },
                 w = wr.write(&self.out), if !self.out.is_empty() => match w {
@@ -605,6 +648,10 @@ impl Conn {
                         if let Some(p) = self.playing() {
                             p.session.bytes_sent.add(n as u64);
                         }
+                        // A player that reads its interleaved media is alive, RTCP or not.
+                        if self.tcp_media_flowing() {
+                            self.last_request = last_progress;
+                        }
                         if self.close_after_flush && self.out.is_empty() {
                             break Ended::Gone("closed after the answer");
                         }
@@ -612,6 +659,10 @@ impl Conn {
                 },
                 frame = recv_frame(&mut self.session) => match frame {
                     Some(frame) => {
+                        // The frame may already be of the new stream: look before sending.
+                        if self.desc_moved() {
+                            break Ended::Output;
+                        }
                         let (session, sent) = self.send_frame(&frame);
                         if let Some(session) = session {
                             session.chunks_sent.inc();
@@ -628,24 +679,6 @@ impl Conn {
                     }
                     None => break Ended::Output,
                 },
-                _ = tick.tick() => {
-                    if self.udp_alive.swap(false, Ordering::Relaxed) {
-                        self.last_request = Instant::now();
-                    }
-                    if !self.out.is_empty() && last_progress.elapsed() >= SLOW_STALL {
-                        if self.playing().is_some() {
-                            break Ended::Closed.slow(self.playing());
-                        }
-                        break Ended::Gone("the client reads nothing");
-                    }
-                    if self.last_request.elapsed() >= self.shared.session_timeout {
-                        break Ended::Timeout;
-                    }
-                    if last_sr.elapsed() >= SR_INTERVAL {
-                        last_sr = Instant::now();
-                        self.sender_reports();
-                    }
-                }
             }
         };
         let session = self.playing().map(|p| Arc::clone(&p.session));
@@ -668,6 +701,106 @@ impl Conn {
         }
         let _ = tokio::time::timeout(Duration::from_millis(200), wr.shutdown()).await;
         // The session (and its UDP ports) go with `self`.
+    }
+
+    /// Answers the requests and takes the interleaved frames that were read, while the
+    /// answers fit ([`Self::read_limit`]); `Some` ends the connection.
+    async fn process(&mut self) -> Option<Ended> {
+        while !self.close_after_flush && self.out.len() < self.read_limit() {
+            match self.reader.next_item() {
+                Ok(Some(Item::Request(req))) => {
+                    if let Err(why) = self.request(req).await {
+                        return Some(Ended::Gone(why));
+                    }
+                    if self.shared.cancel.is_cancelled() {
+                        return Some(Ended::Shutdown);
+                    }
+                    if self.out.len() > MAX_PENDING {
+                        if self.playing().is_some() {
+                            return Some(Ended::Closed.slow(self.playing()));
+                        }
+                        return Some(Ended::Gone("too many answers waiting"));
+                    }
+                }
+                Ok(Some(Item::Frame(channel, data))) => {
+                    if self.rtcp_in(channel, &data) {
+                        return Some(Ended::Gone("RTCP BYE"));
+                    }
+                }
+                Ok(Some(Item::Response(_))) => {}
+                Ok(None) => break,
+                Err(e) => {
+                    self.reply(Reply::new(400, None));
+                    self.close_after_flush = true;
+                    tracing::debug!("RTSP client {}: {e}", self.peer);
+                }
+            }
+        }
+        if self.close_after_flush {
+            // Whatever came after the last answer is never looked at.
+            self.reader = Reader::default();
+            if self.out.is_empty() {
+                return Some(Ended::Gone("closed after the answer"));
+            }
+        }
+        None
+    }
+
+    /// How much may wait for the socket before requests are no longer read.
+    fn read_limit(&self) -> usize {
+        if self.playing().is_some() && self.is_tcp_media() {
+            MAX_PENDING / 2
+        } else {
+            READ_PAUSE
+        }
+    }
+
+    /// The deadlines of the connection: admission, set-up and the session timeout.
+    fn timed_out(&self) -> bool {
+        let timeout = self.shared.session_timeout;
+        let age = self.accepted.elapsed();
+        (self.admission.is_none() && age >= ADMISSION_TIMEOUT.min(timeout))
+            || (self.session.is_none() && age >= timeout)
+            || self.last_request.elapsed() >= timeout
+    }
+
+    /// A playing, unpaused session whose media is all interleaved.
+    fn tcp_media_flowing(&self) -> bool {
+        self.playing().is_some()
+            && self.session.as_ref().is_some_and(|s| !s.player.paused)
+            && self.is_tcp_media()
+    }
+
+    /// Whether the description of the stream changed since it was last looked at in a way
+    /// that breaks the set-up tracks.
+    fn desc_moved(&mut self) -> bool {
+        let Some(a) = &mut self.admission else {
+            return false;
+        };
+        if !a.target.desc.has_changed().unwrap_or(false) {
+            return false;
+        }
+        let desc = a.target.desc.borrow_and_update().clone();
+        self.tracks_changed(desc.as_deref())
+    }
+
+    /// Whether `desc` (the new description of the stream) breaks the set-up tracks; logs it.
+    fn tracks_changed(&self, desc: Option<&MediaDesc>) -> bool {
+        let (Some(desc), Some(s)) = (desc, &self.session) else {
+            return false;
+        };
+        let changed = s
+            .player
+            .tracks
+            .iter()
+            .any(|t| track_changed(&s.desc, desc, t.track));
+        if changed {
+            tracing::info!(
+                "RTSP client {}: the stream changed under its tracks, ending the session",
+                self.peer
+            );
+        }
+        changed
     }
 
     fn playing(&self) -> Option<&Playing> {
@@ -731,6 +864,16 @@ impl Conn {
     /// Answers one request; `Err` ends the connection.
     async fn request(&mut self, req: ServerRequest) -> Result<(), &'static str> {
         self.last_request = Instant::now();
+        self.requests = self.requests.saturating_add(1);
+        if self.admission.is_none() && self.requests > MAX_UNADMITTED_REQUESTS {
+            // Unanswered; the answers before it still go out.
+            tracing::debug!(
+                "RTSP client {}: too many requests before the admission",
+                self.peer
+            );
+            self.close_after_flush = true;
+            return Ok(());
+        }
         let cseq = req.cseq.clone();
         let cseq = cseq.as_deref();
         if let Some(s) = &self.session
@@ -876,7 +1019,15 @@ impl Conn {
                 .query
                 .push(("password".into(), percent_encode(&c.password)));
         }
-        let decision = self.shared.gate.decide(&request).await;
+        let decision = tokio::select! {
+            () = self.shared.cancel.cancelled() => {
+                return Err(Refusal {
+                    status: 503,
+                    challenge: false,
+                });
+            }
+            d = self.shared.gate.decide(&request) => d,
+        };
         if !decision.allow {
             let reason = decision.reason.as_deref().unwrap_or("access denied");
             let challenge = decision.deny == DenyKind::Unauthorized;
@@ -1006,9 +1157,9 @@ impl Conn {
             .iter()
             .flat_map(|s| s.player.tracks.iter())
             .filter(|t| t.track != track)
-            .filter_map(|t| match t.transport {
-                Transport::Tcp { rtp, .. } => Some(rtp),
-                Transport::Udp(_) => None,
+            .flat_map(|t| match t.transport {
+                Transport::Tcp { rtp, rtcp } => vec![rtp, rtcp],
+                Transport::Udp(_) => Vec::new(),
             })
             .collect();
         let Some((transport, answer)) = self.choose_transport(&specs, &used) else {
@@ -1059,16 +1210,7 @@ impl Conn {
             }
             match spec.lower {
                 Lower::Tcp => {
-                    let (rtp, rtcp) = match spec.interleaved {
-                        Some((a, b)) if !used_channels.contains(&a) => (a, b),
-                        _ => {
-                            let mut ch = 0u8;
-                            while used_channels.contains(&ch) {
-                                ch = ch.checked_add(2)?;
-                            }
-                            (ch, ch.checked_add(1)?)
-                        }
-                    };
+                    let (rtp, rtcp) = interleaved_pair(spec.interleaved, used_channels)?;
                     return Some((
                         Transport::Tcp { rtp, rtcp },
                         format!("RTP/AVP/TCP;unicast;interleaved={rtp}-{rtcp}"),
@@ -1085,9 +1227,12 @@ impl Conn {
                     if client_rtp == 0 {
                         continue;
                     }
-                    let Some((rtp, rtcp, lease)) = self.shared.ports.lease(self.local.ip()) else {
+                    let net = network_of(self.peer.ip());
+                    let Some((rtp, rtcp, lease)) = self.shared.ports.lease(self.local.ip(), net)
+                    else {
                         tracing::warn!(
-                            "RTSP client {}: no free UDP port pair in the pool",
+                            "RTSP client {}: no free UDP port pair in the pool (or its network \
+                             holds its share)",
                             self.peer
                         );
                         continue;
@@ -1155,14 +1300,17 @@ impl Conn {
                 .to_owned(),
                 reply: reply_tx,
             };
-            let attached = match tokio::time::timeout(ATTACH_TIMEOUT, async {
+            let wait = tokio::time::timeout(ATTACH_TIMEOUT, async {
                 a.target.attach.send(request).await.ok()?;
                 reply_rx.await.ok()
-            })
-            .await
-            {
-                Ok(Some(r)) => r,
-                _ => Err(AttachError::Unavailable),
+            });
+            let attached = tokio::select! {
+                // The server stops: the connection ends right after this answer.
+                () = self.shared.cancel.cancelled() => Err(AttachError::Unavailable),
+                r = wait => match r {
+                    Ok(Some(r)) => r,
+                    _ => Err(AttachError::Unavailable),
+                },
             };
             let attached = match attached {
                 Ok(a) => a,
@@ -1221,6 +1369,58 @@ impl Ended {
             tracing::warn!(session = %p.session.id(), "RTSP player too slow, disconnecting");
         }
         self
+    }
+}
+
+/// The next description of the admitted stream (pending without an admission, or once the
+/// output went away).
+async fn desc_changed(admission: &mut Option<Admission>) -> Option<Arc<MediaDesc>> {
+    let Some(a) = admission.as_mut() else {
+        return std::future::pending().await;
+    };
+    if a.target.desc.changed().await.is_err() {
+        return std::future::pending().await;
+    }
+    a.target.desc.borrow().clone()
+}
+
+/// Whether track `id`, set up from `old`, is something else in `new`: the video gone or of
+/// another codec; an audio track gone, at another place in the PMT, or with another codec,
+/// sampling rate, channel count or AudioSpecificConfig. A track `new` does not describe yet
+/// (its first frame is still to come) has not changed.
+fn track_changed(old: &MediaDesc, new: &MediaDesc, id: u8) -> bool {
+    if id == 0 {
+        return !new.has_video
+            || matches!((&old.video, &new.video), (Some(o), Some(n)) if o.codec != n.codec);
+    }
+    let n = usize::from(id) - 1;
+    if n >= new.audio.len() || old.audio_slots.get(n) != new.audio_slots.get(n) {
+        return true;
+    }
+    matches!(
+        (old.audio.get(n), new.audio.get(n)),
+        (Some(Some(before)), Some(Some(now))) if before != now
+    )
+}
+
+/// The interleaved channels for a track: the pair the client asked for when it is a pair
+/// `a`, `a + 1` that no other track uses (RTCP channels included), else the
+/// first free pair.
+fn interleaved_pair(requested: Option<(u8, u8)>, used: &[u8]) -> Option<(u8, u8)> {
+    let free = |a: u8, b: u8| !used.contains(&a) && !used.contains(&b);
+    if let Some((a, b)) = requested
+        && a.checked_add(1) == Some(b)
+        && free(a, b)
+    {
+        return Some((a, b));
+    }
+    let mut ch = 0u8;
+    loop {
+        let next = ch.checked_add(1)?;
+        if free(ch, next) {
+            return Some((ch, next));
+        }
+        ch = ch.checked_add(2)?;
     }
 }
 
@@ -1397,5 +1597,89 @@ mod tests {
         assert!(f.blocked(a, now));
         assert!(!f.blocked(a, now + FAILURE_WINDOW));
         assert!(!f.blocked("192.0.2.1".parse().unwrap(), now));
+    }
+
+    #[test]
+    fn a_full_strike_table_keeps_its_entries_and_counts_no_new_network() {
+        let f = Failures::with_capacity(2);
+        let now = Instant::now();
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        let c: IpAddr = "192.0.2.3".parse().unwrap();
+        for _ in 0..MAX_FAILURES {
+            f.fail(a, now);
+        }
+        f.fail(b, now);
+        assert!(f.blocked(a, now));
+        // No room for `c`: it is not counted, and `a` stays blocked.
+        for _ in 0..MAX_FAILURES {
+            assert!(!f.fail(c, now));
+        }
+        assert!(!f.blocked(c, now));
+        assert!(f.blocked(a, now));
+        // A tracked network still counts.
+        for _ in 1..MAX_FAILURES {
+            f.fail(b, now);
+        }
+        assert!(f.blocked(b, now));
+        // Expired entries make room.
+        let later = now + FAILURE_WINDOW;
+        f.fail(c, later);
+        assert_eq!(f.strikes.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn interleaved_channels_never_overlap() {
+        assert_eq!(interleaved_pair(Some((0, 1)), &[]), Some((0, 1)));
+        assert_eq!(interleaved_pair(Some((4, 5)), &[0, 1]), Some((4, 5)));
+        assert_eq!(interleaved_pair(None, &[0, 1]), Some((2, 3)));
+        // The RTCP channel of another track, or not a pair `a`, `a + 1`: a free pair.
+        assert_eq!(interleaved_pair(Some((1, 2)), &[0, 1]), Some((2, 3)));
+        assert_eq!(interleaved_pair(Some((2, 2)), &[0, 1]), Some((2, 3)));
+        assert_eq!(interleaved_pair(Some((6, 9)), &[]), Some((0, 1)));
+        assert_eq!(interleaved_pair(Some((255, 0)), &[]), Some((0, 1)));
+        // An odd pair that is free is taken as asked.
+        assert_eq!(interleaved_pair(Some((3, 4)), &[0, 1]), Some((3, 4)));
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(interleaved_pair(None, &all), None);
+    }
+
+    #[test]
+    fn changes_under_a_set_up_track() {
+        let old = desc();
+        assert!(!track_changed(&old, &old, 0));
+        assert!(!track_changed(&old, &old, 1));
+        // New parameter sets of the same codec are carried in band.
+        let mut d = desc();
+        d.video.as_mut().unwrap().sps = vec![vec![0x67, 0x4d]];
+        assert!(!track_changed(&old, &d, 0));
+        d.video.as_mut().unwrap().codec = VideoCodec::H265;
+        assert!(track_changed(&old, &d, 0));
+        let mut d = desc();
+        d.has_video = false;
+        d.video = None;
+        assert!(track_changed(&old, &d, 0));
+        assert!(!track_changed(&old, &d, 1));
+        // Other AAC parameters (a backup with 44.1 kHz).
+        let mut d = desc();
+        d.audio[0].as_mut().unwrap().rate = 44_100;
+        assert!(track_changed(&old, &d, 1));
+        assert!(!track_changed(&old, &d, 2));
+        let mut d = desc();
+        d.audio[1].as_mut().unwrap().channels = 6;
+        assert!(track_changed(&old, &d, 2));
+        let mut d = desc();
+        d.audio[0].as_mut().unwrap().codec = AudioCodec::Opus;
+        assert!(track_changed(&old, &d, 1));
+        // A renumbered PMT: the track sits elsewhere (its frames are still to come).
+        let mut d = desc();
+        d.audio = vec![None, None];
+        assert!(!track_changed(&old, &d, 1), "not described yet");
+        d.audio_slots[0].index = 1;
+        assert!(track_changed(&old, &d, 1));
+        let mut d = desc();
+        d.audio.pop();
+        d.audio_slots.pop();
+        assert!(track_changed(&old, &d, 2));
     }
 }

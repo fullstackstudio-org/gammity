@@ -13,7 +13,7 @@
 //! - **Pause** stops sending; a resumed player starts again at the next keyframe, with the
 //!   same RTP timeline.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
@@ -55,70 +55,101 @@ impl Payload {
 pub(crate) struct PortLease {
     pool: Arc<PortPool>,
     port: u16,
+    /// The client network that holds it.
+    net: IpAddr,
 }
 
 impl Drop for PortLease {
     fn drop(&mut self) {
-        self.pool
-            .used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.port);
+        let mut state = self.pool.lock();
+        state.used.remove(&self.port);
+        if let Some(n) = state.per_net.get_mut(&self.net) {
+            *n -= 1;
+            if *n == 0 {
+                state.per_net.remove(&self.net);
+            }
+        }
     }
 }
 
+#[derive(Debug, Default)]
+struct PoolState {
+    next: u16,
+    used: HashSet<u16>,
+    /// Pairs leased per client network.
+    per_net: HashMap<IpAddr, usize>,
+}
+
 /// The even/odd UDP port pairs RTP over UDP is sent from (`rtsp.udp_port_min` to
-/// `rtsp.udp_port_max`).
+/// `rtsp.udp_port_max`). One client network holds at most an eighth of the pairs (at least
+/// [`MIN_LEASES_PER_NET`]), so a few clients cannot take the whole pool.
 #[derive(Debug)]
 pub(crate) struct PortPool {
     min: u16,
     max: u16,
-    next: Mutex<u16>,
-    used: Mutex<HashSet<u16>>,
+    per_net_max: usize,
+    state: Mutex<PoolState>,
 }
+
+/// Pairs a client network may always lease, however small the pool.
+pub(crate) const MIN_LEASES_PER_NET: usize = 4;
 
 impl PortPool {
     pub(crate) fn new(min: u16, max: u16) -> Arc<Self> {
         let min = min.saturating_add(min % 2);
+        let pairs = if max > min {
+            usize::from(max - min).div_ceil(2)
+        } else {
+            0
+        };
         Arc::new(Self {
             min,
             max,
-            next: Mutex::new(min),
-            used: Mutex::new(HashSet::new()),
+            per_net_max: (pairs / 8).max(MIN_LEASES_PER_NET),
+            state: Mutex::new(PoolState {
+                next: min,
+                ..PoolState::default()
+            }),
         })
     }
 
-    /// Binds the next free pair on `ip`: the RTP socket on an even port, RTCP on the next.
-    pub(crate) fn lease(self: &Arc<Self>, ip: IpAddr) -> Option<(UdpSocket, UdpSocket, PortLease)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Binds the next free pair on `ip` for a client of network `net`: the RTP socket on an
+    /// even port, RTCP on the next. `None` when the pool is used up, or `net` holds its share.
+    pub(crate) fn lease(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        net: IpAddr,
+    ) -> Option<(UdpSocket, UdpSocket, PortLease)> {
         if self.max <= self.min {
             return None;
         }
         let pairs = usize::from(self.max - self.min).div_ceil(2);
         for _ in 0..pairs {
             let port = {
-                let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-                let port = *next;
-                *next = if port.saturating_add(3) > self.max {
+                let mut state = self.lock();
+                if state.per_net.get(&net).copied().unwrap_or(0) >= self.per_net_max {
+                    return None;
+                }
+                let port = state.next;
+                state.next = if port.saturating_add(3) > self.max {
                     self.min
                 } else {
                     port + 2
                 };
+                if port.checked_add(1).is_none_or(|p| p > self.max) || !state.used.insert(port) {
+                    continue;
+                }
+                *state.per_net.entry(net).or_insert(0) += 1;
                 port
             };
-            if port.checked_add(1).is_none_or(|p| p > self.max) {
-                continue;
-            }
-            if !self
-                .used
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(port)
-            {
-                continue;
-            }
             let lease = PortLease {
                 pool: Arc::clone(self),
                 port,
+                net,
             };
             if let (Ok(rtp), Ok(rtcp)) = (bind(ip, port), bind(ip, port + 1)) {
                 return Some((rtp, rtcp, lease));
@@ -482,7 +513,7 @@ mod tests {
         // Find a free even range first (ports in use by others are skipped anyway).
         let pool = PortPool::new(41_001, 41_011);
         let ip: IpAddr = "127.0.0.1".parse().unwrap();
-        let (a, b, lease) = pool.lease(ip).unwrap();
+        let (a, b, lease) = pool.lease(ip, ip).unwrap();
         let (pa, pb) = (
             a.local_addr().unwrap().port(),
             b.local_addr().unwrap().port(),
@@ -491,12 +522,34 @@ mod tests {
         assert_eq!(pb, pa + 1);
         assert_eq!(lease.port, pa);
         let mut held = vec![(a, b, lease)];
-        while let Some(more) = pool.lease(ip) {
+        // Five pairs; one network may hold four of them, another the rest.
+        while let Some(more) = pool.lease(ip, ip) {
             held.push(more);
-            assert!(held.len() <= 5, "the pool has five pairs");
         }
-        held.pop();
-        assert!(pool.lease(ip).is_some(), "a returned pair is leased again");
-        assert!(PortPool::new(5000, 5000).lease(ip).is_none());
+        assert_eq!(held.len(), MIN_LEASES_PER_NET);
+        let other: IpAddr = "192.0.2.7".parse().unwrap();
+        held.push(pool.lease(ip, other).expect("the fifth pair"));
+        assert!(pool.lease(ip, other).is_none(), "the pool has five pairs");
+        held.remove(0);
+        assert!(
+            pool.lease(ip, ip).is_some(),
+            "a returned pair is leased again"
+        );
+        assert!(PortPool::new(5000, 5000).lease(ip, ip).is_none());
+    }
+
+    #[tokio::test]
+    async fn one_network_holds_at_most_an_eighth_of_a_large_pool() {
+        let pool = PortPool::new(41_100, 41_163);
+        assert_eq!(pool.per_net_max, 4);
+        let pool = PortPool::new(41_100, 41_227);
+        assert_eq!(pool.per_net_max, 8);
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let held: Vec<_> = std::iter::from_fn(|| pool.lease(ip, ip))
+            .take(100)
+            .collect();
+        assert_eq!(held.len(), 8);
+        drop(held);
+        assert!(pool.lock().per_net.is_empty() && pool.lock().used.is_empty());
     }
 }

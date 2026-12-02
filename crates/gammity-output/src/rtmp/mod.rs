@@ -135,9 +135,15 @@ impl RtmpOutputFactory {
     /// Validates the output configuration and builds the factory. A listener output also
     /// needs [`RtmpOutputFactory::with_play`].
     pub fn new(stream_id: &str, cfg: &RtmpOutput) -> Result<Self, OutputBuildError> {
+        // An output bound to a rendition of a stream transcoded inline runs on the part
+        // (`tv~sd`, AD-75); its default play name is the stream the operator configured, as
+        // validation counts it, so no internal id reaches a URL.
+        let play_name = cfg
+            .play_name(gammity_config::inline::owner_id(stream_id))
+            .to_owned();
         let url = match cfg.mode {
             RtmpOutputMode::Listener => {
-                let name = cfg.play_name(stream_id);
+                let name = play_name.as_str();
                 if name.is_empty() || name.contains(['/', '?', '&']) {
                     return Err(OutputBuildError::Invalid(format!(
                         "invalid RTMP play name {name:?}"
@@ -170,7 +176,7 @@ impl RtmpOutputFactory {
         Ok(Self {
             cfg: cfg.clone(),
             url,
-            play_name: cfg.play_name(stream_id).to_owned(),
+            play_name,
             play: None,
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
@@ -617,4 +623,34 @@ fn count(stats: &RtmpOutputStats, conv: &Converter, seen: (u64, u64, u64)) -> (u
     stats.audio_frames.add(now.1 - seen.1);
     stats.sequence_headers.add(now.2 - seen.2);
     now
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn listener(extra: &serde_json::Value) -> RtmpOutput {
+        let mut v = serde_json::json!({ "id": "p", "mode": "listener" });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_listener_on_a_rendition_plays_under_the_stream_id() {
+        // An output bound to rendition `sd` of the inline stream `tv` runs on the part
+        // `tv~sd` (AD-75); validation and the dashboard name it `tv`, so must the server.
+        let f = RtmpOutputFactory::new("tv~sd", &listener(&serde_json::json!({}))).unwrap();
+        assert_eq!(f.play_name, "tv");
+        let f = RtmpOutputFactory::new("news", &listener(&serde_json::json!({}))).unwrap();
+        assert_eq!(f.play_name, "news");
+        let named = listener(&serde_json::json!({ "name": "hd" }));
+        assert_eq!(
+            RtmpOutputFactory::new("tv~sd", &named).unwrap().play_name,
+            "hd"
+        );
+    }
 }

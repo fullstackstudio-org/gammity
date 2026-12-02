@@ -102,8 +102,8 @@ ffmpeg -rtsp_transport udp -i 'rtsp://gammity.example:8554/news' -c copy news.ts
 | `listeners[]` | none (server off) | `bind` (address and port, for example `0.0.0.0:8554`; 554 is the standard port and needs privileges) and optional `tls` (`cert`, `key`: the listener speaks RTSPS; certificates are reloaded when the files change). |
 | `max_connections` | 256 | Connections at the same time over all listeners. |
 | `max_connections_per_ip` | 16 | Connections at the same time from one IPv4 address or IPv6 /64. |
-| `udp_port_min`, `udp_port_max` | 30000, 30999 | The UDP ports RTP over UDP is sent from: one even/odd pair per track of a player that asks for UDP. Open them in the firewall for UDP players. |
-| `session_timeout_s` | 60 | A session without a request or an RTCP report from the player for this long ends. |
+| `udp_port_min`, `udp_port_max` | 30000, 30999 | The UDP ports RTP over UDP is sent from: one even/odd pair per track of a player that asks for UDP. One IPv4 address or IPv6 /64 holds at most an eighth of the pairs (at least 4). Open them in the firewall for UDP players. |
+| `session_timeout_s` | 60 | A session without a request or an RTCP report from the player for this long ends (a playing player with interleaved media also stays alive while its connection takes the media). |
 
 A change of the `rtsp` section restarts only the RTSP server: its players reconnect, streams keep running.
 
@@ -137,12 +137,17 @@ A change of the `rtsp` section restarts only the RTSP server: its players reconn
   those languages; for example `?tracks=v1a2` or `?tracks=v1&alang=nld`. Only the named tracks RTSP can carry are
   described; a selection that names none (`t1`, `v2`, an AC-3 stream) gets `404`, a malformed one `400`, never every
   track. Without a selection a player gets the video and the first audio track RTSP can carry.
-- Transport: RTP interleaved in the RTSP connection (`RTP/AVP/TCP`), or RTP over UDP (`RTP/AVP`, the player's
-  `client_port`) from a port pair of the pool. UDP goes only to the address of the RTSP connection (a `destination`
+- Transport: RTP interleaved in the RTSP connection (`RTP/AVP/TCP`; the `interleaved=a-b` the player asks for when it
+  is a pair `a`, `a+1` no other track uses, RTCP channels included, else the first free pair), or RTP over UDP
+  (`RTP/AVP`, the player's `client_port`) from a port pair of the pool. UDP goes only to the address of the RTSP connection (a `destination`
   in the request is ignored); multicast is refused (`461`). A TLS connection takes only interleaved transport.
 - Every player starts at the next video keyframe (at the first audio frame for a stream without video); a keyframe
   that does not carry its parameter sets gets them in front. RTP time stamps follow the presentation times of the
   stream, so audio and video stay in sync; RTCP sender reports (with NTP time and an SDES `CNAME`) go out every 5 s.
+- When a set-up track changes under a playing player (the video codec, or an audio track's codec, sampling rate,
+  channels, AudioSpecificConfig or place in the PMT; for example a failover to a backup with other AAC parameters, or
+  a renumbered PMT), the session ends with the reason `stream_stopped` so the player describes the stream again.
+  New parameter sets of the same video codec travel in band and change nothing.
 
 ### Access
 
@@ -172,14 +177,26 @@ queue in gammity is full, its TCP connection took nothing for 5 s, or more than 
 ### Playback limits and safety
 
 Requests are read with the same limits as the RTSP input (16 KiB heads, 64 header lines, 64 KiB bodies); a request
-that breaks them gets `400` and the connection ends. URIs longer than 2 KiB, more than 32 query parameters or 8
-transport specs are not looked at. A connection that sets nothing up for `session_timeout_s` is closed.
+that breaks them gets `400`, nothing after it is read and the connection ends (as after `TEARDOWN`). URIs longer than
+2 KiB, more than 32 query parameters or 8 transport specs are not looked at. Requests are only read while less than
+64 KiB of answers wait for the client (2 MiB of answers and media for a playing player with interleaved media), so a
+client that pipelines requests and reads nothing holds a bounded buffer and is closed once its connection takes
+nothing for 5 s.
+
+A connection must pass the admission (a successful `DESCRIBE` or `SETUP`) within 30 s of its accept (or
+`session_timeout_s` when that is shorter) and within 32 requests, and must set a session up within
+`session_timeout_s` of its accept; keepalives (`OPTIONS`, `GET_PARAMETER`) do not extend these deadlines, so idle
+connections cannot hold the connection slots. Waits for the access backend and for the output end when the server
+stops.
 
 ### Testing playback
 
 `cargo test -p gammity-output --test rtsp` plays the fixtures through the server with a test client built on
 `gammity-rtsp`: TCP and UDP, Basic and token credentials, Opus and H.265 descriptions, `tracks`/`alang`, an output on
-a rendition, an unsupported stream and a slow consumer. On Linux, `ffprobe -rtsp_transport tcp rtsp://127.0.0.1:8554/<name>` (and `udp`) shows H.264 and AAC,
+a rendition, an unsupported stream and a slow consumer; the limits (pipelining without reading, garbage after a
+parse error, `TEARDOWN`, admission deadline and request cap, connection limits, failure backoff), session timeouts
+with and without RTCP, `PAUSE`/`PLAY`, the UDP port pool, `459` for a second path, redacted query secrets and a
+changed audio track. On Linux, `ffprobe -rtsp_transport tcp rtsp://127.0.0.1:8554/<name>` (and `udp`) shows H.264 and AAC,
 and `ffmpeg -rtsp_transport tcp -i rtsp://127.0.0.1:8554/<name> -t 30 -c copy out.ts` records without errors. `scripts/rtsp-e2e.sh`
 (Linux, ffmpeg with libx264) runs all of that against a real `gammity run` with a generated source: TCP and UDP,
 `tracks`/`alang`, token and Basic access, an output on a rendition of a stream transcoded inline (session list and
