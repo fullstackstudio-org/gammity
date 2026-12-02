@@ -94,6 +94,9 @@ pub fn merge(providers: Vec<(ProviderFacts, ProviderStreams)>, q: &str) -> Sourc
                 .map(|c| c.streams)
                 .unwrap_or_default()
                 .into_iter()
+                // The parts of streams that are transcoded inline (AD-75) are in a node's
+                // catalogue for the stage pulls of the cluster, not to be picked as a source.
+                .filter(|e| gammity_config::inline::split_part(&e.id).is_none())
                 .map(|e| SourceEntry {
                     stream: e.id,
                     name: Some(e.name).filter(|n| !n.is_empty()),

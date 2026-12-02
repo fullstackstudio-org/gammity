@@ -55,11 +55,14 @@ pub(crate) struct Candidate<'a> {
     pub path: String,
 }
 
-/// The streams that have an output for the playlist, in config order.
+/// The streams that have an output for the playlist, in config order. `hidden` says which
+/// streams are never listed (the parts of streams that are transcoded inline: the ladder
+/// copies of a rendition are reached through the stream's own master playlist).
 pub(crate) fn candidates<'a>(
     config: &'a Config,
     preferred: Kind,
     include_disabled: bool,
+    hidden: &dyn Fn(&str) -> bool,
 ) -> Vec<Candidate<'a>> {
     let pick = |s: &'a Stream, kind: Kind| -> Option<Candidate<'a>> {
         s.outputs.iter().filter(|o| o.enabled()).find_map(|o| {
@@ -90,6 +93,7 @@ pub(crate) fn candidates<'a>(
         .streams
         .iter()
         .filter(|s| s.enabled || include_disabled)
+        .filter(|s| !hidden(&s.id))
         .filter_map(|s| pick(s, preferred).or_else(|| pick(s, other)))
         .take(MAX_ENTRIES)
         .collect()
@@ -235,7 +239,8 @@ pub(crate) async fn serve(
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return r;
     }
-    let config = api.config().effective();
+    let facade = crate::inline_facade::Facade::of(api);
+    let config = facade.config();
     let settings = &config.http.playlist;
     let pairs = query_pairs(uri.query());
     let preferred = match pairs
@@ -265,7 +270,9 @@ pub(crate) async fn serve(
         .find(|(k, _)| k == "token")
         .map(|(_, v)| v.clone());
 
-    let all = candidates(&config, preferred, settings.include_disabled);
+    let all = candidates(config, preferred, settings.include_disabled, &|id| {
+        facade.is_hidden(id)
+    });
     // The raw decider: no demand hook, so a playlist never wakes an on-demand stream.
     let decider = api.runtime().session_registry().access().decider();
     let mut allowed: Vec<bool> = Vec::with_capacity(all.len());
@@ -352,7 +359,7 @@ mod tests {
     #[test]
     fn candidates_prefer_the_asked_output_and_fall_back_to_the_other() {
         let c = parse(&[A, B, OFF, NONE]);
-        let hls = candidates(&c, Kind::Hls, false);
+        let hls = candidates(&c, Kind::Hls, false, &|_| false);
         let ids: Vec<(&str, Kind, &str)> = hls
             .iter()
             .map(|e| (e.stream.id.as_str(), e.kind, e.path.as_str()))
@@ -365,7 +372,7 @@ mod tests {
             ],
             "disabled streams and streams without HLS or TS output are left out"
         );
-        let ts = candidates(&c, Kind::Ts, true);
+        let ts = candidates(&c, Kind::Ts, true, &|_| false);
         assert_eq!(ts[0].path, "/play/news");
         assert_eq!(ts.len(), 3, "the disabled stream is included on request");
     }
@@ -374,7 +381,7 @@ mod tests {
     fn extinf_lines_carry_the_attributes() {
         let c = parse(&[A, B]);
         let text = render(
-            &candidates(&c, Kind::Ts, false),
+            &candidates(&c, Kind::Ts, false, &|_| false),
             "https://tv.example.net",
             "?token=ab",
         );
@@ -401,7 +408,7 @@ mod tests {
     fn a_playlist_without_dvr_is_unchanged() {
         let c = parse(&[A, B]);
         let text = render(
-            &candidates(&c, Kind::Hls, false),
+            &candidates(&c, Kind::Hls, false, &|_| false),
             "https://tv.example.net",
             "",
         );
@@ -420,7 +427,7 @@ mod tests {
     fn dvr_streams_carry_the_catch_up_attributes() {
         let c = parse(&[A, DVR, DVR_SIZE]);
         let text = render(
-            &candidates(&c, Kind::Ts, false),
+            &candidates(&c, Kind::Ts, false, &|_| false),
             "https://tv.example.net",
             "?token=ab",
         );
@@ -435,7 +442,7 @@ mod tests {
              https://tv.example.net/play/sized?token=ab\n"
         );
         // Relative URLs and no token.
-        let text = render(&candidates(&c, Kind::Ts, false)[1..2], "", "");
+        let text = render(&candidates(&c, Kind::Ts, false, &|_| false)[1..2], "", "");
         assert!(
             text.contains("catchup-source=\"/dvr/film/index-${start}-${duration}.m3u8\""),
             "{text}"

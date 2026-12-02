@@ -44,12 +44,25 @@ pub fn build(
     base: &Revision,
     validation: ValidationResult,
 ) -> ChangePlan {
+    // The runtime applies the lowered config (AD-75); callers pass effective configs, which
+    // are lowered already, and file configs are lowered here.
+    let lowered = lower_pair(before, after);
+    let (before, after) = match &lowered {
+        Some((b, a)) => (&**b, &**a),
+        None => (before, after),
+    };
     let diff = gammity_config::diff(before, after);
     let mut items = Vec::new();
     let ctx = Ctx { before, after };
+    let inline = InlinePlan::new(before, after, &diff);
     for d in diff.changed_streams() {
-        if let Some(item) = ctx.stream_item(d) {
-            items.push(item);
+        if inline.parent_of(&d.id).is_none() {
+            items.extend(ctx.stream_item(d));
+        }
+    }
+    for parent in &inline.parents {
+        if let Some(folded) = inline.fold(parent) {
+            items.extend(ctx.inline_item(parent, &folded));
         }
     }
     for d in diff.changed_multiplexes() {
@@ -59,7 +72,12 @@ pub fn build(
         items.push(ctx.adapter_item(&d.id, d.change));
     }
     for s in &diff.sections {
-        if let Some(item) = ctx.section_item(s) {
+        // A changed transcoder of a stream that is transcoded inline is an item of that stream.
+        let s = inline.without_inline_fields(s);
+        if s.fields.is_empty() && s.section == gammity_config::diff::Section::Transcoders {
+            continue;
+        }
+        if let Some(item) = ctx.section_item(&s) {
             items.push(item);
         }
     }
@@ -538,6 +556,81 @@ impl Ctx<'_> {
             (Some(o), Some(n)) => o != n,
             _ => true,
         }
+    }
+
+    /// The item of a stream that is transcoded inline before or after the change: the
+    /// effect of its lowered parts, reported on the stream with a label per part (AD-75).
+    fn inline_item(&self, parent: &str, folded: &Folded) -> Option<PlanItem> {
+        if folded.change == StreamChange::Unchanged {
+            if !folded.transcoder {
+                return None;
+            }
+            return Some(PlanItem {
+                kind: PlanItemKind::Stream,
+                id: parent.to_owned(),
+                action: "restart_transcoder".to_owned(),
+                severity: PlanSeverity::Local,
+                description: format!(
+                    "Restarts the transcoder worker of stream `{parent}` only: its inputs keep \
+                     running and viewers stay connected, with a gap until the worker delivers \
+                     again."
+                ),
+                interrupts: true,
+                affected_streams: Vec::new(),
+                affected_multiplexes: Vec::new(),
+                fields: vec![format!("streams[{parent}].transcode")],
+            });
+        }
+        // The item of the part with the largest change, told of the stream.
+        let rep = folded.representative.as_str();
+        let mut item = self.stream_item(&StreamDiff {
+            id: rep.to_owned(),
+            change: folded.change,
+        })?;
+        item.id = parent.to_owned();
+        item.action = folded.change.as_str().to_owned();
+        item.description = item
+            .description
+            .replace(&format!("`{rep}`"), &format!("`{parent}`"));
+        let mut fields: Vec<String> = Vec::new();
+        for (part, _) in &folded.changed {
+            let o = enabled_stream(self.before, part);
+            let n = enabled_stream(self.after, part);
+            let prefix = format!("streams[{part}]");
+            let changed = match (o, n) {
+                (Some(o), Some(n)) => changed_fields(&prefix, &json(o), &json(n)),
+                _ => vec![prefix.clone()],
+            };
+            for f in changed {
+                let f = f.replacen(&prefix, &format!("streams[{parent}]"), 1);
+                if !fields.contains(&f) {
+                    fields.push(f);
+                }
+            }
+        }
+        if folded.transcoder {
+            fields.push(format!("streams[{parent}].transcode"));
+        }
+        item.fields = fields;
+        item.affected_streams = sorted(
+            item.affected_streams
+                .iter()
+                .map(|id| gammity_config::inline::owner_id(id).to_owned())
+                .filter(|id| id != parent)
+                .collect::<BTreeSet<_>>(),
+        );
+        let mut notes = folded.notes.clone();
+        if folded.transcoder {
+            notes.push("the transcoder worker restarts".to_owned());
+        }
+        if !notes.is_empty() {
+            item.description = format!(
+                "{} Transcoding: {}.",
+                item.description.trim_end(),
+                notes.join("; ")
+            );
+        }
+        Some(item)
     }
 
     fn stream_item(&self, d: &StreamDiff) -> Option<PlanItem> {
@@ -1245,6 +1338,161 @@ impl Ctx<'_> {
 }
 
 /// "stream `a`", "multiplex `m`", ... for the local summary.
+/// What a change does to the lowered parts of one stream that is transcoded inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Folded {
+    /// The largest change of the stream's parts (a part that appears or goes counts as a
+    /// restart of the stream, unless the stream itself appears or goes).
+    change: StreamChange,
+    /// The part whose change is the largest (the stream itself when it is among them).
+    representative: String,
+    /// The parts that change, with their change.
+    changed: Vec<(String, StreamChange)>,
+    /// Whether the transcoder worker restarts.
+    transcoder: bool,
+    /// What happens to each part other than the stream itself, in operator words.
+    notes: Vec<String>,
+}
+
+/// `before` and `after` lowered, when either is a file config that transcodes inline.
+fn lower_pair(
+    before: &Config,
+    after: &Config,
+) -> Option<(std::sync::Arc<Config>, std::sync::Arc<Config>)> {
+    let has_inline = |c: &Config| c.streams.iter().any(|s| s.transcode.is_some());
+    if !has_inline(before) && !has_inline(after) {
+        return None;
+    }
+    let lower = |c: &Config| gammity_config::inline::lower(&std::sync::Arc::new(c.clone())).config;
+    Some((lower(before), lower(after)))
+}
+
+/// The lowered parts of the streams that are transcoded inline before or after a change
+/// (AD-75). Plans are computed on lowered configs (what the runtime applies), whose parts carry
+/// internal ids (`tv~source`, `tv~sd`, transcoder `tv~transcode`); they are folded into one item
+/// of the stream. Internal ids are built from validated ids and the fixed separator only, so
+/// the parent of an id is exact without the inline map of the effective config.
+struct InlinePlan<'a> {
+    /// The streams with parts, in the order of the new config, then of the old.
+    parents: Vec<String>,
+    diff: &'a gammity_config::ConfigDiff,
+}
+
+impl<'a> InlinePlan<'a> {
+    fn new(before: &Config, after: &Config, diff: &'a gammity_config::ConfigDiff) -> Self {
+        let mut parents: Vec<String> = Vec::new();
+        let ids = after
+            .streams
+            .iter()
+            .map(|s| s.id.as_str())
+            .chain(after.transcoders.iter().map(|t| t.id.as_str()))
+            .chain(before.streams.iter().map(|s| s.id.as_str()))
+            .chain(before.transcoders.iter().map(|t| t.id.as_str()));
+        for id in ids {
+            if let Some((parent, _)) = gammity_config::inline::split_part(id)
+                && !parents.iter().any(|p| p == parent)
+            {
+                parents.push(parent.to_owned());
+            }
+        }
+        Self { parents, diff }
+    }
+
+    /// The stream with parts that lowered stream `id` belongs to (itself for the primary).
+    fn parent_of<'i>(&self, id: &'i str) -> Option<&'i str> {
+        let parent = gammity_config::inline::owner_id(id);
+        self.parents.iter().any(|p| p == parent).then_some(parent)
+    }
+
+    /// `s` without the fields of the transcoders of streams with parts.
+    fn without_inline_fields(&self, s: &SectionDiff) -> SectionDiff {
+        let mut s = s.clone();
+        if s.section == gammity_config::diff::Section::Transcoders {
+            s.fields.retain(|f| {
+                !self
+                    .parents
+                    .iter()
+                    .any(|p| *f == format!("streams[{p}].transcode"))
+            });
+        }
+        s
+    }
+
+    /// The effect on the parts of stream `parent`; `None` when nothing of it changes.
+    fn fold(&self, parent: &str) -> Option<Folded> {
+        let rank = |c: StreamChange| match c {
+            StreamChange::Unchanged => 0,
+            StreamChange::UpdateMeta => 1,
+            StreamChange::ReconcileOutputs => 2,
+            StreamChange::Restart => 3,
+            StreamChange::Add | StreamChange::Remove => 4,
+        };
+        let changed: Vec<(String, StreamChange)> = self
+            .diff
+            .changed_streams()
+            .filter(|d| self.parent_of(&d.id) == Some(parent))
+            .map(|d| (d.id.clone(), d.change))
+            .collect();
+        let field = format!("streams[{parent}].transcode");
+        let transcoder = self.diff.sections.iter().any(|s| {
+            s.section == gammity_config::diff::Section::Transcoders && s.fields.contains(&field)
+        });
+        if changed.is_empty() && !transcoder {
+            return None;
+        }
+        // The stream itself appears or goes: that is the change. A part that appears or goes
+        // while the stream stays restarts the stream.
+        let own = changed.iter().find(|(id, _)| id == parent).map(|(_, c)| *c);
+        let (change, representative) = match own {
+            Some(c @ (StreamChange::Add | StreamChange::Remove)) => (c, parent.to_owned()),
+            _ => {
+                let mut best = (StreamChange::Unchanged, parent.to_owned());
+                for (id, c) in &changed {
+                    let c = match c {
+                        StreamChange::Add | StreamChange::Remove => StreamChange::Restart,
+                        other => *other,
+                    };
+                    if rank(c) > rank(best.0) || (rank(c) == rank(best.0) && id == parent) {
+                        best = (c, id.clone());
+                    }
+                }
+                best
+            }
+        };
+        let notes = changed
+            .iter()
+            .filter(|(id, _)| id != parent)
+            .map(|(id, c)| {
+                let what = match c {
+                    StreamChange::UpdateMeta => "updates while it runs",
+                    StreamChange::ReconcileOutputs => "reconciles its outputs",
+                    StreamChange::Restart => "restarts",
+                    StreamChange::Add => "starts",
+                    StreamChange::Remove => "stops",
+                    StreamChange::Unchanged => "stays",
+                };
+                format!("{} {what}", Self::label(id))
+            })
+            .collect();
+        Some(Folded {
+            change,
+            representative,
+            changed,
+            transcoder,
+            notes,
+        })
+    }
+
+    /// `the source part`, `rendition sd`.
+    fn label(id: &str) -> String {
+        match gammity_config::inline::split_part(id) {
+            Some((_, gammity_config::inline::SOURCE)) => "the source part".to_owned(),
+            Some((_, part)) => format!("rendition {part}"),
+            None => "the stream".to_owned(),
+        }
+    }
+}
+
 fn target(item: &PlanItem) -> String {
     let kind = match item.kind {
         PlanItemKind::Stream => "stream",
@@ -1405,6 +1653,73 @@ mod tests {
             .iter()
             .find(|i| i.kind == kind && i.id == id)
             .unwrap_or_else(|| panic!("no {kind:?} item {id}: {plan:#?}"))
+    }
+
+    fn transcoded(sd_kbps: u32) -> Value {
+        let mut s = file_stream("tv");
+        s["transcode"] = json!({ "renditions": [
+            { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": 2000 } },
+            { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": sd_kbps } }
+        ] });
+        s
+    }
+
+    #[test]
+    fn inline_streams_are_planned_as_their_parts_and_reported_as_one_stream() {
+        let ids = |p: &ChangePlan| p.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        // Only the transcoding changes: the worker restarts, nothing else.
+        let p = plan_of(&base(vec![transcoded(800)]), &base(vec![transcoded(900)]));
+        let i = item(&p, PlanItemKind::Stream, "tv");
+        assert_eq!(i.action, "restart_transcoder", "{p:#?}");
+        assert!(i.interrupts);
+        assert_eq!(i.fields, ["streams[tv].transcode"]);
+        assert_eq!(ids(&p), ["tv"], "{p:#?}");
+        // An input changes: the source part restarts, told of the stream.
+        let mut moved = transcoded(800);
+        moved["inputs"][0]["path"] = json!("/y.ts");
+        let p = plan_of(&base(vec![transcoded(800)]), &base(vec![moved]));
+        let i = item(&p, PlanItemKind::Stream, "tv");
+        assert_eq!(i.action, "restart", "{p:#?}");
+        assert!(
+            i.description.contains("the source part restarts"),
+            "{}",
+            i.description
+        );
+        assert!(
+            i.fields.iter().all(|f| f.starts_with("streams[tv]")),
+            "{:?}",
+            i.fields
+        );
+        assert!(p.items.iter().all(|i| !i.id.contains('~')), "{p:#?}");
+        assert!(!i.description.contains('~'), "{}", i.description);
+        // Switching transcoding on restarts the stream once; the parts start.
+        let p = plan_of(&base(vec![file_stream("tv")]), &base(vec![transcoded(800)]));
+        let i = item(&p, PlanItemKind::Stream, "tv");
+        assert_eq!(i.action, "restart", "{p:#?}");
+        assert!(
+            i.description.contains("the source part starts"),
+            "{}",
+            i.description
+        );
+        assert!(
+            i.description.contains("rendition sd starts"),
+            "{}",
+            i.description
+        );
+        assert_eq!(ids(&p), ["tv"], "{p:#?}");
+        // And off again: the parts stop.
+        let p = plan_of(&base(vec![transcoded(800)]), &base(vec![file_stream("tv")]));
+        let i = item(&p, PlanItemKind::Stream, "tv");
+        assert_eq!(i.action, "restart", "{p:#?}");
+        assert!(
+            i.description.contains("rendition sd stops"),
+            "{}",
+            i.description
+        );
+        // A new transcoded stream starts as one stream.
+        let p = plan_of(&base(vec![]), &base(vec![transcoded(800)]));
+        assert_eq!(item(&p, PlanItemKind::Stream, "tv").action, "add", "{p:#?}");
+        assert_eq!(ids(&p), ["tv"], "{p:#?}");
     }
 
     #[test]

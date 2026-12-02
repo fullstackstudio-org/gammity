@@ -20,6 +20,7 @@ mod rtmp;
 mod scte35;
 mod stats;
 mod testing;
+mod transcode;
 pub use cas::*;
 pub use cluster::*;
 pub use drm::*;
@@ -32,6 +33,7 @@ pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
 pub use testing::*;
+pub use transcode::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
 
@@ -206,6 +208,18 @@ pub struct StreamRow {
     /// upstream): read-only, never in the config file.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub derived: Vec<DerivedPartInfo>,
+    /// The transcoding of a stream that is transcoded inline (`streams[].transcode`): its
+    /// input fields come from the part before the transcoder, its output fields from the
+    /// primary rendition.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transcode: Option<StreamTranscodeBadge>,
+    /// Only in `GET /streams?parts=true`: the stream a part of a stream that is transcoded
+    /// inline belongs to.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub part_of: Option<String>,
+    /// Only with `part_of`: `source` or `rendition`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub role: Option<String>,
 }
 
 /// Where a derived stream or part comes from (AD-72 point 7).
@@ -1236,6 +1250,10 @@ pub enum OutputState {
 pub struct OutputInfo {
     /// Output id.
     pub id: String,
+    /// On a stream that is transcoded inline: the rendition the output sends (`source` for
+    /// the stream before the transcoder) when it is not the primary rendition or the ladder.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rendition: Option<String>,
     /// Output type.
     pub kind: String,
     /// Destination address or path.
@@ -1423,6 +1441,13 @@ pub struct StreamStatus {
     /// The DVR archive of the stream, when it records or has recorded.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub dvr: Option<DvrStatus>,
+    /// The transcoding of a stream that is transcoded inline.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transcode: Option<StreamTranscodeBadge>,
+    /// The parts of a stream that is transcoded inline: primary rendition, source, the other
+    /// renditions. Their ids are accepted read-only by `?part=` and in the path.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub parts: Vec<StreamPartInfo>,
 }
 
 /// Network interface rates.
@@ -2964,7 +2989,9 @@ pub struct PlanItem {
     /// name.
     pub id: String,
     /// The action of the config diff: for streams `update_meta`, `reconcile_outputs`,
-    /// `restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for
+    /// `restart`, `add`, `remove`, `rename` (a new id, see `POST /streams/{id}/rename`) or
+    /// `restart_transcoder` (a stream that is transcoded inline whose transcoder worker alone
+    /// restarts); for
     /// multiplexes `update_meta`, `reconcile_outputs`,
     /// `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
     /// `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
@@ -3796,6 +3823,9 @@ pub struct TranscodingCapabilities {
     /// Every GPU with its limits, the sessions gammity reserved on it, the measured use and
     /// whether it is degraded (empty without GPUs or without a transcoder manager).
     pub gpus: Vec<gammity_transcode::GpuStatus>,
+    /// Whether the separate-streams model (`transcoders[]`) is offered next to transcoding a
+    /// stream itself.
+    pub separate_streams: SeparateStreamsInfo,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

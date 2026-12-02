@@ -494,6 +494,7 @@ impl StatsHub {
                 let stats = running.map(|o| o.stats.snapshot());
                 OutputInfo {
                     id: oid.to_owned(),
+                    rendition: None,
                     kind: output.kind().to_owned(),
                     target: serde_json::to_value(output)
                         .ok()

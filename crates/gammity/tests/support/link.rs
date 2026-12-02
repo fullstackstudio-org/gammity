@@ -269,9 +269,10 @@ impl LinkNode {
             .unwrap_or(Value::Null)
     }
 
-    /// The row of a stream in `GET /api/v1/streams`.
+    /// The row of a stream in `GET /api/v1/streams` (with the parts of streams that are
+    /// transcoded inline).
     pub fn row(&self, stream: &str) -> Value {
-        self.data("/api/v1/streams")
+        self.data("/api/v1/streams?parts=true")
             .as_array()
             .and_then(|rows| rows.iter().find(|r| r["id"] == stream).cloned())
             .unwrap_or(Value::Null)

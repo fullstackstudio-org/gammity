@@ -217,6 +217,9 @@ pub(crate) async fn upload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Some(r) = super::streams::derived_conflict(&api, &id) {
+        return r;
+    }
     let revision = match mutate::revision_of(&headers, None) {
         Ok(r) => r,
         Err(r) => return r,
@@ -339,6 +342,9 @@ pub(crate) async fn delete(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(r) = super::streams::derived_conflict(&api, &id) {
+        return r;
+    }
     let revision = match mutate::revision_of(&headers, None) {
         Ok(r) => r,
         Err(r) => return r,

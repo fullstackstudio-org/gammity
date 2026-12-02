@@ -146,9 +146,22 @@ fn source_not_found(id: &str) -> Response {
 }
 
 pub(crate) async fn list_sources(State(api): State<ApiState>) -> Response {
+    // An `eit` source of a stream that is transcoded inline reads the stream's source part;
+    // it is shown as the stream (AD-75).
+    let facade = crate::inline_facade::Facade::of(&api);
     let sources: Vec<EpgSourceStatus> = api
         .epg()
-        .map(|epg| epg.store().sources().iter().map(source_status).collect())
+        .map(|epg| {
+            epg.store()
+                .sources()
+                .iter()
+                .map(source_status)
+                .map(|mut s| {
+                    s.location = facade.display(&s.location);
+                    s
+                })
+                .collect()
+        })
         .unwrap_or_default();
     ok(&api, &sources)
 }

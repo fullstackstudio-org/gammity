@@ -3880,6 +3880,9 @@ export interface OutputInfo {
   push?: OutputPush | null;
   /** Why it failed or could not start. */
   reason?: string | null;
+  /** On a stream that is transcoded inline: the rendition the output sends (`source` for
+   * the stream before the transcoder) when it is not the primary rendition or the ladder. */
+  rendition?: string | null;
   /** Client sessions on this output. */
   sessions: number;
   /** State. */
@@ -4033,7 +4036,9 @@ export interface PlanCluster {
 /** One thing a config change does at runtime. */
 export interface PlanItem {
   /** The action of the config diff: for streams `update_meta`, `reconcile_outputs`,
-   * `restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for
+   * `restart`, `add`, `remove`, `rename` (a new id, see `POST /streams/{id}/rename`) or
+   * `restart_transcoder` (a stream that is transcoded inline whose transcoder worker alone
+   * restarts); for
    * multiplexes `update_meta`, `reconcile_outputs`,
    * `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
    * `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
@@ -4808,6 +4813,17 @@ export interface SelectInputRequest {
   input?: string | null;
 }
 
+/** Whether the dashboard offers the separate-streams model of transcoding
+ * (`transcoders[]`), in `GET /transcoding/capabilities`. */
+export interface SeparateStreamsInfo {
+  /** Why it is offered although the setting is off. */
+  note?: string | null;
+  /** Offer it: the setting is on, or the config already has `transcoders[]`. */
+  offered: boolean;
+  /** `settings.transcoding.separate_streams`. */
+  setting: boolean;
+}
+
 /** Messages from the server to the client. */
 export type ServerMessage = (Hello & {
   type: "hello";
@@ -5454,6 +5470,25 @@ export interface StreamEventInfo {
   switch?: SwitchMeasured | null;
 }
 
+/** A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`). */
+export interface StreamPartInfo {
+  /** Bitrate of the part's transport stream, kbit/s. */
+  bitrate_kbps: number;
+  /** The internal id of the part (`tv~source`, `tv~sd`; the primary rendition has the
+   * stream's own id). Read-only in `GET /streams/{id}/status` and the analyzer routes. */
+  id: string;
+  /** Whether it is the primary rendition (the stream itself). */
+  primary?: boolean;
+  /** The rendition id (for `role: "rendition"`). */
+  rendition?: string | null;
+  /** `source` (the stream before the transcoder) or `rendition`. */
+  role: string;
+  /** Client sessions on the part. */
+  sessions: number;
+  /** State of the part. */
+  state: StreamState;
+}
+
 /** A new preview picture exists (`stream.preview`, topic `streams`). Fetch it from
  * `/api/v1/streams/{stream}/preview.jpg`. */
 export interface StreamPreview {
@@ -5541,12 +5576,17 @@ export interface StreamRow {
   outputs_running: number;
   /** Number of configured outputs. */
   outputs_total: number;
+  /** Only in `GET /streams?parts=true`: the stream a part of a stream that is transcoded
+   * inline belongs to. */
+  part_of?: string | null;
   /** The preview picture of the stream, when it has a preview output. */
   preview?: PreviewInfo | null;
   /** Picture and audio quality at a glance, when the stream is monitored. */
   quality?: QualityBadge | null;
   /** Times the stream task restarted after a failure. */
   restarts: number;
+  /** Only with `part_of`: `source` or `rendition`. */
+  role?: string | null;
   /** A scrambled packet was seen in the last second. */
   scrambled: boolean;
   /** Number of client sessions. */
@@ -5560,6 +5600,10 @@ export interface StreamRow {
   subtitles?: boolean;
   /** Tags from the config. */
   tags: string[];
+  /** The transcoding of a stream that is transcoded inline (`streams[].transcode`): its
+   * input fields come from the part before the transcoder, its output fields from the
+   * primary rendition. */
+  transcode?: StreamTranscodeBadge | null;
   /** Codec of the first video stream in the outgoing PMT (`H.264`, ...), when known. */
   video_codec?: string | null;
 }
@@ -5581,6 +5625,9 @@ export interface StreamStatus {
   output_analyzer: AnalyzerInfo;
   /** All outputs. */
   outputs: OutputInfo[];
+  /** The parts of a stream that is transcoded inline: primary rendition, source, the other
+   * renditions. Their ids are accepted read-only by `?part=` and in the path. */
+  parts?: StreamPartInfo[];
   /** Picture and audio quality monitoring, when the stream is monitored. */
   quality?: QualityInfo | null;
   /** Simulcrypt scrambling, when the stream has `scramble`. */
@@ -5589,8 +5636,30 @@ export interface StreamStatus {
   sessions: SessionInfo[];
   /** The table row of this stream. */
   summary: StreamRow;
+  /** The transcoding of a stream that is transcoded inline. */
+  transcode?: StreamTranscodeBadge | null;
   /** Config fields this build ignores. */
   warnings: string[];
+}
+
+/** The transcoding of a stream that is transcoded inline, in its row of `GET /streams`. */
+export interface StreamTranscodeBadge {
+  /** The GPU it runs on. */
+  device?: string | null;
+  /** Why the worker does not run (in `backoff`, `failed`, `unavailable`, `queued`). */
+  error?: string | null;
+  /** Encoding frame rate. */
+  fps?: number | null;
+  /** The pipeline: `none` (software) or the hardware family (`nvenc`, `qsv`, `vaapi`,
+   * `amf`). */
+  hw?: string | null;
+  /** Number of renditions. */
+  renditions: number;
+  /** Speed of the worker relative to real time (1.0 is real time). */
+  speed?: number | null;
+  /** State of the transcoder worker (`idle`, `queued`, `starting`, `running`, `backoff`,
+   * `failed`, `unavailable`, `disabled`); `unknown` when this server runs no transcoders. */
+  state: string;
 }
 
 /** Data of a successful stream mutation. */
@@ -5907,6 +5976,9 @@ export interface TranscodingCapabilities {
   hwaccels: string[];
   /** When the probe ran, in milliseconds since the Unix epoch. */
   probed_at_ms: number;
+  /** Whether the separate-streams model (`transcoders[]`) is offered next to transcoding a
+   * stream itself. */
+  separate_streams: SeparateStreamsInfo;
   /** One test per device and encoder. */
   tests: EncodeTest[];
   /** How long it took. */

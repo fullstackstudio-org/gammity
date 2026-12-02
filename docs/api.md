@@ -341,6 +341,23 @@ The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `
 (`streams[].on_demand`) that is stopped because nobody watches; it is not an error. Its bitrates are 0, its inputs
 are stopped and it starts with the next play client.
 
+A stream that is transcoded itself (`streams[].transcode`, see [transcoding.md](transcoding.md)) is one row. It runs as
+parts with internal ids (the stream before the transcoder `<id>~source`, every rendition but the first
+`<id>~<rendition>`, the transcoder `<id>~transcode`; the first rendition keeps the stream's id), which are not listed.
+Its input fields (`active_input`, `inputs_total`, `inputs_up`, `input_bitrate_bps`, `cc_errors`, `ca`) come from the
+part before the transcoder, its output fields from the first rendition, `outputs_total`/`outputs_running` and
+`sessions` count every part, and `transcode` says how the transcoding goes: `state` (the worker's state, see `GET
+/transcoders/{id}`; `unknown` on a server without transcoders), `renditions`, `speed`, `fps`, `hw`, `device` and `error`
+(why the worker does not run). When such a stream is down, `issue` says whether the input or the transcoder is the
+cause.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `parts` | bool (query) | no | `true` also lists the parts of streams that are transcoded itself, each with `part_of` (the stream) and `role` (`source` or `rendition`). Default `false`. |
+
+The parts are never in playlists, the EPG source list, `GET /sources`, the link catalogue (also not for a peer with
+`streams: "all"` or a selector; only a `link` output bound to a part with `rendition` offers it) or any other list.
+
 ```bash tab="cURL"
 curl -H "Authorization: Bearer $TOKEN" https://gammity.example:8000/api/v1/streams
 ```
@@ -459,7 +476,25 @@ curl -X POST https://gammity.example:8000/api/v1/streams/news/disable \
 `GET /api/v1/streams/{id}/status`
 
 Any dashboard role. Inputs (priority, health, on air), failover state, outputs, analyzer numbers, PID table, PAT/PMT
-model and sessions. A push output of a placed stream in a cluster has `gate_open`: false while the cluster fence holds
+model and sessions. For a stream that is transcoded itself the status is composed: `inputs` and `backup` are those of
+the part before the transcoder, `outputs` are the outputs of every part (an output bound to another part than the
+first rendition has `rendition`: the rendition id, or `source`; the ladder copies on the other renditions are not
+listed again), `sessions` are those of every part, and two blocks are added: `transcode` (as in the row) and `parts`
+(`id`, `role`: `source` or `rendition`, `rendition`, `primary`, `state`, `bitrate_kbps`, `sessions`; first rendition,
+source, then the other renditions).
+
+`?part=source` or `?part=<rendition id>` answers the status of that part as a stream of its own (also on
+`/quality`, `/psi`, `/pids`, `/preview.jpg` and `/capture`); without it these routes show the first rendition, and
+`?input=` on `/psi` and `/pids` names an input of the part before the transcoder. `400 not_transcoded` when the
+stream is not transcoded itself, `404 part_not_found` for an unknown part. The internal ids are also accepted in the
+path of every read route (`/streams/tv~sd/status`); every write to them (`PUT`, `PATCH`, `DELETE`, `enable`,
+`disable`, `rename`, `plan`, `restart`, `input`, `scte35`, `image`, `DELETE /dvr`) answers `409 managed_by_stream`
+naming the stream.
+
+On a stream that is transcoded itself, `POST /streams/{id}/input`, `POST /streams/{id}/scte35` (so every rendition
+carries the cue), `GET /streams/{id}/ecm` and `GET /streams/{id}/capture?side=input` act on the part before the
+transcoder; `POST /streams/{id}/restart` restarts the whole stream (that part, every rendition and the transcoder
+worker); enable, disable, rename and delete act on the stream as a whole. A push output of a placed stream in a cluster has `gate_open`: false while the cluster fence holds
 it. An HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key
 material; see [hls.md](hls.md#aes-128-encryption). A running HLS output with `low_latency` adds `low_latency`:
 `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at
@@ -926,17 +961,20 @@ POST /api/v1/transcoding/capabilities/refresh
 Any dashboard role for `GET`; `refresh` is an admin action (a `POST` without a listed level). What this node's ffmpeg
 and GPUs can do: `ffmpeg` (`path`, `version`, `error`), `encoders`, `decoders`, `filters`, `hwaccels`, `devices` (NVIDIA
 through `nvidia-smi`, DRM render nodes), `tests` (one short test encode per device and encoder), `device_tests` (decode
-and filter tests per device and hardware API) and `av1_ts`. The first call probes and caches the result; `refresh`
+and filter tests per device and hardware API) and `av1_ts`, plus `gpus` and `separate_streams` (see below). The first call probes and caches the result; `refresh`
 probes again.
 
 `GET /api/v1/transcoders`
 
-Any dashboard role. Every transcoder of `transcoders[]` with its state (see `GET /transcoders/{id}`), by id.
+Any dashboard role. Every transcoder with its state (see `GET /transcoders/{id}`), by id: the entries of
+`transcoders[]` (`kind: "standalone"`) and the transcoders of streams that are transcoded themselves (`kind:
+"inline"`, id `<stream>~transcode`, with `stream`). A client that expects every entry to be in `transcoders[]` checks
+`kind`.
 
 `GET /api/v1/transcoders/{id}`
 
-Any dashboard role. One transcoder: `id`, `source`, `stream` (only for the transcoder of a stream that is
-transcoded itself, `streams[].transcode`: that stream's id), `enabled`, `state` (`idle`, `queued`, `starting`, `running`,
+Any dashboard role. One transcoder: `id`, `kind` (`standalone` or `inline`), `source`, `stream` (only for the
+transcoder of a stream that is transcoded itself, `streams[].transcode`: that stream's id), `enabled`, `state` (`idle`, `queued`, `starting`, `running`,
 `backoff`, `failed`, `unavailable`, `disabled`), `reason`, `since_ms`, `pid`, `started_ms`, `restarts`, `retry_at_ms`,
 `progress` (`frame`, `fps`, `speed`, `bitrate_kbps`, `drop_frames`, `dup_frames`, `at_ms`), `renditions` (`id`,
 `subscribers`, `chunks`, `bytes`, `dropped_bytes`, `last_output_ms`, `encoder`, `notes`), `stats` (`starts`,
@@ -949,6 +987,31 @@ memory) and `log` (the last 50 ffmpeg messages: `at_ms`, `text`); `404 transcode
 
 Admin (no operator entry in the role matrix). Restarts the worker now, also out of `backoff`, `failed` or
 `unavailable` (writes nothing); `404 transcoder_not_found`.
+
+`GET /api/v1/streams/{id}/transcode`
+
+Any dashboard role. The transcoding of a stream that is transcoded itself: `kind` (`inline`), `stream`, `transcoder`
+(the worker as `GET /transcoders/{id}` shows it, with `kind` and `stream`; `null` on a server without transcoders) and
+`renditions` (first one first): `id`, `stream` (the part that carries it), `primary`, `state`, `encoder`, `hw`,
+`device`, `fps`, `speed`, `bitrate_kbps`, `readers` (parts that read it from the worker), `sessions`, `notes` and
+`last_error` (while the worker does not run). `404 not_transcoded` when the stream has no `transcode` section, `404
+stream_not_found`.
+
+```endpoint
+POST /api/v1/streams/{id}/transcode/restart
+GET /api/v1/streams/{id}/transcode/burn
+PUT /api/v1/streams/{id}/transcode/burn/{name}
+```
+
+The routes of the stream's transcoder (`POST /transcoders/{id}/restart`: admin; `GET .../burn`: any dashboard role;
+`PUT .../burn/{name}`: operator) under the stream's path, with the same answers.
+
+The configuration of such a transcoder is the stream's `transcode` section: `POST /transcoders/<stream>~transcode/convert/inline`
+answers `409 managed_by_stream`.
+
+`settings.transcoding.separate_streams`: `GET /transcoding/capabilities` has `separate_streams` with `offered` (show the
+separate-streams model, `transcoders[]`, next to transcoding a stream itself), `setting` (the configured value) and
+`note` (why it is offered while the setting is off: the config already has `transcoders[]`).
 
 `POST /api/v1/transcoders/{id}/convert/inline`
 
@@ -1660,6 +1723,11 @@ diff a reload uses ([operations: editing while running](operations.md#editing-wh
   write answers with the applied plan.
 - The revision is optional. When one is sent (`If-Match` or `"revision"`) and it is not the running one, the answer is
   409 `revision_conflict`, as for a write.
+- A stream that is transcoded itself (`streams[].transcode`) is planned as the parts it runs as, and reported as one
+  item of the stream: a change of only the transcoding settings is the action `restart_transcoder` ("restarts the
+  transcoder worker only"); otherwise the largest change of its parts is the action, and the description ends with
+  `Transcoding:` and what each part does ("the source part restarts", "rendition sd starts", "the transcoder worker
+  restarts"). Switching transcoding on or off restarts the stream once. No item or field names an internal id.
 - Request errors are those of the write (404 `stream_not_found`, 409 `stream_exists`, 409 `adapter_in_use`, 400
   `id_mismatch`, `bad_json`, ...; an unknown `action` is 400 `bad_request`). A change that does not validate is
   not an error: the answer is 200 with `validation.valid: false`, the problems with their paths, no items and

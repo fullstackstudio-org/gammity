@@ -98,7 +98,7 @@ fn transcoder_ids(n: &LinkNode) -> Vec<String> {
 }
 
 fn stream_ids(n: &LinkNode) -> Vec<String> {
-    n.data("/api/v1/streams")
+    n.data("/api/v1/streams?parts=true")
         .as_array()
         .map(|l| {
             l.iter()
@@ -210,7 +210,8 @@ fn one_rendition_is_the_stream_itself() {
     assert_eq!(t["source"], "tv~source", "{t}");
     wait_until("tv is on air from the worker", LONG, || {
         let row = n.row("tv");
-        row["status"] == "onair" && row["active_input"]["id"] == "transcode"
+        // The row of the stream shows the input of its source part (AD-75 facade).
+        row["status"] == "onair" && row["active_input"]["id"] == "f"
     });
     assert!(n.on_air("tv~source"));
     // The play URL of the stream carries the worker's TS.
@@ -293,7 +294,7 @@ fn an_input_switch_happens_in_front_of_the_worker() {
     let r = send(
         n.api(),
         "POST",
-        "/api/v1/streams/tv~source/input",
+        "/api/v1/streams/tv/input",
         Some(&json!({ "input": "b" })),
         &[],
     )
@@ -366,7 +367,7 @@ fn the_fallback_goes_through_the_transcoder() {
     });
     std::thread::sleep(Duration::from_secs(2));
     assert!(n.on_air("tv"), "{}", n.row("tv"));
-    assert_eq!(n.row("tv")["active_input"]["id"], "transcode");
+    assert_eq!(n.row("tv")["active_input"]["id"], "slate");
     let t = transcoder(&n, "tv~transcode");
     assert_eq!(t["restarts"], 0, "{t}");
     assert!(is_ts(&ts_sample(n.api(), "/play/tv", 188 * 100).unwrap()));

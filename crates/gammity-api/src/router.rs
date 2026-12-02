@@ -362,6 +362,22 @@ pub fn router_with_api(
                     post(routes::streams::convert_standalone),
                 )
                 .route(
+                    "/streams/{id}/transcode",
+                    get(routes::transcoders::stream_get),
+                )
+                .route(
+                    "/streams/{id}/transcode/restart",
+                    post(routes::transcoders::stream_restart),
+                )
+                .route(
+                    "/streams/{id}/transcode/burn",
+                    get(routes::transcoders::stream_burns),
+                )
+                .route(
+                    "/streams/{id}/transcode/burn/{name}",
+                    put(routes::transcoders::stream_set_burn),
+                )
+                .route(
                     "/transcoders/{id}/restart",
                     post(routes::transcoders::restart),
                 )
@@ -979,8 +995,27 @@ async fn reload_config(State(api): State<ApiState>) -> Response {
     }
 }
 
-async fn list_streams(State(api): State<ApiState>) -> Response {
-    ok(&api, &api.hub().rows())
+/// `?parts=true` of `GET /streams`.
+#[derive(Debug, Deserialize)]
+struct ListStreamsQuery {
+    #[serde(default)]
+    parts: bool,
+}
+
+/// `GET /streams[?parts=true]`: the streams as the operator sees them; with `parts=true` also
+/// the hidden parts of streams that are transcoded inline (with `part_of` and `role`).
+async fn list_streams(State(api): State<ApiState>, Query(q): Query<ListStreamsQuery>) -> Response {
+    if q.parts {
+        ok(&api, &api.hub().rows_with_parts())
+    } else {
+        ok(&api, &api.hub().rows())
+    }
+}
+
+/// `?part=source|<rendition id>` of the read routes of a stream that is transcoded inline.
+#[derive(Debug, Deserialize)]
+struct PartQuery {
+    part: Option<String>,
 }
 
 pub(crate) fn stream_not_found(id: &str) -> Response {
@@ -992,22 +1027,44 @@ pub(crate) fn stream_not_found(id: &str) -> Response {
     )
 }
 
-async fn stream_status(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    match api.hub().stream_status(&id) {
+/// `GET /streams/{id}/status[?part=]`: composed for a stream that is transcoded inline; with
+/// `part` the status of that part as a stream of its own.
+async fn stream_status(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<PartQuery>,
+) -> Response {
+    let status = match q.part.as_deref().filter(|p| !p.is_empty()) {
+        None => api.hub().stream_status(&id),
+        Some(name) => match crate::inline_facade::Facade::of(&api).part(&id, name) {
+            Ok(part) => api.hub().part_status(&part),
+            Err(e) => return crate::inline_facade::part_error(&id, name, &e),
+        },
+    };
+    match status {
         Some(status) => ok(&api, &status),
         None => stream_not_found(&id),
     }
 }
 
 /// `GET /streams/{id}/quality`: 404 `not_monitored` when the stream has no quality monitor.
-async fn stream_quality(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    if api.config().effective().stream(&id).is_none() {
+async fn stream_quality(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<PartQuery>,
+) -> Response {
+    let facade = crate::inline_facade::Facade::of(&api);
+    if facade.config().stream(&id).is_none() {
         return stream_not_found(&id);
     }
+    let target = match facade.resolve(&id, q.part.as_deref(), crate::inline_facade::Facet::Output) {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
     match api
         .hub()
         .quality()
-        .and_then(|q| q.snapshot(&gammity_core::StreamId::new(&id)))
+        .and_then(|q| q.snapshot(&gammity_core::StreamId::new(&target)))
     {
         Some(s) => ok(&api, &crate::quality::report(&id, &s)),
         None => fail(
@@ -1022,18 +1079,29 @@ async fn stream_quality(State(api): State<ApiState>, Path(id): Path<String>) -> 
 }
 
 /// `?input=<id>` of the analyzer endpoints; without it the outgoing stream is analyzed.
+/// `?part=` picks a part of a stream that is transcoded inline.
 #[derive(Debug, Deserialize)]
 struct AnalyzerQuery {
     input: Option<String>,
+    part: Option<String>,
 }
 
-/// The analyzer of `GET /streams/{id}/psi` and `/pids`, or the error response.
+/// The analyzer of `GET /streams/{id}/psi` and `/pids`, or the error response. On a stream
+/// that is transcoded inline the inputs are those of its source part and the outgoing stream
+/// is the primary rendition (or `part`).
 fn lookup_analyzer(
     api: &ApiState,
     id: &str,
     input: Option<&str>,
+    part: Option<&str>,
 ) -> Result<Option<gammity_core::AnalyzerHandle>, Box<Response>> {
-    api.hub().analyzer(id, input).map_err(|e| {
+    let facet = if input.is_some() {
+        crate::inline_facade::Facet::Inputs
+    } else {
+        crate::inline_facade::Facet::Output
+    };
+    let target = crate::inline_facade::Facade::of(api).resolve(id, part, facet)?;
+    api.hub().analyzer(&target, input).map_err(|e| {
         Box::new(match e {
             crate::stats_hub::AnalyzerLookup::UnknownStream => stream_not_found(id),
             crate::stats_hub::AnalyzerLookup::UnknownInput => fail(
@@ -1052,7 +1120,7 @@ async fn stream_psi(
     Path(id): Path<String>,
     Query(query): Query<AnalyzerQuery>,
 ) -> Response {
-    let handle = match lookup_analyzer(&api, &id, query.input.as_deref()) {
+    let handle = match lookup_analyzer(&api, &id, query.input.as_deref(), query.part.as_deref()) {
         Ok(h) => h,
         Err(response) => return *response,
     };
@@ -1076,7 +1144,7 @@ async fn stream_pids(
     Path(id): Path<String>,
     Query(query): Query<AnalyzerQuery>,
 ) -> Response {
-    let handle = match lookup_analyzer(&api, &id, query.input.as_deref()) {
+    let handle = match lookup_analyzer(&api, &id, query.input.as_deref(), query.part.as_deref()) {
         Ok(h) => h.unwrap_or_default(),
         Err(response) => return *response,
     };
@@ -1090,8 +1158,15 @@ async fn stream_pids(
     )
 }
 
+/// `POST /streams/{id}/restart`: a stream that is transcoded inline restarts as a whole (its
+/// source part, every rendition and the transcoder worker); a part answers `409
+/// managed_by_stream`.
 async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    let config = api.config().effective();
+    let facade = crate::inline_facade::Facade::of(&api);
+    if let Some(r) = facade.managed_conflict(&id) {
+        return r;
+    }
+    let config = facade.config();
     let Some(stream) = config.stream(&id) else {
         return stream_not_found(&id);
     };
@@ -1103,30 +1178,55 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
             &[],
         );
     }
+    // The source part first, so the renditions restart onto a fresh source.
+    let group: Vec<String> = match facade.inline(&id) {
+        Some(s) => {
+            let mut parts: Vec<String> = vec![s.source.clone()];
+            parts.extend(s.renditions.iter().map(|r| r.stream.clone()));
+            parts
+        }
+        None => vec![id.clone()],
+    };
+    for part in group {
+        if let Err(response) = restart_one(&api, part).await {
+            return response;
+        }
+    }
+    if let Some(s) = facade.inline(&id)
+        && let Some(m) = api.hub().transcoders()
+    {
+        m.restart(&s.transcoder);
+    }
+    ok(&api, &json!({ "restarted": true }))
+}
+
+/// Restarts one stream of the engine and waits for the answer.
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is a ready HTTP response handed straight back to axum, once per request"
+)]
+async fn restart_one(api: &ApiState, id: String) -> Result<(), Response> {
     let (reply, answer) = oneshot::channel();
     if !api
-        .command(ControlCommand::RestartStream {
-            id: id.clone(),
-            reply,
-        })
+        .command(ControlCommand::RestartStream { id, reply })
         .await
     {
-        return fail(
+        return Err(fail(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
             "the engine is not reachable",
             &[],
-        );
+        ));
     }
     match tokio::time::timeout(RESTART_WAIT, answer).await {
-        Ok(Ok(Ok(()))) => ok(&api, &json!({ "restarted": true })),
-        Ok(Ok(Err(message))) => fail(StatusCode::CONFLICT, "restart_failed", &message, &[]),
-        Ok(Err(_)) | Err(_) => fail(
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(message))) => Err(fail(StatusCode::CONFLICT, "restart_failed", &message, &[])),
+        Ok(Err(_)) | Err(_) => Err(fail(
             StatusCode::GATEWAY_TIMEOUT,
             "timeout",
             "the engine did not answer in time",
             &[],
-        ),
+        )),
     }
 }
 
@@ -1155,10 +1255,16 @@ async fn select_input(
         );
     }
     let input = if auto { None } else { body.input };
-    let config = api.config().effective();
+    let facade = crate::inline_facade::Facade::of(&api);
+    if let Some(r) = facade.managed_conflict(&id) {
+        return r;
+    }
+    let config = facade.config();
     let Some(stream) = config.stream(&id) else {
         return stream_not_found(&id);
     };
+    // A stream that is transcoded inline switches the inputs of its source part.
+    let target = facade.facet(&id, crate::inline_facade::Facet::Inputs);
     if !stream.enabled {
         return fail(
             StatusCode::CONFLICT,
@@ -1167,7 +1273,7 @@ async fn select_input(
             &[],
         );
     }
-    let sid = gammity_core::StreamId::new(&id);
+    let sid = gammity_core::StreamId::new(&target);
     match api.runtime().select_input(&sid, input.as_deref()) {
         Ok(()) => {
             match &input {

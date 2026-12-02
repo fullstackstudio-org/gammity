@@ -113,6 +113,9 @@ pub(crate) async fn delete(
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(r) = crate::inline_facade::Facade::of(&api).managed_conflict(&id) {
+        return r;
+    }
     let Some(before) = params.get("before").and_then(|b| parse_before(b)) else {
         return fail(
             StatusCode::BAD_REQUEST,

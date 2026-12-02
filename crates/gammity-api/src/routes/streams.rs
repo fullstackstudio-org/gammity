@@ -17,6 +17,8 @@
     reason = "errors are ready HTTP responses handed straight back to axum, once per request"
 )]
 
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -205,6 +207,11 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
             redact::redact(&mut value);
             value["origin"] = serde_json::to_value(crate::dto::DerivedOrigin::from(origin))
                 .unwrap_or(Value::Null);
+            let facade = crate::inline_facade::Facade::new(Arc::clone(&state));
+            if let Some((parent, part)) = facade.owner(&id).filter(|_| facade.is_hidden(&id)) {
+                value["part_of"] = Value::String(parent.to_owned());
+                value["role"] = Value::String(part.role().to_owned());
+            }
             return ok(&api, &value);
         }
         return mutate::error_response(&not_found(&id));
@@ -219,11 +226,18 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
 
 /// `409 derived_stream` for a stream that is not in the config file but derived (a mirror
 /// rule of the gammity link): it cannot be edited, renamed, switched or deleted.
+///
+/// A part of a stream that is transcoded inline (`tv~source`, `tv~sd`) answers `409
+/// managed_by_stream` naming the stream: it is generated from the stream, which is where
+/// changes go (AD-75).
 pub(crate) fn derived_conflict(api: &ApiState, id: &str) -> Option<Response> {
     if api.config().config().stream(id).is_some() {
         return None;
     }
     let state = api.config().effective_state();
+    if let Some(r) = crate::inline_facade::Facade::new(Arc::clone(&state)).managed_conflict(id) {
+        return Some(r);
+    }
     let origin = state.markers.stream(id)?;
     Some(fail(
         StatusCode::CONFLICT,

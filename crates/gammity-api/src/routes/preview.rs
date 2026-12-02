@@ -5,7 +5,7 @@
 //! plain read in the role matrix); the play route `/preview/{id}.jpg` is the one for players
 //! and other tools that use the stream access policy.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Output;
@@ -16,13 +16,39 @@ use crate::ApiState;
 use crate::preview_http::{failure, failure_headers, if_none_match, image_response};
 use crate::router::fail;
 
+/// `?part=` of the preview of a stream that is transcoded inline.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct PreviewQuery {
+    part: Option<String>,
+}
+
 pub(crate) async fn get(
     State(api): State<ApiState>,
     Path(id): Path<String>,
+    Query(query): Query<PreviewQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let config = api.config().effective();
+    let facade = crate::inline_facade::Facade::of(&api);
+    if facade.config().stream(&id).is_none() {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "stream_not_found",
+            &format!("stream '{id}' does not exist"),
+            &[],
+        );
+    }
+    // A stream that is transcoded inline shows the preview of its primary rendition, or of
+    // the part asked for.
+    let id = match facade.resolve(
+        &id,
+        query.part.as_deref(),
+        crate::inline_facade::Facet::Preview,
+    ) {
+        Ok(target) => target,
+        Err(r) => return *r,
+    };
+    let config = facade.config();
     let Some(stream) = config.stream(&id) else {
         return fail(
             StatusCode::NOT_FOUND,

@@ -769,7 +769,9 @@ impl ClusterService {
     pub fn refresh_local(&self, api: &ApiState) {
         let config = api.config().config();
         let cluster = self.current();
-        let rows = api.hub().rows();
+        // Every stream that runs here, also the parts of streams that are transcoded inline
+        // (other nodes pull rendition streams by their internal ids).
+        let rows = api.hub().rows_with_parts();
         let sessions = api.hub().sessions_snapshot().sessions;
         let system = api.hub().system_stats();
         if let Some(hub) = api.adapters() {

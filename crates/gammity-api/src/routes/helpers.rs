@@ -41,6 +41,10 @@ pub(crate) async fn ecm(State(api): State<ApiState>, Path(id): Path<String>) -> 
     let Some(status) = api.hub().stream_status(&id) else {
         return stream_not_found(&id);
     };
+    // The status of a stream that is transcoded inline lists the inputs of its source part;
+    // the softcam users and descrambling events are those of that part.
+    let ecm_id =
+        crate::inline_facade::Facade::of(&api).facet(&id, crate::inline_facade::Facet::Ecm);
     let inputs: Vec<StreamEcmInput> = status
         .inputs
         .iter()
@@ -55,9 +59,9 @@ pub(crate) async fn ecm(State(api): State<ApiState>, Path(id): Path<String>) -> 
         Some(cas) => (
             cas.softcams()
                 .into_iter()
-                .filter(|s| s.users.iter().any(|u| u.stream == id))
+                .filter(|s| s.users.iter().any(|u| u.stream == ecm_id))
                 .collect(),
-            cas.recent_events(&id, ECM_EVENTS),
+            cas.recent_events(&ecm_id, ECM_EVENTS),
         ),
         None => (Vec::new(), Vec::new()),
     };

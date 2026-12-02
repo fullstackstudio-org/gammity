@@ -489,7 +489,9 @@ impl CasHub {
     #[must_use]
     pub fn stream_scramble(&self, id: &str) -> Option<ScrambleInfo> {
         let s = self.inner.registry.scramble(id)?;
-        let config = self.inner.config.config();
+        // The effective config: the parts of a stream that is transcoded inline carry the
+        // stream's `scramble` there, not in the file (AD-75).
+        let config = self.inner.config.effective();
         let scramble = config.stream(id).and_then(|c| c.scramble.as_ref());
         Some(scramble_info(&s, scramble, &config, &self.cas_status()))
     }
@@ -543,6 +545,8 @@ impl CasHub {
             let state = self.state();
             (state.emm.clone(), state.emm_clients.clone())
         };
+        // A part of a stream that is transcoded inline scrambles for the stream (AD-75).
+        let facade = crate::inline_facade::Facade::new(self.inner.config.effective_state());
         let mut list: Vec<CasSystemInfo> = config
             .cas
             .iter()
@@ -554,7 +558,7 @@ impl CasHub {
                         let (_, ecm_pid, _) = s.cas.iter().find(|(id, _, _)| *id == cfg.id)?;
                         Some((
                             CasUser {
-                                publisher: publisher.clone(),
+                                publisher: facade.parent_or_self(publisher).to_owned(),
                                 service_id: *service_id,
                                 ecm_pid: *ecm_pid,
                                 state: scramble_state(s),

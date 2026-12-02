@@ -22,6 +22,7 @@ pub mod dvr;
 mod dvr_programmes;
 mod epg_http;
 pub mod history;
+mod inline_facade;
 pub mod link;
 pub mod logs;
 pub mod metrics;

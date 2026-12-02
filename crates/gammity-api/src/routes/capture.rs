@@ -117,6 +117,9 @@ pub(crate) struct CaptureQuery {
     input: Option<String>,
     /// Length in seconds, 1 to 60 (default 10).
     seconds: Option<u64>,
+    /// A part of a stream that is transcoded inline (`source` or a rendition id); default:
+    /// the source part for `side=input`, the primary rendition for `side=output`.
+    part: Option<String>,
 }
 
 /// Where the data comes from.
@@ -175,14 +178,24 @@ pub(crate) async fn get(
     if !matches!(side, "input" | "output") {
         return bad("`side` is `input` or `output`");
     }
-    if api.config().effective().stream(&id).is_none() {
+    let facade = crate::inline_facade::Facade::of(&api);
+    if facade.config().stream(&id).is_none() {
         return stream_not_found(&id);
     }
+    let facet = if side == "input" {
+        crate::inline_facade::Facet::Capture
+    } else {
+        crate::inline_facade::Facet::Output
+    };
+    let target = match facade.resolve(&id, query.part.as_deref(), facet) {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
     let slot = match api.captures().start(&id) {
         Ok(slot) => slot,
         Err(r) => return r,
     };
-    let stream_id = StreamId::new(&id);
+    let stream_id = StreamId::new(&target);
     let (mut feed, name) = if side == "output" {
         let Some(publisher) = api.runtime().view().publisher(&stream_id) else {
             return fail(

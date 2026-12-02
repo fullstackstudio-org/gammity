@@ -273,7 +273,11 @@ pub(crate) async fn insert(
         Ok(r) => r,
         Err(message) => return fail(StatusCode::BAD_REQUEST, "bad_request", &message, &[]),
     };
-    let config = api.config().effective();
+    let facade = crate::inline_facade::Facade::of(&api);
+    if let Some(r) = facade.managed_conflict(&id) {
+        return r;
+    }
+    let config = facade.config();
     if config.stream(&id).is_none() {
         return stream_not_found(&id);
     }
@@ -285,7 +289,10 @@ pub(crate) async fn insert(
             &[],
         );
     }
-    let rt = api.runtime().get(&StreamId::new(&id));
+    // A stream that is transcoded inline takes the cue in front of the transcoder, so every
+    // rendition carries it.
+    let target = facade.facet(&id, crate::inline_facade::Facet::Scte35);
+    let rt = api.runtime().get(&StreamId::new(&target));
     let Some(injector) = rt.as_ref().and_then(|rt| rt.scte35.clone()) else {
         return fail(
             StatusCode::CONFLICT,

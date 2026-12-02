@@ -12162,6 +12162,13 @@
             "null"
           ]
         },
+        "rendition": {
+          "description": "On a stream that is transcoded inline: the rendition the output sends (`source` for\nthe stream before the transcoder) when it is not the primary rendition or the ladder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessions": {
           "description": "Client sessions on this output.",
           "format": "uint32",
@@ -12705,7 +12712,7 @@
       "description": "One thing a config change does at runtime.",
       "properties": {
         "action": {
-          "description": "The action of the config diff: for streams `update_meta`, `reconcile_outputs`,\n`restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for\nmultiplexes `update_meta`, `reconcile_outputs`,\n`update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,\n`replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or\n`restart`; for sections `live`, `rebind_listeners`, `restart_streams`,\n`process_restart_required`, `reconnect_cam`, `reconnect_cas` or\n`restart_rtmp_server`.",
+          "description": "The action of the config diff: for streams `update_meta`, `reconcile_outputs`,\n`restart`, `add`, `remove`, `rename` (a new id, see `POST /streams/{id}/rename`) or\n`restart_transcoder` (a stream that is transcoded inline whose transcoder worker alone\nrestarts); for\nmultiplexes `update_meta`, `reconcile_outputs`,\n`update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,\n`replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or\n`restart`; for sections `live`, `rebind_listeners`, `restart_streams`,\n`process_restart_required`, `reconnect_cam`, `reconnect_cas` or\n`restart_rtmp_server`.",
           "type": "string"
         },
         "affected_multiplexes": {
@@ -15347,6 +15354,31 @@
       },
       "type": "object"
     },
+    "SeparateStreamsInfo": {
+      "description": "Whether the dashboard offers the separate-streams model of transcoding\n(`transcoders[]`), in `GET /transcoding/capabilities`.",
+      "properties": {
+        "note": {
+          "description": "Why it is offered although the setting is off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offered": {
+          "description": "Offer it: the setting is on, or the config already has `transcoders[]`.",
+          "type": "boolean"
+        },
+        "setting": {
+          "description": "`settings.transcoding.separate_streams`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "offered",
+        "setting"
+      ],
+      "type": "object"
+    },
     "ServerMessage": {
       "description": "Messages from the server to the client.",
       "oneOf": [
@@ -17525,6 +17557,55 @@
       ],
       "type": "object"
     },
+    "StreamPartInfo": {
+      "description": "A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`).",
+      "properties": {
+        "bitrate_kbps": {
+          "description": "Bitrate of the part's transport stream, kbit/s.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "The internal id of the part (`tv~source`, `tv~sd`; the primary rendition has the\nstream's own id). Read-only in `GET /streams/{id}/status` and the analyzer routes.",
+          "type": "string"
+        },
+        "primary": {
+          "default": false,
+          "description": "Whether it is the primary rendition (the stream itself).",
+          "type": "boolean"
+        },
+        "rendition": {
+          "description": "The rendition id (for `role: \"rendition\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "`source` (the stream before the transcoder) or `rendition`.",
+          "type": "string"
+        },
+        "sessions": {
+          "description": "Client sessions on the part.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/StreamState",
+          "description": "State of the part."
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "state",
+        "bitrate_kbps",
+        "sessions"
+      ],
+      "type": "object"
+    },
     "StreamPreview": {
       "description": "A new preview picture exists (`stream.preview`, topic `streams`). Fetch it from\n`/api/v1/streams/{stream}/preview.jpg`.",
       "properties": {
@@ -17778,6 +17859,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "part_of": {
+          "description": "Only in `GET /streams?parts=true`: the stream a part of a stream that is transcoded\ninline belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "preview": {
           "anyOf": [
             {
@@ -17805,6 +17893,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "role": {
+          "description": "Only with `part_of`: `source` or `rendition`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scrambled": {
           "description": "A scrambled packet was seen in the last second.",
@@ -17843,6 +17938,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "transcode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamTranscodeBadge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The transcoding of a stream that is transcoded inline (`streams[].transcode`): its\ninput fields come from the part before the transcoder, its output fields from the\nprimary rendition."
         },
         "video_codec": {
           "description": "Codec of the first video stream in the outgoing PMT (`H.264`, ...), when known.",
@@ -17942,6 +18048,13 @@
           },
           "type": "array"
         },
+        "parts": {
+          "description": "The parts of a stream that is transcoded inline: primary rendition, source, the other\nrenditions. Their ids are accepted read-only by `?part=` and in the path.",
+          "items": {
+            "$ref": "#/$defs/StreamPartInfo"
+          },
+          "type": "array"
+        },
         "quality": {
           "anyOf": [
             {
@@ -17975,6 +18088,17 @@
           "$ref": "#/$defs/StreamRow",
           "description": "The table row of this stream."
         },
+        "transcode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamTranscodeBadge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The transcoding of a stream that is transcoded inline."
+        },
         "warnings": {
           "description": "Config fields this build ignores.",
           "items": {
@@ -17992,6 +18116,63 @@
         "output_analyzer",
         "counters",
         "sessions"
+      ],
+      "type": "object"
+    },
+    "StreamTranscodeBadge": {
+      "description": "The transcoding of a stream that is transcoded inline, in its row of `GET /streams`.",
+      "properties": {
+        "device": {
+          "description": "The GPU it runs on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the worker does not run (in `backoff`, `failed`, `unavailable`, `queued`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fps": {
+          "description": "Encoding frame rate.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hw": {
+          "description": "The pipeline: `none` (software) or the hardware family (`nvenc`, `qsv`, `vaapi`,\n`amf`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "renditions": {
+          "description": "Number of renditions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "speed": {
+          "description": "Speed of the worker relative to real time (1.0 is real time).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "State of the transcoder worker (`idle`, `queued`, `starting`, `running`, `backoff`,\n`failed`, `unavailable`, `disabled`); `unknown` when this server runs no transcoders.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "renditions"
       ],
       "type": "object"
     },
@@ -18959,6 +19140,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "separate_streams": {
+          "$ref": "#/$defs/SeparateStreamsInfo",
+          "description": "Whether the separate-streams model (`transcoders[]`) is offered next to transcoding a\nstream itself."
+        },
         "tests": {
           "description": "One test per device and encoder.",
           "items": {
@@ -18984,7 +19169,8 @@
         "devices",
         "tests",
         "av1_ts",
-        "gpus"
+        "gpus",
+        "separate_streams"
       ],
       "type": "object"
     },

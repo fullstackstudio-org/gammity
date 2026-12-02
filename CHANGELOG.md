@@ -39,6 +39,15 @@ All notable changes to gammity are documented in this file. The format is based 
   address. The answer is the proposed config for the review dialog plus `changes`, `blockers` (what cannot be
   converted without losing something, for example a ladder that is not every rendition, or a DVR archive on a
   rendition stream; some can be confirmed) and `notes`. Nothing is written until you save the reviewed change.
+- The API shows a transcoded stream as one stream: `GET /streams` lists it once with a `transcode` summary (worker
+  state, renditions, speed, hardware, error) and the input of the stream before the transcoder; its status lists the
+  inputs, every output (with `rendition` where an output sends another rendition or the source), the sessions of all
+  renditions and its `parts`; `?part=source|<rendition>` reads one part. New: `GET /streams/{id}/transcode` and its
+  restart and burn-in routes. Manual input selection, SCTE-35 insertion and the ECM view act in front of the
+  transcoder, a restart restarts the whole stream, change plans say what the transcoder and each part do (a change of
+  only the transcoding restarts just the worker), and the internal parts never appear in lists, playlists or the link
+  catalogue; writing to one answers `409 managed_by_stream`. `GET /transcoders` lists both kinds (`kind`), and
+  `GET /transcoding/capabilities` says whether separate rendition streams are offered (`separate_streams`).
 
 ### Fixed
 

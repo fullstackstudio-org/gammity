@@ -125,6 +125,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     // config); the logo files (`PUT` and `DELETE /transcoding/overlays/*`) are admin through
     // the default for mutating methods, like the config that names them.
     (On::Put, "/transcoders/*/burn/*", Level::Operate),
+    // The same for the transcoder of a stream that is transcoded inline (AD-75).
+    (On::Put, "/streams/*/transcode/burn/*", Level::Operate),
     // DVB adapters: reading is for every dashboard role; a restart interrupts reception (the
     // streams on the adapter see no data meanwhile), so it is an admin action, like the
     // changes of the adapter config (`POST /adapters`, `PUT` and `DELETE /adapters/*`, which
@@ -299,6 +301,15 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/transcoders/t/burn"), Level::Read);
+        assert_eq!(
+            required(&Method::PUT, "/streams/tv/transcode/burn/bug"),
+            Level::Operate
+        );
+        assert_eq!(
+            required(&Method::POST, "/streams/tv/transcode/restart"),
+            Level::Admin
+        );
+        assert_eq!(required(&Method::GET, "/streams/tv/transcode"), Level::Read);
         assert_eq!(
             required(&Method::PUT, "/transcoding/overlays/logo.png"),
             Level::Admin

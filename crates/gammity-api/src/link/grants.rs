@@ -122,6 +122,13 @@ pub fn visible(peer: &LinkPeer, stream: &Stream) -> bool {
     {
         return false;
     }
+    // A part of a stream that is transcoded inline (`tv~source`, `tv~sd`, AD-75) exists for a
+    // peer only through a `link` output bound to it (`rendition`); `all` and selectors never
+    // reach it, so the untranscoded source and the ladder members stay private. Internal ids
+    // are built from validated ids and the fixed separator only, so the separator is exact.
+    if gammity_config::inline::split_part(&stream.id).is_some() && output.is_none() {
+        return false;
+    }
     match &peer.streams {
         LinkStreams::Keyword(gammity_config::model::LinkStreamsKeyword::Linked) => output.is_some(),
         LinkStreams::Keyword(gammity_config::model::LinkStreamsKeyword::All) => true,
@@ -224,6 +231,32 @@ mod tests {
             share(&p, &linked, facilities(&linked)).names(),
             vec!["ts", "meta"]
         );
+    }
+
+    #[test]
+    fn parts_of_inline_streams_are_reached_only_through_a_bound_link_output() {
+        let all = peer(r#"{ "id": "edge", "streams": "all" }"#);
+        let linked = peer(r#"{ "id": "edge" }"#);
+        let selector = peer(r#"{ "id": "edge", "streams": { "ids": ["tv~source", "tv"] } }"#);
+        let cluster = LinkPeer::cluster_node("n2");
+        for part in ["tv~source", "tv~sd"] {
+            let mut s = stream(r#"{ "id": "x", "category": "news" }"#);
+            s.id = part.to_owned();
+            for p in [&all, &linked, &selector] {
+                assert!(!visible(p, &s), "{part}");
+                assert_eq!(share(p, &s, facilities(&s)), ShareSet::EMPTY, "{part}");
+            }
+            // Another node of the cluster pulls parts for its stages.
+            assert!(visible(&cluster, &s), "{part}");
+            // A `link` output bound to the part (`rendition`) offers it.
+            let mut bound = stream(r#"{ "id": "x", "outputs": [{ "type": "link", "id": "l" }] }"#);
+            bound.id = part.to_owned();
+            assert!(visible(&all, &bound), "{part}");
+            assert!(visible(&linked, &bound), "{part}");
+        }
+        // The stream itself (the primary rendition) is a stream like any other.
+        let tv = stream(r#"{ "id": "tv" }"#);
+        assert!(visible(&all, &tv));
     }
 
     #[test]

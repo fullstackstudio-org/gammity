@@ -31,8 +31,10 @@ use gammity_transcode::{ProbeOptions, TranscoderManager};
 use serde_json::json;
 
 use crate::ApiState;
-use crate::dto::TranscodingCapabilities;
+use crate::dto::{TranscoderView, TranscodingCapabilities};
+use crate::inline_facade::{Facade, PartRef};
 use crate::router::{fail, ok};
+use gammity_transcode::TranscoderStatus;
 
 fn manager(api: &ApiState) -> Option<&TranscoderManager> {
     api.hub().transcoders()
@@ -56,16 +58,36 @@ fn not_found(id: &str) -> Response {
     )
 }
 
-/// `GET /transcoders`: the transcoders of the config. The workers of `capture` inputs
-/// (`capture:<stream>:<input>`, AD-74) are not transcoders of the config and stay out of the
-/// list; `GET /transcoders/{id}` still shows them.
+/// A transcoder status with its kind: `inline` (the transcoder of a stream with `transcode`,
+/// whose `stream` the inline map names) or `standalone`.
+fn view(facade: &Facade, mut status: TranscoderStatus) -> TranscoderView {
+    let parent = facade
+        .owner(&status.id)
+        .filter(|(_, part)| *part == PartRef::Transcoder)
+        .map(|(parent, _)| parent.to_owned());
+    let kind = if parent.is_some() {
+        "inline"
+    } else {
+        "standalone"
+    };
+    status.stream = parent;
+    TranscoderView { status, kind }
+}
+
+/// `GET /transcoders`: the transcoders of both models: the entries of `transcoders[]`
+/// (`kind: "standalone"`) and the transcoders of streams with `transcode` (`kind: "inline"`,
+/// with `stream`). The workers of `capture` inputs (`capture:<stream>:<input>`, AD-74) are not
+/// transcoders of the config and stay out of the list; `GET /transcoders/{id}` still shows
+/// them.
 pub(crate) async fn list(State(api): State<ApiState>) -> Response {
     match manager(&api) {
         Some(m) => {
+            let facade = Facade::of(&api);
             let list: Vec<_> = m
                 .list()
                 .into_iter()
                 .filter(|t| !t.id.starts_with("capture:"))
+                .map(|t| view(&facade, t))
                 .collect();
             ok(&api, &list)
         }
@@ -73,14 +95,79 @@ pub(crate) async fn list(State(api): State<ApiState>) -> Response {
     }
 }
 
-/// `GET /transcoders/{id}`.
+/// `GET /transcoders/{id}` (also `/transcoders/tv~transcode`, the transcoder of stream `tv`).
 pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let Some(m) = manager(&api) else {
         return unavailable();
     };
     match m.status(&id) {
-        Some(status) => ok(&api, &status),
+        Some(status) => ok(&api, &view(&Facade::of(&api), status)),
         None => not_found(&id),
+    }
+}
+
+/// The inline stream `id`, or `404 not_transcoded` / `stream_not_found`.
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is a ready HTTP response handed straight back to axum, once per request"
+)]
+fn inline_transcoder(api: &ApiState, id: &str) -> Result<String, Response> {
+    let facade = Facade::of(api);
+    if let Some(s) = facade.inline(id) {
+        return Ok(s.transcoder.clone());
+    }
+    if facade.config().stream(id).is_none() {
+        return Err(crate::router::stream_not_found(id));
+    }
+    Err(fail(
+        StatusCode::NOT_FOUND,
+        "not_transcoded",
+        &format!("stream '{id}' is not transcoded inline (it has no `transcode` section)"),
+        &[],
+    ))
+}
+
+/// `GET /streams/{id}/transcode`: the transcoding of a stream that is transcoded inline: the
+/// worker (as `GET /transcoders/{id}` shows it) and every rendition with its part.
+pub(crate) async fn stream_get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    if let Err(r) = inline_transcoder(&api, &id) {
+        return r;
+    }
+    match api.hub().transcode_status(&id) {
+        Some(status) => ok(&api, &status),
+        None => crate::router::stream_not_found(&id),
+    }
+}
+
+/// `POST /streams/{id}/transcode/restart`: restarts the transcoder worker of the stream now.
+pub(crate) async fn stream_restart(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+) -> Response {
+    match inline_transcoder(&api, &id) {
+        Ok(t) => restart(State(api), Path(t)).await,
+        Err(r) => r,
+    }
+}
+
+/// `GET /streams/{id}/transcode/burn`: the text burn-ins of the stream's transcoder.
+pub(crate) async fn stream_burns(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    match inline_transcoder(&api, &id) {
+        Ok(t) => burns(State(api), Path(t)).await,
+        Err(r) => r,
+    }
+}
+
+/// `PUT /streams/{id}/transcode/burn/{name}`: changes a text burn-in of the stream's
+/// transcoder, like `PUT /transcoders/{id}/burn/{name}`.
+pub(crate) async fn stream_set_burn(
+    State(api): State<ApiState>,
+    Path((id, name)): Path<(String, String)>,
+    body: Result<axum::Json<BurnText>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    match inline_transcoder(&api, &id) {
+        Ok(t) => set_burn(State(api), Path((t, name)), body).await,
+        Err(r) => r,
     }
 }
 
@@ -111,9 +198,20 @@ fn with_gpus(api: &ApiState, caps: &gammity_transcode::Capabilities) -> Transcod
         }
         None => Vec::new(),
     };
+    let config = api.config().config();
+    let setting = config.settings.transcoding.separate_streams;
+    let offered = config.settings.transcoding.separate_streams_in_use(&config);
     TranscodingCapabilities {
         capabilities: caps.clone(),
         gpus,
+        separate_streams: crate::dto::SeparateStreamsInfo {
+            offered,
+            setting,
+            note: (offered && !setting).then(|| {
+                "the config has transcoders[], so separate rendition streams stay available"
+                    .to_owned()
+            }),
+        },
     }
 }
 
@@ -344,6 +442,10 @@ pub(crate) async fn convert_inline(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
+    // The transcoder of a stream with `transcode` is that stream's; it converts from there.
+    if let Some(r) = Facade::of(&api).managed_conflict(&id) {
+        return r;
+    }
     run_conversion(&api, &body, ConvertFrom::Transcoder(id)).await
 }
 

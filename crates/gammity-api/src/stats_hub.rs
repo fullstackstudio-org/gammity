@@ -34,6 +34,7 @@ use crate::dto::{
 use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
 
+mod inline;
 mod mux;
 use mux::MuxHubState;
 
@@ -69,7 +70,13 @@ struct HubState {
     /// The multiplex rows and rates.
     mux: MuxHubState,
     seq: u64,
+    /// The streams as the operator sees them, in config order: without the hidden parts of
+    /// streams that are transcoded inline.
     order: Vec<String>,
+    /// Every stream of the effective config (with the parts), in config order.
+    all_order: Vec<String>,
+    /// The row of every stream of the effective config; the row of a stream that is
+    /// transcoded inline is composed from its parts.
     rows: HashMap<String, StreamRow>,
     history: HashMap<String, VecDeque<u32>>,
     /// Total continuity errors per tick, the last `HISTORY + 1` samples.
@@ -372,6 +379,8 @@ impl StatsHub {
     }
 
     /// The rows as of the last tick, in config order (collects once when nothing ran yet).
+    /// The hidden parts of streams that are transcoded inline are left out; the row of such
+    /// a stream is composed from its parts.
     #[must_use]
     pub fn rows(&self) -> Vec<StreamRow> {
         if self.seq() == 0 {
@@ -380,6 +389,21 @@ impl StatsHub {
         let state = self.read();
         state
             .order
+            .iter()
+            .filter_map(|id| state.rows.get(id).cloned())
+            .collect()
+    }
+
+    /// Like [`StatsHub::rows`] with the hidden parts of streams that are transcoded inline
+    /// (marked with `part_of` and `role`), in the order of the effective config.
+    #[must_use]
+    pub fn rows_with_parts(&self) -> Vec<StreamRow> {
+        if self.seq() == 0 {
+            self.collect_now();
+        }
+        let state = self.read();
+        state
+            .all_order
             .iter()
             .filter_map(|id| state.rows.get(id).cloned())
             .collect()
@@ -440,6 +464,7 @@ impl StatsHub {
         let effective = self.inner.config.effective_state();
         let config = Arc::clone(&effective.config);
         let markers = Arc::clone(&effective.markers);
+        let facade = crate::inline_facade::Facade::new(Arc::clone(&effective));
         let runtime = self.inner.runtime.clone();
         let sessions = runtime.session_registry().snapshots();
         let mut session_counts: HashMap<&str, u32> = HashMap::new();
@@ -463,10 +488,15 @@ impl StatsHub {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let state = &mut *guard;
-        let order: Vec<String> = config.streams.iter().map(|s| s.id.clone()).collect();
+        let all_order: Vec<String> = config.streams.iter().map(|s| s.id.clone()).collect();
+        let order: Vec<String> = all_order
+            .iter()
+            .filter(|id| !facade.is_hidden(id))
+            .cloned()
+            .collect();
         let now_wall = now_ms();
-        let mut new_rows: Vec<StreamRow> = Vec::with_capacity(order.len());
-        let mut cc_deltas: Vec<u64> = Vec::with_capacity(order.len());
+        let mut new_rows: Vec<StreamRow> = Vec::with_capacity(all_order.len());
+        let mut cc_deltas: Vec<u64> = Vec::with_capacity(all_order.len());
         let mut out_bytes_delta: u64 = 0;
         for stream in &config.streams {
             let first_seen = *state.first_seen.entry(stream.id.clone()).or_insert(now);
@@ -520,19 +550,34 @@ impl StatsHub {
             });
         }
 
+        inline::compose_rows(
+            &mut new_rows,
+            &facade,
+            &runtime,
+            self.inner.transcoders.get(),
+            self.inner.dvr.get(),
+        );
+        // Only what the operator sees is published; the hidden parts are kept for
+        // `?parts=true` and the composed status.
         let mut changed = Vec::new();
         for row in &new_rows {
-            if state.rows.get(&row.id) != Some(row) {
+            if row.part_of.is_none() && state.rows.get(&row.id) != Some(row) {
                 changed.push(row.clone());
             }
         }
         let removed: Vec<String> = state
-            .rows
-            .keys()
+            .order
+            .iter()
             .filter(|id| !order.contains(id))
             .cloned()
             .collect();
-        for id in &removed {
+        let gone: Vec<String> = state
+            .rows
+            .keys()
+            .filter(|id| !all_order.contains(id))
+            .cloned()
+            .collect();
+        for id in &gone {
             state.prev_output_bytes.retain(|(s, _), _| s != id);
             state.onair_since.remove(id);
             state.rows.remove(id);
@@ -545,6 +590,8 @@ impl StatsHub {
             state.rows.insert(row.id.clone(), row);
         }
         state.order.clone_from(&order);
+        state.all_order = all_order;
+        let visible = |id: &String| !facade.is_hidden(id);
 
         // HTTP outputs are counted per client session: the bytes each live session received
         // since the previous tick (a session that ended loses its last partial second, which
@@ -565,7 +612,8 @@ impl StatsHub {
 
         let mux_tick = state.mux.collect(&config, &runtime, &session_counts, now);
 
-        let in_bps: u64 = state.rows.values().map(|r| r.input_bitrate_bps).sum();
+        let visible_rows = || state.rows.values().filter(|r| visible(&r.id));
+        let in_bps: u64 = visible_rows().map(|r| r.input_bitrate_bps).sum();
         let out_bps = out_bytes_delta.saturating_mul(8);
         let system = SystemStats {
             cpu_percent: rates.cpu_percent,
@@ -579,18 +627,14 @@ impl StatsHub {
             mem_available_bytes: gauges.mem_available,
             net: rates.net,
             uptime_s: self.inner.started.elapsed().as_secs(),
-            streams_total: count(state.rows.len()),
+            streams_total: count(visible_rows().count()),
             streams_onair: count(
-                state
-                    .rows
-                    .values()
+                visible_rows()
                     .filter(|r| r.status == StreamState::Onair)
                     .count(),
             ),
             streams_error: count(
-                state
-                    .rows
-                    .values()
+                visible_rows()
                     .filter(|r| r.status == StreamState::Error)
                     .count(),
             ),
@@ -619,7 +663,7 @@ impl StatsHub {
             out_bps,
         };
         let closed = {
-            let seconds = stream_seconds(&state.rows, &order, &cc_deltas);
+            let seconds = stream_seconds(&state.rows, &state.all_order, &cc_deltas, &visible);
             let now = now_ms();
             // `seconds` borrows `state.rows`; the history is a different field.
             let history = &mut state.minutes;
@@ -706,7 +750,78 @@ impl StatsHub {
         sides
     }
 
+    /// The status of stream `id`; for a stream that is transcoded inline it is composed from
+    /// its parts (inputs and failover of the source part, outputs and sessions of every part,
+    /// the transcoder, the list of parts).
     fn stream_status_with(&self, id: &str, include_psi: bool) -> Option<StreamStatus> {
+        let facade = crate::inline_facade::Facade::new(self.inner.config.effective_state());
+        let Some(s) = facade.inline(id) else {
+            return self.raw_status(id, include_psi);
+        };
+        let primary = self.raw_status(id, include_psi)?;
+        let summary = primary.summary.clone();
+        let raw: HashMap<String, StreamStatus> = s
+            .parts()
+            .into_iter()
+            .filter(|p| *p != id)
+            .filter_map(|p| Some((p.to_owned(), self.raw_status(p, include_psi)?)))
+            .collect();
+        let transcoder = self.transcoders().and_then(|m| m.status(&s.transcoder));
+        let mut status =
+            inline::compose_status(s, &facade, summary, primary, &raw, transcoder.as_ref());
+        // The archive is named after the stream whichever part records (`transcode.record`).
+        let dvr_part = facade.facet(id, crate::inline_facade::Facet::Dvr);
+        if dvr_part != id
+            && let Some(cfg) = facade.config().stream(&dvr_part)
+        {
+            let mut cfg = cfg.clone();
+            cfg.id = id.to_owned();
+            status.dvr = crate::dvr::status(self.inner.dvr.get(), &cfg);
+        }
+        Some(status)
+    }
+
+    /// The status of lowered stream `id` as a stream of its own (`?part=`).
+    #[must_use]
+    pub fn part_status(&self, id: &str) -> Option<StreamStatus> {
+        self.raw_status(id, true)
+    }
+
+    /// `GET /streams/{id}/transcode`: `None` when `id` is not transcoded inline.
+    #[must_use]
+    pub fn transcode_status(&self, id: &str) -> Option<crate::dto::StreamTranscodeStatus> {
+        let facade = crate::inline_facade::Facade::new(self.inner.config.effective_state());
+        let s = facade.inline(id)?;
+        let mut transcoder = self.transcoders().and_then(|m| m.status(&s.transcoder));
+        if let Some(t) = transcoder.as_mut() {
+            t.stream = Some(id.to_owned());
+        }
+        let rows: HashMap<String, StreamRow> = {
+            if self.seq() == 0 {
+                self.collect_now();
+            }
+            let state = self.read();
+            s.parts()
+                .into_iter()
+                .filter_map(|p| state.rows.get(p).map(|r| (p.to_owned(), r.clone())))
+                .collect()
+        };
+        let mut sessions: HashMap<String, u32> = HashMap::new();
+        for x in self.inner.runtime.session_registry().snapshots() {
+            *sessions.entry(x.stream.as_str().to_owned()).or_default() += 1;
+        }
+        Some(crate::dto::StreamTranscodeStatus {
+            kind: "inline".to_owned(),
+            stream: id.to_owned(),
+            renditions: inline::renditions(s, &rows, &sessions, transcoder.as_ref()),
+            transcoder: transcoder.map(|status| crate::dto::TranscoderView {
+                status,
+                kind: "inline",
+            }),
+        })
+    }
+
+    fn raw_status(&self, id: &str, include_psi: bool) -> Option<StreamStatus> {
         let summary = self.row(id)?;
         let config = self.inner.config.effective();
         let cfg = config.stream(id)?;
@@ -826,6 +941,7 @@ impl StatsHub {
                 let stats = running.map(|o| o.stats.snapshot());
                 OutputInfo {
                     id: oid.to_owned(),
+                    rendition: None,
                     kind: output.kind().to_owned(),
                     target: serde_json::to_value(output)
                         .ok()
@@ -909,6 +1025,8 @@ impl StatsHub {
                 .and_then(|q| q.snapshot(&StreamId::new(id)))
                 .map(|s| crate::quality::info(&s)),
             dvr: crate::dvr::status(self.inner.dvr.get(), cfg),
+            transcode: None,
+            parts: Vec::new(),
         })
     }
 }
@@ -948,10 +1066,12 @@ fn stream_seconds<'a>(
     rows: &'a HashMap<String, StreamRow>,
     order: &'a [String],
     deltas: &[u64],
+    visible: &dyn Fn(&String) -> bool,
 ) -> Vec<StreamSecond<'a>> {
     order
         .iter()
         .zip(deltas)
+        .filter(|(id, _)| visible(id))
         .filter_map(|(id, delta)| {
             let row = rows.get(id)?;
             Some(StreamSecond {
@@ -1228,6 +1348,9 @@ fn build_row(
         dvr: crate::dvr::badge(dvr, cfg),
         origin: None,
         derived: Vec::new(),
+        transcode: None,
+        part_of: None,
+        role: None,
     };
     (row, cc_total)
 }
