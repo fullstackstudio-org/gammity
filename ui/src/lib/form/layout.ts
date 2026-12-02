@@ -266,3 +266,10 @@ export function refusedTypes(owner: string, key: string, value: unknown): string
   if (key === 'descramble' && /(^|\.)inputs\[\d+\]$/.test(owner) && type !== 'dvb') return ['ci'];
   return [];
 }
+
+/** The next free output number of a stream: outputs are numbered 1, 2, 3, ... and the operator never types an id. */
+export function nextOutputId(taken: string[]): string {
+  let n = 1;
+  while (taken.includes(String(n))) n += 1;
+  return String(n);
+}

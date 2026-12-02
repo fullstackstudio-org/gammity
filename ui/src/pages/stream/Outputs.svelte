@@ -8,7 +8,7 @@
   import { auth } from '../../lib/auth.svelte';
   import { copyText } from '../../lib/clipboard';
   import { bitrate, int } from '../../lib/format';
-  import { OFFERED, TYPE_LABEL, newItem } from '../../lib/form/layout';
+  import { OFFERED, TYPE_LABEL, newItem, nextOutputId } from '../../lib/form/layout';
   import { describeItem, outputState, typeWord } from '../../lib/streamkeys';
   import Field from '../../lib/form/Field.svelte';
   import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
@@ -72,7 +72,9 @@
   function add(type: string) {
     if (!s.ctx) return;
     const node = s.ctx.model.shape(s.props.outputs).item as Node;
-    const item = newItem(s.ctx.model, node, type, items.map((o) => String(o.id ?? '')));
+    const taken = items.map((o) => String(o.id ?? ''));
+    const item = newItem(s.ctx.model, node, type, taken);
+    item.id = nextOutputId(taken);
     s.draft.outputs = [...items, item];
     adding = false;
     openDrawer(s.draft.outputs.length - 1);
@@ -109,7 +111,7 @@
           <li class="row" class:off={item.enabled === false}>
             <button type="button" class="main" onclick={() => openDrawer(i)} aria-label="Edit output {String(item.id)}">
               <StatusMark status={state.mark} word={false} />
-              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="id t-meta">{String(item.id)}</span>{#if fromLink(item)}<span class="tag from" title="Comes from the gammity link: read-only">from link</span>{/if}{#if transcoded}<span class="tag tc" class:src={item.rendition === 'source'} title="Which part of the stream this output carries. Change it in the output's settings.">{carries(item)}</span>{/if}</span>
+              <span class="what"><b>{typeWord(String(item.type))}</b> {#if fromLink(item)}<span class="tag from" title="Comes from the gammity link: read-only">from link</span>{/if}{#if transcoded}<span class="tag tc" class:src={item.rendition === 'source'} title="Which part of the stream this output carries. Change it in the output's settings.">{carries(item)}</span>{/if}</span>
               <span class="state t-meta">{state.word}</span>
               <span class="viewers num t-meta">{lo ? `${int(lo.sessions)} ${lo.sessions === 1 ? 'viewer' : 'viewers'}` : ''}</span>
               <span class="rate num t-meta">{lo && lo.state === 'running' && st.outputRates[String(item.id)] !== undefined ? bitrate(st.outputRates[String(item.id)]) : ''}</span>
@@ -164,7 +166,7 @@
     {/snippet}
   </AdvancedSection>
 
-  <Drawer title={current ? `${typeWord(String(current.type))} output ${String(current.id)}` : 'Output'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen}>
+  <Drawer title={current ? `${typeWord(String(current.type))} output` : 'Output'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen}>
     {#if current && openAt !== null}
       {@const lo = liveOf(current)}
       {#key openAt}
@@ -250,9 +252,6 @@
   .main:focus-visible {
     outline: 2px solid var(--navy);
     outline-offset: -2px;
-  }
-  .id {
-    margin-left: 6px;
   }
   .tag.tc {
     margin-left: 8px;

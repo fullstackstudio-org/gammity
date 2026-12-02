@@ -14,7 +14,7 @@
   import Autocomplete from '../form/Autocomplete.svelte';
   import Field from '../form/Field.svelte';
   import FormScope from '../form/FormScope.svelte';
-  import { newItem, refusedTypes } from '../form/layout';
+  import { newItem, nextOutputId, refusedTypes } from '../form/layout';
   import { live } from '../live.svelte';
   import { describePath } from '../pathlabel';
   import { playUrls } from '../playurls';
@@ -153,6 +153,7 @@
     if (!s.ctx || !outputNode) return;
     const taken = outputs.map((o) => String(o.id ?? ''));
     const item = newItem(s.ctx.model, outputNode, type, taken);
+    item.id = nextOutputId(taken);
     if (type === 'udp' || type === 'srt') Object.assign(item, suggest(type));
     if (type === 'rtmp') item.mode = 'push';
     s.draft.outputs = [...outputs, item];
