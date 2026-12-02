@@ -109,6 +109,10 @@ impl TunerBackend for LinuxBackend {
         detect::probe_sysfs(Path::new(detect::SYSFS_DVB), &query_frontend)
     }
 
+    fn holders(&self) -> Vec<(DeviceRef, String)> {
+        detect::frontend_holders(Path::new("/proc"), std::process::id())
+    }
+
     fn open(&self, dev: &DeviceRef) -> io::Result<Box<dyn Tuner>> {
         let frontend = sys::open(
             &node_path(*dev, "frontend")?,

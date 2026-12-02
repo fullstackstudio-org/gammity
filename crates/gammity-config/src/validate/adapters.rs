@@ -85,6 +85,7 @@ impl Validator {
                 if a.adapter == other.adapter
                     && x.device == y.device
                     && a.device_path == other.device_path
+                    && a.device_index == other.device_index
                 {
                     self.error(
                         &format!("{base}.ci.device"),
@@ -97,10 +98,28 @@ impl Validator {
                 continue;
             }
             match (&a.device_path, &other.device_path) {
-                (Some(x), Some(y)) if x == y => self.error(
-                    &format!("{base}.device_path"),
-                    format!("device_path {x:?} is already used by adapters[{j}]"),
-                ),
+                // One card can carry several adapters (a multi-tuner card): they share the
+                // path and differ in `device_index`, or else in the adapter number that picks
+                // one of the card's adapters. A mix of both can only be checked against the
+                // hardware, at start-up.
+                (Some(x), Some(y)) if x == y => match (a.device_index, other.device_index) {
+                    (Some(n), Some(m)) if n == m => self.error(
+                        &format!("{base}.device_index"),
+                        format!(
+                            "device_path {x:?} with device_index {n} is already used by \
+                             adapters[{j}]"
+                        ),
+                    ),
+                    (None, None) if a.adapter == other.adapter => self.error(
+                        &format!("{base}.device_path"),
+                        format!(
+                            "device_path {x:?} with adapter {} is already used by adapters[{j}]; \
+                             set device_index to pick another adapter of the card",
+                            a.adapter
+                        ),
+                    ),
+                    _ => {}
+                },
                 // With a device_path the card number is decided at start-up, so the numbers
                 // say nothing about a conflict.
                 (None, None) if a.adapter == other.adapter && a.frontend == other.frontend => {
@@ -130,6 +149,15 @@ impl Validator {
                 &format!("{base}.device_path"),
                 "must be an absolute sysfs path without control characters",
             );
+        }
+        if let Some(index) = a.device_index {
+            self.range(&format!("{base}.device_index"), index.into(), 0, 63);
+            if a.device_path.is_none() {
+                self.error(
+                    &format!("{base}.device_index"),
+                    "requires device_path (it counts the adapters of that card)",
+                );
+            }
         }
         self.range(&format!("{base}.max_filters"), a.max_filters.into(), 1, 256);
         self.range(
@@ -306,6 +334,12 @@ impl Validator {
             if a.device_path.is_some() {
                 self.warn(
                     &format!("{base}.device_path"),
+                    "is ignored on a satip adapter",
+                );
+            }
+            if a.device_index.is_some() {
+                self.warn(
+                    &format!("{base}.device_index"),
                     "is ignored on a satip adapter",
                 );
             }

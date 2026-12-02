@@ -14,9 +14,14 @@ export interface Adapter {
    * the stream takes). `{ "type": "none" }` switches the global default off for them. Descrambling is only lawful for content you
    * hold the rights to or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
+  /** Which adapter of the card at `device_path` this is, counted from 0 in the order of the
+   * adapter numbers (an eight-tuner card has 0 to 7). Without it, the `adapter` number must
+   * be one of the card's adapters when the card has more than one. Requires `device_path`. */
+  device_index?: number | null;
   /** Stable sysfs path of the card (from the devices listing). When set, it decides the
    * `adapter` number at start-up: USB cards change number between boots. It is only
-   * compared with sysfs, never opened. */
+   * compared with sysfs, never opened. A card with several tuners has one path for all of
+   * them: `device_index` (or else `adapter`) says which of its adapters this is. */
   device_path?: string | null;
   /** DiSEqC switches, satellite systems only. Ignored on `satip` adapters (the server
    * drives the switches; `satip.source` selects the satellite position). */

@@ -131,8 +131,9 @@ pub enum AdapterChange {
     /// `relock_grace_s`, `no_data_restart_s`, `t2mi`): retune in place. Streams do not restart; they
     /// see new PSI or `no_data`.
     Retune,
-    /// The device handling changed (`type`, `adapter`, `frontend`, `device_path`, `pid_filter`,
-    /// `dvr_buffer_kb`): the adapter closes all its descriptors and opens them again.
+    /// The device handling changed (`type`, `adapter`, `frontend`, `device_path`,
+    /// `device_index`, `pid_filter`, `dvr_buffer_kb`): the adapter closes all its descriptors
+    /// and opens them again.
     Restart,
 }
 
@@ -456,6 +457,7 @@ pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
         || old.adapter != new.adapter
         || old.frontend != new.frontend
         || old.device_path != new.device_path
+        || old.device_index != new.device_index
         || old.pid_filter != new.pid_filter
         || old.dvr_buffer_kb != new.dvr_buffer_kb
         || old.multiplex != new.multiplex

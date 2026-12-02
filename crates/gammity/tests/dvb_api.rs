@@ -410,6 +410,12 @@ async fn devices_lists_the_fake_devices_with_used_by() {
     assert_eq!(first["name"], "Fake tuner");
     assert_eq!(first["used_by"], "a1");
     assert_eq!(first["accessible"], true);
+    // A single-tuner card without a sysfs path: no index, nobody else holds it, no errors.
+    assert_eq!(first["card_adapters"], 1);
+    assert!(first["device_index"].is_null(), "{first}");
+    assert_eq!(first["held_by"], json!([]));
+    assert_eq!(first["also_wanted_by"], json!([]));
+    assert!(first["last_error"].is_null(), "{first}");
     assert!(
         first["systems"]
             .as_array()

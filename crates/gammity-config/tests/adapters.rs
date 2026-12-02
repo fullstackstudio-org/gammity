@@ -145,6 +145,53 @@ fn two_enabled_adapters_cannot_share_a_device_path() {
 }
 
 #[test]
+fn adapters_of_one_multi_tuner_card_share_its_device_path() {
+    let card = "/sys/devices/pci0000:00/0000:00:1c.4/0000:08:00.0";
+    let mut c = with(sat());
+    c["adapters"][0]["device_path"] = json!(card);
+    c["adapters"][0]["device_index"] = json!(0);
+    c["adapters"].as_array_mut().unwrap().push(json!({
+        "id": "a2", "device_path": card, "device_index": 1, "tune": sat()["tune"]
+    }));
+    assert_valid(&c);
+
+    // The same index twice is the same tuner.
+    c["adapters"][1]["device_index"] = json!(0);
+    assert_error(
+        &c,
+        "adapters[1].device_index",
+        "already used by adapters[0]",
+    );
+
+    // Without an index the adapter number picks the card's adapter (older configs).
+    for a in c["adapters"].as_array_mut().unwrap() {
+        a.as_object_mut().unwrap().remove("device_index");
+    }
+    c["adapters"][0]["adapter"] = json!(24);
+    c["adapters"][1]["adapter"] = json!(26);
+    assert_valid(&c);
+    c["adapters"][1]["adapter"] = json!(24);
+    assert_error(&c, "adapters[1].device_path", "set device_index");
+}
+
+#[test]
+fn device_index_needs_a_device_path() {
+    assert_error(
+        &sat_with(|a| a["device_index"] = json!(2)),
+        "adapters[0].device_index",
+        "requires device_path",
+    );
+    assert_error(
+        &sat_with(|a| {
+            a["device_path"] = json!("/sys/devices/x");
+            a["device_index"] = json!(64);
+        }),
+        "adapters[0].device_index",
+        "",
+    );
+}
+
+#[test]
 fn device_path_must_be_an_absolute_path() {
     for bad in ["", "sys/devices/x", "/sys/dev\nices"] {
         assert_error(

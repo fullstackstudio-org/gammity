@@ -166,6 +166,9 @@ pub struct DeviceScript {
     pub access_error: Option<String>,
     /// Make `open` fail.
     pub open_error: Option<OpenFault>,
+    /// Another process that holds the frontend open (`comm (pid)`): `open` fails with
+    /// `EBUSY` and the backend names it as a holder.
+    pub held_by: Option<String>,
     /// The most PID filters the demux accepts; further PIDs of a plan are rejected.
     pub max_filters: Option<usize>,
     /// The transponders that can be tuned. Tuning anything else never locks.
@@ -189,6 +192,7 @@ impl Default for DeviceScript {
             accessible: true,
             access_error: None,
             open_error: None,
+            held_by: None,
             max_filters: None,
             transponders: Vec::new(),
             unicable_collisions: 0,
@@ -459,6 +463,9 @@ struct Shared {
     log: Mutex<Vec<LogEntry>>,
     controls: Mutex<HashMap<DeviceRef, Control>>,
     ca: Mutex<Option<Arc<dyn FakeCaFactory>>>,
+    /// The frontends opened and not yet closed: like the kernel, a second open of one is
+    /// refused with `EBUSY`.
+    opened: Mutex<std::collections::HashSet<DeviceRef>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -531,6 +538,7 @@ impl FakeBackend {
                 log: Mutex::new(Vec::new()),
                 controls: Mutex::new(HashMap::new()),
                 ca: Mutex::new(None),
+                opened: Mutex::new(std::collections::HashSet::new()),
             }),
         }
     }
@@ -653,6 +661,15 @@ impl TunerBackend for FakeBackend {
             .collect()
     }
 
+    fn holders(&self) -> Vec<(DeviceRef, String)> {
+        self.shared
+            .scenario
+            .devices
+            .iter()
+            .filter_map(|d| Some((d.device(), d.held_by.clone()?)))
+            .collect()
+    }
+
     fn open(&self, dev: &DeviceRef) -> io::Result<Box<dyn Tuner>> {
         let Some(script) = self.script_index(dev) else {
             return Err(device_gone_error());
@@ -666,6 +683,9 @@ impl TunerBackend for FakeBackend {
         }
         if self.shared.control(*dev).gone {
             return Err(device_gone_error());
+        }
+        if device.held_by.is_some() || !lock(&self.shared.opened).insert(*dev) {
+            return Err(io::Error::from_raw_os_error(libc::EBUSY));
         }
         self.shared.record(*dev, FakeEvent::Open);
         let info = FrontendInfo {
@@ -778,6 +798,7 @@ struct FakeTuner {
 
 impl Drop for FakeTuner {
     fn drop(&mut self) {
+        lock(&self.core.shared.opened).remove(&self.core.dev);
         self.core.shared.record(self.core.dev, FakeEvent::Close);
     }
 }
@@ -1348,7 +1369,34 @@ mod tests {
             &backend.open(&dev()).err().unwrap()
         ));
         backend.set_device_gone(dev(), false);
+        drop(tuner);
         assert!(backend.open(&dev()).is_ok());
+    }
+
+    #[test]
+    fn a_frontend_opens_once_like_in_the_kernel() {
+        let (backend, _clock) = backend_with(TransponderScript::new(11778.0));
+        let tuner = open(&backend);
+        let busy = backend.open(&dev()).err().unwrap();
+        assert_eq!(busy.raw_os_error(), Some(libc::EBUSY));
+        drop(tuner);
+        assert!(backend.open(&dev()).is_ok());
+    }
+
+    #[test]
+    fn a_frontend_held_by_another_process_is_busy() {
+        let mut device = DeviceScript::new(0, 0);
+        device.held_by = Some("tvheadend (4242)".to_owned());
+        let backend = FakeBackend::new(Scenario {
+            devices: vec![device],
+            ..Scenario::default()
+        });
+        let busy = backend.open(&dev()).err().unwrap();
+        assert_eq!(busy.raw_os_error(), Some(libc::EBUSY));
+        assert_eq!(
+            backend.holders(),
+            vec![(dev(), "tvheadend (4242)".to_owned())]
+        );
     }
 
     #[test]

@@ -25,7 +25,7 @@ use gammity_config::model::{Adapter, AdapterType};
 use gammity_core::Demand;
 use gammity_dvb::{
     CaDevice, CaHook, CaHookContext, CaHookFactory, CiProgramState, CiState, CiStatus,
-    detect::resolve_device_path,
+    detect::{CardRef, resolve_card},
 };
 
 use super::host::{CiHost, HostAction, HostConfig, TCID};
@@ -467,17 +467,22 @@ impl CiCam {
     fn open(&mut self) {
         let ci = self.adapter.ci.clone().unwrap_or_default();
         let number = match &self.adapter.device_path {
-            Some(path) => {
-                resolve_device_path(&self.ctx.backend.probe(), path, self.adapter.frontend)
-                    .map(|d| d.adapter)
-            }
-            None => Some(self.adapter.adapter),
+            Some(path) => resolve_card(
+                &self.ctx.backend.probe(),
+                CardRef {
+                    path,
+                    index: self.adapter.device_index,
+                    adapter: self.adapter.adapter,
+                    frontend: self.adapter.frontend,
+                },
+            )
+            .map(|d| d.adapter)
+            .map_err(|e| e.to_string()),
+            None => Ok(self.adapter.adapter),
         };
         let opened = match number {
-            Some(n) => self.ctx.backend.open_ca(n, ci.device),
-            None => Err(std::io::Error::other(
-                "the card of device_path is not there",
-            )),
+            Ok(n) => self.ctx.backend.open_ca(n, ci.device),
+            Err(reason) => Err(std::io::Error::other(reason)),
         };
         match opened {
             Ok(dev) => {
